@@ -19,7 +19,8 @@ class OperationConflict<T extends SyncRecord> extends OperationResult<T> {
   final T current;
 }
 
-/// Operation failed because entity not found.
+/// Operation failed because entity not found — or because it belongs to
+/// another user, which a caller must not be able to tell apart.
 class OperationNotFound<T extends SyncRecord> extends OperationResult<T> {}
 
 /// Called after a write actually changed a record.
@@ -30,6 +31,7 @@ class OperationNotFound<T extends SyncRecord> extends OperationResult<T> {}
 typedef RecordChanged = void Function({
   required String kind,
   required String id,
+  required String userId,
   required DateTime at,
 });
 
@@ -38,6 +40,12 @@ typedef RecordChanged = void Function({
 /// Written once and reused by [todos] and [notes]: the sync contract (version
 /// check, idempotency, soft delete, `(updated_at, id)` paging) is identical
 /// for every kind, only the record type differs.
+///
+/// Every record belongs to one user ([SyncRecord.userId]). Records are keyed
+/// by id alone — ids are client-generated UUIDs — and every operation made
+/// for a user treats another user's record as if it did not exist: a pull
+/// never returns it, and a read, a write or a delete of it is
+/// [OperationNotFound], exactly like an id nobody ever used.
 class SyncRepository<T extends SyncRecord> {
   SyncRepository({required this.kind, required this.tombstone, this.onChanged});
 
@@ -55,38 +63,57 @@ class SyncRepository<T extends SyncRecord> {
   final RecordChanged? onChanged;
 
   final Map<String, T> _records = {};
+
+  /// Keys already applied, per user: `userId` + NUL + key. A key replayed by
+  /// somebody else is a different request.
   final Set<String> _processedIdempotencyKeys = {};
 
   /// Maximum number of idempotency keys to retain (prevents memory leak).
   static const _maxIdempotencyKeys = 1000;
 
+  static String _scopedKey(String userId, String key) => '$userId\u0000$key';
+
   /// Adds an idempotency key and cleans up if over limit.
-  void _addIdempotencyKey(String key) {
-    _processedIdempotencyKeys.add(key);
+  void _addIdempotencyKey(String userId, String key) {
+    final scoped = _scopedKey(userId, key);
+    _processedIdempotencyKeys.add(scoped);
     if (_processedIdempotencyKeys.length > _maxIdempotencyKeys) {
       // Simple cleanup: clear all when over limit (acceptable for demo)
       _processedIdempotencyKeys.clear();
-      _processedIdempotencyKeys.add(key);
+      _processedIdempotencyKeys.add(scoped);
     }
   }
 
   void _announce(T record) {
-    onChanged?.call(kind: kind, id: record.id, at: record.updatedAt);
+    onChanged?.call(
+      kind: kind,
+      id: record.id,
+      userId: record.userId,
+      at: record.updatedAt,
+    );
   }
 
-  /// Lists records in `(updated_at, id)` order, with optional pagination.
+  /// Lists [userId]'s records in `(updated_at, id)` order, with optional
+  /// pagination.
+  ///
+  /// [pageToken] is the id of the last record of the previous page, and the
+  /// page starts right after that record in the same order — a keyset over
+  /// the user's own records. A token that names none of them (another
+  /// user's id, a record that is gone) starts from the top, which is what a
+  /// client that sent a stale token needs.
   ///
   /// With [includeDeleted] the soft-deleted records are part of the result,
   /// as tombstones (`deleted_at` set). A sync client needs them: they are the
   /// only way it learns that another device deleted something.
   List<T> list({
+    required String userId,
     DateTime? updatedSince,
     int limit = 500,
     String? pageToken,
     bool includeDeleted = false,
   }) {
     var records = _records.values.where(
-      (r) => includeDeleted || r.deletedAt == null,
+      (r) => r.userId == userId && (includeDeleted || r.deletedAt == null),
     );
 
     if (updatedSince != null) {
@@ -112,21 +139,40 @@ class SyncRepository<T extends SyncRecord> {
     return sorted;
   }
 
-  /// Gets a record by id.
+  /// The record stored under [id], whoever it belongs to — for the test
+  /// hooks, which act on a record they are pointed at. Requests made for a
+  /// user go through [find].
   T? get(String id) => _records[id];
 
-  /// Creates a new record.
-  T create(T record) {
-    _records[record.id] = record;
-    _announce(record);
-    return record;
+  /// [userId]'s record [id], or `null` when there is none — also when [id]
+  /// belongs to another user.
+  T? find(String id, {required String userId}) {
+    final record = _records[id];
+    return record?.userId == userId ? record : null;
   }
 
-  /// Updates a record with conflict detection.
+  /// Stores [record] as its owner's, replacing their earlier version.
+  ///
+  /// [OperationNotFound] when the id is taken by another user's record: a
+  /// client cannot create a record over somebody else's.
+  OperationResult<T> create(T record) {
+    final current = _records[record.id];
+    if (current != null && current.userId != record.userId) {
+      return OperationNotFound<T>();
+    }
+    _records[record.id] = record;
+    _announce(record);
+    return OperationSuccess<T>(record);
+  }
+
+  /// Updates a record with conflict detection, for the user [updated]
+  /// belongs to.
   ///
   /// If [baseUpdatedAt] is provided, checks that current.updatedAt matches.
   /// Returns [OperationConflict] if there's a mismatch.
   /// If [forceUpdate] is true, skips conflict check.
+  /// A record under [id] that belongs to another user is
+  /// [OperationNotFound] — a client cannot write for somebody else.
   OperationResult<T> update(
     String id,
     T updated, {
@@ -134,19 +180,26 @@ class SyncRepository<T extends SyncRecord> {
     bool forceUpdate = false,
     String? idempotencyKey,
   }) {
+    final userId = updated.userId;
+    final stored = _records[id];
+    if (stored != null && stored.userId != userId) {
+      return OperationNotFound<T>();
+    }
+
     if (idempotencyKey != null &&
-        _processedIdempotencyKeys.contains(idempotencyKey)) {
-      final current = _records[id];
-      return current != null
-          ? OperationSuccess<T>(current)
+        _processedIdempotencyKeys.contains(
+          _scopedKey(userId, idempotencyKey),
+        )) {
+      return stored != null
+          ? OperationSuccess<T>(stored)
           : OperationNotFound<T>();
     }
 
-    final current = _records[id];
+    final current = stored;
     if (current == null) {
       _records[id] = updated;
       if (idempotencyKey != null) {
-        _addIdempotencyKey(idempotencyKey);
+        _addIdempotencyKey(userId, idempotencyKey);
       }
       _announce(updated);
       return OperationSuccess<T>(updated);
@@ -160,29 +213,33 @@ class SyncRepository<T extends SyncRecord> {
 
     _records[id] = updated;
     if (idempotencyKey != null) {
-      _addIdempotencyKey(idempotencyKey);
+      _addIdempotencyKey(userId, idempotencyKey);
     }
     _announce(updated);
     return OperationSuccess<T>(updated);
   }
 
-  /// Soft-deletes a record with conflict detection.
+  /// Soft-deletes [userId]'s record [id] with conflict detection.
   ///
   /// If [baseUpdatedAt] is provided, checks that current.updatedAt matches.
   /// Returns [OperationConflict] if there's a mismatch.
   /// If [forceDelete] is true, skips conflict check.
+  /// Another user's record is [OperationNotFound], like a missing one.
   OperationResult<T> delete(
     String id, {
+    required String userId,
     DateTime? baseUpdatedAt,
     bool forceDelete = false,
     String? idempotencyKey,
   }) {
     if (idempotencyKey != null &&
-        _processedIdempotencyKeys.contains(idempotencyKey)) {
+        _processedIdempotencyKeys.contains(
+          _scopedKey(userId, idempotencyKey),
+        )) {
       return OperationSuccess<T>(null);
     }
 
-    final current = _records[id];
+    final current = find(id, userId: userId);
     if (current == null) {
       return OperationNotFound<T>();
     }
@@ -196,15 +253,15 @@ class SyncRepository<T extends SyncRecord> {
     final deleted = tombstone(current, serverNow());
     _records[id] = deleted;
     if (idempotencyKey != null) {
-      _addIdempotencyKey(idempotencyKey);
+      _addIdempotencyKey(userId, idempotencyKey);
     }
     _announce(deleted);
     return OperationSuccess<T>(deleted);
   }
 
-  /// Checks if an idempotency key was already processed.
-  bool isIdempotencyKeyProcessed(String key) {
-    return _processedIdempotencyKeys.contains(key);
+  /// Checks if [userId] already had an idempotency key processed.
+  bool isIdempotencyKeyProcessed(String key, {required String userId}) {
+    return _processedIdempotencyKeys.contains(_scopedKey(userId, key));
   }
 
   /// Clears all data (for testing, and for `POST /reset`).

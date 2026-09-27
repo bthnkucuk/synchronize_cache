@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dart_frog/dart_frog.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:test/test.dart';
+import 'package:todo_advanced_backend/auth/authentication.dart';
 import 'package:todo_advanced_backend/models/note.dart';
 import 'package:todo_advanced_backend/repositories/attachment_store.dart';
 import 'package:todo_advanced_backend/repositories/note_repository.dart';
@@ -29,6 +30,17 @@ void main() {
     when(() => context.read<AttachmentStore>()).thenReturn(attachments);
     when(() => context.read<NoteRepository>()).thenReturn(notes);
     when(() => context.read<SimulationService>()).thenReturn(simulationService);
+    when(() => context.read<AuthenticatedUser>())
+        .thenReturn(const AuthenticatedUser('alice'));
+    // The note an attachment belongs to: alice's, like the caller.
+    notes.create(
+      Note(
+        id: 'note-1',
+        userId: 'alice',
+        title: 'Interview',
+        updatedAt: DateTime.utc(2026),
+      ),
+    );
   });
 
   Response download(String id) {
@@ -97,9 +109,6 @@ void main() {
 
     test('a pull is not touched by it, and does not use up a slot', () async {
       attachments.put('note-1', 'The transcript.');
-      notes.create(
-        Note(id: 'note-1', title: 'Interview', updatedAt: DateTime.utc(2026)),
-      );
       simulationService.failNextAttachments(status: 503);
 
       when(() => context.request)

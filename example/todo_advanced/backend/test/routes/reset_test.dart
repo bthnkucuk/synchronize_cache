@@ -33,8 +33,12 @@ void main() {
   test('POST /reset clears every kind, and the attachments with '
       'them', () async {
     final now = DateTime.now().toUtc();
-    todos.create(Todo(id: 'todo-1', title: 'Todo', updatedAt: now));
-    notes.create(Note(id: 'note-1', title: 'Note', updatedAt: now));
+    todos.create(
+      Todo(id: 'todo-1', userId: 'alice', title: 'Todo', updatedAt: now),
+    );
+    notes.create(
+      Note(id: 'note-1', userId: 'alice', title: 'Note', updatedAt: now),
+    );
     attachments.put('note-1', 'The transcript.');
 
     when(() => context.request)
@@ -44,8 +48,8 @@ void main() {
 
     expect(response.statusCode, HttpStatus.ok);
     expect(jsonDecode(await response.body()), {'status': 'cleared'});
-    expect(todos.list(includeDeleted: true), isEmpty);
-    expect(notes.list(includeDeleted: true), isEmpty);
+    expect(todos.list(userId: 'alice', includeDeleted: true), isEmpty);
+    expect(notes.list(userId: 'alice', includeDeleted: true), isEmpty);
     expect(attachments.get('note-1'), isNull);
   });
 

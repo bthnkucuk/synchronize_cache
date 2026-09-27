@@ -14,6 +14,7 @@ part 'note.g.dart';
 class Note implements SyncRecord {
   Note({
     required this.id,
+    required this.userId,
     required this.title,
     this.body,
     this.pinned = false,
@@ -26,6 +27,8 @@ class Note implements SyncRecord {
 
   @override
   final String id;
+  @override
+  final String userId;
   final String title;
   final String? body;
   final bool pinned;
@@ -62,6 +65,8 @@ class Note implements SyncRecord {
   }) {
     return Note(
       id: id ?? this.id,
+      // Not a parameter: a copy never changes hands.
+      userId: userId,
       title: title ?? this.title,
       body: body ?? this.body,
       pinned: pinned ?? this.pinned,

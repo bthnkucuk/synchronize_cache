@@ -1,23 +1,32 @@
 import 'package:dart_frog/dart_frog.dart';
 import 'package:todo_advanced_backend/api/sync_api.dart';
+import 'package:todo_advanced_backend/auth/authentication.dart';
 import 'package:todo_advanced_backend/models/todo.dart';
 import 'package:todo_advanced_backend/repositories/todo_repository.dart';
 import 'package:todo_advanced_backend/services/simulation_service.dart';
 
-/// The `/todos` endpoints, built from what the middleware provides.
+/// The `/todos` endpoints for the signed-in caller, built from what the
+/// middleware provides.
 SyncApi<Todo> todosApi(RequestContext context) => SyncApi<Todo>(
   kind: 'todos',
+  userId: context.read<AuthenticatedUser>().id,
   repository: context.read<TodoRepository>(),
   simulations: context.read<SimulationService>(),
   parse: parseTodo,
   notFoundMessage: 'Todo not found',
 );
 
-/// Reads a todo out of a request body, or throws [InvalidRecord].
+/// Reads [userId]'s todo out of a request body, or throws [InvalidRecord].
 ///
 /// Out-of-range values are clamped rather than rejected, because a sync
 /// client cannot show a `400` to anyone: the write is already in its outbox.
-Todo parseTodo(String id, Map<String, dynamic> json, DateTime now) {
+/// A `user_id` in the body is ignored: the record belongs to the caller.
+Todo parseTodo(
+  String id,
+  String userId,
+  Map<String, dynamic> json,
+  DateTime now,
+) {
   final title = requiredTitle(json);
   final priority = (json['priority'] as int? ?? 3).clamp(1, 5);
 
@@ -30,6 +39,7 @@ Todo parseTodo(String id, Map<String, dynamic> json, DateTime now) {
 
   return Todo(
     id: id,
+    userId: userId,
     title: title,
     description: json['description'] as String?,
     completed: json['completed'] as bool? ?? false,

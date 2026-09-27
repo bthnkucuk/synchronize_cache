@@ -1,4 +1,6 @@
 import 'package:dart_frog/dart_frog.dart';
+import 'package:todo_advanced_backend/auth/authentication.dart';
+import 'package:todo_advanced_backend/auth/user_directory.dart';
 import 'package:todo_advanced_backend/repositories/attachment_store.dart';
 import 'package:todo_advanced_backend/repositories/note_repository.dart';
 import 'package:todo_advanced_backend/repositories/todo_repository.dart';
@@ -11,6 +13,10 @@ import 'package:todo_advanced_backend/services/simulation_service.dart';
 const _syncKinds = {'todos', 'notes'};
 
 final _changeHub = ChangeHub();
+
+// Who signed in, and with which token. In memory like the records, so a
+// restart signs everybody out and the apps sign in again on their next 401.
+final _users = UserDirectory();
 
 // Every write that changes a record wakes the connected apps. Wiring it here,
 // once, means the `/simulate/*` endpoints broadcast too — they go through the
@@ -26,12 +32,18 @@ final _simulationService = SimulationService(
   _attachmentStore,
 );
 
+/// The chain, outermost last: the providers, CORS (so a preflight never
+/// needs a token and a `401` still carries the CORS headers), then the
+/// sign-in check, and only behind it the armed simulations — a request that
+/// is refused for its token consumes no delay and no simulated failure.
 Handler middleware(Handler handler) {
   return handler
       .use(_writeSimulationMiddleware())
       .use(_delayMiddleware())
+      .use(authentication(_users))
       .use(_corsMiddleware())
       .use(_requestLogger())
+      .use(provider<UserDirectory>((_) => _users))
       .use(provider<TodoRepository>((_) => _todoRepository))
       .use(provider<NoteRepository>((_) => _noteRepository))
       .use(provider<AttachmentStore>((_) => _attachmentStore))

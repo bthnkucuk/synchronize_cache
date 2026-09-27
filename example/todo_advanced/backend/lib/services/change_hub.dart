@@ -39,22 +39,29 @@ class ChangeHub {
   /// second sees `2` — enough for the app to say "another device is online".
   String helloFrame() => jsonEncode({'type': 'hello', 'clients': clientCount});
 
-  /// Tells every connected app that one record changed.
+  /// Tells every connected app that one record of [userId] changed.
   ///
   /// Wired to `SyncRepository.onChanged`, so it covers every write the
   /// server applies: client pushes, deletes and the `/simulate/*` endpoints.
   /// The sender gets the frame back as well — the app cannot tell whose
   /// write it was, so it debounces and pulls; a pull of its own change is
   /// harmless.
+  ///
+  /// The socket is not signed in, so every app hears every user's changes;
+  /// the frame names the user so an app can ignore the ones that are not
+  /// its signed-in user's. A pull would not return them anyway — this only
+  /// saves the request.
   void recordChanged({
     required String kind,
     required String id,
+    required String userId,
     required DateTime at,
   }) {
     broadcast(
       jsonEncode({
         'type': 'changed',
         'kind': kind,
+        'userId': userId,
         'id': id,
         'at': at.toUtc().toIso8601String(),
       }),

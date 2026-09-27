@@ -1,8 +1,14 @@
 import 'dart:convert';
 
 import 'package:dart_frog/dart_frog.dart';
+import 'package:todo_advanced_backend/auth/user_directory.dart';
 import 'package:todo_advanced_backend/services/simulation_service.dart';
 
+/// `POST /simulate/reminder` — body:
+/// `{"id": "<todo id>", "text": "…", "user"?: "alice"}`.
+///
+/// "A server-side job appended a reminder to this todo." With `user` the
+/// todo has to be that user's, otherwise `404`.
 Future<Response> onRequest(RequestContext context) async {
   if (context.request.method != HttpMethod.post) {
     return Response(statusCode: 405);
@@ -16,6 +22,7 @@ Future<Response> onRequest(RequestContext context) async {
 
     final id = json['id'] as String?;
     final text = json['text'] as String?;
+    final user = optionalUser(json['user']);
 
     if (id == null || text == null) {
       return Response(
@@ -25,7 +32,7 @@ Future<Response> onRequest(RequestContext context) async {
       );
     }
 
-    final todo = simulationService.addReminder(id, text);
+    final todo = simulationService.addReminder(id, text, user: user);
 
     if (todo == null) {
       return Response(
@@ -39,6 +46,8 @@ Future<Response> onRequest(RequestContext context) async {
       body: jsonEncode({'message': 'Reminder added', 'todo': todo.toJson()}),
       headers: {'Content-Type': 'application/json'},
     );
+  } on InvalidUserName catch (e) {
+    return Response.json(statusCode: 400, body: {'error': e.message});
   } catch (_) {
     return Response(
       statusCode: 400,

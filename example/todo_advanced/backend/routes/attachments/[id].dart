@@ -1,5 +1,7 @@
 import 'package:dart_frog/dart_frog.dart';
+import 'package:todo_advanced_backend/auth/authentication.dart';
 import 'package:todo_advanced_backend/repositories/attachment_store.dart';
+import 'package:todo_advanced_backend/repositories/note_repository.dart';
 import 'package:todo_advanced_backend/services/simulation_service.dart';
 
 /// `GET /attachments/{id}` — the text a note's `attachment_url` points at.
@@ -15,6 +17,10 @@ import 'package:todo_advanced_backend/services/simulation_service.dart';
 /// `404` when nothing was attached under that id: a URL that points at a
 /// document which is not there (yet) is an ordinary thing on the web, and a
 /// client has to survive it without losing the note.
+///
+/// An attachment is as private as its note: it needs the signed-in user's
+/// token, and the note has to be theirs. Somebody else's is `404`, like one
+/// that does not exist — the id alone gives nothing away.
 Response onRequest(RequestContext context, String id) {
   if (context.request.method != HttpMethod.get) {
     return Response(statusCode: 405);
@@ -30,7 +36,9 @@ Response onRequest(RequestContext context, String id) {
     );
   }
 
-  final text = context.read<AttachmentStore>().get(id);
+  final caller = context.read<AuthenticatedUser>().id;
+  final note = context.read<NoteRepository>().find(id, userId: caller);
+  final text = note == null ? null : context.read<AttachmentStore>().get(id);
   if (text == null) {
     return Response.json(
       statusCode: 404,

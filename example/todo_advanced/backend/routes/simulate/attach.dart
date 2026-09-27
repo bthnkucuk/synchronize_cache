@@ -1,9 +1,11 @@
 import 'dart:convert';
 
 import 'package:dart_frog/dart_frog.dart';
+import 'package:todo_advanced_backend/auth/user_directory.dart';
 import 'package:todo_advanced_backend/services/simulation_service.dart';
 
-/// `POST /simulate/attach` — body: `{"id": "<note id>", "text": "…"}`.
+/// `POST /simulate/attach` — body:
+/// `{"id": "<note id>", "text": "…", "user"?: "alice"}`.
 ///
 /// "Another device attached a transcript to this note." The text is stored
 /// behind `GET /attachments/{id}`, the note's `attachment_url` starts
@@ -17,6 +19,11 @@ import 'package:todo_advanced_backend/services/simulation_service.dart';
 /// device gets an address it can actually reach: call the server by its LAN
 /// address and the note points at that same host.
 ///
+/// With `user` the note has to be that user's, otherwise `404` — the answer
+/// the sync API gives for somebody else's record. The attachment is then
+/// that user's too: `GET /attachments/{id}` hands it to them and to nobody
+/// else.
+///
 /// The counterpart for the note's own fields is `/simulate/edit_note`.
 Future<Response> onRequest(RequestContext context) async {
   if (context.request.method != HttpMethod.post) {
@@ -29,6 +36,7 @@ Future<Response> onRequest(RequestContext context) async {
 
     final id = json['id'] as String?;
     final text = json['text'] as String?;
+    final user = optionalUser(json['user']);
 
     if (id == null || id.isEmpty) {
       return Response.json(
@@ -47,6 +55,7 @@ Future<Response> onRequest(RequestContext context) async {
       id,
       text: text,
       url: _attachmentUrl(context.request.uri, id),
+      user: user,
     );
 
     if (note == null) {
@@ -56,6 +65,8 @@ Future<Response> onRequest(RequestContext context) async {
     return Response.json(
       body: {'message': 'Attachment stored', 'note': note.toJson()},
     );
+  } on InvalidUserName catch (e) {
+    return Response.json(statusCode: 400, body: {'error': e.message});
   } on Object {
     return Response.json(
       statusCode: 400,

@@ -6,6 +6,7 @@ void main() {
     test('survives a round trip with an attachment', () {
       final note = Note(
         id: 'note-1',
+        userId: 'alice',
         title: 'Interview',
         body: 'Ada, 40 minutes',
         pinned: true,
@@ -27,6 +28,7 @@ void main() {
     test('a note without an attachment has a null attachment_url', () {
       final note = Note(
         id: 'note-1',
+        userId: 'alice',
         title: 'Plain',
         updatedAt: DateTime.utc(2026, 9, 21),
       );
@@ -39,6 +41,7 @@ void main() {
     test('copyWith sets the address and leaves the rest alone', () {
       final note = Note(
         id: 'note-1',
+        userId: 'alice',
         title: 'Interview',
         body: 'Ada, 40 minutes',
         pinned: true,

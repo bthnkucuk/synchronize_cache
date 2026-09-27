@@ -40,6 +40,7 @@ void main() {
       hub.recordChanged(
         kind: 'todos',
         id: 'todo-1',
+        userId: 'alice',
         at: DateTime.utc(2026, 9, 19, 12, 30, 15, 250),
       );
 
@@ -48,6 +49,7 @@ void main() {
         expect(decode(frames.single), {
           'type': 'changed',
           'kind': 'todos',
+          'userId': 'alice',
           'id': 'todo-1',
           'at': '2026-09-19T12:30:15.250Z',
         });
@@ -60,6 +62,7 @@ void main() {
       hub.recordChanged(
         kind: 'notes',
         id: 'note-1',
+        userId: 'alice',
         at: DateTime.utc(2026, 9, 19, 12).toLocal(),
       );
 
@@ -72,7 +75,12 @@ void main() {
 
       hub
         ..remove(token)
-        ..recordChanged(kind: 'todos', id: 'todo-1', at: DateTime.utc(2026));
+        ..recordChanged(
+          kind: 'todos',
+          id: 'todo-1',
+          userId: 'alice',
+          at: DateTime.utc(2026),
+        );
 
       expect(frames, isEmpty);
       expect(hub.clientCount, 0);
@@ -86,7 +94,12 @@ void main() {
         ..add((_) => throw StateError('socket closed'))
         ..add(alive.add);
 
-      hub.recordChanged(kind: 'todos', id: 'todo-1', at: DateTime.utc(2026));
+      hub.recordChanged(
+        kind: 'todos',
+        id: 'todo-1',
+        userId: 'alice',
+        at: DateTime.utc(2026),
+      );
 
       expect(alive, hasLength(1));
       // The broken one was dropped, so it is not tried again.
@@ -103,16 +116,31 @@ void main() {
       final notes = NoteRepository(onChanged: hub.recordChanged);
 
       todos.create(
-        Todo(id: 'todo-1', title: 'Created', updatedAt: DateTime.utc(2026)),
+        Todo(
+          id: 'todo-1',
+          userId: 'alice',
+          title: 'Created',
+          updatedAt: DateTime.utc(2026),
+        ),
       );
       todos.update(
         'todo-1',
-        Todo(id: 'todo-1', title: 'Edited', updatedAt: DateTime.utc(2026, 2)),
+        Todo(
+          id: 'todo-1',
+          userId: 'alice',
+          title: 'Edited',
+          updatedAt: DateTime.utc(2026, 2),
+        ),
         forceUpdate: true,
       );
-      todos.delete('todo-1', forceDelete: true);
+      todos.delete('todo-1', userId: 'alice', forceDelete: true);
       notes.create(
-        Note(id: 'note-1', title: 'Created', updatedAt: DateTime.utc(2026)),
+        Note(
+          id: 'note-1',
+          userId: 'alice',
+          title: 'Created',
+          updatedAt: DateTime.utc(2026),
+        ),
       );
 
       expect(frames.map((f) => (decode(f)['kind'], decode(f)['id'])).toList(), [
@@ -123,13 +151,46 @@ void main() {
       ]);
     });
 
+    test('the frame names the user whose record changed, so an app can '
+        'ignore the other users\' changes', () {
+      final frames = <String>[];
+      hub.add(frames.add);
+      TodoRepository(onChanged: hub.recordChanged)
+        ..create(
+          Todo(
+            id: 'todo-a',
+            userId: 'alice',
+            title: 'Hers',
+            updatedAt: DateTime.utc(2026),
+          ),
+        )
+        ..create(
+          Todo(
+            id: 'todo-b',
+            userId: 'bob',
+            title: 'His',
+            updatedAt: DateTime.utc(2026),
+          ),
+        );
+
+      expect(frames.map((f) => (decode(f)['userId'], decode(f)['id'])), [
+        ('alice', 'todo-a'),
+        ('bob', 'todo-b'),
+      ]);
+    });
+
     test('a write that changed nothing is not announced', () {
       final frames = <String>[];
       hub.add(frames.add);
       final todos = TodoRepository(onChanged: hub.recordChanged);
 
       todos.create(
-        Todo(id: 'todo-1', title: 'Created', updatedAt: DateTime.utc(2026)),
+        Todo(
+          id: 'todo-1',
+          userId: 'alice',
+          title: 'Created',
+          updatedAt: DateTime.utc(2026),
+        ),
       );
       frames.clear();
 
@@ -137,10 +198,15 @@ void main() {
       // leave the data alone, so nobody needs to be woken.
       todos.update(
         'todo-1',
-        Todo(id: 'todo-1', title: 'Stale', updatedAt: DateTime.utc(2026, 3)),
+        Todo(
+          id: 'todo-1',
+          userId: 'alice',
+          title: 'Stale',
+          updatedAt: DateTime.utc(2026, 3),
+        ),
         baseUpdatedAt: DateTime.utc(2020),
       );
-      todos.delete('missing');
+      todos.delete('missing', userId: 'alice');
 
       expect(frames, isEmpty);
     });
@@ -148,7 +214,12 @@ void main() {
     test('a repository without a hub simply does not announce', () {
       expect(
         () => TodoRepository().create(
-          Todo(id: 'todo-1', title: 'Created', updatedAt: DateTime.utc(2026)),
+          Todo(
+            id: 'todo-1',
+            userId: 'alice',
+            title: 'Created',
+            updatedAt: DateTime.utc(2026),
+          ),
         ),
         returnsNormally,
       );

@@ -1,7 +1,9 @@
 import 'package:todo_advanced_backend/models/note.dart';
+import 'package:todo_advanced_backend/models/sync_record.dart';
 import 'package:todo_advanced_backend/models/todo.dart';
 import 'package:todo_advanced_backend/repositories/attachment_store.dart';
 import 'package:todo_advanced_backend/repositories/note_repository.dart';
+import 'package:todo_advanced_backend/repositories/sync_repository.dart';
 import 'package:todo_advanced_backend/repositories/todo_repository.dart';
 import 'package:todo_advanced_backend/services/delay_target.dart';
 import 'package:todo_advanced_backend/utils/server_clock.dart';
@@ -16,6 +18,10 @@ export 'package:todo_advanced_backend/services/delay_target.dart';
 ///
 /// Each simulation is *armed* for a number of requests and then consumed, so
 /// a demo can set one up and watch exactly one sync run hit it.
+///
+/// The "another device" hooks act on a record they are pointed at by id; a
+/// `user` narrows them to that user's records, so a record of anybody else
+/// is not found — the same answer the sync API gives.
 class SimulationService {
   SimulationService(this._todos, this._notes, this._attachments);
 
@@ -207,13 +213,26 @@ class SimulationService {
     return true;
   }
 
+  /// The live record [id] of [records], or `null` when there is none, it
+  /// is a tombstone, or it is not [user]'s (when [user] is given).
+  static T? _live<T extends SyncRecord>(
+    SyncRepository<T> records,
+    String id,
+    String? user,
+  ) {
+    final current = user == null
+        ? records.get(id)
+        : records.find(id, userId: user);
+    return current == null || current.deletedAt != null ? null : current;
+  }
+
   /// Adds a reminder to a todo's description.
   ///
   /// Simulates a server-side process that adds a reminder notice.
-  /// Returns the updated todo or null if not found.
-  Todo? addReminder(String id, String reminderText) {
-    final current = _todos.get(id);
-    if (current == null || current.deletedAt != null) return null;
+  /// Returns the updated todo or null if not found (or not [user]'s).
+  Todo? addReminder(String id, String reminderText, {String? user}) {
+    final current = _live(_todos, id, user);
+    if (current == null) return null;
 
     final now = serverNow();
     final newDescription = current.description != null
@@ -232,15 +251,15 @@ class SimulationService {
     return null;
   }
 
-  /// Auto-completes overdue todos.
+  /// Auto-completes [user]'s overdue todos.
   ///
   /// Simulates a server-side cron job that marks overdue incomplete todos.
   /// Returns list of todos that were auto-completed.
-  List<Todo> autoCompleteOverdue() {
+  List<Todo> autoCompleteOverdue({required String user}) {
     final now = serverNow();
     final completed = <Todo>[];
 
-    final allTodos = _todos.list(limit: 1000);
+    final allTodos = _todos.list(userId: user, limit: 1000);
     for (final todo in allTodos) {
       if (!todo.completed &&
           todo.dueDate != null &&
@@ -266,10 +285,10 @@ class SimulationService {
   /// Changes a todo's priority.
   ///
   /// Simulates a server-side priority adjustment.
-  /// Returns the updated todo or null if not found.
-  Todo? changePriority(String id, int newPriority) {
-    final current = _todos.get(id);
-    if (current == null || current.deletedAt != null) return null;
+  /// Returns the updated todo or null if not found (or not [user]'s).
+  Todo? changePriority(String id, int newPriority, {String? user}) {
+    final current = _live(_todos, id, user);
+    if (current == null) return null;
 
     final now = serverNow();
     final updated = current.copyWith(priority: newPriority, updatedAt: now);
@@ -287,10 +306,10 @@ class SimulationService {
   /// Leaves out fields the caller did not name, so `{"id": …, "body": …}`
   /// changes only the body — which is what makes the automatic field-level
   /// merge of the notes strategy visible.
-  /// Returns the updated note or null if not found.
-  Note? editNote(String id, {String? title, String? body}) {
-    final current = _notes.get(id);
-    if (current == null || current.deletedAt != null) return null;
+  /// Returns the updated note or null if not found (or not [user]'s).
+  Note? editNote(String id, {String? title, String? body, String? user}) {
+    final current = _live(_notes, id, user);
+    if (current == null) return null;
 
     final updated = current.copyWith(
       title: title,
@@ -314,10 +333,15 @@ class SimulationService {
   /// after a few failures, or not at all.
   ///
   /// The note gets a fresh `updated_at` so the pull actually carries it.
-  /// Returns the updated note, or null if not found.
-  Note? attachToNote(String id, {required String text, required Uri url}) {
-    final current = _notes.get(id);
-    if (current == null || current.deletedAt != null) return null;
+  /// Returns the updated note, or null if not found (or not [user]'s).
+  Note? attachToNote(
+    String id, {
+    required String text,
+    required Uri url,
+    String? user,
+  }) {
+    final current = _live(_notes, id, user);
+    if (current == null) return null;
 
     _attachments.put(id, text);
     final updated = current.copyWith(

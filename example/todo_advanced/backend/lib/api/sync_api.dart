@@ -22,9 +22,11 @@ class InvalidRecord implements Exception {
 /// Builds the record a write wants to store, or throws [InvalidRecord].
 ///
 /// [id] comes from the URL (`PUT /todos/{id}`) or from the body / a fresh
-/// uuid (`POST /todos`), and [now] is the version the server stamps on it.
+/// uuid (`POST /todos`), [userId] is the caller — never a `user_id` the body
+/// names — and [now] is the version the server stamps on it.
 typedef RecordParser<T extends SyncRecord> = T Function(
   String id,
+  String userId,
   Map<String, dynamic> json,
   DateTime now,
 );
@@ -41,16 +43,21 @@ String requiredTitle(Map<String, dynamic> json) {
   return title;
 }
 
-/// The REST endpoints of one synced kind.
+/// The REST endpoints of one synced kind, answered for one signed-in user.
 ///
 /// `/todos` and `/notes` are the same eight lines of routing on top of this:
 /// list with `updatedSince`/`limit`/`pageToken`/`includeDeleted`, upsert with
 /// the `_baseUpdatedAt` version check, and soft delete. Holding it in one
 /// place is what keeps the two kinds honestly identical — a second kind that
 /// quietly disagrees about paging or conflicts would not demonstrate much.
+///
+/// Everything is scoped to [userId]: a pull returns their records only, a
+/// write stores the record as theirs, and a record of another user answers
+/// `404` exactly like an id that was never used.
 class SyncApi<T extends SyncRecord> {
   const SyncApi({
     required this.kind,
+    required this.userId,
     required this.repository,
     required this.simulations,
     required this.parse,
@@ -59,6 +66,9 @@ class SyncApi<T extends SyncRecord> {
 
   /// The wire name of the kind (`todos`, `notes`).
   final String kind;
+
+  /// The signed-in caller, from the request's token.
+  final String userId;
   final SyncRepository<T> repository;
   final SimulationService simulations;
   final RecordParser<T> parse;
@@ -121,6 +131,7 @@ class SyncApi<T extends SyncRecord> {
     final includeDeleted = params['includeDeleted'] != 'false';
 
     final records = repository.list(
+      userId: userId,
       updatedSince: updatedSince,
       limit: limit + 1,
       pageToken: pageToken,
@@ -160,13 +171,15 @@ class SyncApi<T extends SyncRecord> {
       // The client normally generates the id itself and uses PUT; POST is
       // here for the rare client that lets the server name the record.
       final id = json['id'] as String? ?? _uuid.v4();
-      final created = repository.create(parse(id, json, serverNow()));
-
-      return Response(
-        statusCode: 201,
-        body: jsonEncode(created.toJson()),
-        headers: _jsonHeaders,
-      );
+      return switch (repository.create(parse(id, userId, json, serverNow()))) {
+        OperationSuccess<T>(:final record?) => Response(
+          statusCode: 201,
+          body: jsonEncode(record.toJson()),
+          headers: _jsonHeaders,
+        ),
+        // The id belongs to another user's record.
+        _ => _error(404, notFoundMessage),
+      };
     } on InvalidRecord catch (e) {
       return _error(400, e.message);
     } on Object {
@@ -175,7 +188,7 @@ class SyncApi<T extends SyncRecord> {
   }
 
   Response _read(String id) {
-    final record = repository.get(id);
+    final record = repository.find(id, userId: userId);
     if (record == null || record.deletedAt != null) {
       return _error(404, notFoundMessage);
     }
@@ -189,7 +202,7 @@ class SyncApi<T extends SyncRecord> {
 
     try {
       final json = await _decode(request);
-      final incoming = parse(id, json, serverNow());
+      final incoming = parse(id, userId, json, serverNow());
 
       // RestTransport sends the version it edited as `_baseUpdatedAt`
       // (camelCase, inside the body) — type-check before cast.
@@ -233,6 +246,7 @@ class SyncApi<T extends SyncRecord> {
 
     final result = repository.delete(
       id,
+      userId: userId,
       baseUpdatedAt: baseUpdatedAt,
       forceDelete: forceDelete,
       idempotencyKey: idempotencyKey,

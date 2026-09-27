@@ -10,6 +10,7 @@ part 'todo.g.dart';
 class Todo implements SyncRecord {
   Todo({
     required this.id,
+    required this.userId,
     required this.title,
     this.description,
     this.completed = false,
@@ -21,6 +22,8 @@ class Todo implements SyncRecord {
 
   @override
   final String id;
+  @override
+  final String userId;
   final String title;
   final String? description;
   final bool completed;
@@ -48,6 +51,8 @@ class Todo implements SyncRecord {
   }) {
     return Todo(
       id: id ?? this.id,
+      // Not a parameter: a copy never changes hands.
+      userId: userId,
       title: title ?? this.title,
       description: description ?? this.description,
       completed: completed ?? this.completed,

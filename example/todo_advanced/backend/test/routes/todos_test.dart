@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dart_frog/dart_frog.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:test/test.dart';
+import 'package:todo_advanced_backend/auth/authentication.dart';
 import 'package:todo_advanced_backend/models/todo.dart';
 import 'package:todo_advanced_backend/repositories/attachment_store.dart';
 import 'package:todo_advanced_backend/repositories/note_repository.dart';
@@ -30,6 +31,9 @@ void main() {
     context = _MockRequestContext();
     when(() => context.read<TodoRepository>()).thenReturn(repository);
     when(() => context.read<SimulationService>()).thenReturn(simulationService);
+    // What the authentication middleware provides: the signed-in caller.
+    when(() => context.read<AuthenticatedUser>())
+        .thenReturn(const AuthenticatedUser('alice'));
   });
 
   tearDown(() {
@@ -88,10 +92,20 @@ void main() {
 
     test('returns list of todos', () async {
       repository.create(
-        Todo(id: 'todo-1', title: 'First', updatedAt: DateTime.now().toUtc()),
+        Todo(
+          id: 'todo-1',
+          userId: 'alice',
+          title: 'First',
+          updatedAt: DateTime.now().toUtc(),
+        ),
       );
       repository.create(
-        Todo(id: 'todo-2', title: 'Second', updatedAt: DateTime.now().toUtc()),
+        Todo(
+          id: 'todo-2',
+          userId: 'alice',
+          title: 'Second',
+          updatedAt: DateTime.now().toUtc(),
+        ),
       );
 
       when(() => context.request)
@@ -108,9 +122,13 @@ void main() {
     test('includes tombstones, unless includeDeleted=false', () async {
       final now = DateTime.now().toUtc();
       repository
-        ..create(Todo(id: 'alive', title: 'Alive', updatedAt: now))
-        ..create(Todo(id: 'gone', title: 'Gone', updatedAt: now))
-        ..delete('gone');
+        ..create(
+          Todo(id: 'alive', userId: 'alice', title: 'Alive', updatedAt: now),
+        )
+        ..create(
+          Todo(id: 'gone', userId: 'alice', title: 'Gone', updatedAt: now),
+        )
+        ..delete('gone', userId: 'alice');
 
       Future<List<Map<String, dynamic>>> items(String query) async {
         when(() => context.request)
@@ -135,7 +153,12 @@ void main() {
     test('a poisoned list carries one unreadable record in front of the real '
         'ones, once', () async {
       repository.create(
-        Todo(id: 'todo-1', title: 'Real', updatedAt: DateTime.now().toUtc()),
+        Todo(
+          id: 'todo-1',
+          userId: 'alice',
+          title: 'Real',
+          updatedAt: DateTime.now().toUtc(),
+        ),
       );
       simulationService.poisonNextLists(kind: 'todos');
       when(() => context.request)
@@ -173,7 +196,12 @@ void main() {
     test('an armed empty page has no items, names a next page, and the '
         'request for that page starts from the top', () async {
       repository.create(
-        Todo(id: 'todo-1', title: 'First', updatedAt: DateTime.now().toUtc()),
+        Todo(
+          id: 'todo-1',
+          userId: 'alice',
+          title: 'First',
+          updatedAt: DateTime.now().toUtc(),
+        ),
       );
       simulationService.answerNextListsWithEmptyPage();
 
@@ -200,7 +228,9 @@ void main() {
   group('GET /todos/:id', () {
     test('returns todo by id', () async {
       final now = DateTime.now().toUtc();
-      repository.create(Todo(id: 'todo-1', title: 'Test', updatedAt: now));
+      repository.create(
+        Todo(id: 'todo-1', userId: 'alice', title: 'Test', updatedAt: now),
+      );
 
       when(() => context.request)
           .thenReturn(Request.get(Uri.parse('http://localhost/todos/todo-1')));
@@ -228,7 +258,9 @@ void main() {
   group('PUT /todos/:id', () {
     test('updates todo without conflict check', () async {
       final now = DateTime.now().toUtc();
-      repository.create(Todo(id: 'todo-1', title: 'Original', updatedAt: now));
+      repository.create(
+        Todo(id: 'todo-1', userId: 'alice', title: 'Original', updatedAt: now),
+      );
 
       when(() => context.request).thenReturn(
         Request.put(
@@ -248,7 +280,9 @@ void main() {
 
     test('returns 409 conflict when base_updated_at mismatch', () async {
       final now = DateTime.now().toUtc();
-      repository.create(Todo(id: 'todo-1', title: 'Original', updatedAt: now));
+      repository.create(
+        Todo(id: 'todo-1', userId: 'alice', title: 'Original', updatedAt: now),
+      );
 
       final oldTimestamp = now.subtract(const Duration(hours: 1));
 
@@ -277,8 +311,17 @@ void main() {
         'record it was armed for, as often as it was armed', () async {
       final now = DateTime.now().toUtc();
       repository
-        ..create(Todo(id: 'todo-1', title: 'Original', updatedAt: now))
-        ..create(Todo(id: 'todo-2', title: 'Other', updatedAt: now));
+        ..create(
+          Todo(
+            id: 'todo-1',
+            userId: 'alice',
+            title: 'Original',
+            updatedAt: now,
+          ),
+        )
+        ..create(
+          Todo(id: 'todo-2', userId: 'alice', title: 'Other', updatedAt: now),
+        );
       simulationService.poisonNextConflicts(entityId: 'todo-1');
 
       Future<Map<String, dynamic>> conflictOf(String id) async {
@@ -314,7 +357,9 @@ void main() {
 
     test('updates with X-Force-Update header ignoring conflict', () async {
       final now = DateTime.now().toUtc();
-      repository.create(Todo(id: 'todo-1', title: 'Original', updatedAt: now));
+      repository.create(
+        Todo(id: 'todo-1', userId: 'alice', title: 'Original', updatedAt: now),
+      );
 
       final oldTimestamp = now.subtract(const Duration(hours: 1));
 
@@ -339,7 +384,9 @@ void main() {
 
     test('respects idempotency key', () async {
       final now = DateTime.now().toUtc();
-      repository.create(Todo(id: 'todo-1', title: 'Original', updatedAt: now));
+      repository.create(
+        Todo(id: 'todo-1', userId: 'alice', title: 'Original', updatedAt: now),
+      );
 
       when(() => context.request).thenReturn(
         Request.put(
@@ -371,7 +418,9 @@ void main() {
   group('DELETE /todos/:id', () {
     test('soft deletes todo', () async {
       final now = DateTime.now().toUtc();
-      repository.create(Todo(id: 'todo-1', title: 'Test', updatedAt: now));
+      repository.create(
+        Todo(id: 'todo-1', userId: 'alice', title: 'Test', updatedAt: now),
+      );
 
       when(() => context.request).thenReturn(
         Request.delete(Uri.parse('http://localhost/todos/todo-1'), headers: {}),
@@ -403,7 +452,9 @@ void main() {
     group('with ?_baseUpdatedAt', () {
       test('deletes when the version still matches', () async {
         final now = DateTime.utc(2026, 9, 19, 18, 17, 8, 281);
-        repository.create(Todo(id: 'todo-1', title: 'Test', updatedAt: now));
+        repository.create(
+          Todo(id: 'todo-1', userId: 'alice', title: 'Test', updatedAt: now),
+        );
 
         when(() => context.request).thenReturn(
           Request.delete(
@@ -424,7 +475,12 @@ void main() {
       test('returns 409 with the current record on a stale version', () async {
         final now = DateTime.utc(2026, 9, 19, 18, 17, 8, 281);
         repository.create(
-          Todo(id: 'todo-1', title: 'Edited elsewhere', updatedAt: now),
+          Todo(
+            id: 'todo-1',
+            userId: 'alice',
+            title: 'Edited elsewhere',
+            updatedAt: now,
+          ),
         );
         final stale = now.subtract(const Duration(hours: 1));
 
@@ -451,7 +507,9 @@ void main() {
 
       test('X-Force-Delete wins over a stale version', () async {
         final now = DateTime.utc(2026, 9, 19, 18, 17, 8, 281);
-        repository.create(Todo(id: 'todo-1', title: 'Test', updatedAt: now));
+        repository.create(
+          Todo(id: 'todo-1', userId: 'alice', title: 'Test', updatedAt: now),
+        );
         final stale = now.subtract(const Duration(hours: 1));
 
         when(() => context.request).thenReturn(
@@ -473,7 +531,9 @@ void main() {
 
     test('returns 409 conflict with X-Base-Updated-At mismatch', () async {
       final now = DateTime.now().toUtc();
-      repository.create(Todo(id: 'todo-1', title: 'Test', updatedAt: now));
+      repository.create(
+        Todo(id: 'todo-1', userId: 'alice', title: 'Test', updatedAt: now),
+      );
 
       final oldTimestamp = now.subtract(const Duration(hours: 1));
 
@@ -495,7 +555,9 @@ void main() {
 
     test('deletes with X-Force-Delete header ignoring conflict', () async {
       final now = DateTime.now().toUtc();
-      repository.create(Todo(id: 'todo-1', title: 'Test', updatedAt: now));
+      repository.create(
+        Todo(id: 'todo-1', userId: 'alice', title: 'Test', updatedAt: now),
+      );
 
       final oldTimestamp = now.subtract(const Duration(hours: 1));
 

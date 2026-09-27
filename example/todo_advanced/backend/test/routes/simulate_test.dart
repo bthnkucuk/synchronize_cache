@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dart_frog/dart_frog.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:test/test.dart';
+import 'package:todo_advanced_backend/auth/user_directory.dart';
 import 'package:todo_advanced_backend/models/note.dart';
 import 'package:todo_advanced_backend/models/todo.dart';
 import 'package:todo_advanced_backend/repositories/attachment_store.dart';
@@ -30,9 +31,11 @@ void main() {
   late NoteRepository noteRepository;
   late AttachmentStore attachments;
   late SimulationService simulationService;
+  late UserDirectory users;
   late _MockRequestContext context;
 
   setUp(() {
+    users = UserDirectory();
     repository = TodoRepository();
     noteRepository = NoteRepository();
     attachments = AttachmentStore();
@@ -43,6 +46,7 @@ void main() {
     );
     context = _MockRequestContext();
     when(() => context.read<SimulationService>()).thenReturn(simulationService);
+    when(() => context.read<UserDirectory>()).thenReturn(users);
   });
 
   tearDown(() {
@@ -54,7 +58,9 @@ void main() {
   group('POST /simulate/reminder', () {
     test('adds reminder to existing todo', () async {
       final now = DateTime.now().toUtc();
-      repository.create(Todo(id: 'todo-1', title: 'Original', updatedAt: now));
+      repository.create(
+        Todo(id: 'todo-1', userId: 'alice', title: 'Original', updatedAt: now),
+      );
 
       when(() => context.request).thenReturn(
         Request.post(
@@ -123,6 +129,7 @@ void main() {
       repository.create(
         Todo(
           id: 'todo-1',
+          userId: 'alice',
           title: 'Overdue todo',
           dueDate: yesterday,
           completed: false,
@@ -132,6 +139,7 @@ void main() {
       repository.create(
         Todo(
           id: 'todo-2',
+          userId: 'alice',
           title: 'Not overdue',
           dueDate: now.add(const Duration(days: 1)),
           completed: false,
@@ -141,6 +149,7 @@ void main() {
       repository.create(
         Todo(
           id: 'todo-3',
+          userId: 'alice',
           title: 'Already completed',
           dueDate: yesterday,
           completed: true,
@@ -169,6 +178,7 @@ void main() {
       repository.create(
         Todo(
           id: 'todo-1',
+          userId: 'alice',
           title: 'Future todo',
           dueDate: now.add(const Duration(days: 1)),
           completed: false,
@@ -203,7 +213,13 @@ void main() {
     test('changes priority of existing todo', () async {
       final now = DateTime.now().toUtc();
       repository.create(
-        Todo(id: 'todo-1', title: 'Test', priority: 3, updatedAt: now),
+        Todo(
+          id: 'todo-1',
+          userId: 'alice',
+          title: 'Test',
+          priority: 3,
+          updatedAt: now,
+        ),
       );
 
       when(() => context.request).thenReturn(
@@ -240,7 +256,9 @@ void main() {
 
     test('returns 400 when priority is out of range', () async {
       final now = DateTime.now().toUtc();
-      repository.create(Todo(id: 'todo-1', title: 'Test', updatedAt: now));
+      repository.create(
+        Todo(id: 'todo-1', userId: 'alice', title: 'Test', updatedAt: now),
+      );
 
       when(() => context.request).thenReturn(
         Request.post(
@@ -446,6 +464,7 @@ void main() {
       noteRepository.create(
         Note(
           id: 'note-1',
+          userId: 'alice',
           title: 'Original title',
           body: 'Original body',
           updatedAt: DateTime.now().toUtc(),
@@ -472,7 +491,12 @@ void main() {
     test('bumps the version so the next pull sees it', () async {
       final before = DateTime.utc(2024);
       noteRepository.create(
-        Note(id: 'note-1', title: 'Original', updatedAt: before),
+        Note(
+          id: 'note-1',
+          userId: 'alice',
+          title: 'Original',
+          updatedAt: before,
+        ),
       );
 
       when(() => context.request).thenReturn(
@@ -506,9 +530,14 @@ void main() {
     test('returns 404 for a deleted note', () async {
       noteRepository
         ..create(
-          Note(id: 'note-1', title: 'Gone', updatedAt: DateTime.utc(2024)),
+          Note(
+            id: 'note-1',
+            userId: 'alice',
+            title: 'Gone',
+            updatedAt: DateTime.utc(2024),
+          ),
         )
-        ..delete('note-1');
+        ..delete('note-1', userId: 'alice');
 
       when(() => context.request).thenReturn(
         Request.post(
@@ -582,6 +611,7 @@ void main() {
       noteRepository.create(
         Note(
           id: 'note-1',
+          userId: 'alice',
           title: 'Interview',
           updatedAt: updatedAt ?? DateTime.now().toUtc(),
         ),
@@ -641,11 +671,16 @@ void main() {
       final announced = <String>[];
       final notes =
           NoteRepository(
-            onChanged: ({required kind, required id, required at}) =>
-                announced.add('$kind/$id'),
+            onChanged: ({
+              required kind,
+              required id,
+              required userId,
+              required at,
+            }) => announced.add('$kind/$id'),
           )..create(
             Note(
               id: 'note-1',
+              userId: 'alice',
               title: 'Interview',
               updatedAt: DateTime.utc(2024),
             ),
@@ -687,7 +722,7 @@ void main() {
 
     test('returns 404 for a deleted note', () async {
       givenNote();
-      noteRepository.delete('note-1');
+      noteRepository.delete('note-1', userId: 'alice');
 
       final response = await attach({
         'id': 'note-1',

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dart_frog/dart_frog.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:test/test.dart';
+import 'package:todo_advanced_backend/auth/authentication.dart';
 import 'package:todo_advanced_backend/models/note.dart';
 import 'package:todo_advanced_backend/repositories/attachment_store.dart';
 import 'package:todo_advanced_backend/repositories/note_repository.dart';
@@ -30,6 +31,9 @@ void main() {
     context = _MockRequestContext();
     when(() => context.read<NoteRepository>()).thenReturn(repository);
     when(() => context.read<SimulationService>()).thenReturn(simulationService);
+    // What the authentication middleware provides: the signed-in caller.
+    when(() => context.read<AuthenticatedUser>())
+        .thenReturn(const AuthenticatedUser('alice'));
   });
 
   tearDown(() {
@@ -102,11 +106,14 @@ void main() {
         ..create(
           Note(
             id: 'b',
+            userId: 'alice',
             title: 'Second',
             updatedAt: now.add(const Duration(seconds: 1)),
           ),
         )
-        ..create(Note(id: 'a', title: 'First', updatedAt: now));
+        ..create(
+          Note(id: 'a', userId: 'alice', title: 'First', updatedAt: now),
+        );
 
       when(() => context.request)
           .thenReturn(Request.get(Uri.parse('http://localhost/notes')));
@@ -123,9 +130,13 @@ void main() {
     test('includes tombstones, unless includeDeleted=false', () async {
       final now = DateTime.now().toUtc();
       repository
-        ..create(Note(id: 'alive', title: 'Alive', updatedAt: now))
-        ..create(Note(id: 'gone', title: 'Gone', updatedAt: now))
-        ..delete('gone');
+        ..create(
+          Note(id: 'alive', userId: 'alice', title: 'Alive', updatedAt: now),
+        )
+        ..create(
+          Note(id: 'gone', userId: 'alice', title: 'Gone', updatedAt: now),
+        )
+        ..delete('gone', userId: 'alice');
 
       Future<List<Map<String, dynamic>>> items(String query) async {
         when(() => context.request)
@@ -155,6 +166,7 @@ void main() {
         repository.create(
           Note(
             id: 'note-$i',
+            userId: 'alice',
             title: 'Note $i',
             updatedAt: now.add(Duration(seconds: i)),
           ),
@@ -186,7 +198,12 @@ void main() {
 
     test('an empty page armed for notes applies to GET /notes', () async {
       repository.create(
-        Note(id: 'note-1', title: 'First', updatedAt: DateTime.now().toUtc()),
+        Note(
+          id: 'note-1',
+          userId: 'alice',
+          title: 'First',
+          updatedAt: DateTime.now().toUtc(),
+        ),
       );
       simulationService.answerNextListsWithEmptyPage(kind: 'notes');
 
@@ -203,7 +220,12 @@ void main() {
   group('GET /notes/:id', () {
     test('returns the note', () async {
       repository.create(
-        Note(id: 'note-1', title: 'Test', updatedAt: DateTime.now().toUtc()),
+        Note(
+          id: 'note-1',
+          userId: 'alice',
+          title: 'Test',
+          updatedAt: DateTime.now().toUtc(),
+        ),
       );
 
       when(() => context.request)
@@ -248,7 +270,9 @@ void main() {
 
     test('returns 409 with the current record on a version mismatch', () async {
       final now = DateTime.now().toUtc();
-      repository.create(Note(id: 'note-1', title: 'Original', updatedAt: now));
+      repository.create(
+        Note(id: 'note-1', userId: 'alice', title: 'Original', updatedAt: now),
+      );
 
       when(() => context.request).thenReturn(
         Request.put(
@@ -274,7 +298,9 @@ void main() {
 
     test('X-Force-Update skips the version check', () async {
       final now = DateTime.now().toUtc();
-      repository.create(Note(id: 'note-1', title: 'Original', updatedAt: now));
+      repository.create(
+        Note(id: 'note-1', userId: 'alice', title: 'Original', updatedAt: now),
+      );
 
       when(() => context.request).thenReturn(
         Request.put(
@@ -301,6 +327,7 @@ void main() {
       repository.create(
         Note(
           id: 'note-1',
+          userId: 'alice',
           title: 'Original',
           updatedAt: DateTime.now().toUtc(),
         ),
@@ -327,7 +354,12 @@ void main() {
   group('DELETE /notes/:id', () {
     test('soft deletes the note', () async {
       repository.create(
-        Note(id: 'note-1', title: 'Test', updatedAt: DateTime.now().toUtc()),
+        Note(
+          id: 'note-1',
+          userId: 'alice',
+          title: 'Test',
+          updatedAt: DateTime.now().toUtc(),
+        ),
       );
 
       when(() => context.request).thenReturn(
@@ -354,7 +386,12 @@ void main() {
     test('a stale ?_baseUpdatedAt is a conflict here too', () async {
       final now = DateTime.utc(2026, 9, 19, 18, 17, 8, 281);
       repository.create(
-        Note(id: 'note-1', title: 'Edited elsewhere', updatedAt: now),
+        Note(
+          id: 'note-1',
+          userId: 'alice',
+          title: 'Edited elsewhere',
+          updatedAt: now,
+        ),
       );
 
       when(() => context.request).thenReturn(
@@ -419,6 +456,7 @@ void main() {
       repository.create(
         Note(
           id: 'note-1',
+          userId: 'alice',
           title: 'Interview',
           attachmentUrl: url,
           updatedAt: DateTime.now().toUtc(),
@@ -439,6 +477,7 @@ void main() {
       repository.create(
         Note(
           id: 'note-1',
+          userId: 'alice',
           title: 'Interview',
           attachmentUrl: url,
           updatedAt: DateTime.now().toUtc(),
@@ -465,6 +504,7 @@ void main() {
       repository.create(
         Note(
           id: 'note-1',
+          userId: 'alice',
           title: 'Interview',
           attachmentUrl: url,
           updatedAt: DateTime.now().toUtc(),
@@ -489,6 +529,7 @@ void main() {
       repository.create(
         Note(
           id: 'note-1',
+          userId: 'alice',
           title: 'Interview',
           attachmentUrl: url,
           updatedAt: now,
