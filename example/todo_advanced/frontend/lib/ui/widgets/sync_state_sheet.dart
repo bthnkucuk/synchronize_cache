@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../services/auto_sync.dart';
 import '../../services/item_sync_state.dart';
 import '../../services/sync_service.dart';
+import 'item_sync_state_builder.dart';
 
 /// Opens "What happens next?" for one item.
 Future<void> showItemSyncSheet(
@@ -37,11 +38,12 @@ class _ItemSyncSheet extends StatelessWidget {
 
     final sync = context.read<SyncService>();
 
-    return ListenableBuilder(
-      listenable: sync.itemStates,
-      builder: (context, _) {
-        final state = sync.itemStates.stateFor(kind, id);
-
+    // Tracks the item itself: the sheet may outlive the card that opened
+    // it, when a sync removes the card from the list underneath.
+    return ItemSyncStateBuilder(
+      kind: kind,
+      id: id,
+      builder: (context, state) {
         return SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),

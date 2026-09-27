@@ -8,7 +8,9 @@ import 'package:search_engine/search_engine.dart';
 /// to show more of them — which kinds have more, what to ask for next, and
 /// how much is on screen — is here rather than in the screen.
 @immutable
-final class const PagedResults({
+// Not `const`: [groups] and [hits] are `late final`, built on first read.
+// ignore: prefer_const_constructors_in_immutables
+final class PagedResults({
   /// The page the results stream produced, which is also what the counts and
   /// the timing come from.
   required final SearchResults first,
@@ -34,20 +36,28 @@ final class const PagedResults({
 
   /// Hits on screen, kind by kind for relevance and newest first across
   /// kinds for recency — the same rule one page follows.
-  List<SearchHit> get hits {
-    final all = [for (final group in groups) ...group.hits];
-    if (query.sort == SearchSort.recency) {
-      all.sort(_newestFirst);
-    }
-    return all;
-  }
+  ///
+  /// Built on first read and kept: a list reads it on every frame, and
+  /// merging and sorting a few thousand hits again each time is work nobody
+  /// asked for. Unmodifiable, because every reader shares it.
+  late final List<SearchHit> hits = List.unmodifiable(_hitsInOrder());
 
   /// How many hits are on screen.
-  int get shown => hits.length;
+  late final int shown = hits.length;
 
   /// One group per kind, with the hits of every page appended in order and
   /// the totals of the first page — those do not change while paging.
-  List<SearchGroup> get groups {
+  ///
+  /// Built on first read and kept, like [hits].
+  late final List<SearchGroup> groups = List.unmodifiable(_mergePages());
+
+  List<SearchHit> _hitsInOrder() {
+    final all = [for (final group in groups) ...group.hits];
+    if (query.sort == SearchSort.recency) all.sort(_newestFirst);
+    return all;
+  }
+
+  List<SearchGroup> _mergePages() {
     final byKind = <String, List<SearchHit>>{};
     final totals = <String, int>{};
     for (final page in [first, ...more]) {

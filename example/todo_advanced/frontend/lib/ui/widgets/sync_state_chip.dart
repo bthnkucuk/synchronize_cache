@@ -1,8 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
 
 import '../../services/item_sync_state.dart';
-import '../../services/sync_service.dart';
+import 'item_sync_state_builder.dart';
 import 'sync_state_sheet.dart';
 
 /// The small badge on every card saying where that one item stands.
@@ -30,12 +29,12 @@ class SyncStateChip extends StatelessWidget {
   Widget build(BuildContext context) {
     // The store lives on `SyncService`, and listening to it directly keeps
     // a list of a hundred cards on one subscription instead of a hundred.
-    final store = context.read<SyncService>().itemStates;
-
-    return ListenableBuilder(
-      listenable: store,
-      builder: (context, _) {
-        final state = store.stateFor(kind, id);
+    // The builder also tells it this item is on screen: the store reads the
+    // outbox rows of the items shown, and of no others.
+    return ItemSyncStateBuilder(
+      kind: kind,
+      id: id,
+      builder: (context, state) {
         final colors = _colorsFor(context, state.status);
 
         return Tooltip(

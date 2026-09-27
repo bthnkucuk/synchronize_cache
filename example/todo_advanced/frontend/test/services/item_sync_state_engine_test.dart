@@ -11,6 +11,7 @@ import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
     hide SyncOutboxCompanion;
 import 'package:todo_advanced_frontend/database/database.dart';
 import 'package:todo_advanced_frontend/services/item_sync_state.dart';
+import 'package:todo_advanced_frontend/services/item_sync_state_store.dart';
 import 'package:todo_advanced_frontend/sync/note_sync.dart';
 import 'package:todo_advanced_frontend/sync/todo_sync.dart';
 
@@ -91,11 +92,15 @@ void main() {
 
   /// Waits until the store reports [expected] for the item, or fails with
   /// what it reported instead.
+  ///
+  /// The item is tracked first, the way its card does it while on screen;
+  /// the store reads nothing else.
   Future<void> expectStatus(
     String kind,
     String id,
     ItemSyncStatus expected,
   ) async {
+    if (!store.trackedKeys.contains((kind, id))) store.track((kind, id));
     final deadline = DateTime.now().add(const Duration(seconds: 3));
     while (store.stateFor(kind, id).status != expected) {
       if (DateTime.now().isAfter(deadline)) {

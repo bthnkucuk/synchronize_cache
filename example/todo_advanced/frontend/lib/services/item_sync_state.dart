@@ -1,11 +1,8 @@
-import 'dart:async';
 import 'dart:convert';
 
-import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 
-import '../database/database.dart';
 import 'sync_failure.dart';
 
 /// Identifies one row of one kind, e.g. `('todos', 'a1b2…')`.
@@ -285,99 +282,5 @@ Set<String>? _decodeChangedFields(String? raw) {
     return (jsonDecode(raw) as List).cast<String>().toSet();
   } on Object {
     return null;
-  }
-}
-
-/// The live, watchable version of [deriveItemSyncStates].
-///
-/// Subscribes to the outbox tables once and hands every card its state, so a
-/// list of a hundred todos does not run a hundred queries.
-class ItemSyncStateStore extends ChangeNotifier {
-  ItemSyncStateStore({
-    required this.db,
-    required this.maxTryCount,
-    Set<ItemKey> Function()? conflictedItems,
-  }) : _conflictedItems = conflictedItems ?? (() => const {});
-
-  final AppDatabase db;
-  final int maxTryCount;
-  final Set<ItemKey> Function() _conflictedItems;
-
-  StreamSubscription<List<QueuedOperation>>? _subscription;
-  List<QueuedOperation> _operations = const [];
-  final Map<String, FailureReason> _liveFailures = {};
-
-  Map<ItemKey, ItemSyncState> _states = const {};
-
-  /// Every item that is not plainly synced, keyed by `(kind, id)`.
-  Map<ItemKey, ItemSyncState> get states => _states;
-
-  /// Begins watching the outbox.
-  ///
-  /// Deliberately not done in the constructor: a live drift subscription is
-  /// real asynchronous work, and a widget test that builds this service would
-  /// then deadlock inside `pumpAndSettle`, which runs in a fake-async zone
-  /// that never completes real I/O. Starting explicitly also makes the app's
-  /// startup order visible in `main`.
-  void start() {
-    _subscription ??= _watchOperations().listen((ops) {
-      _operations = ops;
-      _recompute();
-    });
-  }
-
-  /// The state of one item; [ItemSyncState.synced] when nothing is queued.
-  ItemSyncState stateFor(String kind, String id) =>
-      _states[(kind, id)] ?? ItemSyncState.synced;
-
-  /// Records the precise reason the engine reported for a failed operation.
-  void recordFailure(String opId, SyncErrorInfo info) {
-    _liveFailures[opId] = describeFailure(info);
-    _recompute();
-  }
-
-  /// Forgets a reason once its operation left the outbox.
-  void forgetFailure(String opId) {
-    if (_liveFailures.remove(opId) != null) _recompute();
-  }
-
-  /// Re-reads the conflict set, which lives in `ConflictHandler`.
-  void conflictsChanged() => _recompute();
-
-  Stream<List<QueuedOperation>> _watchOperations() {
-    final query = db.select(db.syncOutbox).join([
-      leftOuterJoin(
-        db.syncOutboxMeta,
-        db.syncOutboxMeta.opId.equalsExp(db.syncOutbox.opId),
-      ),
-    ]);
-    return query.watch().map(
-      (rows) => [
-        for (final row in rows)
-          queuedOperationFrom(
-            row.readTable(db.syncOutbox),
-            row.readTableOrNull(db.syncOutboxMeta),
-          ),
-      ],
-    );
-  }
-
-  void _recompute() {
-    final queuedOpIds = {for (final op in _operations) op.opId};
-    _liveFailures.removeWhere((opId, _) => !queuedOpIds.contains(opId));
-
-    _states = deriveItemSyncStates(
-      operations: _operations,
-      conflicted: _conflictedItems(),
-      liveFailures: _liveFailures,
-      maxTryCount: maxTryCount,
-    );
-    notifyListeners();
-  }
-
-  @override
-  void dispose() {
-    _subscription?.cancel();
-    super.dispose();
   }
 }

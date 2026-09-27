@@ -148,6 +148,50 @@ void main() {
     expect([for (final h in grown.hits) h.id], ['newest', 'middle', 'old']);
   });
 
+  test('what a screen reads on every frame is built once per result', () {
+    final results =
+        PagedResults(
+          first: page([
+            SearchGroup(kind: 'quotes', total: 5, hits: [hit('quotes', 'q1')]),
+            SearchGroup(
+              kind: 'messages',
+              total: 3,
+              hits: [hit('messages', 'm1', at: DateTime.utc(2026, 9))],
+            ),
+          ], sort: SearchSort.recency),
+        ).followedBy(
+          page(
+            [
+              SearchGroup(
+                kind: 'quotes',
+                total: 5,
+                hits: [hit('quotes', 'q2', at: DateTime.utc(2026, 5))],
+              ),
+            ],
+            offset: 2,
+            sort: SearchSort.recency,
+          ),
+        );
+
+    // The same list both times: nothing was merged or sorted again.
+    expect(results.groups, same(results.groups));
+    expect(results.hits, same(results.hits));
+    expect(results.shown, 3);
+  });
+
+  test('the lists it hands out cannot be changed behind its back', () {
+    final results = PagedResults(
+      first: page([
+        SearchGroup(kind: 'quotes', total: 1, hits: [hit('quotes', 'q1')]),
+      ]),
+    );
+
+    // They are shared by every reader now, so one reader must not be able to
+    // change what the next one sees.
+    expect(() => results.hits.add(hit('quotes', 'q2')), throwsUnsupportedError);
+    expect(results.groups.clear, throwsUnsupportedError);
+  });
+
   test('a result with nothing in it says so and asks for nothing', () {
     final results = PagedResults(first: page(const []));
 

@@ -222,6 +222,20 @@ void main() {
       await cleanupWidget(tester);
     });
 
+    testWidgets('a chip tells the store its item is on screen, and stops '
+        'when it goes away', (tester) async {
+      await tester.pumpWidget(createApp());
+      final todo = await repo.create(title: 'Watched');
+      await tester.pumpAndSettle();
+
+      // The store reads the outbox rows of these items and no others.
+      expect(syncService.itemStates.trackedKeys, {('todos', todo.id)});
+
+      await cleanupWidget(tester);
+
+      expect(syncService.itemStates.trackedKeys, isEmpty);
+    });
+
     testWidgets('multiple todos appear in list', (tester) async {
       await tester.pumpWidget(createApp());
       await tester.pumpAndSettle();

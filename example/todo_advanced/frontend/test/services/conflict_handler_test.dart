@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:todo_advanced_frontend/models/todo.dart';
@@ -265,6 +267,119 @@ void main() {
         await future;
       });
     });
+
+    group('the log', () {
+      test('keeps the newest 100 entries, oldest dropped first', () {
+        for (var i = 0; i < 150; i++) {
+          handler.logEvent('event $i');
+        }
+
+        expect(handler.log, hasLength(100));
+        expect(handler.log.first.message, 'event 50');
+        expect(handler.log.last.message, 'event 149');
+      });
+    });
+
+    group('a conflict that has to wait its turn', () {
+      test(
+        'is answered the moment it is resolved, not at the next poll',
+        () async {
+          final first = handler.resolve(createTestConflict(id: 'id-1'));
+          final second = handler.resolve(
+            createTestConflict(id: 'id-2', localTitle: 'Second'),
+          );
+          ConflictResolution? answer;
+          unawaited(second.then((resolution) => answer = resolution));
+
+          handler.resolveWithServer();
+          await first;
+          expect(handler.currentConflict!.localTodo.title, 'Second');
+
+          handler.resolveWithLocal();
+          // A zero-length timer runs after every microtask: the answer has
+          // to be there by then, with no timer of its own to wait for.
+          await Future<void>.delayed(Duration.zero);
+
+          expect(answer, isA<AcceptClient>());
+        },
+      );
+
+      test('is deferred after the timeout, and the log says so', () async {
+        final handler = ConflictHandler(
+          resolutionTimeout: const Duration(milliseconds: 20),
+        );
+        addTearDown(handler.dispose);
+        final first = handler.resolve(createTestConflict(id: 'id-1'));
+        final second = handler.resolve(
+          createTestConflict(id: 'id-2', localTitle: 'Second'),
+        );
+
+        expect(await second, isA<DeferResolution>());
+        expect(
+          handler.log.last.message,
+          'Conflict resolution timed out for "Second"',
+        );
+        expect(handler.log.last.level, SyncLogLevel.warning);
+
+        handler.resolveWithServer();
+        expect(await first, isA<AcceptServer>());
+      });
+
+      test('the conflict on screen never times out', () async {
+        final handler = ConflictHandler(
+          resolutionTimeout: const Duration(milliseconds: 10),
+        );
+        addTearDown(handler.dispose);
+        ConflictResolution? answer;
+        final shown = handler.resolve(createTestConflict(id: 'id-1'));
+        unawaited(shown.then((resolution) => answer = resolution));
+
+        await Future<void>.delayed(const Duration(milliseconds: 40));
+        expect(answer, isNull);
+
+        handler.resolveWithLocal();
+        expect(await shown, isA<AcceptClient>());
+      });
+    });
+
+    group('close', () {
+      test('answers every open conflict with "not now" and forgets '
+          'them', () async {
+        final shown = handler.resolve(createTestConflict(id: 'id-1'));
+        final waiting = handler.resolve(createTestConflict(id: 'id-2'));
+
+        handler.close();
+
+        expect(await shown, isA<DeferResolution>());
+        expect(await waiting, isA<DeferResolution>());
+        expect(handler.hasConflicts, isFalse);
+        expect(handler.conflictedItems, isEmpty);
+      });
+
+      test('defers a conflict that arrives afterwards at once, instead of '
+          'waiting for a dialog nobody will see', () async {
+        handler.close();
+
+        final late = await handler.resolve(createTestConflict(id: 'id-3'));
+
+        expect(late, isA<DeferResolution>());
+        expect(handler.hasConflicts, isFalse);
+      });
+    });
+
+    test(
+      'disposing defers every open conflict — nobody decided for them',
+      () async {
+        final handler = ConflictHandler();
+        final shown = handler.resolve(createTestConflict(id: 'id-1'));
+        final waiting = handler.resolve(createTestConflict(id: 'id-2'));
+
+        handler.dispose();
+
+        expect(await shown, isA<DeferResolution>());
+        expect(await waiting, isA<DeferResolution>());
+      },
+    );
 
     group('multiple conflicts', () {
       test('processes conflicts in order', () async {
