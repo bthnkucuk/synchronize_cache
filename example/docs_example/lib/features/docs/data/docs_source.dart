@@ -1,10 +1,9 @@
 import 'dart:convert';
 
+import 'package:docs_example/features/docs/model/docs_manifest.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
-
-import 'package:docs_example/features/docs/model/docs_manifest.dart';
 
 export 'package:docs_example/features/docs/model/docs_manifest.dart';
 
@@ -28,7 +27,7 @@ abstract interface class DocsSource {
 
 /// A page the source does not have, or could not deliver.
 final class DocsSourceException implements Exception {
-  const DocsSourceException(this.message);
+  const new(this.message);
 
   final String message;
 
@@ -39,7 +38,7 @@ final class DocsSourceException implements Exception {
 /// The pages bundled with the app: `assets/docs/`, as `tool/sync_docs.dart`
 /// copied them.
 final class AssetDocsSource implements DocsSource {
-  AssetDocsSource({AssetBundle? bundle, this.directory = 'assets/docs'})
+  new({AssetBundle? bundle, this.directory = 'assets/docs'})
     : _bundle = bundle ?? rootBundle;
 
   final AssetBundle _bundle;
@@ -74,7 +73,7 @@ final class AssetDocsSource implements DocsSource {
 /// `assets/assets/docs/`. A request that fails throws: the caller decides
 /// whether that is worth a retry (the docs index retries it for free).
 final class HttpDocsSource implements DocsSource {
-  HttpDocsSource(
+  new(
     Uri baseUrl, {
     http.Client? client,
     this.timeout = const Duration(seconds: 20),

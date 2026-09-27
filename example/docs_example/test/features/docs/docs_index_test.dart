@@ -146,7 +146,7 @@ Future<DocsSearchState> _answered(DocsSearchCubit cubit, {String? text}) async {
 /// The pages with one of them changed — and its hash with it — and one
 /// removed from the manifest.
 final class _EditedSource implements DocsSource {
-  _EditedSource(
+  new(
     this._inner, {
     required this.slug,
     required this.addition,

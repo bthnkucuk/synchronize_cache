@@ -1,7 +1,6 @@
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/material.dart';
-
-import '../colors.dart';
-import '../tokens.dart';
 
 /// One row of a list: a todo, a note, a search hit, a sync log entry.
 ///
@@ -14,7 +13,7 @@ import '../tokens.dart';
 /// A plain box with no intrinsic-size tricks: it works as an item of a
 /// `SuperSliverList` or any other sliver list as it is.
 class AppListRow extends StatefulWidget {
-  const AppListRow({
+  const new({
     super.key,
     required this.title,
     this.subtitle,
@@ -67,13 +66,13 @@ class _AppListRowState extends State<AppListRow> {
     final ink = muted ? colors.inkDisabled : colors.ink;
 
     final text = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: .start,
+      mainAxisSize: .min,
       children: [
         DefaultTextStyle.merge(
           style: theme.textTheme.titleMedium!.copyWith(color: ink),
           maxLines: widget.titleMaxLines,
-          overflow: TextOverflow.ellipsis,
+          overflow: .ellipsis,
           child: widget.title,
         ),
         if (widget.subtitle != null) ...[
@@ -83,7 +82,7 @@ class _AppListRowState extends State<AppListRow> {
               color: muted ? colors.inkDisabled : colors.inkMuted,
             ),
             maxLines: widget.subtitleMaxLines,
-            overflow: TextOverflow.ellipsis,
+            overflow: .ellipsis,
             child: widget.subtitle!,
           ),
         ],
@@ -96,14 +95,14 @@ class _AppListRowState extends State<AppListRow> {
 
     final vertical = widget.dense ? AppTokens.spaceSm : AppTokens.spaceSmPlus;
     Widget row = Padding(
-      padding: EdgeInsets.fromLTRB(
+      padding: .fromLTRB(
         AppTokens.spaceMd,
         vertical,
         widget.trailing == null ? AppTokens.spaceMd : AppTokens.spaceXs,
         vertical,
       ),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: .start,
         children: [
           if (widget.leading != null) ...[
             ConstrainedBox(

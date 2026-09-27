@@ -1,7 +1,6 @@
+import 'package:docs_example/design/src/colors.dart';
 import 'package:flutter/material.dart';
 import 'package:search_engine/search_engine.dart';
-
-import '../colors.dart';
 
 /// How a search hit's text is drawn: the parts that matched are marked
 /// with the highlighter — yellow behind sticker ink, a notch bolder — the
@@ -11,7 +10,7 @@ import '../colors.dart';
 /// nothing is parsed or escaped, and the glyphs are the row's own, accents
 /// and all, however the query was spelled.
 class AppSearchMark extends StatelessWidget {
-  const AppSearchMark({
+  const new({
     super.key,
     required this.segments,
     this.style,

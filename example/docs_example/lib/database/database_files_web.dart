@@ -1,6 +1,5 @@
-import 'package:drift/wasm.dart';
-
 import 'package:docs_example/database/web_options.dart';
+import 'package:drift/wasm.dart';
 
 /// Deletes the database [name] from the browser — IndexedDB or OPFS,
 /// wherever drift put it — through drift's own probe of the storages.

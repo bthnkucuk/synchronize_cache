@@ -1,11 +1,10 @@
-import 'package:drift/drift.dart';
-import 'package:drift_flutter/drift_flutter.dart';
-import 'package:search_engine/search_engine.dart';
-
 import 'package:docs_example/database/device_database.drift.dart';
 import 'package:docs_example/database/tables/app_settings.dart';
 import 'package:docs_example/database/tables/docs.dart';
 import 'package:docs_example/database/web_options.dart';
+import 'package:drift/drift.dart';
+import 'package:drift_flutter/drift_flutter.dart';
+import 'package:search_engine/search_engine.dart';
 
 export 'package:docs_example/database/tables/app_settings.drift.dart';
 export 'package:docs_example/database/tables/docs.drift.dart';
@@ -23,7 +22,7 @@ export 'package:docs_example/database/tables/docs.drift.dart';
   tables: [AppSettings, Docs],
 )
 class DeviceDatabase extends $DeviceDatabase with SearchDatabaseMixin {
-  DeviceDatabase(super.executor);
+  new(super.executor);
 
   /// Opens the device's database, `Device.settingsDatabaseName`.
   static DeviceDatabase open({required String name}) =>

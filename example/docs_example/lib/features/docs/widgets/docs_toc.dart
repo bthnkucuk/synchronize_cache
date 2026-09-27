@@ -22,14 +22,14 @@ final class DocsToc extends StatelessWidget {
       key: ValueKey(route.slug),
       create: (_) => DocPageCubit(DI.docs, route.slug)..load(),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(
+        padding: const .fromLTRB(
           AppTokens.spaceMd,
           AppTokens.spaceLg,
           AppTokens.spaceMd,
           0,
         ),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+          crossAxisAlignment: .stretch,
           children: [
             Text(
               'ON THIS PAGE',

@@ -1,9 +1,8 @@
 import 'dart:ui' show lerpDouble;
 
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/material.dart';
-
-import 'colors.dart';
-import 'tokens.dart';
 
 /// The shape of every raised thing in Hard Copy: a rounded rectangle with an
 /// ink outline and a solid, unblurred shadow offset to the bottom right.
@@ -19,7 +18,7 @@ import 'tokens.dart';
 /// the [Material] carrying the shape clips (`clipBehavior` other than
 /// [Clip.none]); clip the child instead.
 class AppHardShadowBorder extends OutlinedBorder {
-  const AppHardShadowBorder({
+  const new({
     super.side,
     this.borderRadius = BorderRadius.zero,
     this.shadowOffset = Offset.zero,
@@ -29,14 +28,14 @@ class AppHardShadowBorder extends OutlinedBorder {
 
   /// The usual raised shape: [AppTokens.borderWidth] of [ink], radius
   /// [radius], a [shadow] of [depth].
-  factory AppHardShadowBorder.raised({
+  factory raised({
     required Color ink,
     required Color shadow,
     double radius = AppTokens.radiusMd,
     double depth = AppTokens.shadowMd,
   }) => AppHardShadowBorder(
     side: BorderSide(color: ink, width: AppTokens.borderWidth),
-    borderRadius: BorderRadius.all(Radius.circular(radius)),
+    borderRadius: .all(Radius.circular(radius)),
     shadowOffset: Offset(depth, depth),
     shadowColor: shadow,
   );
@@ -171,7 +170,7 @@ class AppHardShadowBorder extends OutlinedBorder {
 /// The outline of a text field, with the hard shadow the focused field
 /// gets. Otherwise an [OutlineInputBorder], label notch included.
 class AppHardShadowInputBorder extends OutlineInputBorder {
-  const AppHardShadowInputBorder({
+  const new({
     super.borderSide,
     super.borderRadius = const BorderRadius.all(
       Radius.circular(AppTokens.radiusSm),
@@ -226,7 +225,7 @@ class AppHardShadowInputBorder extends OutlineInputBorder {
     double t,
   ) => AppHardShadowInputBorder(
     borderSide: BorderSide.lerp(a.borderSide, b.borderSide, t),
-    borderRadius: BorderRadius.lerp(a.borderRadius, b.borderRadius, t)!,
+    borderRadius: .lerp(a.borderRadius, b.borderRadius, t)!,
     gapPadding: lerpDouble(a.gapPadding, b.gapPadding, t)!,
     shadowOffset: Offset.lerp(a.shadowOffset, b.shadowOffset, t)!,
     shadowColor: Color.lerp(a.shadowColor, b.shadowColor, t)!,
@@ -292,7 +291,7 @@ abstract final class AppDecorations {
     double depth = AppTokens.shadowMd,
   }) => BoxDecoration(
     color: fill ?? colors.sheet,
-    borderRadius: BorderRadius.all(Radius.circular(radius)),
+    borderRadius: .all(Radius.circular(radius)),
     border: Border.all(
       color: outline ?? colors.ink,
       width: AppTokens.borderWidth,

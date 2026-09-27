@@ -1,6 +1,5 @@
-import 'package:url_launcher/url_launcher.dart';
-
 import 'package:docs_example/core/logging/logging.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 /// Opens [url] outside the app — a new tab in a browser, the platform's
 /// browser elsewhere.

@@ -1,13 +1,13 @@
 import 'package:docs_example/core/logging/logging.dart';
-import 'package:docs_example/features/docs/model/doc_page.dart';
 import 'package:docs_example/features/docs/data/docs_source.dart';
+import 'package:docs_example/features/docs/model/doc_page.dart';
 
 /// The pages, each read and parsed once, for everything that shows or
 /// indexes them: the sidebar, a page, the search index, a hit's anchor.
 ///
 /// A read that fails is not remembered, so the next reader tries again.
 final class DocsLibrary {
-  DocsLibrary(this.source);
+  new(this.source);
 
   final DocsSource source;
 

@@ -34,11 +34,7 @@ final class HeadingSlugger {
 /// A heading of a page, and the anchor that links to it.
 @immutable
 final class DocHeading {
-  const DocHeading({
-    required this.level,
-    required this.text,
-    required this.anchor,
-  });
+  const new({required this.level, required this.text, required this.anchor});
 
   /// 1 for `#`, 2 for `##`, …
   final int level;
@@ -67,7 +63,7 @@ final class DocHeading {
 /// same order.
 @immutable
 final class DocPage {
-  const DocPage._({
+  const new _({
     required this.slug,
     required this.markdown,
     required this.title,
@@ -78,7 +74,7 @@ final class DocPage {
   });
 
   /// Parses [source], the page `docs/<slug>.md` as the repository has it.
-  factory DocPage.parse(String slug, String source) {
+  factory parse(String slug, String source) {
     final markdown = stripFrontMatter(source);
     final nodes = md.Document(
       extensionSet: md.ExtensionSet.gitHubFlavored,

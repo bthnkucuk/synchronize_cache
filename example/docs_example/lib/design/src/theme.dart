@@ -1,12 +1,11 @@
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/hard_shadow.dart';
+import 'package:docs_example/design/src/tokens.dart';
+import 'package:docs_example/design/src/typography.dart';
 import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-
-import 'colors.dart';
-import 'hard_shadow.dart';
-import 'tokens.dart';
-import 'typography.dart';
 
 /// The two themes of the app. Both are built from the same tokens, so a
 /// screen that looks right in one looks right in the other.
@@ -120,9 +119,7 @@ ButtonStyle _raised(
     shape: WidgetStateProperty.resolveWith((s) {
       final pressed = s.contains(WidgetState.pressed);
       return AppHardShadowBorder(
-        borderRadius: const BorderRadius.all(
-          Radius.circular(AppTokens.radiusMd),
-        ),
+        borderRadius: const .all(Radius.circular(AppTokens.radiusMd)),
         shadowOffset: _disabled(s) ? Offset.zero : Offset(depth, depth),
         shadowColor: c.shadow,
         pressOffset: pressed ? Offset(depth, depth) : Offset.zero,
@@ -130,9 +127,9 @@ ButtonStyle _raised(
     }),
     animationDuration: Duration.zero,
     splashFactory: NoSplash.splashFactory,
-    tapTargetSize: MaterialTapTargetSize.padded,
-    visualDensity: VisualDensity.standard,
-    alignment: Alignment.center,
+    tapTargetSize: .padded,
+    visualDensity: .standard,
+    alignment: .center,
   );
 }
 
@@ -168,13 +165,13 @@ ButtonStyle _flat(AppColors c, TextTheme text) => ButtonStyle(
   ),
   shape: const WidgetStatePropertyAll(
     RoundedRectangleBorder(
-      borderRadius: BorderRadius.all(Radius.circular(AppTokens.radiusSm)),
+      borderRadius: .all(Radius.circular(AppTokens.radiusSm)),
     ),
   ),
   animationDuration: Duration.zero,
   splashFactory: NoSplash.splashFactory,
-  tapTargetSize: MaterialTapTargetSize.padded,
-  visualDensity: VisualDensity.standard,
+  tapTargetSize: .padded,
+  visualDensity: .standard,
 );
 
 ColorScheme _scheme(AppColors c) => ColorScheme(
@@ -260,7 +257,7 @@ ThemeData _build(AppColors c) {
   );
   final indicator = AppHardShadowBorder(
     side: stickerSide,
-    borderRadius: const BorderRadius.all(Radius.circular(AppTokens.radiusSm)),
+    borderRadius: const .all(Radius.circular(AppTokens.radiusSm)),
     shadowOffset: const Offset(AppTokens.shadowSm, AppTokens.shadowSm),
     shadowColor: c.shadow,
   );
@@ -296,8 +293,8 @@ ThemeData _build(AppColors c) {
     splashColor: Colors.transparent,
     splashFactory: NoSplash.splashFactory,
     shadowColor: c.shadow,
-    visualDensity: VisualDensity.standard,
-    materialTapTargetSize: MaterialTapTargetSize.padded,
+    visualDensity: .standard,
+    materialTapTargetSize: .padded,
     iconTheme: IconThemeData(color: c.ink, size: AppTokens.iconMd),
     primaryIconTheme: IconThemeData(color: c.paper, size: AppTokens.iconMd),
     pageTransitionsTheme: const PageTransitionsTheme(
@@ -395,7 +392,7 @@ ThemeData _build(AppColors c) {
       unselectedIconTheme: IconThemeData(color: c.ink, size: 22),
       selectedLabelTextStyle: text.labelMedium!.copyWith(
         color: c.ink,
-        fontWeight: FontWeight.w700,
+        fontWeight: .w700,
       ),
       unselectedLabelTextStyle: text.labelMedium!.copyWith(color: c.inkMuted),
     ),
@@ -438,13 +435,13 @@ ThemeData _build(AppColors c) {
         ),
         shape: const WidgetStatePropertyAll(
           RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(Radius.circular(AppTokens.radiusSm)),
+            borderRadius: .all(Radius.circular(AppTokens.radiusSm)),
           ),
         ),
         animationDuration: Duration.zero,
         splashFactory: NoSplash.splashFactory,
-        tapTargetSize: MaterialTapTargetSize.padded,
-        visualDensity: VisualDensity.standard,
+        tapTargetSize: .padded,
+        visualDensity: .standard,
       ),
     ),
     floatingActionButtonTheme: FloatingActionButtonThemeData(
@@ -458,9 +455,7 @@ ThemeData _build(AppColors c) {
       splashColor: Colors.transparent,
       shape: AppHardShadowBorder(
         side: stickerSide,
-        borderRadius: const BorderRadius.all(
-          Radius.circular(AppTokens.radiusMd),
-        ),
+        borderRadius: const .all(Radius.circular(AppTokens.radiusMd)),
         shadowOffset: const Offset(AppTokens.shadowMd, AppTokens.shadowMd),
         shadowColor: c.shadow,
       ),
@@ -481,7 +476,7 @@ ThemeData _build(AppColors c) {
         side: WidgetStatePropertyAll(inkSide),
         shape: const WidgetStatePropertyAll(
           RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(Radius.circular(AppTokens.radiusSm)),
+            borderRadius: .all(Radius.circular(AppTokens.radiusSm)),
           ),
         ),
         minimumSize: const WidgetStatePropertyAll(
@@ -489,7 +484,7 @@ ThemeData _build(AppColors c) {
         ),
         animationDuration: Duration.zero,
         splashFactory: NoSplash.splashFactory,
-        visualDensity: VisualDensity.standard,
+        visualDensity: .standard,
       ),
     ),
     chipTheme: ChipThemeData(
@@ -511,8 +506,8 @@ ThemeData _build(AppColors c) {
         ),
       ),
       secondaryLabelStyle: typo.chip.copyWith(color: c.stickerInk),
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+      padding: const .symmetric(horizontal: 6, vertical: 4),
+      labelPadding: const .symmetric(horizontal: 4),
       iconTheme: IconThemeData(color: c.ink, size: AppTokens.iconSm),
       side: WidgetStateBorderSide.resolveWith((s) {
         if (s.contains(WidgetState.focused)) {
@@ -525,9 +520,7 @@ ThemeData _build(AppColors c) {
       }),
       shape: WidgetStateOutlinedBorder.resolveWith(
         (s) => AppHardShadowBorder(
-          borderRadius: const BorderRadius.all(
-            Radius.circular(AppTokens.radiusSm),
-          ),
+          borderRadius: const .all(Radius.circular(AppTokens.radiusSm)),
           shadowOffset: s.contains(WidgetState.selected)
               ? const Offset(AppTokens.shadowSm, AppTokens.shadowSm)
               : Offset.zero,
@@ -540,7 +533,7 @@ ThemeData _build(AppColors c) {
       fillColor: c.sheet,
       hoverColor: Colors.transparent,
       focusColor: Colors.transparent,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      contentPadding: const .symmetric(horizontal: 14, vertical: 14),
       isDense: false,
       border: AppHardShadowInputBorder(borderSide: inkSide),
       enabledBorder: AppHardShadowInputBorder(borderSide: inkSide),
@@ -575,7 +568,7 @@ ThemeData _build(AppColors c) {
       helperStyle: text.bodySmall!.copyWith(color: c.inkMuted),
       errorStyle: text.bodySmall!.copyWith(
         color: c.negativeText,
-        fontWeight: FontWeight.w600,
+        fontWeight: .w600,
       ),
       prefixIconColor: c.ink,
       suffixIconColor: c.ink,
@@ -594,7 +587,7 @@ ThemeData _build(AppColors c) {
       ),
       shape: const WidgetStatePropertyAll(
         RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(Radius.circular(AppTokens.radiusSm)),
+          borderRadius: .all(Radius.circular(AppTokens.radiusSm)),
         ),
       ),
       textStyle: WidgetStatePropertyAll(text.bodyLarge),
@@ -611,8 +604,8 @@ ThemeData _build(AppColors c) {
       surfaceTintColor: Colors.transparent,
       shadowColor: Colors.transparent,
       elevation: 0,
-      margin: EdgeInsets.zero,
-      clipBehavior: Clip.none,
+      margin: .zero,
+      clipBehavior: .none,
       shape: raisedMd,
     ),
     dialogTheme: DialogThemeData(
@@ -624,11 +617,11 @@ ThemeData _build(AppColors c) {
       barrierColor: c.scrim,
       titleTextStyle: text.headlineSmall,
       contentTextStyle: text.bodyMedium,
-      insetPadding: const EdgeInsets.symmetric(
+      insetPadding: const .symmetric(
         horizontal: AppTokens.spaceMd,
         vertical: AppTokens.spaceLg,
       ),
-      actionsPadding: const EdgeInsets.fromLTRB(
+      actionsPadding: const .fromLTRB(
         AppTokens.spaceLg,
         0,
         AppTokens.spaceLg,
@@ -649,9 +642,7 @@ ThemeData _build(AppColors c) {
       constraints: const BoxConstraints(maxWidth: AppTokens.sheetMaxWidth),
       shape: RoundedRectangleBorder(
         side: inkSide,
-        borderRadius: const BorderRadius.vertical(
-          top: Radius.circular(AppTokens.radiusLg),
-        ),
+        borderRadius: const .vertical(top: Radius.circular(AppTokens.radiusLg)),
       ),
     ),
     popupMenuTheme: PopupMenuThemeData(
@@ -665,7 +656,7 @@ ThemeData _build(AppColors c) {
         (s) =>
             text.bodyMedium!.copyWith(color: _disabled(s) ? c.inkMuted : c.ink),
       ),
-      menuPadding: const EdgeInsets.symmetric(vertical: AppTokens.spaceXs),
+      menuPadding: const .symmetric(vertical: AppTokens.spaceXs),
     ),
     menuTheme: MenuThemeData(
       style: MenuStyle(
@@ -696,14 +687,14 @@ ThemeData _build(AppColors c) {
       titleTextStyle: text.titleMedium,
       subtitleTextStyle: text.bodyMedium!.copyWith(color: c.inkMuted),
       leadingAndTrailingTextStyle: typo.data.copyWith(color: c.inkMuted),
-      contentPadding: const EdgeInsets.symmetric(horizontal: AppTokens.spaceMd),
+      contentPadding: const .symmetric(horizontal: AppTokens.spaceMd),
       minVerticalPadding: 10,
       minLeadingWidth: 24,
       horizontalTitleGap: AppTokens.spaceSmPlus,
       selectedColor: c.ink,
       selectedTileColor: c.selection,
       tileColor: Colors.transparent,
-      visualDensity: VisualDensity.standard,
+      visualDensity: .standard,
       shape: const RoundedRectangleBorder(),
     ),
     expansionTileTheme: ExpansionTileThemeData(
@@ -711,7 +702,7 @@ ThemeData _build(AppColors c) {
       collapsedIconColor: c.ink,
       textColor: c.ink,
       collapsedTextColor: c.ink,
-      tilePadding: const EdgeInsets.symmetric(horizontal: AppTokens.spaceMd),
+      tilePadding: const .symmetric(horizontal: AppTokens.spaceMd),
       shape: const Border(),
       collapsedShape: const Border(),
     ),
@@ -723,16 +714,11 @@ ThemeData _build(AppColors c) {
     tooltipTheme: TooltipThemeData(
       decoration: BoxDecoration(
         color: c.ink,
-        borderRadius: const BorderRadius.all(
-          Radius.circular(AppTokens.radiusSm),
-        ),
+        borderRadius: const .all(Radius.circular(AppTokens.radiusSm)),
       ),
       textStyle: text.bodySmall!.copyWith(color: c.paper, fontSize: 12.5),
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppTokens.spaceSm,
-        vertical: 6,
-      ),
-      margin: const EdgeInsets.all(AppTokens.spaceSm),
+      padding: const .symmetric(horizontal: AppTokens.spaceSm, vertical: 6),
+      margin: const .all(AppTokens.spaceSm),
       waitDuration: const Duration(milliseconds: 400),
       preferBelow: true,
     ),
@@ -744,7 +730,7 @@ ThemeData _build(AppColors c) {
       elevation: 0,
       width: _desktopPlatform ? 480 : null,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.all(Radius.circular(AppTokens.radiusSm)),
+        borderRadius: .all(Radius.circular(AppTokens.radiusSm)),
       ),
     ),
     badgeTheme: BadgeThemeData(
@@ -783,19 +769,19 @@ ThemeData _build(AppColors c) {
         ),
       ),
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.all(Radius.circular(3)),
+        borderRadius: .all(Radius.circular(3)),
       ),
       overlayColor: WidgetStatePropertyAll(c.ink.withValues(alpha: 0.08)),
-      materialTapTargetSize: MaterialTapTargetSize.padded,
-      visualDensity: VisualDensity.standard,
+      materialTapTargetSize: .padded,
+      visualDensity: .standard,
     ),
     radioTheme: RadioThemeData(
       fillColor: WidgetStateProperty.resolveWith(
         (s) => _disabled(s) ? c.inkDisabled : c.ink,
       ),
       overlayColor: WidgetStatePropertyAll(c.ink.withValues(alpha: 0.08)),
-      materialTapTargetSize: MaterialTapTargetSize.padded,
-      visualDensity: VisualDensity.standard,
+      materialTapTargetSize: .padded,
+      visualDensity: .standard,
     ),
     switchTheme: SwitchThemeData(
       thumbColor: WidgetStateProperty.resolveWith((s) {
@@ -812,7 +798,7 @@ ThemeData _build(AppColors c) {
       }),
       trackOutlineWidth: const WidgetStatePropertyAll(AppTokens.borderWidth),
       overlayColor: WidgetStatePropertyAll(c.ink.withValues(alpha: 0.08)),
-      materialTapTargetSize: MaterialTapTargetSize.padded,
+      materialTapTargetSize: .padded,
     ),
     sliderTheme: SliderThemeData(
       activeTrackColor: c.ink,
@@ -851,7 +837,7 @@ ThemeData _build(AppColors c) {
       ),
       dayShape: const WidgetStatePropertyAll(
         RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(Radius.circular(AppTokens.radiusSm)),
+          borderRadius: .all(Radius.circular(AppTokens.radiusSm)),
         ),
       ),
       todayForegroundColor: WidgetStateProperty.resolveWith(
@@ -869,7 +855,7 @@ ThemeData _build(AppColors c) {
       ),
       yearShape: const WidgetStatePropertyAll(
         RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(Radius.circular(AppTokens.radiusSm)),
+          borderRadius: .all(Radius.circular(AppTokens.radiusSm)),
         ),
       ),
       rangeSelectionBackgroundColor: c.selection,
@@ -883,7 +869,7 @@ ThemeData _build(AppColors c) {
 /// upwards in [AppMotion.slow]; nothing moves when reduced motion is on.
 /// iOS keeps Cupertino's slide, which carries the swipe back.
 class AppPageTransitionsBuilder extends PageTransitionsBuilder {
-  const AppPageTransitionsBuilder();
+  const new();
 
   static final Animatable<Offset> _rise = Tween<Offset>(
     begin: const Offset(0, 0.02),

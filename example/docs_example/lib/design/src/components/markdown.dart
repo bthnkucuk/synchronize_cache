@@ -1,11 +1,10 @@
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/components/callout.dart';
+import 'package:docs_example/design/src/components/code_block.dart';
+import 'package:docs_example/design/src/tokens.dart';
+import 'package:docs_example/design/src/typography.dart';
 import 'package:flutter/material.dart';
 import 'package:markdown_widget/markdown_widget.dart';
-
-import '../colors.dart';
-import '../tokens.dart';
-import '../typography.dart';
-import 'callout.dart';
-import 'code_block.dart';
 
 /// How the docs pages render Markdown with `markdown_widget`, in the
 /// theme's fonts and inks.
@@ -93,7 +92,7 @@ abstract final class AppMarkdownStyle {
         LinkConfig(
           style: TextStyle(
             color: colors.link,
-            decoration: TextDecoration.underline,
+            decoration: .underline,
             decorationColor: colors.link,
             decorationThickness: 1.5,
           ),
@@ -103,8 +102,8 @@ abstract final class AppMarkdownStyle {
           sideColor: colors.ink,
           textColor: colors.ink,
           sideWith: 4,
-          padding: const EdgeInsets.fromLTRB(16, 2, 0, 2),
-          margin: const EdgeInsets.symmetric(vertical: 4),
+          padding: const .fromLTRB(16, 2, 0, 2),
+          margin: const .symmetric(vertical: 4),
         ),
         ListConfig(
           marginLeft: 28,
@@ -129,8 +128,8 @@ abstract final class AppMarkdownStyle {
           headerRowDecoration: BoxDecoration(color: colors.wash),
           headerStyle: text.titleSmall!.copyWith(color: colors.ink),
           bodyStyle: text.bodyMedium!.copyWith(color: colors.ink),
-          headPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          bodyPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          headPadding: const .symmetric(horizontal: 12, vertical: 8),
+          bodyPadding: const .symmetric(horizontal: 12, vertical: 8),
           wrapper: (table) => AppTableFrame(child: table),
         ),
         HrConfig(height: AppTokens.borderWidth, color: colors.ink),
@@ -144,7 +143,7 @@ abstract final class AppMarkdownStyle {
   /// positive one, "Danger" a negative one; any other is a plain note.
   static MarkdownGenerator generator({RichTextBuilder? richTextBuilder}) =>
       MarkdownGenerator(
-        linesMargin: const EdgeInsets.symmetric(vertical: AppTokens.spaceSm),
+        linesMargin: const .symmetric(vertical: AppTokens.spaceSm),
         richTextBuilder: richTextBuilder,
         generators: [
           SpanNodeGeneratorWithTag(
@@ -179,9 +178,9 @@ abstract final class AppMarkdownStyle {
     final line = (prose.fontSize ?? 17) * (prose.height ?? 1.65);
     if (ordered) {
       return Padding(
-        padding: const EdgeInsets.only(right: 6),
+        padding: const .only(right: 6),
         child: Align(
-          alignment: Alignment.topRight,
+          alignment: .topRight,
           child: Text(
             '${index + 1}.',
             style: prose.copyWith(
@@ -205,8 +204,8 @@ abstract final class AppMarkdownStyle {
       _ => Container(width: 8, height: 2, color: colors.ink),
     };
     return Padding(
-      padding: EdgeInsets.only(top: line / 2 - 3),
-      child: Align(alignment: Alignment.topCenter, child: dot),
+      padding: .only(top: line / 2 - 3),
+      child: Align(alignment: .topCenter, child: dot),
     );
   }
 }
@@ -220,7 +219,7 @@ final HeadingDivider _noRule = HeadingDivider(
 );
 
 class _Heading extends HeadingConfig {
-  const _Heading(this.tag, this.style, this.padding, [this.divider]);
+  const new(this.tag, this.style, this.padding, [this.divider]);
 
   @override
   final String tag;
@@ -238,7 +237,7 @@ class _Heading extends HeadingConfig {
 /// The frame of a docs table: an ink outline around the table, which
 /// scrolls sideways when it is wider than the column. Cells wrap at 320.
 class AppTableFrame extends StatelessWidget {
-  const AppTableFrame({super.key, required this.child});
+  const new({super.key, required this.child});
 
   final Widget child;
 
@@ -248,17 +247,15 @@ class AppTableFrame extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         color: colors.sheet,
-        borderRadius: const BorderRadius.all(
-          Radius.circular(AppTokens.radiusSm),
-        ),
+        borderRadius: const .all(Radius.circular(AppTokens.radiusSm)),
         border: Border.all(color: colors.ink, width: AppTokens.borderWidth),
       ),
       child: ClipRRect(
-        borderRadius: const BorderRadius.all(
+        borderRadius: const .all(
           Radius.circular(AppTokens.radiusSm - AppTokens.borderWidth / 2),
         ),
         child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
+          scrollDirection: .horizontal,
           child: child,
         ),
       ),
@@ -267,7 +264,7 @@ class AppTableFrame extends StatelessWidget {
 }
 
 class _CalloutNode extends ElementNode {
-  _CalloutNode(this.tone, this.config, this.visitor);
+  new(this.tone, this.config, this.visitor);
 
   final AppTone? tone;
   final MarkdownConfig config;

@@ -1,12 +1,11 @@
 import 'dart:math' as math;
 
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/hard_shadow.dart';
+import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:stupid_simple_sheet/stupid_simple_sheet.dart';
-
-import 'colors.dart';
-import 'hard_shadow.dart';
-import 'tokens.dart';
 
 /// Sheets: a form, a pick list, a detail — anything that is not a screen of
 /// its own.
@@ -84,7 +83,7 @@ String? _barrierLabel(BuildContext context) =>
 /// A sheet route as a [Page], for a navigator driven by a router. Build it
 /// with [AppSheet.page].
 class AppSheetPage<T> extends Page<T> {
-  const AppSheetPage({
+  const new({
     required this.child,
     super.key,
     this.dismissible = true,
@@ -153,7 +152,7 @@ class AppSheetPage<T> extends Page<T> {
 /// A route made from an [AppSheetPage] reads its content from the page, so
 /// a router that rebuilds the page with new content updates the sheet.
 class AppSheetRoute<T> extends StupidSimpleSheetRoute<T> {
-  AppSheetRoute({
+  new({
     required super.child,
     super.settings,
     super.motion = AppSheetPage.defaultMotion,
@@ -210,7 +209,7 @@ class AppSheetRoute<T> extends StupidSimpleSheetRoute<T> {
 /// the height limit and the scrolling. [AppSheetRoute] puts every sheet in
 /// one; use it directly only for a sheet-like panel that is not a route.
 class AppSheetSurface extends StatelessWidget {
-  const AppSheetSurface({
+  const new({
     super.key,
     required this.child,
     this.floating = false,
@@ -260,7 +259,7 @@ class AppSheetSurface extends StatelessWidget {
               (floating ? 0 : media.padding.bottom),
         );
         return Align(
-          alignment: Alignment.bottomCenter,
+          alignment: .bottomCenter,
           heightFactor: 1,
           child: ConstrainedBox(
             constraints: BoxConstraints(maxHeight: maxHeight),
@@ -279,8 +278,8 @@ class AppSheetSurface extends StatelessWidget {
                     top: false,
                     bottom: !floating,
                     child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      mainAxisSize: .min,
+                      crossAxisAlignment: .stretch,
                       children: [
                         if (showHandle)
                           const _DragHandle()
@@ -319,7 +318,7 @@ const EdgeInsets _bodyPadding = EdgeInsets.fromLTRB(
 /// What a sheet surface tells the [AppSheetLayout] inside it: the height of
 /// the scrolling body, and the padding around it.
 class _SheetScope extends InheritedWidget {
-  const _SheetScope({
+  const new({
     required this.bodyHeight,
     required this.padding,
     required super.child,
@@ -337,7 +336,7 @@ class _SheetScope extends InheritedWidget {
 }
 
 class _DragHandle extends StatelessWidget {
-  const _DragHandle();
+  const new();
 
   /// Its height with its padding.
   static const double height = AppTokens.spaceSmPlus + 5 + AppTokens.spaceSm;
@@ -345,7 +344,7 @@ class _DragHandle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(
+      padding: const .only(
         top: AppTokens.spaceSmPlus,
         bottom: AppTokens.spaceSm,
       ),
@@ -355,7 +354,7 @@ class _DragHandle extends StatelessWidget {
           height: 5,
           decoration: BoxDecoration(
             color: AppColors.of(context).ink,
-            borderRadius: const BorderRadius.all(Radius.circular(3)),
+            borderRadius: const .all(Radius.circular(3)),
           ),
         ),
       ),
@@ -375,7 +374,7 @@ class _DragHandle extends StatelessWidget {
 /// Elsewhere (a dialog, a side panel) it brings its own margins and
 /// needs a bounded height to pin its actions.
 class AppSheetLayout extends StatelessWidget {
-  const AppSheetLayout({
+  const new({
     super.key,
     required this.title,
     required this.body,
@@ -401,37 +400,37 @@ class AppSheetLayout extends StatelessWidget {
     // In a sheet, the sheet's body padding is the margin.
     final side = scope == null ? AppTokens.spaceLg : 0.0;
     Widget layout = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: .min,
+      crossAxisAlignment: .stretch,
       children: [
         Padding(
-          padding: EdgeInsets.fromLTRB(
+          padding: .fromLTRB(
             side,
             0,
             scope == null ? AppTokens.spaceSm : 0,
             AppTokens.spaceSm,
           ),
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: .start,
             children: [
               Expanded(
                 child: Padding(
-                  padding: const EdgeInsets.only(top: AppTokens.spaceSm),
+                  padding: const .only(top: AppTokens.spaceSm),
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment: .start,
                     children: [
                       Text(
                         title,
                         style: theme.textTheme.headlineSmall,
                         maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
+                        overflow: .ellipsis,
                       ),
                       if (subtitle != null) ...[
                         const SizedBox(height: AppTokens.spaceXs),
                         Text(
                           subtitle!,
                           maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
+                          overflow: .ellipsis,
                           style: theme.textTheme.bodyMedium?.copyWith(
                             color: colors.inkMuted,
                           ),
@@ -452,7 +451,7 @@ class AppSheetLayout extends StatelessWidget {
         ),
         Flexible(
           child: SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(
+            padding: .fromLTRB(
               side,
               AppTokens.spaceXs,
               side,
@@ -472,14 +471,14 @@ class AppSheetLayout extends StatelessWidget {
               ),
             ),
             child: Padding(
-              padding: EdgeInsets.fromLTRB(
+              padding: .fromLTRB(
                 side,
                 AppTokens.spaceSmPlus,
                 side,
                 scope == null ? AppTokens.spaceMd : 0,
               ),
               child: Wrap(
-                alignment: WrapAlignment.end,
+                alignment: .end,
                 spacing: AppTokens.spaceSmPlus,
                 runSpacing: AppTokens.spaceSmPlus,
                 children: actions,

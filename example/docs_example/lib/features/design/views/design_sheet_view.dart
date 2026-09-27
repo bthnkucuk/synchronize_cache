@@ -36,7 +36,7 @@ final class const DesignSheetView({super.key}) extends StatelessWidget {
     title: 'Edit todo',
     subtitle: '/app/todos/7f3a/edit',
     body: const Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: .stretch,
       children: [
         TextField(
           key: ValueKey('title'),

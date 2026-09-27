@@ -1,9 +1,9 @@
+import 'package:docs_example/design/design.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:markdown_widget/markdown_widget.dart';
 import 'package:search_engine/search_engine.dart';
-
-import 'design.dart';
+import 'package:super_sliver_list/super_sliver_list.dart';
 
 /// Every token and component of the design system, in the current theme,
 /// with a light/dark switch. The app routes it at `/design`.
@@ -14,7 +14,7 @@ import 'design.dart';
 /// off. Toasts, sheets and dialogs show in the app's theme; everything else
 /// follows the switch.
 class DesignGallery extends StatefulWidget {
-  const DesignGallery({
+  const new({
     super.key,
     this.onOpenSheet,
     this.onOpenPicker,
@@ -53,7 +53,7 @@ class _DesignGalleryState extends State<DesignGallery> {
                     onDark: (value) => setState(() => _dark = value),
                   ),
                 ),
-                SliverList.list(
+                SuperSliverList.list(
                   children: [
                     const _Section(
                       'Palette',
@@ -129,7 +129,7 @@ class _DesignGalleryState extends State<DesignGallery> {
 }
 
 class _Header extends StatelessWidget {
-  const _Header({required this.dark, required this.onDark});
+  const new({required this.dark, required this.onDark});
 
   final bool dark;
   final ValueChanged<bool> onDark;
@@ -139,14 +139,14 @@ class _Header extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = AppColors.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(
+      padding: const .fromLTRB(
         AppTokens.spaceMd,
         AppTokens.spaceLg,
         AppTokens.spaceMd,
         AppTokens.spaceMd,
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: .start,
         children: [
           const AppLogo.hero(size: 40),
           const SizedBox(height: AppTokens.spaceLg),
@@ -188,7 +188,7 @@ class _Header extends StatelessWidget {
 }
 
 class _Section extends StatelessWidget {
-  const _Section(this.title, this.subtitle, this.child);
+  const new(this.title, this.subtitle, this.child);
 
   final String title;
   final String? subtitle;
@@ -197,14 +197,14 @@ class _Section extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(
+      padding: const .fromLTRB(
         AppTokens.spaceMd,
         AppTokens.spaceXl,
         AppTokens.spaceMd,
         0,
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        crossAxisAlignment: .stretch,
         children: [
           AppSectionHeader(title: title, subtitle: subtitle),
           const SizedBox(height: AppTokens.spaceMd),
@@ -216,16 +216,13 @@ class _Section extends StatelessWidget {
 }
 
 class _Label extends StatelessWidget {
-  const _Label(this.text);
+  const new(this.text);
 
   final String text;
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(
-      top: AppTokens.spaceMd,
-      bottom: AppTokens.spaceSm,
-    ),
+    padding: const .only(top: AppTokens.spaceMd, bottom: AppTokens.spaceSm),
     child: Text(
       text.toUpperCase(),
       style: AppTypography.of(context).eyebrow
@@ -238,7 +235,7 @@ String _hex(Color color) =>
     '#${(color.toARGB32() & 0xFFFFFF).toRadixString(16).padLeft(6, '0').toUpperCase()}';
 
 class _Palette extends StatelessWidget {
-  const _Palette();
+  const new();
 
   @override
   Widget build(BuildContext context) {
@@ -255,7 +252,7 @@ class _Palette extends StatelessWidget {
       ('focus', c.focus, contrastRatio(c.focus, c.paper)),
     ];
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: .stretch,
       children: [
         const _Label('Page — ratio against paper'),
         Wrap(
@@ -280,7 +277,7 @@ class _Palette extends StatelessWidget {
 }
 
 class _Swatch extends StatelessWidget {
-  const _Swatch({required this.name, required this.color, this.ratio});
+  const new({required this.name, required this.color, this.ratio});
 
   final String name;
   final Color color;
@@ -300,15 +297,13 @@ class _Swatch extends StatelessWidget {
             decoration: BoxDecoration(
               color: color,
               border: Border.all(color: c.ink, width: AppTokens.borderWidth),
-              borderRadius: const BorderRadius.all(
-                Radius.circular(AppTokens.radiusSm),
-              ),
+              borderRadius: const .all(Radius.circular(AppTokens.radiusSm)),
             ),
           ),
           const SizedBox(width: AppTokens.spaceSm),
           Expanded(
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: .start,
               children: [
                 Text(name, style: Theme.of(context).textTheme.labelMedium),
                 Text(
@@ -327,7 +322,7 @@ class _Swatch extends StatelessWidget {
 }
 
 class _ToneSwatch extends StatelessWidget {
-  const _ToneSwatch({required this.tone});
+  const new({required this.tone});
 
   final AppTone tone;
 
@@ -340,7 +335,7 @@ class _ToneSwatch extends StatelessWidget {
     return SizedBox(
       width: 150,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: .start,
         children: [
           AppStamp(tone.name, tone: tone),
           const SizedBox(height: AppTokens.spaceXs),
@@ -360,7 +355,7 @@ class _ToneSwatch extends StatelessWidget {
 }
 
 class _Type extends StatelessWidget {
-  const _Type();
+  const new();
 
   @override
   Widget build(BuildContext context) {
@@ -392,13 +387,13 @@ class _Type extends StatelessWidget {
       ('chip', typo.chip.copyWith(color: c.ink)),
     ];
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: .stretch,
       children: [
         for (final (name, style) in roles)
           Padding(
-            padding: const EdgeInsets.only(bottom: AppTokens.spaceSm),
+            padding: const .only(bottom: AppTokens.spaceSm),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: .start,
               children: [
                 Text(
                   '$name · ${style?.fontFamily} ${style?.fontSize} '
@@ -420,7 +415,7 @@ class _Type extends StatelessWidget {
 }
 
 class _Measures extends StatelessWidget {
-  const _Measures();
+  const new();
 
   @override
   Widget build(BuildContext context) {
@@ -438,12 +433,12 @@ class _Measures extends StatelessWidget {
       ('3xl', AppTokens.space3xl),
     ];
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: .stretch,
       children: [
         const _Label('Spacing'),
         for (final (name, value) in spaces)
           Padding(
-            padding: const EdgeInsets.only(bottom: AppTokens.spaceXs),
+            padding: const .only(bottom: AppTokens.spaceXs),
             child: Row(
               children: [
                 SizedBox(
@@ -470,7 +465,7 @@ class _Measures extends StatelessWidget {
               Container(
                 width: 96,
                 height: 64,
-                alignment: Alignment.center,
+                alignment: .center,
                 decoration: AppDecorations.raised(
                   c,
                   radius: radius,
@@ -496,13 +491,13 @@ class _Measures extends StatelessWidget {
 }
 
 class _Buttons extends StatelessWidget {
-  const _Buttons();
+  const new();
 
   @override
   Widget build(BuildContext context) {
     void noop() {}
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: .start,
       children: [
         Wrap(
           spacing: AppTokens.spaceSmPlus,
@@ -542,7 +537,7 @@ class _Buttons extends StatelessWidget {
         Wrap(
           spacing: AppTokens.spaceSm,
           runSpacing: AppTokens.spaceSm,
-          crossAxisAlignment: WrapCrossAlignment.center,
+          crossAxisAlignment: .center,
           children: [
             IconButton(
               onPressed: noop,
@@ -578,7 +573,7 @@ class _Buttons extends StatelessWidget {
 }
 
 class _Inputs extends StatefulWidget {
-  const _Inputs();
+  const new();
 
   @override
   State<_Inputs> createState() => _InputsState();
@@ -594,7 +589,7 @@ class _InputsState extends State<_Inputs> {
   @override
   Widget build(BuildContext context) {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: .stretch,
       children: [
         const TextField(
           decoration: InputDecoration(
@@ -628,7 +623,7 @@ class _InputsState extends State<_Inputs> {
         Wrap(
           spacing: AppTokens.spaceMd,
           runSpacing: AppTokens.spaceSm,
-          crossAxisAlignment: WrapCrossAlignment.center,
+          crossAxisAlignment: .center,
           children: [
             Checkbox(
               value: _check,
@@ -642,7 +637,7 @@ class _InputsState extends State<_Inputs> {
               groupValue: _radio,
               onChanged: (value) => setState(() => _radio = value ?? 0),
               child: const Row(
-                mainAxisSize: MainAxisSize.min,
+                mainAxisSize: .min,
                 children: [Radio<int>(value: 0), Radio<int>(value: 1)],
               ),
             ),
@@ -666,7 +661,7 @@ class _InputsState extends State<_Inputs> {
         const LinearProgressIndicator(value: 0.62),
         const SizedBox(height: AppTokens.spaceMd),
         const Align(
-          alignment: Alignment.centerLeft,
+          alignment: .centerLeft,
           child: CircularProgressIndicator(value: 0.62),
         ),
       ],
@@ -675,7 +670,7 @@ class _InputsState extends State<_Inputs> {
 }
 
 class _Chips extends StatefulWidget {
-  const _Chips();
+  const new();
 
   @override
   State<_Chips> createState() => _ChipsState();
@@ -689,7 +684,7 @@ class _ChipsState extends State<_Chips> {
   Widget build(BuildContext context) {
     void noop() {}
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: .start,
       children: [
         const _Label('Choice and filter chips'),
         Wrap(
@@ -779,18 +774,18 @@ class _ChipsState extends State<_Chips> {
 }
 
 class _Cards extends StatelessWidget {
-  const _Cards();
+  const new();
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: .stretch,
       children: [
         AppCard(
           onTap: () {},
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: .start,
             children: [
               Row(
                 children: [
@@ -835,7 +830,7 @@ class _Cards extends StatelessWidget {
         const SizedBox(height: AppTokens.spaceMd),
         const Card(
           child: Padding(
-            padding: EdgeInsets.all(AppTokens.spaceMd),
+            padding: .all(AppTokens.spaceMd),
             child: Text('Material Card, through the theme.'),
           ),
         ),
@@ -855,7 +850,7 @@ List<SearchSegment> _segments(String text, String match) {
 }
 
 class _Lists extends StatefulWidget {
-  const _Lists();
+  const new();
 
   @override
   State<_Lists> createState() => _ListsState();
@@ -870,7 +865,7 @@ class _ListsState extends State<_Lists> {
     final typo = AppTypography.of(context);
     void noop() {}
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: .stretch,
       children: [
         const AppSectionHeader(title: 'Todos', count: 1284, dense: true),
         AppListRow(
@@ -881,10 +876,7 @@ class _ListsState extends State<_Lists> {
           title: Text(
             'Buy oat milk before the shop closes',
             style: _done
-                ? TextStyle(
-                    decoration: TextDecoration.lineThrough,
-                    color: c.inkMuted,
-                  )
+                ? TextStyle(decoration: .lineThrough, color: c.inkMuted)
                 : null,
           ),
           subtitle: const Text('Two cartons, the barista kind.'),
@@ -943,7 +935,7 @@ class _ListsState extends State<_Lists> {
 }
 
 class _Callouts extends StatefulWidget {
-  const _Callouts();
+  const new();
 
   @override
   State<_Callouts> createState() => _CalloutsState();
@@ -955,7 +947,7 @@ class _CalloutsState extends State<_Callouts> {
   @override
   Widget build(BuildContext context) {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: .stretch,
       children: [
         const AppCallout(
           child: Text(
@@ -981,7 +973,7 @@ class _CalloutsState extends State<_Callouts> {
         ),
         const _Label('Merge editor: pick a side per field'),
         Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: .start,
           children: [
             Expanded(
               child: AppChoiceCard(
@@ -1010,13 +1002,13 @@ class _CalloutsState extends State<_Callouts> {
 }
 
 class _Results extends StatelessWidget {
-  const _Results();
+  const new();
 
   @override
   Widget build(BuildContext context) {
     void noop() {}
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: .stretch,
       children: [
         const AppResultRow(
           id: 'S1',
@@ -1055,12 +1047,12 @@ class _Results extends StatelessWidget {
 }
 
 class _EmptyStates extends StatelessWidget {
-  const _EmptyStates();
+  const new();
 
   @override
   Widget build(BuildContext context) {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: .stretch,
       children: [
         AppEmptyState(
           icon: LucideIcons.listTodo,
@@ -1105,12 +1097,12 @@ dependencies:
 ''';
 
 class _Code extends StatelessWidget {
-  const _Code();
+  const new();
 
   @override
   Widget build(BuildContext context) {
     return const Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: .stretch,
       children: [
         AppCodeBlock(code: _dartSample, language: 'dart', title: 'main.dart'),
         SizedBox(height: AppTokens.spaceLg),
@@ -1168,7 +1160,7 @@ That is all.
 ''';
 
 class _Markdown extends StatelessWidget {
-  const _Markdown();
+  const new();
 
   @override
   Widget build(BuildContext context) {
@@ -1181,7 +1173,7 @@ class _Markdown extends StatelessWidget {
 }
 
 class _Overlays extends StatelessWidget {
-  const _Overlays({
+  const new({
     required this.onOpenSheet,
     required this.onOpenPicker,
     required this.onOpenDialog,
@@ -1194,7 +1186,7 @@ class _Overlays extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: .start,
       children: [
         const _Label('Toasts'),
         Wrap(
@@ -1269,12 +1261,12 @@ class _Overlays extends StatelessWidget {
 }
 
 class _Hero extends StatelessWidget {
-  const _Hero();
+  const new();
 
   @override
   Widget build(BuildContext context) {
     return const Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: .stretch,
       children: [
         AppSyncDiagram(),
         SizedBox(height: AppTokens.spaceLg),

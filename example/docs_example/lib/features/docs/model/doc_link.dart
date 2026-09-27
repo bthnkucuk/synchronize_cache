@@ -1,11 +1,10 @@
-import 'package:flutter/foundation.dart' show immutable;
-
 import 'package:docs_example/features/docs/model/docs_manifest.dart';
+import 'package:flutter/foundation.dart' show immutable;
 
 /// Where a link inside a page leads.
 @immutable
 sealed class DocLink {
-  const DocLink();
+  const new();
 
   /// Resolves [href], a link on the page [from].
   ///
@@ -14,7 +13,7 @@ sealed class DocLink {
   /// site did (`/guide/…/x`, `/api/…`). Everything that is a page of
   /// [manifest] becomes a route of the app; a file of the repository that
   /// is not a page opens on GitHub, and an API symbol on pub.dev.
-  factory DocLink.resolve(
+  factory resolve(
     String href, {
     required String from,
     required DocsManifest manifest,
@@ -96,7 +95,7 @@ sealed class DocLink {
 
 /// A heading of the page the link is on.
 final class InPageLink extends DocLink {
-  const InPageLink(this.anchor);
+  const new(this.anchor);
 
   final String anchor;
 
@@ -113,7 +112,7 @@ final class InPageLink extends DocLink {
 
 /// Another page of the documentation, at [anchor] when there is one.
 final class PageLink extends DocLink {
-  const PageLink(this.slug, {this.anchor});
+  const new(this.slug, {this.anchor});
 
   final String slug;
   final String? anchor;
@@ -131,7 +130,7 @@ final class PageLink extends DocLink {
 
 /// Anything outside the documentation, opened in a new tab.
 final class ExternalLink extends DocLink {
-  const ExternalLink(this.url);
+  const new(this.url);
 
   final Uri url;
 

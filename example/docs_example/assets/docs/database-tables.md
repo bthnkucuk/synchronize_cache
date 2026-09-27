@@ -401,6 +401,125 @@ SyncableTable<Note>(
 
 ---
 
+## JSON and List Columns
+
+SQLite has no JSON or array column type. A map or a list is stored as JSON
+text in a `TextColumn`, and a drift `TypeConverter` maps it to and from Dart.
+That converter runs on every read, on every write, and on both sync paths:
+a pulled row goes through the data class's `fromJson`, and a pushed one
+through `toJson`. Two rules keep sync correct: null stays NULL, and a
+converter throws on data it does not map.
+
+### Converters
+
+The `drift_helpers` package in this repository has four. It is not on
+pub.dev: depend on it through git, with `path: packages/drift_helpers`.
+
+| Converter | Dart type | Stored as |
+|---|---|---|
+| `JsonConverter` | `Map<String, Object?>` | a JSON object |
+| `JsonListConverter` | `List<Map<String, Object?>>` | a JSON array of objects |
+| `IntListConverter` | `List<int>` | a JSON array of integers |
+| `StringListConverter` | `List<String>` | a JSON array of strings |
+
+```dart
+class Notes extends Table with SyncColumns {
+  TextColumn get id => text()();
+  TextColumn get tags => text()
+      .map(const StringListConverter())
+      .withDefault(const Constant('[]'))();
+  TextColumn get extra => text().map(const JsonConverter()).nullable()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+```
+
+drift can do the same without the package. `TypeConverter.json2` is enough:
+
+```dart
+final jsonObject = TypeConverter.json2<Map<String, Object?>>(
+  fromJson: (json) => json! as Map<String, Object?>,
+);
+final jsonObjects = TypeConverter.json2<List<Map<String, Object?>>>(
+  fromJson: (json) => List<Map<String, Object?>>.from(json! as List),
+);
+final intList = TypeConverter.json2<List<int>>(
+  fromJson: (json) => List<int>.from(json! as List),
+);
+final stringList = TypeConverter.json2<List<String>>(
+  fromJson: (json) => List<String>.from(json! as List),
+);
+```
+
+For a typed model (json_serializable, freezed), give it a converter that
+uses its own `fromJson` / `toJson`:
+
+```dart
+class Preferences {
+  // fields, fromJson, toJson ...
+
+  static final converter = TypeConverter.json2<Preferences>(
+    fromJson: (json) => Preferences.fromJson(json! as Map<String, Object?>),
+    toJson: (preferences) => preferences.toJson(),
+  );
+}
+
+TextColumn get preferences => text().map(Preferences.converter).nullable()();
+```
+
+Both kinds are `JsonTypeConverter2`s. The generated `toJson` therefore sends
+the object or array itself, not a string of JSON. drift's deprecated
+`TypeConverter.json` encodes twice.
+
+The package's converters differ from `json2` in three ways. They are `const`.
+They check every element. Their messages name the converter and the element,
+never the column's content. `json2` passes on `jsonDecode`'s
+`FormatException`, which quotes the text, or a `TypeError` from the cast.
+
+### Nullable Columns
+
+Use a converter whose Dart and SQL types are both non-nullable, and put
+`.nullable()` on the column. drift_dev then wraps the converter in
+`JsonTypeConverter2.asNullable`, which maps null to SQL NULL and to JSON null
+in both directions. The converter itself only ever sees values. Without
+`.nullable()` the column is NOT NULL, and a null in a pulled row is an error.
+
+A converter with a nullable SQL type (`TypeConverter<Map?, String?>`) cannot
+map a NOT NULL column: drift_dev refuses it. On a nullable column it has to
+handle null itself.
+
+### Null Stays NULL
+
+Never turn null into `{}` or `[]` (or back). `replaceAndEnqueueDiff` finds
+the fields an edit changed by comparing `toJson` of the row before and after.
+Suppose a null was stored as `'{}'`. A `before` read back from the database
+then says `{}`, where the app's own `after` still says null. The edit lists
+that field in `changedFields`, although nobody touched it. In a conflict,
+`autoPreserve` keeps the local value of every field in `changedFields`
+([Advanced Cache](advanced-cache.md)), so this one overwrites whatever the
+server holds for it. Queries break too: `WHERE extra IS NULL` no longer
+finds those rows.
+
+An empty map or list is a value, distinct from null. When a field is never
+null, make the column NOT NULL with a default (`'{}'` or `'[]'`).
+
+### Converters Must Throw
+
+A pull reads each row inside a `try`. With `SyncConfig.skipInvalidPulledRows`
+(the default, `true`), a row whose `fromJson` throws is skipped. It is
+reported as a `SyncErrorEvent` with a `ParseException`, and the rest of the
+page is stored. That only works if the converter throws. One that returns
+`null`, `[]` or a truncated list instead stores the row altered. The next
+edit then pushes the altered value back to the server.
+
+The same holds for local reads: a value that does not decode should fail the
+read, not come back as something else. Keep exception messages free of the
+stored content. The engine puts the message in the `ParseException`, and it
+ends up in logs.
+
+---
+
 ## Constants (constants.dart)
 
 The library defines three groups of constants for uniform name access.

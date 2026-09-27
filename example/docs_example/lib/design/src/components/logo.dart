@@ -1,7 +1,6 @@
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/typography.dart';
 import 'package:flutter/material.dart';
-
-import '../colors.dart';
-import '../typography.dart';
 
 /// The mark and the wordmark of offline_first_sync_drift.
 ///
@@ -15,15 +14,13 @@ import '../typography.dart';
 /// [AppLogo.hero] prints it on one, for the landing page; [AppLogo.mark]
 /// is the mark alone.
 class AppLogo extends StatelessWidget {
-  const AppLogo({super.key, this.size = 30})
-    : showWordmark = true,
-      stacked = true;
+  const new({super.key, this.size = 30}) : showWordmark = true, stacked = true;
 
-  const AppLogo.hero({super.key, this.size = 56})
+  const new hero({super.key, this.size = 56})
     : showWordmark = true,
       stacked = false;
 
-  const AppLogo.mark({super.key, this.size = 30})
+  const new mark({super.key, this.size = 30})
     : showWordmark = false,
       stacked = true;
 
@@ -49,7 +46,7 @@ class AppLogo extends StatelessWidget {
     final base = typo.code.copyWith(
       fontSize: fontSize,
       height: 1.12,
-      fontWeight: FontWeight.w700,
+      fontWeight: .w700,
       letterSpacing: -0.2,
       color: colors.ink,
     );
@@ -84,14 +81,14 @@ class AppLogo extends StatelessWidget {
       label: name,
       excludeSemantics: true,
       child: Row(
-        mainAxisSize: MainAxisSize.min,
+        mainAxisSize: .min,
         children: [
           mark,
           SizedBox(width: size * 0.36),
           Flexible(
             child: FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
+              fit: .scaleDown,
+              alignment: .centerLeft,
               child: words,
             ),
           ),
@@ -102,7 +99,7 @@ class AppLogo extends StatelessWidget {
 }
 
 class _MarkPainter extends CustomPainter {
-  _MarkPainter(this.colors);
+  new(this.colors);
 
   final AppColors colors;
 

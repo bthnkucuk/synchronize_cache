@@ -44,6 +44,7 @@ void main() {
         scrollable: inArticle(find.byType(Scrollable)).first,
         maxScrolls: 200,
       );
+      await tester.pump(); // lays the page out where it was scrolled to
       await tester.tap(next);
       await app.settle(tester);
       expect(app.location.path, '/docs/simple-cache');

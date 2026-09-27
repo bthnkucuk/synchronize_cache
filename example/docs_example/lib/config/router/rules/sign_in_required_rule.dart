@@ -26,8 +26,9 @@ final class SignInRequiredRule extends RedirectRule<AppRoute> {
     CoordinatorCore coordinator,
     AppRoute route,
   ) {
-    if (route is! RequiresSignIn)
+    if (route is! RequiresSignIn) {
       return const RedirectResult.continueRedirect();
+    }
     return _signedIn(route);
   }
 

@@ -10,11 +10,11 @@ import 'package:docs_example/core/logging/talker_route_observer.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/design/views/design_sort_sheet_view.dart';
 import 'package:docs_example/features/design/views/design_view.dart';
+import 'package:docs_example/features/docs/model/docs_search_query.dart';
 import 'package:docs_example/features/docs/views/docs_contents_sheet_view.dart';
 import 'package:docs_example/features/docs/views/docs_index_view.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
 import 'package:docs_example/features/docs/views/docs_search_view.dart';
-import 'package:docs_example/features/docs/model/docs_search_query.dart';
 import 'package:docs_example/features/home/views/landing_view.dart';
 import 'package:docs_example/features/home/views/not_found_view.dart';
 import 'package:docs_example/features/lab/views/lab_view.dart';
@@ -85,7 +85,7 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
     // over another ([StackedRoute]) brings its parent, a demo tab
     // ([DemoTab]) closes what lies over the tabs.
     defineDeeplinkHandler(
-      DeeplinkStrategy.replace,
+      .replace,
       (coordinator, route) => coordinator.navigate(route),
     );
     addListener(_logNavigation);
@@ -118,14 +118,21 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
   DefaultTransitionStrategy get transitionStrategy =>
       DefaultTransitionStrategy.none;
 
+  /// What a link to [route] does in the app: what its URL does
+  /// (`recover`), as one navigation with a history entry of its own. A tab
+  /// closes what lies over the tabs, a route shown over another brings its
+  /// parent, any other route is navigated to.
+  Future<void> openLink(AppRoute route) =>
+      runNavigationTransaction(() => recover(route), historyIntent: .push);
+
   /// The section the navigation shows as selected.
   AppSection get section => AppSection.values[module.sections.activeIndex];
 
   /// Opens [section] where it was left — or at its start, when it is the
   /// section on screen already, the way a second tap on a tab does.
   ///
-  /// The way the route's URL would open it (`recover`): the demo's start is
-  /// its first tab, which closes a todo left over the tabs. A new browser
+  /// As a link to the route does ([openLink]): the demo's start is its
+  /// first tab, which closes a todo left over the tabs. A new browser
   /// history entry either way, so back returns to where the reader came
   /// from.
   Future<void> openSection(AppSection section) {
@@ -137,10 +144,7 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
     };
     final showing = module.sections.activeIndex == section.index;
     final target = showing ? null : _deepestActive(path);
-    return runNavigationTransaction(
-      () => recover(target ?? section.start()),
-      historyIntent: NavigationHistoryIntent.push,
-    );
+    return openLink(target ?? section.start());
   }
 
   /// What [path] shows: its top route, or — when that is a layout, like the

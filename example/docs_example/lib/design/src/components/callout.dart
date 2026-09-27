@@ -1,9 +1,8 @@
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/hard_shadow.dart';
+import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-
-import '../colors.dart';
-import '../hard_shadow.dart';
-import '../tokens.dart';
 
 /// A note set apart from the text around it: the docs' "> Important: …",
 /// and an explanation in a sheet ("Last attempt: no connection…").
@@ -11,13 +10,7 @@ import '../tokens.dart';
 /// A calm box — sheet, ink outline, no shadow — with a small sticker that
 /// carries the [tone], so a long callout stays readable in both themes.
 class AppCallout extends StatelessWidget {
-  const AppCallout({
-    super.key,
-    required this.child,
-    this.tone,
-    this.icon,
-    this.title,
-  });
+  const new({super.key, required this.child, this.tone, this.icon, this.title});
 
   final Widget child;
 
@@ -44,19 +37,19 @@ class AppCallout extends StatelessWidget {
     final colors = AppColors.of(context);
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(AppTokens.spaceSmPlus),
+      padding: const .all(AppTokens.spaceSmPlus),
       decoration: AppDecorations.raised(
         colors,
         radius: AppTokens.radiusSm,
         depth: 0,
       ),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: .start,
         children: [
           Container(
             width: 26,
             height: 26,
-            alignment: Alignment.center,
+            alignment: .center,
             decoration: AppDecorations.sticker(colors, tone ?? AppTone.neutral),
             child: Icon(
               icon ?? iconFor(tone),
@@ -69,8 +62,8 @@ class AppCallout extends StatelessWidget {
             child: DefaultTextStyle.merge(
               style: theme.textTheme.bodyMedium,
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: .start,
+                mainAxisSize: .min,
                 children: [
                   if (title != null) ...[
                     Text(title!, style: theme.textTheme.titleSmall),

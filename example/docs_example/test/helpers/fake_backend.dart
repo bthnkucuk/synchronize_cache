@@ -6,7 +6,7 @@ import 'package:http/testing.dart';
 /// Just enough of the example backend for the session tests, in memory:
 /// sign-in, sign-out, and `401` without a valid token.
 final class FakeBackend {
-  FakeBackend() {
+  new() {
     client = MockClient(_answer);
   }
 

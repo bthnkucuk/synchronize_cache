@@ -51,7 +51,7 @@ const excluded = {'article_todo_simple'};
 
 /// One file the sync writes: where, and what.
 final class SyncedFile {
-  const SyncedFile(this.name, this.content);
+  const new(this.name, this.content);
 
   /// The file name inside `assets/docs/`.
   final String name;
@@ -62,7 +62,7 @@ final class SyncedFile {
 /// What a sync found: the files it wrote or would write, and the ones that
 /// differ from what is in `assets/docs/`.
 final class SyncReport {
-  const SyncReport({required this.files, required this.stale});
+  const new({required this.files, required this.stale});
 
   final List<SyncedFile> files;
 
@@ -194,7 +194,7 @@ int _sidebarPosition(String source) {
 }
 
 final class _Page {
-  const _Page({
+  const new({
     required this.slug,
     required this.source,
     required this.title,

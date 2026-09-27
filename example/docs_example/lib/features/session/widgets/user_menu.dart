@@ -67,9 +67,7 @@ final class const UserMenu({super.key}) extends StatelessWidget {
             child: compact
                 ? null
                 : Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: AppTokens.spaceSm,
-                    ),
+                    padding: const .symmetric(horizontal: AppTokens.spaceSm),
                     child: Chip(
                       avatar: const Icon(LucideIcons.userRound),
                       label: Text(userId),

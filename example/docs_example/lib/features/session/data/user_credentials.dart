@@ -9,7 +9,7 @@ import 'package:docs_example/features/session/data/auth_client.dart';
 /// the very next request carries. That is the whole refresh story of the
 /// transport, and all this class adds is *when*: after the server said `401`.
 final class UserCredentials {
-  UserCredentials({required this.userId, required this._auth, this._token});
+  new({required this.userId, required this._auth, this._token});
 
   /// Who is signed in.
   final String userId;

@@ -1,11 +1,10 @@
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/components/card.dart';
+import 'package:docs_example/design/src/components/status.dart';
+import 'package:docs_example/design/src/tokens.dart';
+import 'package:docs_example/design/src/typography.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-
-import '../colors.dart';
-import '../tokens.dart';
-import '../typography.dart';
-import 'card.dart';
-import 'status.dart';
 
 /// Where a scenario run stands.
 enum AppResultState {
@@ -14,7 +13,7 @@ enum AppResultState {
   pass('Pass', AppTone.positive, LucideIcons.check),
   fail('Fail', AppTone.negative, LucideIcons.x);
 
-  const AppResultState(this.label, this.tone, this.icon);
+  const new(this.label, this.tone, this.icon);
 
   final String label;
   final AppTone tone;
@@ -28,7 +27,7 @@ enum AppResultState {
 /// hears "S3 result: PASS", and so does a test looking for
 /// `find.bySemanticsLabel('S3 result: PASS')`.
 class AppResultRow extends StatelessWidget {
-  const AppResultRow({
+  const new({
     super.key,
     required this.id,
     required this.title,
@@ -80,19 +79,19 @@ class AppResultRow extends StatelessWidget {
 
     return AppCard(
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: .start,
+        mainAxisSize: .min,
         children: [
           Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: .start,
             children: [
               Padding(
-                padding: const EdgeInsets.only(top: 1),
+                padding: const .only(top: 1),
                 child: Text(
                   id,
                   style: typo.data.copyWith(
                     color: colors.inkMuted,
-                    fontWeight: FontWeight.w700,
+                    fontWeight: .w700,
                     fontSize: 13,
                   ),
                 ),
@@ -115,15 +114,13 @@ class AppResultRow extends StatelessWidget {
             const SizedBox(height: AppTokens.spaceSmPlus),
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.symmetric(
+              padding: const .symmetric(
                 horizontal: AppTokens.spaceSmPlus,
                 vertical: AppTokens.spaceSm,
               ),
               decoration: BoxDecoration(
                 color: colors.wash,
-                borderRadius: const BorderRadius.all(
-                  Radius.circular(AppTokens.radiusSm),
-                ),
+                borderRadius: const .all(Radius.circular(AppTokens.radiusSm)),
                 border: Border(
                   left: BorderSide(
                     color: state == AppResultState.fail

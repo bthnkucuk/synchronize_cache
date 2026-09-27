@@ -71,7 +71,7 @@ TextStyle _display(
   height: height,
   letterSpacing: tracking,
   fontWeight: weight,
-  leadingDistribution: TextLeadingDistribution.even,
+  leadingDistribution: .even,
 );
 
 TextStyle _text(double size, double height, double tracking) => TextStyle(
@@ -79,8 +79,8 @@ TextStyle _text(double size, double height, double tracking) => TextStyle(
   fontSize: size,
   height: height,
   letterSpacing: tracking,
-  fontWeight: FontWeight.w400,
-  leadingDistribution: TextLeadingDistribution.even,
+  fontWeight: .w400,
+  leadingDistribution: .even,
 );
 
 /// The Material type scale in the app's fonts. Display and headline roles
@@ -111,7 +111,7 @@ TextTheme appTextTheme() => TextTheme(
 /// [AppTypography.of]; like the text theme, they carry no color.
 @immutable
 class AppTypography extends ThemeExtension<AppTypography> {
-  const AppTypography({
+  const new({
     required this.prose,
     required this.lead,
     required this.code,
@@ -155,37 +155,37 @@ class AppTypography extends ThemeExtension<AppTypography> {
       fontFamily: AppFonts.text,
       fontSize: 17,
       height: 1.65,
-      fontWeight: FontWeight.w400,
-      leadingDistribution: TextLeadingDistribution.even,
+      fontWeight: .w400,
+      leadingDistribution: .even,
     ),
     lead: TextStyle(
       fontFamily: AppFonts.text,
       fontSize: 19,
       height: 1.55,
-      fontWeight: FontWeight.w400,
-      leadingDistribution: TextLeadingDistribution.even,
+      fontWeight: .w400,
+      leadingDistribution: .even,
     ),
     code: TextStyle(
       fontFamily: AppFonts.mono,
       fontFamilyFallback: AppFonts.fallback,
       fontSize: 13.5,
       height: 1.6,
-      fontWeight: FontWeight.w400,
-      leadingDistribution: TextLeadingDistribution.even,
+      fontWeight: .w400,
+      leadingDistribution: .even,
     ),
     codeInline: TextStyle(
       fontFamily: AppFonts.mono,
       fontFamilyFallback: AppFonts.fallback,
       fontSize: 15,
-      fontWeight: FontWeight.w400,
+      fontWeight: .w400,
     ),
     data: TextStyle(
       fontFamily: AppFonts.mono,
       fontFamilyFallback: AppFonts.fallback,
       fontSize: 12.5,
       height: 1.4,
-      fontWeight: FontWeight.w400,
-      leadingDistribution: TextLeadingDistribution.even,
+      fontWeight: .w400,
+      leadingDistribution: .even,
     ),
     stamp: TextStyle(
       fontFamily: AppFonts.mono,
@@ -193,8 +193,8 @@ class AppTypography extends ThemeExtension<AppTypography> {
       fontSize: 11.5,
       height: 1.1,
       letterSpacing: 1.1,
-      fontWeight: FontWeight.w700,
-      leadingDistribution: TextLeadingDistribution.even,
+      fontWeight: .w700,
+      leadingDistribution: .even,
     ),
     eyebrow: TextStyle(
       fontFamily: AppFonts.display,
@@ -202,8 +202,8 @@ class AppTypography extends ThemeExtension<AppTypography> {
       fontSize: 12,
       height: 1.2,
       letterSpacing: 1.4,
-      fontWeight: FontWeight.w600,
-      leadingDistribution: TextLeadingDistribution.even,
+      fontWeight: .w600,
+      leadingDistribution: .even,
     ),
     chip: TextStyle(
       fontFamily: AppFonts.display,
@@ -211,8 +211,8 @@ class AppTypography extends ThemeExtension<AppTypography> {
       fontSize: 12.5,
       height: 1.15,
       letterSpacing: 0.1,
-      fontWeight: FontWeight.w600,
-      leadingDistribution: TextLeadingDistribution.even,
+      fontWeight: .w600,
+      leadingDistribution: .even,
     ),
   );
 

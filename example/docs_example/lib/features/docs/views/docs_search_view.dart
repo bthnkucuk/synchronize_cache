@@ -86,10 +86,12 @@ final class DocsSearchView extends StatelessWidget {
     ),
     child: BlocSignalBuilder<DocsSearchCubit, DocsSearchState>(
       builder: (context, state) {
-        final rows = <Widget>[
+        // The head of the page; the hits follow it, each built when it
+        // scrolls into view.
+        final head = <Widget>[
           if (!AppDocsColumns.of(context).showsSidebar)
             Padding(
-              padding: const EdgeInsets.only(bottom: AppTokens.spaceMd),
+              padding: const .only(bottom: AppTokens.spaceMd),
               child: DocsSearchField(autofocus: route.search.text.isEmpty),
             ),
           const AppSectionHeader(eyebrow: 'Docs', title: 'Search'),
@@ -121,8 +123,20 @@ final class DocsSearchView extends StatelessWidget {
             ),
           ),
           const SizedBox(height: AppTokens.spaceMd),
-          for (final hit in state.hits)
-            _HitRow(
+        ];
+        final hits = state.hits;
+        return SuperListView.builder(
+          padding: const .fromLTRB(
+            AppTokens.spaceXl,
+            AppTokens.spaceLg,
+            AppTokens.spaceXl,
+            AppTokens.space2xl,
+          ),
+          itemCount: head.length + hits.length,
+          itemBuilder: (context, index) {
+            if (index < head.length) return head[index];
+            final hit = hits[index - head.length];
+            return _HitRow(
               key: ValueKey('${hit.slug}#${hit.anchor}'),
               hit: hit,
               onOpen: () => unawaited(
@@ -130,17 +144,8 @@ final class DocsSearchView extends StatelessWidget {
                   DocsPageRoute(slug: hit.slug, anchor: hit.anchor),
                 ),
               ),
-            ),
-        ];
-        return SuperListView.builder(
-          padding: const EdgeInsets.fromLTRB(
-            AppTokens.spaceXl,
-            AppTokens.spaceLg,
-            AppTokens.spaceXl,
-            AppTokens.space2xl,
-          ),
-          itemCount: rows.length,
-          itemBuilder: (context, index) => rows[index],
+            );
+          },
         );
       },
     ),
@@ -150,7 +155,7 @@ final class DocsSearchView extends StatelessWidget {
 /// What the search found, in the `data` style — or why there is nothing
 /// yet.
 class _Summary extends StatelessWidget {
-  const _Summary({required this.state});
+  const new({required this.state});
 
   final DocsSearchState state;
 
@@ -179,7 +184,7 @@ class _Summary extends StatelessWidget {
     return BlocSignalBuilder<DocsIndex, DocsIndexState>(
       bloc: DI.docsIndex,
       builder: (context, indexing) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: .start,
         children: [
           Text(line, style: typography.data.copyWith(color: colors.ink)),
           if (indexing.phase == DocsIndexPhase.indexing) ...[
@@ -207,7 +212,7 @@ class _Summary extends StatelessWidget {
 }
 
 class _HitRow extends StatelessWidget {
-  const _HitRow({super.key, required this.hit, required this.onOpen});
+  const new({super.key, required this.hit, required this.onOpen});
 
   final DocsSearchHit hit;
   final VoidCallback onOpen;

@@ -153,12 +153,16 @@ final class DocArticle extends StatefulWidget {
 class _DocArticleState extends State<DocArticle> {
   final _scroll = ScrollController();
   final _list = ListController();
+  final _extents = _ArticleExtentPrecalculationPolicy();
 
   List<Widget> _blocks = const [];
   ThemeData? _builtWith;
 
   /// The block each anchor's heading is.
   Map<String, int> _blockOf = const {};
+
+  /// The blocks that are headings.
+  Set<int> _headingBlocks = const {};
 
   /// The `##` and `###` headings by block, in the order of the page: what
   /// the reader's position is told by.
@@ -228,6 +232,7 @@ class _DocArticleState extends State<DocArticle> {
     }
     _blocks = blocks;
     _blockOf = blockOf;
+    _headingBlocks = blockOf.values.toSet();
     _outlineBlocks = outline;
   }
 
@@ -260,9 +265,10 @@ class _DocArticleState extends State<DocArticle> {
   }
 
   /// Tells the route which heading the reader is at, once per frame at
-  /// most, and never in the middle of a layout.
+  /// most, and never in the middle of a layout — for the page's own scroll,
+  /// not a code block's sideways one.
   bool _scrolled(ScrollNotification notification) {
-    if (_readingScheduled) return false;
+    if (notification.depth != 0 || _readingScheduled) return false;
     _readingScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _readingScheduled = false;
@@ -279,34 +285,45 @@ class _DocArticleState extends State<DocArticle> {
     return false;
   }
 
+  /// A heading is a line, anything else a paragraph or so — until the
+  /// block is laid out and measured.
+  double _estimateExtent(int? index, double crossAxisExtent) {
+    if (index == null) return 0;
+    return _headingBlocks.contains(index) ? 56 : 96;
+  }
+
   @override
   Widget build(BuildContext context) {
     final entry = widget.manifest[widget.page.slug];
     final folded = !AppDocsColumns.of(context).showsToc;
     const gutter = EdgeInsets.symmetric(horizontal: AppTokens.spaceXl);
+    // Selection covers the text of the page: the head, the folded outline
+    // and the way to the next page are left out of it.
     final text = CustomScrollView(
       controller: _scroll,
       slivers: [
         SliverPadding(
           padding: gutter.copyWith(top: AppTokens.spaceLg),
           sliver: SliverToBoxAdapter(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (entry != null)
-                  Text(
-                    entry.group.toUpperCase(),
-                    style: AppTypography.of(context).eyebrow
-                        .copyWith(color: AppColors.of(context).inkMuted),
-                  ),
-                if (folded && widget.page.outline.isNotEmpty)
-                  _FoldedOutline(
-                    page: widget.page,
-                    route: widget.route,
-                    onSelect: (heading) =>
-                        widget.route.showAnchor(_coordinator, heading.anchor),
-                  ),
-              ],
+            child: SelectionContainer.disabled(
+              child: Column(
+                crossAxisAlignment: .stretch,
+                children: [
+                  if (entry != null)
+                    Text(
+                      entry.group.toUpperCase(),
+                      style: AppTypography.of(context).eyebrow
+                          .copyWith(color: AppColors.of(context).inkMuted),
+                    ),
+                  if (folded && widget.page.outline.isNotEmpty)
+                    _FoldedOutline(
+                      page: widget.page,
+                      route: widget.route,
+                      onSelect: (heading) =>
+                          widget.route.showAnchor(_coordinator, heading.anchor),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
@@ -314,6 +331,11 @@ class _DocArticleState extends State<DocArticle> {
           padding: gutter,
           sliver: SuperSliverList(
             listController: _list,
+            // Every block is laid out ahead of the reader, a few
+            // milliseconds a frame: the scrollbar stops jumping and a jump
+            // to a heading lands where it aims.
+            extentPrecalculationPolicy: _extents,
+            extentEstimation: _estimateExtent,
             delegate: SliverChildBuilderDelegate(
               (context, index) => _blocks[index],
               childCount: _blocks.length,
@@ -323,9 +345,11 @@ class _DocArticleState extends State<DocArticle> {
         SliverPadding(
           padding: gutter,
           sliver: SliverToBoxAdapter(
-            child: _PageFooter(
-              slug: widget.page.slug,
-              manifest: widget.manifest,
+            child: SelectionContainer.disabled(
+              child: _PageFooter(
+                slug: widget.page.slug,
+                manifest: widget.manifest,
+              ),
             ),
           ),
         ),
@@ -338,14 +362,21 @@ class _DocArticleState extends State<DocArticle> {
   }
 }
 
+/// Lays out every block of a page ahead of the reader — a page is a few
+/// hundred blocks at most — within super_sliver_list's layout budget of a
+/// few milliseconds a frame.
+final class _ArticleExtentPrecalculationPolicy
+    extends ExtentPrecalculationPolicy {
+  @override
+  bool shouldPrecalculateExtents(ExtentPrecalculationContext context) =>
+      context.numberOfItems <= 600 &&
+      context.numberOfItemsWithEstimatedExtent > 0;
+}
+
 /// "On this page", folded over the text where the docs have no column for
 /// it.
 class _FoldedOutline extends StatelessWidget {
-  const _FoldedOutline({
-    required this.page,
-    required this.route,
-    required this.onSelect,
-  });
+  const new({required this.page, required this.route, required this.onSelect});
 
   final DocPage page;
   final DocsPageRoute route;
@@ -353,8 +384,8 @@ class _FoldedOutline extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ExpansionTile(
-    tilePadding: EdgeInsets.zero,
-    childrenPadding: const EdgeInsets.only(bottom: AppTokens.spaceSm),
+    tilePadding: .zero,
+    childrenPadding: const .only(bottom: AppTokens.spaceSm),
     leading: const Icon(LucideIcons.listTree),
     title: const Text('On this page'),
     children: [
@@ -371,14 +402,14 @@ class _FoldedOutline extends StatelessWidget {
 /// A `##` or `###` heading, with a link to itself: a tap puts the heading's
 /// anchor into the URL, to share or to come back to.
 class _LinkableHeading extends StatelessWidget {
-  const _LinkableHeading({required this.onLink, required this.child});
+  const new({required this.onLink, required this.child});
 
   final VoidCallback onLink;
   final Widget child;
 
   @override
   Widget build(BuildContext context) => Row(
-    crossAxisAlignment: CrossAxisAlignment.end,
+    crossAxisAlignment: .end,
     children: [
       Expanded(child: child),
       IconButton(
@@ -393,7 +424,7 @@ class _LinkableHeading extends StatelessWidget {
 
 /// The pages before and after this one, and where its source is.
 class _PageFooter extends StatelessWidget {
-  const _PageFooter({required this.slug, required this.manifest});
+  const new({required this.slug, required this.manifest});
 
   final String slug;
   final DocsManifest manifest;
@@ -423,7 +454,7 @@ class _PageFooter extends StatelessWidget {
     // Side by side where they fit; on a phone, one above the other.
     final neighbours = AppWindowSize.of(context) == AppWindowSize.compact
         ? Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+            crossAxisAlignment: .stretch,
             children: [
               ?previous,
               if (previous != null && next != null)
@@ -432,7 +463,7 @@ class _PageFooter extends StatelessWidget {
             ],
           )
         : Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: .start,
             children: [
               Expanded(child: previous ?? const SizedBox.shrink()),
               const SizedBox(width: AppTokens.spaceMd),
@@ -440,12 +471,9 @@ class _PageFooter extends StatelessWidget {
             ],
           );
     return Padding(
-      padding: const EdgeInsets.only(
-        top: AppTokens.spaceXl,
-        bottom: AppTokens.space2xl,
-      ),
+      padding: const .only(top: AppTokens.spaceXl, bottom: AppTokens.space2xl),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        crossAxisAlignment: .stretch,
         children: [
           neighbours,
           const SizedBox(height: AppTokens.spaceMd),
@@ -468,7 +496,7 @@ class _PageFooter extends StatelessWidget {
 }
 
 class _Neighbour extends StatelessWidget {
-  const _Neighbour({
+  const new({
     required this.label,
     required this.page,
     required this.icon,
@@ -497,7 +525,7 @@ class _Neighbour extends StatelessWidget {
             : CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisSize: MainAxisSize.min,
+            mainAxisSize: .min,
             children: [
               if (!end) Icon(icon, size: AppTokens.iconSm),
               if (!end) const SizedBox(width: AppTokens.spaceXs),
@@ -507,7 +535,7 @@ class _Neighbour extends StatelessWidget {
                   style: AppTypography.of(context).eyebrow
                       .copyWith(color: colors.inkMuted),
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  overflow: .ellipsis,
                 ),
               ),
               if (end) const SizedBox(width: AppTokens.spaceXs),

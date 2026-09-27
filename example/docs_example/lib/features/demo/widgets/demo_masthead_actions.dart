@@ -19,7 +19,7 @@ final class const DemoMastheadActions({super.key}) extends StatelessWidget {
           final session = state.session;
           if (session == null) return const SizedBox.shrink();
           return Row(
-            mainAxisSize: MainAxisSize.min,
+            mainAxisSize: .min,
             children: [
               SyncStatusPill(session: session),
               const UserMenu(),

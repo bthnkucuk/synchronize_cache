@@ -1,7 +1,6 @@
-import 'package:flutter/material.dart' show ThemeMode;
-
 import 'package:docs_example/database/device_database.dart';
 import 'package:docs_example/database/settings_store.dart';
+import 'package:flutter/material.dart' show ThemeMode;
 
 /// What a device remembers that belongs to no user: the theme it shows, and
 /// who its users are — not their data, which is in their own databases.
@@ -9,8 +8,7 @@ import 'package:docs_example/database/settings_store.dart';
 /// Kept in the device's own database ([DeviceDatabase]): it is read before
 /// anybody is signed in, and it outlives every user's session.
 final class DeviceSettings {
-  DeviceSettings(DeviceDatabase db)
-    : _settings = SettingsStore(db, db.appSettings);
+  new(DeviceDatabase db) : _settings = SettingsStore(db, db.appSettings);
 
   final SettingsStore _settings;
 

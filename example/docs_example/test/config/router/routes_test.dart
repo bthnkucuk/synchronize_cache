@@ -1,6 +1,7 @@
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/sticky_query.dart';
+import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/design/views/design_discard_dialog_view.dart';
 import 'package:docs_example/features/design/views/design_sheet_view.dart';
@@ -200,6 +201,36 @@ void main() {
       await app.coordinator.navigate(DocsPageRoute(slug: 'quick-start'));
       await app.settle(tester);
       expect(app.location.toString(), '/docs/quick-start?device=B');
+
+      await app.close(tester);
+    });
+
+    testWidgets('a link opens what its URL opens; a route without a deep '
+        'link of its own is navigated to, and the other sections keep '
+        'their stacks', (tester) async {
+      final app = TestApp(bundle: bundle, signedIn: 'alice');
+      await app.pump(tester, location: '/app/todos/42');
+      await TestApp.drive(
+        tester,
+        app.coordinator.openLink(DocsPageRoute(slug: 'sync-engine')),
+      );
+      await app.settle(tester);
+      expect(app.location.path, '/docs/sync-engine');
+
+      await TestApp.drive(tester, app.coordinator.openLink(LogsRoute()));
+      await app.settle(tester);
+      expect(app.location.path, '/logs');
+      expect(app.coordinator.module.docsPath.stack, [
+        DocsPageRoute(slug: 'sync-engine'),
+      ]);
+      expect(app.coordinator.module.demoPath.stack, [
+        isA<DemoTabsLayout>(),
+        TodoDetailRoute(id: '42'),
+      ]);
+      expect(
+        app.coordinator.lastNavigationCommit!.historyIntent,
+        NavigationHistoryIntent.push,
+      );
 
       await app.close(tester);
     });

@@ -16,6 +16,10 @@ analyzer:
     - web/**
     - android/**
     - macos/**
+    # The phase-1 layout, replaced by lib/config/ and lib/features/ and
+    # imported by nothing. The refactor was not allowed to delete it:
+    # delete lib/app/ and this line.
+    - lib/app/**
 
 linter:
   # The lint rules applied to this project can be customized in the
@@ -34,6 +38,11 @@ linter:
     prefer_const_declarations: true
     prefer_const_literals_to_create_immutables: true
     unnecessary_const: true
+    # ire's conventions (Dart 3.13): `new` constructors — `const new(…)`,
+    # `factory from(…)` — package imports only, imports in order.
+    unnecessary_type_name_in_constructor: true
+    always_use_package_imports: true
+    directives_ordering: true
 
 # Additional information about this file can be found at
 # https://dart.dev/guides/language/analysis-options

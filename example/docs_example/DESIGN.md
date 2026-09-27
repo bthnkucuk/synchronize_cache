@@ -182,17 +182,26 @@ Breakpoints (window width): **compact** < 640 ≤ **medium** < 1024 ≤
 (`pageMaxWidth`), docs sidebar 272, on-page TOC 224, sheets ≤ 640, dialogs ≤
 560, toasts 380.
 
-### The app shell (`AppShell`)
+### The frame (`AppMasthead`, `AppNavRail`, `AppBottomBar`)
+
+There is no frame widget: the router's layout route that owns the screen
+builds the frame — one `Scaffold` with an `AppMasthead` as its app bar — from
+these pieces.
 
 - **Phone**: the masthead (app bar on the paper, 2 px ink rule under it), the
-  body at full width, a bottom bar (2 px rule on top; the selected
-  destination on a yellow sticker). At most 5 destinations, at most 2 actions
-  in the masthead — put the rest in a menu.
-- **Tablet**: the masthead over a rail (icons with labels, yellow sticker for
-  the selected one, 2 px ink rule at its edge); the body at full width.
-- **Desktop**: the same, and the body is centered and capped at
-  `maxContentWidth` (880). A page that lays out its own columns (docs, landing)
-  passes `maxContentWidth: double.infinity`.
+  body at full width, a bottom bar (`AppBottomBar`: 2 px rule on top; the
+  selected destination on a yellow sticker). At most 5 destinations, at most 2
+  actions in the masthead — put the rest in a menu.
+- **Tablet**: the masthead over a rail (`AppNavRail`: icons with labels,
+  yellow sticker for the selected one, 2 px ink rule at its edge); the body at
+  full width.
+- **Desktop**: the same; a section that is not laid out in columns of its own
+  (the demo) is centered and capped at `contentMaxWidth` (880).
+- The masthead's `search` slot, first of its actions, holds the search
+  trigger.
+- One tree at every width: only the chrome around the body changes — the
+  rail, the bottom bar, the cap — so a resize keeps the navigators, the
+  routes pushed on them and what was typed.
 - A `selectedIndex` outside the destinations selects nothing (a page that is
   none of them). The rail scrolls on a short window instead of overflowing.
 - The floating action button sits bottom-right of the scaffold at every width.
@@ -229,9 +238,10 @@ Full width inside the shell (or without it), content capped at 1200 with
 
 ### The docs page
 
-Inside `AppShell(maxContentWidth: double.infinity)`, laid out by
+Inside the frame at its whole width (uncapped), laid out by
 `AppDocsLayout(sidebar:, content:, toc:)`; `AppDocsColumns.of(context)` says
-which columns are showing.
+which columns are showing. The text keeps its state while the columns
+around it come and go with the window's width.
 
 - **≥ 1280**: sidebar (272) | 2 px ink rule | text | hairline | on-page TOC
   (224). **1024–1279**: sidebar | text. **< 1024**: the text alone.
@@ -248,7 +258,8 @@ which columns are showing.
   the h2 and h3 headings as text links (h3 indented 12), the current section in
   `titleSmall` with a 2 px ink bar at its start.
 - **Below 1024**: a "Contents" `IconButton` (`LucideIcons.panelLeft`) in the
-  masthead opens the sidebar as a sheet (`AppSheet.show`); the TOC folds into
+  masthead pushes the page's contents as a sheet route
+  (`/docs/:slug/contents`); the TOC folds into
   an "On this page" `ExpansionTile` over the text; the search field moves to a
   search `IconButton` in the masthead that opens the search route.
 - **Search results**: `AppListRow`s, the page and section as the title, the
@@ -321,17 +332,19 @@ Every component is in `DesignGallery`; states are listed as they appear.
   strip of the page above it. Phone: edge to edge, clear of the home
   indicator, above the keyboard. Wider: floating, centered, at most 640 wide,
   24 above the bottom edge, all corners rounded and a 6 px shadow. The content
-  scrolls inside the sheet. **A sheet with content of its own is a route**
-  (`AppSheet.page` from the router — the back button closes it, a refresh
-  brings it back, a link opens it); `AppSheet.show` only for a pick list or a
-  one-line confirmation. `dismissible: false` ignores the barrier and back
-  and springs back when dragged; its content must offer the way out.
+  scrolls inside the sheet. **Every sheet is a route** (`AppSheet.page` from
+  the router — pushed over the page on screen, which stays; the back button
+  closes it, a refresh brings it back, a link opens it). A picker is a sheet
+  route that pops what was picked. There is no other way to open a sheet.
+  `dismissible: false` ignores the barrier and back and springs back when
+  dragged; its content must offer the way out.
   `AppSheetLayout(title:, body:, actions:)` gives a sheet a header with a
   close button, a scrolling body and actions pinned under a 2 px rule.
-- **Dialogs** (`showDialog` + `AlertDialog`, themed) — a sheet, 2 px outline,
-  6 px shadow, radius 6, ≤ 560 wide; title in `headlineSmall`; actions
-  `TextButton` (way back) then the main button. Keep dialogs for confirmations;
-  anything with fields is a sheet route.
+- **Dialogs** (`AppDialog.page` from the router + `AlertDialog`, themed) — a
+  route as well, popped with the decision; a sheet, 2 px outline, 6 px shadow,
+  radius 6, ≤ 560 wide; title in `headlineSmall`; actions `TextButton` (way
+  back) then the main button. Keep dialogs for confirmations; anything with
+  fields is a sheet route.
 - **Empty and error states** (`AppEmptyState`, `AppEmptyState.error`) — an
   icon on a 64 px raised square (tomato sticker for errors), a `titleLarge`
   title, one sentence that says what to do, at most one action. Centered, ≤ 440
@@ -450,8 +463,9 @@ MaterialApp.router(
   `ScrollConfiguration` inside a sheet.
 - Sheet routes: `StackTransition.custom(builder: …, pageBuilder: (context,
   key, child) => AppSheet.page(key: key, child: child))` on a route that mixes
-  in `RouteTransition`. A sheet page that is there when the navigator is
-  built (after a refresh) opens without animation, fully open.
+  in `RouteTransition`; dialog routes the same with `AppDialog.page`. A sheet
+  page that is there when the navigator is built (after a refresh) opens
+  without animation, fully open.
 - The `assets:` list in `pubspec.yaml` already holds the fonts' license texts;
   add other assets to the same list.
 
@@ -470,9 +484,9 @@ MaterialApp.router(
       `AppEmptyState.error`).
 - [ ] Item sync state is an `AppStatusChip`, connection state the
       `AppStatusPill`, verdicts `AppStamp`s.
-- [ ] A form or a decision is a sheet route (`AppSheet.page`); `AppSheet.show`
-      only for pick lists and one-line confirmations; every sheet has a way
-      out.
+- [ ] A form, a pick list or a decision is a route — a sheet
+      (`AppSheet.page`) or a dialog (`AppDialog.page`) — pushed over the page
+      on screen; every sheet has a way out.
 - [ ] Toasts only for results nobody must act on; destructive actions are
       confirmed with `AppButtonStyles.danger`.
 - [ ] Lists keep room for shadows (padding ≥ `shadowMd` right and below, gaps

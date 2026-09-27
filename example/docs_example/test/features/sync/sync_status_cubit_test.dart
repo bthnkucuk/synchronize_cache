@@ -1,7 +1,6 @@
-import 'package:docs_example/features/sync/cubit/sync_status_cubit.dart';
-
 import 'dart:async';
 
+import 'package:docs_example/features/sync/cubit/sync_status_cubit.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';

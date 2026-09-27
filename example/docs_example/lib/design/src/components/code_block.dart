@@ -1,16 +1,15 @@
 import 'dart:async';
 
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/components/status.dart';
+import 'package:docs_example/design/src/hard_shadow.dart';
+import 'package:docs_example/design/src/theme.dart';
+import 'package:docs_example/design/src/tokens.dart';
+import 'package:docs_example/design/src/typography.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:markdown_widget/markdown_widget.dart' show highLightSpans;
-
-import '../colors.dart';
-import '../hard_shadow.dart';
-import '../theme.dart';
-import '../tokens.dart';
-import '../typography.dart';
-import 'status.dart';
 
 /// A block of code, printed on its own sheet: a header strip with the
 /// language stamped on it and a Copy button, then the code in JetBrains
@@ -20,7 +19,7 @@ import 'status.dart';
 /// The docs render every fenced block with it (through
 /// [AppMarkdownStyle]); the landing page and screens use it directly.
 class AppCodeBlock extends StatefulWidget {
-  const AppCodeBlock({
+  const new({
     super.key,
     required this.code,
     this.language,
@@ -119,19 +118,19 @@ class _AppCodeBlockState extends State<AppCodeBlock> {
     return Container(
       decoration: AppDecorations.raised(colors),
       child: ClipRRect(
-        borderRadius: const BorderRadius.all(
+        borderRadius: const .all(
           Radius.circular(AppTokens.radiusMd - AppTokens.borderWidth),
         ),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: .stretch,
+          mainAxisSize: .min,
           children: [
             if (hasHeader)
               Container(
                 constraints: const BoxConstraints(
                   minHeight: AppTokens.minTarget,
                 ),
-                padding: const EdgeInsets.only(
+                padding: const .only(
                   left: AppTokens.spaceSmPlus,
                   right: AppTokens.spaceXs,
                 ),
@@ -160,7 +159,7 @@ class _AppCodeBlockState extends State<AppCodeBlock> {
                             child: Text(
                               widget.title!,
                               maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                              overflow: .ellipsis,
                               style: typo.data.copyWith(color: colors.inkMuted),
                             ),
                           )
@@ -195,8 +194,8 @@ class _AppCodeBlockState extends State<AppCodeBlock> {
               ),
             SingleChildScrollView(
               controller: _scroll,
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.fromLTRB(
+              scrollDirection: .horizontal,
+              padding: const .fromLTRB(
                 AppTokens.spaceMd,
                 AppTokens.spaceSmPlus,
                 AppTokens.spaceMd,
@@ -217,7 +216,7 @@ class _AppCodeBlockState extends State<AppCodeBlock> {
 abstract final class AppSyntax {
   /// highlight.js class names to styles, for [highLightSpans].
   static Map<String, TextStyle> theme(AppColors c) {
-    final keyword = TextStyle(color: c.infoText, fontWeight: FontWeight.w700);
+    final keyword = TextStyle(color: c.infoText, fontWeight: .w700);
     final string = TextStyle(color: c.positiveText);
     final number = TextStyle(color: c.conflictText);
     final type = TextStyle(color: c.cautionText);
@@ -253,8 +252,8 @@ abstract final class AppSyntax {
       'meta': meta,
       'meta-keyword': meta,
       'deletion': meta,
-      'emphasis': const TextStyle(fontStyle: FontStyle.italic),
-      'strong': const TextStyle(fontWeight: FontWeight.w700),
+      'emphasis': const TextStyle(fontStyle: .italic),
+      'strong': const TextStyle(fontWeight: .w700),
     };
   }
 

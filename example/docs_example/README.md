@@ -6,9 +6,10 @@ documentation with a full-text search that runs on `search_engine` in the
 browser, and — being ported in phase 2 — the demo app that replaces
 `example/todo_advanced/frontend`.
 
-Every screen is a URL. A link from outside, a refresh, the browser's back and
-forward all land where they should: `/docs/sync-engine#users`,
-`/docs/search?q=cursor&sort=recency`, `/app/todos/42?device=B`.
+Every screen is a URL — every sheet and every dialog too. A link from
+outside, a refresh, the browser's back and forward all land where they
+should: `/docs/sync-engine#users`, `/docs/search?q=cursor&sort=recency`,
+`/app/todos/42?device=B`, `/docs/quick-start/contents`, `/design/sort`.
 
 ## Run it
 
@@ -85,26 +86,53 @@ and indexed again. The search's state is its URL:
 
 ```sh
 fvm flutter test
-fvm flutter analyze
-fvm dart format --set-exit-if-changed lib test tool
+fvm dart analyze
+fvm dart format --set-exit-if-changed .
 ```
 
-The widget tests run the app as `main` builds it, on in-memory databases and
-a backend that lives in memory (`test/helpers/`), at phone and desktop sizes.
+The widget tests run the app as `bootstrap` builds it — the same services in
+`DI` — on in-memory databases and a backend that lives in memory
+(`test/helpers/`), at phone and desktop sizes. The tests mirror `lib/`:
+`test/config/router/` for the router and its rules, `test/features/<feature>/`
+for each feature, `test/design/` for the design system.
+
+## Navigation
+
+The routes follow ire's apps: a route is `<Feature>Route extends AppRoute`
+at the top of its `<feature>_view.dart`, next to the `<Feature>View` it
+builds; a tab is a `<Feature>Tab`, a sheet a `<Feature>SheetRoute`, a dialog
+a `<Feature>DialogRoute`, a layout a `<Feature>Layout`, a redirect rule a
+`<Condition>Rule`. `lib/config/router/module.dart` is the URL table (one
+manifest fragment per section, bound to the routes), `coordinator.dart` the
+`AppCoordinator` with the app-wide redirect chain in its order.
+
+- In the app, a screen is opened with zenrouter's own `navigate`, and a
+  sheet, a dialog or a page over a tab with its own `push`: over what is on
+  screen, which stays the page below. A picker or a dialog pops a typed
+  result to whoever pushed it.
+- Opened from its URL — a link, a refresh, back and forward — a route that
+  is only shown over another (`StackedRoute`) brings its parent beneath it
+  first: `/app/todos/42` is the todos tab with the todo over it. A demo tab
+  (`DemoTab`) closes what lies over the tabs. `AppCoordinator.openLink` opens
+  a route the way its URL does.
 
 ## The stack, and where it lives
 
 | What | Where |
 |---|---|
-| Routing: zenrouter's `RouteManifest`, one fragment per section, one `AppCoordinator` | `lib/app/router/` |
-| The site's shell (Home, Docs, App, Logs) | `lib/app/shell_view.dart` |
-| State: `bloc_signals` cubits | next to what they serve: `lib/session/`, `lib/sync/`, `lib/docs/cubits/`, `lib/docs/docs_index.dart` |
-| Logging: one `Talker`, shown at `/logs` | `lib/app/logging.dart`, `lib/logs/` |
-| The design system ("Hard Copy") and its gallery at `/design` | `lib/design/`, `DESIGN.md` |
-| Landing page | `lib/home/` |
-| Docs: source, parsing, links, index, screens | `lib/docs/` |
+| Start: `main` → `bootstrap` (services in `DI`, error handlers) → `App` | `lib/main.dart`, `lib/bootstrap.dart`, `lib/app.dart` |
+| Services: get_it's `DI`, `registerDependencies`, typed getters | `lib/config/di.dart` |
+| Routing: `AppRoute`, `BaseCoordinator`, the URL table, the rules | `lib/config/router/` |
+| The site's frame (Home, Docs, App, Logs) — a layout route | `lib/features/shell/` |
+| State: `bloc_signals` cubits | `lib/features/<feature>/cubit/`, the theme in `lib/config/theme/` |
+| Messages and toasts: `Message`, `MessageSink`, `ToastChrome` | `lib/core/message/` |
+| Logging: one `Talker`, shown at `/logs` | `lib/core/logging/`, `lib/features/logs/` |
+| The design system ("Hard Copy") | `lib/design/`, `DESIGN.md` |
+| The gallery at `/design`, its sheets and dialog as routes | `lib/features/design/` |
+| Landing page, not found | `lib/features/home/` |
+| Docs: source, parsing, links, index, screens | `lib/features/docs/` |
 | The device's database (settings, docs index) and a user's | `lib/database/` |
-| Users, sign-in, one database per device and user | `lib/session/`, `lib/auth/` |
-| Sync status: the core's events, the wake channel, the outbox | `lib/sync/` |
-| The demo's shell and screens | `lib/demo/` |
+| Users, sign-in, one database per device and user | `lib/features/session/` |
+| Sync status: the core's events, the wake channel, the outbox | `lib/features/sync/` |
+| The demo's layout, tabs and screens | `lib/features/demo/`, `todos/`, `notes/`, `search/`, `lab/`, `sync_log/` |
 | Docs sync and the static server | `tool/` |

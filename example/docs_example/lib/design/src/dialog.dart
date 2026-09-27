@@ -1,6 +1,5 @@
+import 'package:docs_example/design/src/colors.dart';
 import 'package:flutter/material.dart';
-
-import 'colors.dart';
 
 /// Dialogs: a decision — "Discard this change?", "Forget alice on this
 /// device?" — over the page that asked.
@@ -39,7 +38,7 @@ abstract final class AppDialog {
 /// [DialogRoute] over the design's scrim. Build it with [AppDialog.page] —
 /// ire's `DialogPageX`.
 class AppDialogPage<T> extends Page<T> {
-  const AppDialogPage({
+  const new({
     required this.child,
     super.key,
     this.dismissible = true,

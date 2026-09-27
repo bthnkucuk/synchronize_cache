@@ -1,9 +1,8 @@
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/hard_shadow.dart';
+import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-
-import '../colors.dart';
-import '../hard_shadow.dart';
-import '../tokens.dart';
 
 /// What a screen shows when it has nothing to show — no todos yet, no sync
 /// events, no search hits — or when loading it failed.
@@ -13,7 +12,7 @@ import '../tokens.dart';
 /// space is shorter than it is, so it never overflows; in a scroll view,
 /// put it in a `SliverFillRemaining(hasScrollBody: false)`.
 class AppEmptyState extends StatelessWidget {
-  const AppEmptyState({
+  const new({
     super.key,
     required this.icon,
     required this.title,
@@ -24,7 +23,7 @@ class AppEmptyState extends StatelessWidget {
 
   /// The error state: a tomato sticker instead of the plain square, and
   /// usually a "Try again" [action].
-  const AppEmptyState.error({
+  const new error({
     super.key,
     required this.title,
     this.message,
@@ -50,16 +49,16 @@ class AppEmptyState extends StatelessWidget {
     final tone = this.tone;
     return Center(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.all(AppTokens.spaceLg),
+        padding: const .all(AppTokens.spaceLg),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 440),
           child: Column(
-            mainAxisSize: MainAxisSize.min,
+            mainAxisSize: .min,
             children: [
               Container(
                 width: 64,
                 height: 64,
-                alignment: Alignment.center,
+                alignment: .center,
                 decoration: tone == null
                     ? AppDecorations.raised(colors)
                     : AppDecorations.sticker(
@@ -78,7 +77,7 @@ class AppEmptyState extends StatelessWidget {
               Text(
                 title,
                 style: theme.textTheme.titleLarge,
-                textAlign: TextAlign.center,
+                textAlign: .center,
               ),
               if (message != null) ...[
                 const SizedBox(height: AppTokens.spaceSm),
@@ -87,7 +86,7 @@ class AppEmptyState extends StatelessWidget {
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: colors.inkMuted,
                   ),
-                  textAlign: TextAlign.center,
+                  textAlign: .center,
                 ),
               ],
               if (action != null) ...[

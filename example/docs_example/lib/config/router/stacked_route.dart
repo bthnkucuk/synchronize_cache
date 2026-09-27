@@ -23,7 +23,7 @@ mixin StackedRoute on AppRoute implements RouteDeepLink {
   AppRoute get parent;
 
   @override
-  DeeplinkStrategy get deeplinkStrategy => DeeplinkStrategy.custom;
+  DeeplinkStrategy get deeplinkStrategy => .custom;
 
   @override
   Future<void> deeplinkHandler(
@@ -90,7 +90,7 @@ mixin RouteSheet on StackedRoute implements RouteTransition {
   /// entry already.)
   @override
   void onDidPop(Object? result, covariant CoordinatorCore? coordinator) {
-    coordinator?.recordHistoryIntent(NavigationHistoryIntent.replace);
+    coordinator?.recordHistoryIntent(.replace);
     super.onDidPop(result, coordinator);
   }
 }
@@ -130,7 +130,7 @@ mixin RouteDialog on StackedRoute implements RouteTransition {
   /// place of its own.
   @override
   void onDidPop(Object? result, covariant CoordinatorCore? coordinator) {
-    coordinator?.recordHistoryIntent(NavigationHistoryIntent.replace);
+    coordinator?.recordHistoryIntent(.replace);
     super.onDidPop(result, coordinator);
   }
 }

@@ -1,6 +1,5 @@
-import 'package:drift/drift.dart';
-
 import 'package:docs_example/database/tables/app_settings.drift.dart';
+import 'package:drift/drift.dart';
 
 /// Reads and writes the key/value settings of one database.
 ///
@@ -8,7 +7,7 @@ import 'package:docs_example/database/tables/app_settings.drift.dart';
 /// every user's (their sync preferences), so one class serves both: it is
 /// given the database and its table.
 class SettingsStore {
-  SettingsStore(this._db, this._table);
+  new(this._db, this._table);
 
   final GeneratedDatabase _db;
   final $AppSettingsTable _table;

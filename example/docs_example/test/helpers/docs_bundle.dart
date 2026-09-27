@@ -10,10 +10,10 @@ import 'package:flutter/services.dart';
 /// complete; this bundle answers synchronously, so a page renders within a
 /// pump — the same bytes the app bundles.
 final class DocsTestBundle extends CachingAssetBundle {
-  DocsTestBundle._(this._files);
+  new _(this._files);
 
   /// Reads every file of `assets/docs/`. Call it in `setUpAll`.
-  factory DocsTestBundle.load() => DocsTestBundle._({
+  factory load() => DocsTestBundle._({
     for (final file in Directory('assets/docs').listSync().whereType<File>())
       'assets/docs/${file.uri.pathSegments.last}': file.readAsBytesSync(),
   });

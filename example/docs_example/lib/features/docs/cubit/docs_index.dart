@@ -2,14 +2,13 @@ import 'dart:async';
 
 import 'package:bloc_signals/bloc_signals.dart';
 import 'package:diacritic/diacritic.dart';
-import 'package:flutter/foundation.dart' show immutable;
-import 'package:http/http.dart' as http;
-import 'package:search_engine/search_engine.dart';
-
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/database/device_database.dart';
 import 'package:docs_example/features/docs/data/docs_library.dart';
 import 'package:docs_example/features/docs/data/docs_source.dart';
+import 'package:flutter/foundation.dart' show immutable;
+import 'package:http/http.dart' as http;
+import 'package:search_engine/search_engine.dart';
 
 /// How the docs are indexed and searched: like the demo app's search —
 /// dotless `ı` folded for Turkish readers, the long tail of Latin letters
@@ -39,7 +38,7 @@ enum DocsIndexPhase {
 /// What the docs index is doing, for a status line.
 @immutable
 final class DocsIndexState {
-  const DocsIndexState({
+  const new({
     this.phase = DocsIndexPhase.idle,
     this.pages = 0,
     this.written = 0,
@@ -90,7 +89,7 @@ final class DocsIndexState {
 /// that changed is simply written again with its new hash: the triggers
 /// queue it, and the engine reads the new body.
 final class DocsIndex extends CubitSignal<DocsIndexState> {
-  DocsIndex({
+  new({
     required this._db,
     required this._library,
     SearchConfig? config,

@@ -50,7 +50,7 @@ final class const DesignSortSheetView({super.key}) extends StatelessWidget {
         title: 'Sort results',
         subtitle: 'A picker with a path of its own; it pops what you pick.',
         body: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+          crossAxisAlignment: .stretch,
           children: [
             for (final (sort, value) in DesignSortSheetRoute.sorts) ...[
               AppChoiceCard(

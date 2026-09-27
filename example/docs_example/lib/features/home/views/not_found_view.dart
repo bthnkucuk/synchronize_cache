@@ -48,7 +48,7 @@ final class NotFoundView extends StatelessWidget {
     action: Wrap(
       spacing: AppTokens.spaceSm,
       runSpacing: AppTokens.spaceSm,
-      alignment: WrapAlignment.center,
+      alignment: .center,
       children: [
         FilledButton(
           onPressed: () => unawaited(DI.coordinator.navigate(LandingRoute())),

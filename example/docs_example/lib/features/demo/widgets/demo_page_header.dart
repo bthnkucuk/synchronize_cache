@@ -19,7 +19,7 @@ final class DemoPageHeader extends StatelessWidget {
         ),
       ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(
+        padding: const .symmetric(
           horizontal: AppTokens.spaceSm,
           vertical: AppTokens.spaceXs,
         ),
@@ -35,7 +35,7 @@ final class DemoPageHeader extends StatelessWidget {
               child: Text(
                 title,
                 style: Theme.of(context).textTheme.titleLarge,
-                overflow: TextOverflow.ellipsis,
+                overflow: .ellipsis,
               ),
             ),
           ],

@@ -1,5 +1,9 @@
 import 'dart:async';
 
+import 'package:docs_example/config/router/app_route.dart';
+import 'package:docs_example/config/router/coordinator.dart';
+import 'package:docs_example/config/router/stacked_route.dart';
+import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/design/views/design_discard_dialog_view.dart';
 import 'package:docs_example/features/design/views/design_sheet_view.dart';
 import 'package:docs_example/features/design/views/design_sort_sheet_view.dart';
@@ -12,6 +16,7 @@ import 'package:zenrouter/zenrouter.dart';
 
 import '../../helpers/docs_bundle.dart';
 import '../../helpers/test_app.dart';
+import '../../helpers/test_coordinator.dart';
 
 /// `/design`'s sheets and dialog are routes with paths of their own —
 /// `/design/sheet`, `/design/sort`, `/design/discard` — pushed over the
@@ -38,6 +43,7 @@ void main() {
           )
           .first,
     );
+    await tester.pump(); // lays the gallery out where it was scrolled to
     await tester.tap(find.text(label));
     await app.settle(tester);
     await tester.pump(const Duration(seconds: 1)); // the sheet slides in
@@ -214,5 +220,65 @@ void main() {
     expect(tester.takeException(), isNull);
 
     await app.close(tester);
+  });
+
+  test('closed by a tap on its barrier, the dialog leaves the URL of the '
+      'page below in place of its own', () {
+    final coordinator = TestCoordinator();
+    addTearDown(coordinator.dispose);
+    DesignDiscardDialogRoute().onDidPop(null, coordinator);
+    expect(coordinator.consumeHistoryIntent(), NavigationHistoryIntent.replace);
+  });
+
+  group('the routes on their own', () {
+    test('each lies on the home stack over the gallery, brings the gallery '
+        'when opened from its URL, and reads back from its URL', () async {
+      final coordinator = AppCoordinator();
+      addTearDown(coordinator.dispose);
+      for (final (route, url) in <(StackedRoute, String)>[
+        (DesignSheetRoute(), '/design/sheet'),
+        (DesignSortSheetRoute(), '/design/sort'),
+        (DesignDiscardDialogRoute(), '/design/discard'),
+      ]) {
+        expect(route.layout, HomeLayout, reason: url);
+        expect(route.parent, gallery, reason: url);
+        expect(route.deeplinkStrategy, DeeplinkStrategy.custom, reason: url);
+        expect(route.toUri().toString(), url);
+        expect(await coordinator.parseRouteFromUri(Uri.parse(url)), route);
+      }
+      expect(gallery.layout, HomeLayout);
+      expect(gallery.toUri().toString(), '/design');
+    });
+
+    testWidgets('the sheets are the design\'s sheet pages, the dialog its '
+        'dialog page, each named for the log', (tester) async {
+      final coordinator = AppCoordinator();
+      addTearDown(coordinator.dispose);
+      final pages = <Page<void>>[];
+      await tester.pumpWidget(
+        Builder(
+          builder: (context) {
+            for (final route in <RouteTransition>[
+              DesignSheetRoute(),
+              DesignSortSheetRoute(),
+              DesignDiscardDialogRoute(),
+            ]) {
+              pages.add(
+                route
+                    .transition<AppRoute>(coordinator)
+                    .pageBuilder(context, ValueKey(route), const SizedBox()),
+              );
+            }
+            return const SizedBox();
+          },
+        ),
+      );
+      expect(pages[0], isA<AppSheetPage<void>>());
+      expect(pages[0].name, 'DesignSheet');
+      expect(pages[1], isA<AppSheetPage<void>>());
+      expect(pages[1].name, 'DesignSortSheet');
+      expect(pages[2], isA<AppDialogPage<void>>());
+      expect(pages[2].name, 'DesignDiscardDialog');
+    });
   });
 }

@@ -45,7 +45,7 @@ Future<void> pumpDesign(
 }
 
 class DesignHarness extends StatelessWidget {
-  const DesignHarness({
+  const new({
     super.key,
     required this.home,
     this.brightness = Brightness.light,

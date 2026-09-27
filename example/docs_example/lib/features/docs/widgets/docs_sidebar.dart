@@ -28,12 +28,9 @@ final class DocsSidebar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
+    crossAxisAlignment: .stretch,
     children: [
-      const Padding(
-        padding: EdgeInsets.all(AppTokens.spaceMd),
-        child: DocsSearchField(),
-      ),
+      const Padding(padding: .all(AppTokens.spaceMd), child: DocsSearchField()),
       Expanded(
         child: BlocSignalBuilder<DocsManifestCubit, Loadable<DocsManifest>>(
           builder: (context, manifest) => switch (manifest) {
@@ -65,7 +62,7 @@ final class DocsSidebar extends StatelessWidget {
           : null,
     );
     return SuperListView.builder(
-      padding: const EdgeInsets.fromLTRB(
+      padding: const .fromLTRB(
         AppTokens.spaceSm,
         0,
         AppTokens.spaceSm,
@@ -117,7 +114,7 @@ List<Widget> docsPageRows(
     for (final (group, pages) in manifest.groups) ...[
       Padding(
         key: ValueKey('group $group'),
-        padding: const EdgeInsets.fromLTRB(
+        padding: const .fromLTRB(
           AppTokens.spaceSm,
           AppTokens.spaceMd,
           AppTokens.spaceSm,
@@ -147,7 +144,7 @@ List<Widget> docsPageRows(
 }
 
 class _CurrentOutline extends StatelessWidget {
-  const _CurrentOutline({required this.route});
+  const new({required this.route});
 
   final DocsPageRoute route;
 

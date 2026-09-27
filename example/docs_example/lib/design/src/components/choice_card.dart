@@ -1,10 +1,9 @@
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/hard_shadow.dart';
+import 'package:docs_example/design/src/tokens.dart';
+import 'package:docs_example/design/src/typography.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-
-import '../colors.dart';
-import '../hard_shadow.dart';
-import '../tokens.dart';
-import '../typography.dart';
 
 /// One of a few options, shown with what it holds: "Local" or "Server" in
 /// the conflict dialog's field-by-field merge editor, a user on the
@@ -14,7 +13,7 @@ import '../typography.dart';
 /// the highlighter yellow with a checked square and a small hard shadow.
 /// Put two side by side in a `Row` of `Expanded`s, or several in a `Wrap`.
 class AppChoiceCard extends StatelessWidget {
-  const AppChoiceCard({
+  const new({
     super.key,
     required this.label,
     required this.selected,
@@ -46,9 +45,9 @@ class AppChoiceCard extends StatelessWidget {
     final enabled = onTap != null;
 
     final content = Padding(
-      padding: const EdgeInsets.all(AppTokens.spaceSmPlus),
+      padding: const .all(AppTokens.spaceSmPlus),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: .start,
         children: [
           Icon(
             selected ? LucideIcons.squareCheck : LucideIcons.square,
@@ -58,8 +57,8 @@ class AppChoiceCard extends StatelessWidget {
           const SizedBox(width: AppTokens.spaceSm),
           Expanded(
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: .start,
+              mainAxisSize: .min,
               children: [
                 Row(
                   children: [
@@ -71,7 +70,7 @@ class AppChoiceCard extends StatelessWidget {
                       child: Text(
                         label.toUpperCase(),
                         maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                        overflow: .ellipsis,
                         style: typo.eyebrow.copyWith(color: ink),
                       ),
                     ),
@@ -82,7 +81,7 @@ class AppChoiceCard extends StatelessWidget {
                   Text(
                     value!,
                     maxLines: valueMaxLines,
-                    overflow: TextOverflow.ellipsis,
+                    overflow: .ellipsis,
                     style: theme.textTheme.bodyMedium?.copyWith(color: ink),
                   ),
                 ],
@@ -112,9 +111,7 @@ class AppChoiceCard extends StatelessWidget {
           child: InkWell(
             onTap: onTap,
             customBorder: const RoundedRectangleBorder(
-              borderRadius: BorderRadius.all(
-                Radius.circular(AppTokens.radiusSm),
-              ),
+              borderRadius: .all(Radius.circular(AppTokens.radiusSm)),
             ),
             child: content,
           ),

@@ -33,13 +33,13 @@ final class ComingNextView extends StatelessWidget {
         ),
     ];
     final body = SuperListView.builder(
-      padding: const EdgeInsets.all(AppTokens.spaceLg),
+      padding: const .all(AppTokens.spaceLg),
       itemCount: rows.length,
       itemBuilder: (context, index) => rows[index],
     );
     if (feature.tab) return body;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: .stretch,
       children: [
         DemoPageHeader(title: feature.title),
         Expanded(child: body),

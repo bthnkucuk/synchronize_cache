@@ -1,14 +1,13 @@
 import 'dart:async';
 
 import 'package:bloc_signals/bloc_signals.dart';
-import 'package:flutter/foundation.dart';
-import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
-import 'package:sync_socket_wake_listener/sync_socket_wake_listener.dart';
-
 import 'package:docs_example/core/message/message_sink.dart';
 import 'package:docs_example/features/sync/data/session_sync.dart';
 import 'package:docs_example/features/sync/failures/sync_message.dart';
 import 'package:docs_example/features/sync/model/failure_reason.dart';
+import 'package:flutter/foundation.dart';
+import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
+import 'package:sync_socket_wake_listener/sync_socket_wake_listener.dart';
 
 /// The one word the app bar says about sync.
 enum SyncHealth {

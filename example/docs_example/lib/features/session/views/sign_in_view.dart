@@ -88,8 +88,8 @@ final class const SignInView({super.key}) extends StatelessWidget {
         final field = context.read<UserNameFieldCubit>();
         final rows = <Widget>[
           Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: .spaceBetween,
+            crossAxisAlignment: .center,
             spacing: AppTokens.spaceMd,
             runSpacing: AppTokens.spaceSm,
             children: [
@@ -113,7 +113,7 @@ final class const SignInView({super.key}) extends StatelessWidget {
           for (final user in users)
             Padding(
               key: ValueKey(user),
-              padding: const EdgeInsets.only(bottom: AppTokens.spaceSm),
+              padding: const .only(bottom: AppTokens.spaceSm),
               child: Semantics(
                 label: 'Sign in as $user',
                 child: AppChoiceCard(
@@ -169,13 +169,13 @@ final class const SignInView({super.key}) extends StatelessWidget {
           ],
         ];
         return Align(
-          alignment: Alignment.topCenter,
+          alignment: .topCenter,
           child: ConstrainedBox(
             constraints: const BoxConstraints(
               maxWidth: AppTokens.readingMaxWidth,
             ),
             child: SuperListView.builder(
-              padding: const EdgeInsets.all(AppTokens.spaceLg),
+              padding: const .all(AppTokens.spaceLg),
               itemCount: rows.length,
               itemBuilder: (context, index) => rows[index],
             ),

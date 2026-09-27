@@ -1,17 +1,16 @@
-import 'package:http/http.dart' as http;
-import 'package:web_socket_channel/web_socket_channel.dart';
-
 import 'package:docs_example/core/device.dart';
 import 'package:docs_example/core/logging/logging.dart';
+import 'package:docs_example/database/database.dart';
 import 'package:docs_example/features/session/data/auth_client.dart';
 import 'package:docs_example/features/session/data/user_credentials.dart';
-import 'package:docs_example/database/database.dart';
 import 'package:docs_example/features/sync/data/session_sync.dart';
+import 'package:http/http.dart' as http;
+import 'package:web_socket_channel/web_socket_channel.dart';
 
 /// What opening a [Session] takes from the app: which backend, which device,
 /// and how a database is opened.
 final class SessionEnvironment {
-  SessionEnvironment({
+  new({
     required this.backendUrl,
     required this.device,
     required this.auth,
@@ -53,7 +52,7 @@ final class SessionEnvironment {
 /// one's token. With a database per user, a user's unsent changes wait in
 /// their database until they are back, and switching back costs no pull.
 final class Session {
-  Session._({
+  new _({
     required this.userId,
     required this.databaseName,
     required this.credentials,

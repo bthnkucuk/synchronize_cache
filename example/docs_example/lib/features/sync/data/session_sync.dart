@@ -1,17 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:docs_example/core/logging/logging.dart';
+import 'package:docs_example/database/database.dart';
+import 'package:docs_example/features/session/data/user_credentials.dart';
+import 'package:docs_example/features/sync/model/failure_reason.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:offline_first_sync_drift_rest/offline_first_sync_drift_rest.dart';
 import 'package:sync_socket_wake_listener/sync_socket_wake_listener.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
-
-import 'package:docs_example/core/logging/logging.dart';
-import 'package:docs_example/features/session/data/user_credentials.dart';
-import 'package:docs_example/database/database.dart';
-import 'package:docs_example/features/sync/model/failure_reason.dart';
 
 /// The sync of one signed-in session: the engine over the user's database,
 /// and the backend's live feed that wakes it.
@@ -25,7 +24,7 @@ import 'package:docs_example/features/sync/model/failure_reason.dart';
 /// The app bar reads three things from here: [events], [link] and
 /// [watchQueued].
 final class SessionSync {
-  SessionSync({
+  new({
     required AppDatabase db,
     required Uri backendUrl,
     required UserCredentials credentials,

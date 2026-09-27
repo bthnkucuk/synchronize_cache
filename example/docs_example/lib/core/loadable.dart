@@ -35,7 +35,7 @@ final class const LoadFailed<T>(final Object error) extends Loadable<T> {
 /// The screens' readers — a page, the list of pages — are this, with the
 /// read as their only knowledge of where the value comes from.
 class LoadCubit<T> extends CubitSignal<Loadable<T>> {
-  LoadCubit(this._read) : super(initialState: Loading<T>());
+  new(this._read) : super(initialState: Loading<T>());
 
   final Future<T> Function() _read;
 

@@ -1,8 +1,7 @@
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/hard_shadow.dart';
+import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/material.dart';
-
-import '../colors.dart';
-import '../hard_shadow.dart';
-import '../tokens.dart';
 
 /// A sheet of paper on the page: an ink outline and a hard shadow.
 ///
@@ -17,7 +16,7 @@ import '../tokens.dart';
 /// gaps of [AppTokens.spaceSm] or more do). The card has no margin and no
 /// intrinsic-size tricks, so it works as a sliver list item as it is.
 class AppCard extends StatefulWidget {
-  const AppCard({
+  const new({
     super.key,
     required this.child,
     this.onTap,

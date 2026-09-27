@@ -120,7 +120,7 @@ final class SiteShellView extends StatelessWidget {
             ],
           ),
           body: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+            crossAxisAlignment: .stretch,
             children: [
               if (phone)
                 const SizedBox.shrink()
@@ -133,7 +133,7 @@ final class SiteShellView extends StatelessWidget {
               Expanded(
                 key: _sectionKey,
                 child: Align(
-                  alignment: Alignment.topCenter,
+                  alignment: .topCenter,
                   child: ConstrainedBox(
                     constraints: BoxConstraints(
                       maxWidth:

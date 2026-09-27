@@ -1,8 +1,7 @@
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/tokens.dart';
+import 'package:docs_example/design/src/typography.dart';
 import 'package:flutter/material.dart';
-
-import '../colors.dart';
-import '../tokens.dart';
-import '../typography.dart';
 
 /// The head of a section, printed like a newspaper's: a 2 px ink rule on
 /// top, an optional upper-case eyebrow, the title, and a line under it.
@@ -10,7 +9,7 @@ import '../typography.dart';
 /// [dense] is the head of a group inside a list — "Todos 12" over the rows
 /// of one kind — a small title with a count and a hairline below.
 class AppSectionHeader extends StatelessWidget {
-  const AppSectionHeader({
+  const new({
     super.key,
     required this.title,
     this.eyebrow,
@@ -45,7 +44,7 @@ class AppSectionHeader extends StatelessWidget {
         header: true,
         child: Container(
           constraints: const BoxConstraints(minHeight: AppTokens.minTarget),
-          padding: const EdgeInsets.only(
+          padding: const .only(
             top: AppTokens.spaceSmPlus,
             bottom: AppTokens.spaceXs,
           ),
@@ -55,14 +54,14 @@ class AppSectionHeader extends StatelessWidget {
             ),
           ),
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
+            crossAxisAlignment: .center,
             children: [
               Flexible(
                 child: Text(
                   title,
                   style: theme.textTheme.titleSmall,
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  overflow: .ellipsis,
                 ),
               ),
               if (countText != null) ...[
@@ -83,8 +82,8 @@ class AppSectionHeader extends StatelessWidget {
     return Semantics(
       header: true,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: .stretch,
+        mainAxisSize: .min,
         children: [
           Container(height: AppTokens.borderWidth, color: colors.ink),
           const SizedBox(height: AppTokens.spaceSmPlus),
@@ -96,7 +95,7 @@ class AppSectionHeader extends StatelessWidget {
             const SizedBox(height: AppTokens.spaceXs),
           ],
           Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
+            crossAxisAlignment: .center,
             children: [
               Expanded(
                 child: Text.rich(

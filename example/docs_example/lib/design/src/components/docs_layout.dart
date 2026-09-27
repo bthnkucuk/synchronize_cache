@@ -1,7 +1,6 @@
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/material.dart';
-
-import '../colors.dart';
-import '../tokens.dart';
 
 /// Which columns a docs page shows at the window's width.
 enum AppDocsColumns {
@@ -41,12 +40,7 @@ enum AppDocsColumns {
 /// (or contain one). It takes the whole width it is given: the docs'
 /// layout route puts it under the masthead, uncapped.
 class AppDocsLayout extends StatelessWidget {
-  const AppDocsLayout({
-    super.key,
-    required this.content,
-    this.sidebar,
-    this.toc,
-  });
+  const new({super.key, required this.content, this.sidebar, this.toc});
 
   final Widget content;
   final Widget? sidebar;
@@ -57,7 +51,7 @@ class AppDocsLayout extends StatelessWidget {
     final colors = AppColors.of(context);
     final columns = AppDocsColumns.of(context);
     final text = Align(
-      alignment: Alignment.topCenter,
+      alignment: .topCenter,
       child: ConstrainedBox(
         constraints: const BoxConstraints(
           maxWidth: AppTokens.readingMaxWidth + 2 * AppTokens.spaceXl,
@@ -71,7 +65,7 @@ class AppDocsLayout extends StatelessWidget {
       color: colors.ink,
     );
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: .stretch,
       children: [
         if (columns.showsSidebar && sidebar != null) ...[
           SizedBox(width: AppTokens.sidebarWidth, child: sidebar),

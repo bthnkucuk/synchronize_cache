@@ -10,7 +10,7 @@ import 'harness.dart';
 /// parent page with an "Open" button, and — once it is tapped — a sheet
 /// page over it, until the navigator reports the sheet removed.
 class _Host extends StatefulWidget {
-  const _Host({
+  const new({
     required this.sheet,
     this.dismissible = true,
     this.content,

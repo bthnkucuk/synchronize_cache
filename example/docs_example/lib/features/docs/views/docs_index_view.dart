@@ -55,7 +55,7 @@ final class const DocsIndexView({super.key}) extends StatelessWidget {
                   for (final (group, pages) in manifest.groups) ...[
                     Padding(
                       key: ValueKey('group $group'),
-                      padding: const EdgeInsets.only(top: AppTokens.spaceLg),
+                      padding: const .only(top: AppTokens.spaceLg),
                       child: AppSectionHeader(
                         title: group,
                         count: pages.length,
@@ -80,7 +80,7 @@ final class const DocsIndexView({super.key}) extends StatelessWidget {
                   ]
                 else if (manifest is LoadFailed<DocsManifest>)
                   Padding(
-                    padding: const EdgeInsets.only(top: AppTokens.spaceLg),
+                    padding: const .only(top: AppTokens.spaceLg),
                     child: AppEmptyState.error(
                       title: 'The pages could not be read',
                       action: TextButton(
@@ -94,7 +94,7 @@ final class const DocsIndexView({super.key}) extends StatelessWidget {
               return DefaultTextStyle.merge(
                 style: theme.textTheme.bodyMedium,
                 child: SuperListView.builder(
-                  padding: const EdgeInsets.fromLTRB(
+                  padding: const .fromLTRB(
                     AppTokens.spaceXl,
                     AppTokens.spaceLg,
                     AppTokens.spaceXl,

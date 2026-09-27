@@ -9,7 +9,7 @@ import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 /// instead of ever becoming stuck.
 @immutable
 class FailureReason {
-  const FailureReason(this.words, {required this.environmental});
+  const new(this.words, {required this.environmental});
 
   final String words;
   final bool environmental;

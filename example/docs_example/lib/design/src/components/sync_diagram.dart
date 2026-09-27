@@ -1,13 +1,12 @@
 import 'dart:math' as math;
 
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/hard_shadow.dart';
+import 'package:docs_example/design/src/tokens.dart';
+import 'package:docs_example/design/src/typography.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-
-import '../colors.dart';
-import '../hard_shadow.dart';
-import '../tokens.dart';
-import '../typography.dart';
 
 /// Which story [AppSyncDiagram] tells.
 enum AppSyncScene {
@@ -28,7 +27,7 @@ enum AppSyncScene {
 /// parked halfway. It fits from 280 px wide up, so it works in a phone's
 /// hero.
 class AppSyncDiagram extends StatefulWidget {
-  const AppSyncDiagram({super.key, this.scene = AppSyncScene.single});
+  const new({super.key, this.scene = AppSyncScene.single});
 
   final AppSyncScene scene;
 
@@ -76,10 +75,10 @@ class _AppSyncDiagramState extends State<AppSyncDiagram>
       excludeSemantics: true,
       child: Container(
         decoration: AppDecorations.raised(colors),
-        padding: const EdgeInsets.all(AppTokens.spaceMd),
+        padding: const .all(AppTokens.spaceMd),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: .start,
+          mainAxisSize: .min,
           children: [
             Text(
               label.toUpperCase(),
@@ -92,7 +91,7 @@ class _AppSyncDiagramState extends State<AppSyncDiagram>
                 builder: (context, constraints) {
                   final geometry = _Geometry(constraints.biggest, widget.scene);
                   return Stack(
-                    clipBehavior: Clip.none,
+                    clipBehavior: .none,
                     children: [
                       Positioned.fill(
                         child: RepaintBoundary(
@@ -169,7 +168,7 @@ class _AppSyncDiagramState extends State<AppSyncDiagram>
 }
 
 class _Box extends StatelessWidget {
-  const _Box({required this.icon, required this.iconSize});
+  const new({required this.icon, required this.iconSize});
 
   final IconData icon;
   final double iconSize;
@@ -191,7 +190,7 @@ class _Box extends StatelessWidget {
 }
 
 class _LineLabel extends StatelessWidget {
-  const _LineLabel(this.text, this.typo, this.colors);
+  const new(this.text, this.typo, this.colors);
 
   final String text;
   final AppTypography typo;
@@ -200,13 +199,13 @@ class _LineLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Text(
     text.toUpperCase(),
-    textAlign: TextAlign.center,
+    textAlign: .center,
     style: typo.stamp.copyWith(color: colors.inkMuted, fontSize: 10.5),
   );
 }
 
 class _LegendEntry extends StatelessWidget {
-  const _LegendEntry(this.fill, this.text, this.typo);
+  const new(this.fill, this.text, this.typo);
 
   final Color fill;
   final String text;
@@ -216,7 +215,7 @@ class _LegendEntry extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     return Row(
-      mainAxisSize: MainAxisSize.min,
+      mainAxisSize: .min,
       children: [
         Container(
           width: 10,
@@ -238,7 +237,7 @@ class _LegendEntry extends StatelessWidget {
 /// A line a packet travels on, from [start] (the device) to [end] (the
 /// server).
 class _Line {
-  const _Line(this.start, this.end);
+  const new(this.start, this.end);
 
   final Offset start;
   final Offset end;
@@ -248,7 +247,7 @@ class _Line {
 
 /// One packet: which line, which way, its cycle and its delay in seconds.
 class _Packet {
-  const _Packet(this.line, this.push, this.cycle, this.delay, this.still);
+  const new(this.line, this.push, this.cycle, this.delay, this.still);
 
   final int line;
   final bool push;
@@ -261,7 +260,7 @@ class _Packet {
 
 /// Where everything is, for a size and a scene.
 class _Geometry {
-  _Geometry(Size size, this.scene) {
+  new(Size size, this.scene) {
     final width = size.width;
     final height = size.height;
     final compact = width < 340;
@@ -326,7 +325,7 @@ class _Geometry {
 }
 
 class _PacketsPainter extends CustomPainter {
-  _PacketsPainter({
+  new({
     required this.geometry,
     required this.colors,
     required this.seconds,

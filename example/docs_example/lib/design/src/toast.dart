@@ -1,12 +1,11 @@
 import 'dart:math' as math;
 
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/hard_shadow.dart';
+import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:zentoast/zentoast.dart';
-
-import 'colors.dart';
-import 'hard_shadow.dart';
-import 'tokens.dart';
 
 /// What a toast says, and how loudly.
 enum AppToastKind {
@@ -15,7 +14,7 @@ enum AppToastKind {
   warning(AppTone.caution, LucideIcons.triangleAlert, ToastCategory.warning),
   error(AppTone.negative, LucideIcons.octagonAlert, ToastCategory.error);
 
-  const AppToastKind(this.tone, this.icon, this.category);
+  const new(this.tone, this.icon, this.category);
 
   /// The sticker the toast is printed on.
   final AppTone tone;
@@ -104,7 +103,7 @@ abstract final class AppToast {
 /// It uses the zentoast [ToastProvider] above it (the app root's
 /// `ToastProvider.create`), or makes one when there is none.
 class AppToastLayer extends StatelessWidget {
-  const AppToastLayer({super.key, required this.child});
+  const new({super.key, required this.child});
 
   /// How long a toast stays when nobody touches it.
   static const Duration duration = Duration(seconds: 5);
@@ -121,7 +120,7 @@ class AppToastLayer extends StatelessWidget {
 }
 
 class _ToastStack extends StatelessWidget {
-  const _ToastStack({required this.child});
+  const new({required this.child});
 
   final Widget child;
 
@@ -131,13 +130,13 @@ class _ToastStack extends StatelessWidget {
         MediaQuery.sizeOf(context).width < AppTokens.compactBreakpoint;
     final padding = compact ? AppTokens.spaceSm : AppTokens.spaceLg;
     return Stack(
-      fit: StackFit.expand,
+      fit: .expand,
       children: [
         child,
         SafeArea(
           child: ToastThemeProvider(
             data: ToastTheme(
-              viewerPadding: EdgeInsets.all(padding),
+              viewerPadding: .all(padding),
               gap: AppTokens.spaceSm,
             ),
             child: ToastViewer(
@@ -159,7 +158,7 @@ class _ToastStack extends StatelessWidget {
 /// One toast, as drawn. Exposed for the gallery and for tests; screens call
 /// [AppToast.show].
 class AppToastCard extends StatelessWidget {
-  const AppToastCard({
+  const new({
     super.key,
     required this.kind,
     required this.message,
@@ -184,7 +183,7 @@ class AppToastCard extends StatelessWidget {
 
   static TextStyle _titleStyle(BuildContext context, Color ink) =>
       Theme.of(context).textTheme.titleMedium!
-          .copyWith(color: ink, fontSize: 15, fontWeight: FontWeight.w700);
+          .copyWith(color: ink, fontSize: 15, fontWeight: .w700);
 
   static TextStyle _detailStyle(BuildContext context, Color ink) =>
       Theme.of(context).textTheme.bodySmall!
@@ -252,27 +251,23 @@ class AppToastCard extends StatelessWidget {
           width: double.infinity,
           decoration: BoxDecoration(
             color: colors.fill(kind.tone),
-            borderRadius: const BorderRadius.all(
-              Radius.circular(AppTokens.radiusLg),
-            ),
+            borderRadius: const .all(Radius.circular(AppTokens.radiusLg)),
             border: Border.all(color: ink, width: AppTokens.borderWidth),
             boxShadow: [
               AppDecorations.hardShadow(colors.shadow, AppTokens.shadowLg),
             ],
           ),
-          padding: const EdgeInsets.fromLTRB(_padding, _padding, 0, _padding),
+          padding: const .fromLTRB(_padding, _padding, 0, _padding),
           child: Row(
             children: [
               Container(
                 width: _iconBox,
                 height: _iconBox,
-                alignment: Alignment.center,
+                alignment: .center,
                 decoration: BoxDecoration(
                   // Part of the sticker, so the same paper in both themes.
                   color: AppColors.light.sheet,
-                  borderRadius: const BorderRadius.all(
-                    Radius.circular(AppTokens.radiusSm),
-                  ),
+                  borderRadius: const .all(Radius.circular(AppTokens.radiusSm)),
                   border: Border.all(color: ink, width: AppTokens.borderWidth),
                 ),
                 child: Icon(kind.icon, size: AppTokens.iconSm, color: ink),
@@ -283,17 +278,17 @@ class AppToastCard extends StatelessWidget {
                 // width differs by a pixel, clip rather than overflow.
                 child: ClipRect(
                   child: OverflowBox(
-                    alignment: Alignment.centerLeft,
+                    alignment: .centerLeft,
                     maxHeight: double.infinity,
                     child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: .min,
+                      crossAxisAlignment: .start,
                       children: [
                         Text(
                           message,
                           style: _titleStyle(context, ink),
                           maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
+                          overflow: .ellipsis,
                         ),
                         if (detail != null && detail!.isNotEmpty) ...[
                           const SizedBox(height: AppTokens.space2xs),
@@ -301,7 +296,7 @@ class AppToastCard extends StatelessWidget {
                             detail!,
                             style: _detailStyle(context, ink),
                             maxLines: 3,
-                            overflow: TextOverflow.ellipsis,
+                            overflow: .ellipsis,
                           ),
                         ],
                       ],
@@ -316,9 +311,7 @@ class AppToastCard extends StatelessWidget {
                 child: InkWell(
                   onTap: onClose,
                   customBorder: const RoundedRectangleBorder(
-                    borderRadius: BorderRadius.all(
-                      Radius.circular(AppTokens.radiusSm),
-                    ),
+                    borderRadius: .all(Radius.circular(AppTokens.radiusSm)),
                   ),
                   child: SizedBox.square(
                     dimension: _close,

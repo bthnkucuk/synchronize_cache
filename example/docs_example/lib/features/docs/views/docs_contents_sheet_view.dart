@@ -106,7 +106,7 @@ final class DocsContentsSheetView extends StatelessWidget {
                       ? manifest.value[slug]?.label
                       : null,
                   body: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    crossAxisAlignment: .stretch,
                     children: [
                       if (page case Loaded(value: final page)
                           when page.outline.isNotEmpty) ...[

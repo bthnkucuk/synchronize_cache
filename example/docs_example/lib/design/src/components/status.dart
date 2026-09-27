@@ -1,15 +1,14 @@
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/hard_shadow.dart';
+import 'package:docs_example/design/src/tokens.dart';
+import 'package:docs_example/design/src/typography.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-
-import '../colors.dart';
-import '../hard_shadow.dart';
-import '../tokens.dart';
-import '../typography.dart';
 
 /// A verdict or a label printed like a rubber stamp: PASS, FAIL, DART,
 /// ARMED, CHANGED. Mono, bold, upper case, on a sticker of its [tone].
 class AppStamp extends StatelessWidget {
-  const AppStamp(
+  const new(
     this.label, {
     super.key,
     this.tone = AppTone.neutral,
@@ -32,17 +31,17 @@ class AppStamp extends StatelessWidget {
         leading ?? (icon == null ? null : Icon(icon, size: 13, color: ink));
     return Container(
       constraints: const BoxConstraints(minHeight: 22),
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      padding: const .symmetric(horizontal: 7, vertical: 3),
       decoration: AppDecorations.sticker(colors, tone),
       child: Row(
-        mainAxisSize: MainAxisSize.min,
+        mainAxisSize: .min,
         children: [
           if (start != null) ...[start, const SizedBox(width: 5)],
           Flexible(
             child: Text(
               label.toUpperCase(),
               maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+              overflow: .ellipsis,
               style: AppTypography.of(context).stamp.copyWith(color: ink),
             ),
           ),
@@ -72,7 +71,7 @@ enum AppStatusKind {
   /// Nothing can be sent right now.
   offline('Offline', AppTone.neutral, LucideIcons.cloudOff);
 
-  const AppStatusKind(this.label, this.tone, this.icon);
+  const new(this.label, this.tone, this.icon);
 
   /// What the chip says when the screen gives no label of its own.
   final String label;
@@ -89,7 +88,7 @@ enum AppStatusKind {
 /// full [AppTokens.minTarget] of height, shows a shadow on hover and a
 /// focus ring for the keyboard.
 class AppStatusChip extends StatelessWidget {
-  const AppStatusChip({
+  const new({
     super.key,
     required this.kind,
     this.label,
@@ -126,7 +125,7 @@ class AppStatusChip extends StatelessWidget {
 }
 
 class _StickerLabel extends StatelessWidget {
-  const _StickerLabel({
+  const new({
     required this.tone,
     required this.icon,
     required this.label,
@@ -149,16 +148,14 @@ class _StickerLabel extends StatelessWidget {
     return AnimatedContainer(
       duration: AppMotion.duration(context, AppMotion.fast),
       constraints: BoxConstraints(minHeight: dense ? 22 : 26),
-      padding: EdgeInsets.symmetric(
+      padding: .symmetric(
         horizontal: dense ? 6 : AppTokens.spaceSm,
         vertical: 3,
       ),
       decoration: AppDecorations.sticker(colors, tone, depth: depth),
       foregroundDecoration: focused
           ? BoxDecoration(
-              borderRadius: const BorderRadius.all(
-                Radius.circular(AppTokens.radiusSm),
-              ),
+              borderRadius: const .all(Radius.circular(AppTokens.radiusSm)),
               border: Border.all(
                 color: colors.focus,
                 width: AppTokens.focusWidth,
@@ -166,7 +163,7 @@ class _StickerLabel extends StatelessWidget {
             )
           : null,
       child: Row(
-        mainAxisSize: MainAxisSize.min,
+        mainAxisSize: .min,
         children: [
           Icon(icon, size: dense ? 12 : 14, color: ink),
           SizedBox(width: dense ? 4 : 5),
@@ -174,7 +171,7 @@ class _StickerLabel extends StatelessWidget {
             child: Text(
               label,
               maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+              overflow: .ellipsis,
               style: AppTypography.of(context).chip
                   .copyWith(color: ink, fontSize: dense ? 11.5 : 12.5),
             ),
@@ -188,7 +185,7 @@ class _StickerLabel extends StatelessWidget {
 /// A small sticker that can be tapped: [AppTokens.minTarget] tall to hit,
 /// a hard shadow on hover, a focus ring.
 class _Pressable extends StatefulWidget {
-  const _Pressable({
+  const new({
     required this.onTap,
     required this.child,
     required this.semanticLabel,
@@ -230,11 +227,11 @@ class _PressableState extends State<_Pressable> {
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: AppTokens.minTarget),
             child: Align(
-              alignment: Alignment.centerLeft,
+              alignment: .centerLeft,
               widthFactor: 1,
               heightFactor: 1,
               child: Padding(
-                padding: const EdgeInsets.only(
+                padding: const .only(
                   right: AppTokens.shadowSm,
                   bottom: AppTokens.shadowSm,
                 ),
@@ -262,7 +259,7 @@ enum AppConnection {
   offline('Offline', AppTone.neutral, LucideIcons.wifiOff),
   error('Sync failed', AppTone.negative, LucideIcons.cloudAlert);
 
-  const AppConnection(this.label, this.tone, this.icon);
+  const new(this.label, this.tone, this.icon);
 
   final String label;
   final AppTone tone;
@@ -277,7 +274,7 @@ enum AppConnection {
 /// thing in the app that moves on its own, because it says work is
 /// happening — and a still icon when reduced motion is on.
 class AppStatusPill extends StatefulWidget {
-  const AppStatusPill({
+  const new({
     super.key,
     required this.connection,
     this.pending = 0,
@@ -338,7 +335,7 @@ class _AppStatusPillState extends State<AppStatusPill> {
 
     Widget pill = AnimatedContainer(
       duration: AppMotion.duration(context, AppMotion.fast),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      padding: const .symmetric(horizontal: 10, vertical: 6),
       decoration: AppDecorations.raised(
         colors,
         radius: AppTokens.radiusSm,
@@ -346,9 +343,7 @@ class _AppStatusPillState extends State<AppStatusPill> {
       ),
       foregroundDecoration: _focused
           ? BoxDecoration(
-              borderRadius: const BorderRadius.all(
-                Radius.circular(AppTokens.radiusSm),
-              ),
+              borderRadius: const .all(Radius.circular(AppTokens.radiusSm)),
               border: Border.all(
                 color: colors.focus,
                 width: AppTokens.focusWidth,
@@ -356,7 +351,7 @@ class _AppStatusPillState extends State<AppStatusPill> {
             )
           : null,
       child: Row(
-        mainAxisSize: MainAxisSize.min,
+        mainAxisSize: .min,
         children: [
           lamp,
           const SizedBox(width: AppTokens.spaceSm),
@@ -373,7 +368,7 @@ class _AppStatusPillState extends State<AppStatusPill> {
                 ],
               ),
               maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+              overflow: .ellipsis,
               style: theme.textTheme.labelMedium?.copyWith(color: colors.ink),
             ),
           ),
@@ -403,7 +398,7 @@ class _AppStatusPillState extends State<AppStatusPill> {
               widthFactor: 1,
               heightFactor: 1,
               child: Padding(
-                padding: const EdgeInsets.only(
+                padding: const .only(
                   right: AppTokens.shadowMd,
                   bottom: AppTokens.shadowMd,
                 ),

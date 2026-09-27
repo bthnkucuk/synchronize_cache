@@ -1,9 +1,6 @@
 import 'dart:async';
 
 import 'package:bloc_signals/bloc_signals.dart';
-import 'package:flutter/foundation.dart';
-import 'package:flutter/scheduler.dart';
-
 import 'package:docs_example/core/device.dart';
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/database/database_files.dart';
@@ -11,6 +8,8 @@ import 'package:docs_example/features/session/data/device_settings.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/session/failures/session_failure.dart';
 import 'package:docs_example/features/session/model/user_names.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 
 /// A name nobody can sign in with — see [normalizeUserName].
 final class const InvalidUserName(final String name) implements Exception {
@@ -83,7 +82,7 @@ final class SessionCubit extends CubitSignal<SessionState> {
   /// forgotten user's database is deleted from the platform's storage, and
   /// a closing session waits for the end of the frame that removed its
   /// screens.
-  SessionCubit({
+  new({
     required this.device,
     required this._settings,
     required this._openSession,

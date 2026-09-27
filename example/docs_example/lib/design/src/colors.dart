@@ -43,7 +43,7 @@ enum AppTone {
 /// Read it with [AppColors.of].
 @immutable
 class AppColors extends ThemeExtension<AppColors> {
-  const AppColors({
+  const new({
     required this.brightness,
     required this.paper,
     required this.sheet,

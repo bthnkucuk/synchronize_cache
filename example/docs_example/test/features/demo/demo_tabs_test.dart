@@ -1,11 +1,18 @@
 import 'dart:async';
 
+import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/model/demo_feature.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
-import 'package:docs_example/features/shell/views/site_shell_view.dart';
 import 'package:docs_example/features/demo/widgets/coming_next_view.dart';
+import 'package:docs_example/features/lab/views/search_lab_view.dart';
+import 'package:docs_example/features/lab/views/sync_lab_view.dart';
+import 'package:docs_example/features/lab/views/users_lab_view.dart';
+import 'package:docs_example/features/notes/views/note_detail_view.dart';
+import 'package:docs_example/features/session/views/another_user_sheet_view.dart';
+import 'package:docs_example/features/session/views/forget_user_dialog_view.dart';
+import 'package:docs_example/features/shell/views/site_shell_view.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -192,4 +199,46 @@ void main() {
 
     await app.close(tester);
   });
+
+  testWidgets("the landing page's link to the demo opens its first tab, "
+      'closing a todo left over the tabs', (tester) async {
+    final app = TestApp(bundle: bundle, signedIn: 'alice');
+    await app.pump(tester, location: '/app/notes/7', screen: TestScreen.phone);
+    await TestApp.drive(tester, app.coordinator.openSection(AppSection.home));
+    await app.settle(tester);
+    expect(app.location.path, '/');
+
+    await tester.tap(find.text('Try the demo'));
+    await app.settle(tester);
+    expect(app.location.path, '/app/todos');
+    expect(app.coordinator.module.demoPath.stack, [isA<DemoTabsLayout>()]);
+    expect(app.coordinator.module.demoTabs.activeIndex, 0);
+
+    await app.close(tester);
+  });
+
+  for (final (url, route, tab) in <(String, AppRoute, int)>[
+    ('/app/todos/42', TodoDetailRoute(id: '42'), 0),
+    ('/app/notes/7', NoteDetailRoute(id: '7'), 1),
+    ('/app/lab/sync', SyncLabRoute(), 3),
+    ('/app/lab/search', SearchLabRoute(), 3),
+    ('/app/lab/users', UsersLabRoute(), 3),
+    ('/app/users/new', AnotherUserSheetRoute(), 0),
+    ('/app/users/alice/forget', ForgetUserDialogRoute(userId: 'alice'), 0),
+  ]) {
+    testWidgets('opened by its URL, $url lies over its tab', (tester) async {
+      final app = TestApp(bundle: bundle, signedIn: 'alice');
+      await app.pump(tester, location: url, screen: TestScreen.phone);
+
+      expect(tester.takeException(), isNull);
+      expect(app.location.path, url);
+      expect(app.coordinator.module.demoPath.stack, [
+        isA<DemoTabsLayout>(),
+        route,
+      ]);
+      expect(app.coordinator.module.demoTabs.activeIndex, tab);
+
+      await app.close(tester);
+    });
+  }
 }

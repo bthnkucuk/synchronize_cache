@@ -1,11 +1,10 @@
+import 'package:docs_example/database/database.drift.dart';
+import 'package:docs_example/database/tables/app_settings.dart';
+import 'package:docs_example/database/web_options.dart';
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:search_engine/search_engine.dart';
-
-import 'package:docs_example/database/database.drift.dart';
-import 'package:docs_example/database/tables/app_settings.dart';
-import 'package:docs_example/database/web_options.dart';
 
 export 'package:docs_example/database/tables/app_settings.drift.dart';
 
@@ -30,7 +29,7 @@ export 'package:docs_example/database/tables/app_settings.drift.dart';
 )
 class AppDatabase extends $AppDatabase
     with SyncDatabaseMixin, SearchDatabaseMixin {
-  AppDatabase(super.executor);
+  new(super.executor);
 
   /// Opens the database [name] where the platform keeps databases: a file
   /// natively, IndexedDB or OPFS in a browser.

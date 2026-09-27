@@ -40,7 +40,7 @@ final class DocOutline extends StatelessWidget {
     Widget list(String? current) => SuperListView.builder(
       shrinkWrap: shrinkWrap,
       physics: shrinkWrap ? const NeverScrollableScrollPhysics() : null,
-      padding: EdgeInsets.zero,
+      padding: .zero,
       itemCount: outline.length,
       itemBuilder: (context, index) => _HeadingLink(
         key: ValueKey(outline[index].anchor),
@@ -61,7 +61,7 @@ final class DocOutline extends StatelessWidget {
 }
 
 class _HeadingLink extends StatelessWidget {
-  const _HeadingLink({
+  const new({
     super.key,
     required this.heading,
     required this.current,
@@ -108,7 +108,7 @@ class _HeadingLink extends StatelessWidget {
                 child: Text(
                   heading.text,
                   maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
+                  overflow: .ellipsis,
                   style: style,
                 ),
               ),

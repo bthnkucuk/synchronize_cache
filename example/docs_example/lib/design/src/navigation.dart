@@ -1,12 +1,11 @@
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/material.dart';
-
-import 'colors.dart';
-import 'tokens.dart';
 
 /// One destination of the app's navigation: what [AppNavRail] and
 /// [AppBottomBar] show for it.
 class AppDestination {
-  const AppDestination({
+  const new({
     required this.label,
     required this.icon,
     required this.selectedIcon,
@@ -24,7 +23,7 @@ class AppDestination {
 /// its `Scaffold` as the `appBar`, next to an [AppNavRail] or an
 /// [AppBottomBar] and the content.
 class AppMasthead extends StatelessWidget implements PreferredSizeWidget {
-  const AppMasthead({
+  const new({
     super.key,
     this.title,
     this.leading,
@@ -68,7 +67,7 @@ class AppMasthead extends StatelessWidget implements PreferredSizeWidget {
 /// A [selectedIndex] outside [destinations] — a page that is none of them —
 /// selects nothing.
 class AppNavRail extends StatelessWidget {
-  const AppNavRail({
+  const new({
     super.key,
     required this.destinations,
     required this.selectedIndex,
@@ -81,8 +80,8 @@ class AppNavRail extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: .min,
+    crossAxisAlignment: .stretch,
     children: [
       NavigationRail(
         selectedIndex: _selectedIn(destinations, selectedIndex),
@@ -111,7 +110,7 @@ class AppNavRail extends StatelessWidget {
 ///
 /// A [selectedIndex] outside [destinations] selects nothing.
 class AppBottomBar extends StatelessWidget {
-  const AppBottomBar({
+  const new({
     super.key,
     required this.destinations,
     required this.selectedIndex,

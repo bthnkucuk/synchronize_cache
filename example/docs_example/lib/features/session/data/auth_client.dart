@@ -17,7 +17,7 @@ final class const AuthRefused(
 /// name and no password: what the app has to get right is not proving who
 /// the user is, but keeping each user's data apart once it knows.
 final class AuthClient {
-  AuthClient({
+  new({
     required this.backendUrl,
     http.Client? client,
     this.requestTimeout = const Duration(seconds: 10),

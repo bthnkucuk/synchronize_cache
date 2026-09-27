@@ -7,7 +7,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 /// One thing the family does.
 final class LandingFeature {
-  const LandingFeature({
+  const new({
     required this.icon,
     required this.title,
     required this.details,
@@ -131,7 +131,7 @@ const landingInstall =
 
 /// One package of the family, as its card shows it.
 final class LandingPackage {
-  const LandingPackage({
+  const new({
     required this.name,
     required this.version,
     required this.summary,

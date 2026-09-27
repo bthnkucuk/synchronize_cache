@@ -51,6 +51,10 @@ final class LandingRoute extends AppRoute {
 /// in two columns on a desktop and one below, cards three, two or one to a
 /// row.
 final class const LandingView({super.key}) extends StatelessWidget {
+  /// One policy for every landing page on screen; it holds no state of a
+  /// list of its own.
+  static final _extents = _LandingExtentPrecalculationPolicy();
+
   /// Opens `slug` or `slug#anchor`.
   static void _openDoc(String doc) {
     final hash = doc.indexOf('#');
@@ -81,7 +85,7 @@ final class const LandingView({super.key}) extends StatelessWidget {
       _Hero(
         size: size,
         onQuickStart: () => _openDoc('quick-start'),
-        onDemo: () => unawaited(DI.coordinator.navigate(DemoIndexRoute())),
+        onDemo: () => unawaited(DI.coordinator.openLink(DemoIndexRoute())),
         onSearch: () => unawaited(DI.coordinator.navigate(DocsSearchRoute())),
       ),
       _Section(
@@ -105,7 +109,7 @@ final class const LandingView({super.key}) extends StatelessWidget {
         eyebrow: 'How it works',
         title: 'Read locally. Sync when ready.',
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+          crossAxisAlignment: .stretch,
           children: [
             _Steps(stacked: size == AppWindowSize.compact),
             const SizedBox(height: AppTokens.spaceLg),
@@ -144,12 +148,10 @@ final class const LandingView({super.key}) extends StatelessWidget {
         final spare = constraints.maxWidth - AppTokens.pageMaxWidth;
         final side = spare > 2 * gutter ? spare / 2 : gutter;
         return SuperListView.builder(
-          padding: EdgeInsets.fromLTRB(
-            side,
-            AppTokens.spaceXl,
-            side,
-            AppTokens.space2xl,
-          ),
+          padding: .fromLTRB(side, AppTokens.spaceXl, side, AppTokens.space2xl),
+          // The page's few long sections, laid out ahead of the reader: the
+          // scrollbar knows the page's length from the start.
+          extentPrecalculationPolicy: _extents,
           itemCount: sections.length,
           itemBuilder: (context, index) => sections[index],
         );
@@ -159,7 +161,7 @@ final class const LandingView({super.key}) extends StatelessWidget {
 }
 
 class _Hero extends StatelessWidget {
-  const _Hero({
+  const new({
     required this.size,
     required this.onQuickStart,
     required this.onDemo,
@@ -188,7 +190,7 @@ class _Hero extends StatelessWidget {
       label: const Text('Try the demo'),
     );
     final words = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: .stretch,
       children: [
         Text(
           'OFFLINE-FIRST SYNC FOR DART & FLUTTER',
@@ -234,7 +236,7 @@ class _Hero extends StatelessWidget {
     );
     if (size != AppWindowSize.expanded) {
       return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        crossAxisAlignment: .stretch,
         children: [
           words,
           const SizedBox(height: AppTokens.spaceLg),
@@ -247,14 +249,14 @@ class _Hero extends StatelessWidget {
       );
     }
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: .start,
       children: [
         Expanded(flex: 7, child: words),
         const SizedBox(width: AppTokens.spaceXl),
         const Expanded(
           flex: 5,
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+            crossAxisAlignment: .stretch,
             children: [
               AppSyncDiagram(),
               SizedBox(height: AppTokens.spaceLg),
@@ -268,11 +270,7 @@ class _Hero extends StatelessWidget {
 }
 
 class _Section extends StatelessWidget {
-  const _Section({
-    required this.eyebrow,
-    required this.title,
-    required this.child,
-  });
+  const new({required this.eyebrow, required this.title, required this.child});
 
   final String eyebrow;
   final String title;
@@ -280,9 +278,9 @@ class _Section extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: AppTokens.space3xl),
+    padding: const .only(top: AppTokens.space3xl),
     child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: .stretch,
       children: [
         AppSectionHeader(eyebrow: eyebrow, title: title),
         const SizedBox(height: AppTokens.spaceLg),
@@ -295,20 +293,20 @@ class _Section extends StatelessWidget {
 /// Children in [columns] equal columns, top-aligned, with room for the
 /// cards' shadows.
 class _Grid extends StatelessWidget {
-  const _Grid({required this.columns, required this.children});
+  const new({required this.columns, required this.children});
 
   final int columns;
   final List<Widget> children;
 
   @override
   Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
+    crossAxisAlignment: .stretch,
     children: [
       for (var start = 0; start < children.length; start += columns)
         Padding(
-          padding: const EdgeInsets.only(bottom: AppTokens.spaceLg),
+          padding: const .only(bottom: AppTokens.spaceLg),
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: .start,
             children: [
               for (var i = start; i < start + columns; i++) ...[
                 if (i > start) const SizedBox(width: AppTokens.spaceLg),
@@ -326,7 +324,7 @@ class _Grid extends StatelessWidget {
 }
 
 class _FeatureCard extends StatelessWidget {
-  const _FeatureCard({super.key, required this.feature, required this.onOpen});
+  const new({super.key, required this.feature, required this.onOpen});
 
   final LandingFeature feature;
   final VoidCallback? onOpen;
@@ -339,7 +337,7 @@ class _FeatureCard extends StatelessWidget {
       onTap: onOpen,
       semanticLabel: feature.title,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: .start,
         children: [
           Row(
             children: [
@@ -347,7 +345,7 @@ class _FeatureCard extends StatelessWidget {
                 decoration: AppDecorations.sticker(colors, AppTone.accent),
                 child: Padding(
                   // A 32 px sticker around a 20 px icon.
-                  padding: const EdgeInsets.all(AppTokens.spaceSmPlus / 2),
+                  padding: const .all(AppTokens.spaceSmPlus / 2),
                   child: Icon(
                     feature.icon,
                     size: AppTokens.iconMd,
@@ -370,7 +368,7 @@ class _FeatureCard extends StatelessWidget {
 }
 
 class _Steps extends StatelessWidget {
-  const _Steps({required this.stacked});
+  const new({required this.stacked});
 
   final bool stacked;
 
@@ -380,7 +378,7 @@ class _Steps extends StatelessWidget {
     final steps = [
       for (final (index, (title, sentence)) in landingSteps.indexed)
         Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: .start,
           children: [
             AppStamp('0${index + 1}', tone: AppTone.accent),
             const SizedBox(height: AppTokens.spaceSm),
@@ -392,18 +390,18 @@ class _Steps extends StatelessWidget {
     ];
     if (stacked) {
       return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        crossAxisAlignment: .stretch,
         children: [
           for (final step in steps)
             Padding(
-              padding: const EdgeInsets.only(bottom: AppTokens.spaceLg),
+              padding: const .only(bottom: AppTokens.spaceLg),
               child: step,
             ),
         ],
       );
     }
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: .start,
       children: [
         for (final (index, step) in steps.indexed) ...[
           if (index > 0) const SizedBox(width: AppTokens.spaceLg),
@@ -417,7 +415,7 @@ class _Steps extends StatelessWidget {
 /// The quick start's files, one at a time: which one is shown is kept in a
 /// [ValueCubit] its provider owns.
 class _QuickStart extends StatelessWidget {
-  const _QuickStart();
+  const new();
 
   @override
   Widget build(BuildContext context) => BlocSignalProvider<ValueCubit<int>>(
@@ -426,7 +424,7 @@ class _QuickStart extends StatelessWidget {
       builder: (context, shown) {
         final (name, language, code) = landingQuickStart[shown];
         return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+          crossAxisAlignment: .stretch,
           children: [
             Wrap(
               spacing: AppTokens.spaceSm,
@@ -452,7 +450,7 @@ class _QuickStart extends StatelessWidget {
 }
 
 class _PackageCard extends StatelessWidget {
-  const _PackageCard({super.key, required this.package, required this.onDocs});
+  const new({super.key, required this.package, required this.onDocs});
 
   final LandingPackage package;
   final VoidCallback onDocs;
@@ -466,7 +464,7 @@ class _PackageCard extends StatelessWidget {
     return AppCard(
       raised: false,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        crossAxisAlignment: .stretch,
         children: [
           Row(
             children: [
@@ -475,7 +473,7 @@ class _PackageCard extends StatelessWidget {
                   package.name,
                   style: typography.data.copyWith(
                     color: colors.ink,
-                    fontWeight: FontWeight.w700,
+                    fontWeight: .w700,
                   ),
                 ),
               ),
@@ -515,13 +513,13 @@ class _PackageCard extends StatelessWidget {
 }
 
 class _Merge extends StatelessWidget {
-  const _Merge({required this.onMore});
+  const new({required this.onMore});
 
   final VoidCallback onMore;
 
   @override
   Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
+    crossAxisAlignment: .stretch,
     children: [
       Text(
         'Each write says which fields it changed. When the server answers '
@@ -546,7 +544,7 @@ class _Merge extends StatelessWidget {
 }
 
 class _Footer extends StatelessWidget {
-  const _Footer();
+  const new();
 
   @override
   Widget build(BuildContext context) {
@@ -554,7 +552,7 @@ class _Footer extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = AppColors.of(context);
     return Padding(
-      padding: const EdgeInsets.only(top: AppTokens.space3xl),
+      padding: const .only(top: AppTokens.space3xl),
       child: DecoratedBox(
         decoration: BoxDecoration(
           border: Border(
@@ -562,11 +560,11 @@ class _Footer extends StatelessWidget {
           ),
         ),
         child: Padding(
-          padding: const EdgeInsets.only(top: AppTokens.spaceLg),
+          padding: const .only(top: AppTokens.spaceLg),
           child: Wrap(
             spacing: AppTokens.spaceLg,
             runSpacing: AppTokens.spaceSm,
-            crossAxisAlignment: WrapCrossAlignment.center,
+            crossAxisAlignment: .center,
             children: [
               const AppLogo.mark(),
               Text(
@@ -596,4 +594,12 @@ class _Footer extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Lays out the landing page's sections ahead of the reader.
+final class _LandingExtentPrecalculationPolicy
+    extends ExtentPrecalculationPolicy {
+  @override
+  bool shouldPrecalculateExtents(ExtentPrecalculationContext context) =>
+      context.numberOfItemsWithEstimatedExtent > 0;
 }

@@ -3,7 +3,7 @@ import 'package:flutter/foundation.dart' show immutable, listEquals;
 /// One page as `assets/docs/manifest.json` lists it.
 @immutable
 final class DocsManifestEntry {
-  const DocsManifestEntry({
+  const new({
     required this.slug,
     required this.title,
     required this.label,
@@ -12,15 +12,14 @@ final class DocsManifestEntry {
     required this.hash,
   });
 
-  factory DocsManifestEntry.fromJson(Map<String, Object?> json) =>
-      DocsManifestEntry(
-        slug: json['slug']! as String,
-        title: json['title']! as String,
-        label: json['label'] as String? ?? json['title']! as String,
-        group: json['group'] as String? ?? '',
-        order: json['order']! as int,
-        hash: json['hash']! as String,
-      );
+  factory fromJson(Map<String, Object?> json) => DocsManifestEntry(
+    slug: json['slug']! as String,
+    title: json['title']! as String,
+    label: json['label'] as String? ?? json['title']! as String,
+    group: json['group'] as String? ?? '',
+    order: json['order']! as int,
+    hash: json['hash']! as String,
+  );
 
   /// The file name without `.md`: `/docs/<slug>`.
   final String slug;
@@ -70,10 +69,9 @@ final class DocsManifestEntry {
 /// written by `tool/sync_docs.dart` from the repository's `docs/`.
 @immutable
 final class DocsManifest {
-  DocsManifest(List<DocsManifestEntry> pages)
-    : pages = List.unmodifiable(pages);
+  new(List<DocsManifestEntry> pages) : pages = List.unmodifiable(pages);
 
-  factory DocsManifest.fromJson(Map<String, Object?> json) => DocsManifest([
+  factory fromJson(Map<String, Object?> json) => DocsManifest([
     for (final page in json['pages']! as List<Object?>)
       DocsManifestEntry.fromJson(page! as Map<String, Object?>),
   ]);

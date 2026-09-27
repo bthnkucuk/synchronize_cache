@@ -41,7 +41,7 @@ mixin DemoTab on AppRoute implements RouteDeepLink {
   Type? get layout => DemoTabsLayout;
 
   @override
-  DeeplinkStrategy get deeplinkStrategy => DeeplinkStrategy.custom;
+  DeeplinkStrategy get deeplinkStrategy => .custom;
 
   @override
   Future<void> deeplinkHandler(
@@ -87,7 +87,7 @@ final class const DemoTabsView({super.key}) extends StatelessWidget {
       builder: (context, state) => ListenableBuilder(
         listenable: demoTabs,
         builder: (context, _) => Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+          crossAxisAlignment: .stretch,
           children: [
             _TabStrip(
               selected: demoTabs.activeIndex,
@@ -115,7 +115,7 @@ final class const DemoTabsView({super.key}) extends StatelessWidget {
 /// Which device this is, and the tabs as chips — the selected one the
 /// yellow sticker.
 class _TabStrip extends StatelessWidget {
-  const _TabStrip({required this.selected, required this.onSelected});
+  const new({required this.selected, required this.onSelected});
 
   final int selected;
   final ValueChanged<int> onSelected;
@@ -130,8 +130,8 @@ class _TabStrip extends StatelessWidget {
         ),
       ),
       child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(
+        scrollDirection: .horizontal,
+        padding: const .symmetric(
           horizontal: AppTokens.spaceMd,
           vertical: AppTokens.spaceSm,
         ),
