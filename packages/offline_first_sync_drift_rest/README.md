@@ -58,7 +58,11 @@ final engine = createRestSyncEngine(
 | `maxRetries` | `int` | Maximum retry attempts (default: 5) |
 | `pushConcurrency` | `int` | Parallel push requests (default: 1) |
 | `enableBatch` | `bool` | Enable batch push endpoint (default: `false`) |
-| `batchSize` | `int` | Maximum operations per batch request (default: `100`) |
+| `batchSize` | `int` | Maximum operations per batch request (default: `100`, at least 1) |
+| `batchPath` | `String` | Batch endpoint path, relative to `base` (default: `'batch'`) |
+| `requestTimeout` | `Duration?` | Bound on one attempt; a timed-out attempt is aborted and retried (default: 30s, `null` disables it) |
+
+`transport.close()` closes the HTTP client the transport created (a `client` you pass in stays yours). `SyncEngine.dispose()` does not call it, and `createRestSyncEngine` does not hand out its transport: pass your own `client` if you need to close it.
 
 ## REST API Contract
 
@@ -68,7 +72,7 @@ final engine = createRestSyncEngine(
 |--------|-----|-------------|
 | `GET` | `/{kind}` | Pull with pagination |
 | `GET` | `/{kind}/{id}` | Fetch single entity |
-| `POST` | `/{kind}` | Create (server generates id) |
+| `POST` | `/{kind}` | Create without an id (server generates it) — not usable with `SyncEngine`, which needs ids generated on the client |
 | `PUT` | `/{kind}/{id}` | Update |
 | `DELETE` | `/{kind}/{id}` | Delete |
 | `GET` | `/health` | Health check |
@@ -106,11 +110,15 @@ Client sends `_baseUpdatedAt` on update:
 PUT /daily_feeling/123
 {
   "name": "Updated",
-  "_baseUpdatedAt": "2024-01-01T12:00:00Z"
+  "_baseUpdatedAt": "2024-01-01T12:00:00.000Z"
 }
 ```
 
-Server compares with current `updated_at`. On mismatch returns `409 Conflict`:
+Server compares it with the current `updated_at` as a point in time — not as a
+string: the client writes every timestamp back in Dart's UTC form
+(`2024-01-01T12:00:00.000Z`), whatever form the server sent (see
+[Comparing Versions](https://github.com/cherrypick-agency/offline_first_sync_drift/blob/main/docs/backend-transport.md#comparing-versions)).
+On mismatch returns `409 Conflict`:
 
 ```json
 {
@@ -126,46 +134,14 @@ Server compares with current `updated_at`. On mismatch returns `409 Conflict`:
 |--------|-------|-------------|
 | `X-Force-Update` | `true` | Force update |
 | `X-Force-Delete` | `true` | Force delete |
-| `X-Idempotency-Key` | `{opId}` | Operation idempotency |
+| `X-Idempotency-Key` | `{opId}`, or `{opId}:force:{fingerprint}` for a force push | Names the request; retries keep it |
 
 ## E2E Testing
 
-Package includes `TestServer` for e2e tests:
-
-```dart
-import 'package:offline_first_sync_drift_rest/test/e2e/helpers/test_server.dart';
-
-late TestServer server;
-
-setUp(() async {
-  server = TestServer();
-  await server.start();
-});
-
-tearDown(() async {
-  await server.stop();
-});
-
-test('conflict resolution', () async {
-  // Seed data
-  server.seed('entity', {
-    'id': 'e1',
-    'name': 'Original',
-    'updated_at': DateTime.utc(2024, 1, 1).toIso8601String(),
-  });
-  
-  // Simulate concurrent modification
-  server.update('entity', 'e1', {'name': 'Server Modified'});
-  
-  // Test...
-  
-  // Verify
-  final data = server.get('entity', 'e1');
-  expect(data?['name'], 'Expected Value');
-});
-```
-
-### TestServer API
+The package's own e2e tests run against an in-process fake server,
+`test/e2e/helpers/test_server.dart`. It is not part of the published API — a
+`package:` import only reaches `lib/` — so copy it if it is useful for your own
+tests. Its API:
 
 ```dart
 // Data
@@ -176,14 +152,16 @@ server.getAll(kind);               // Get all by kind
 server.clear();                    // Clear storage
 
 // Error simulation
-server.failNextRequests(count, statusCode: 500);  // N errors
-server.delayNextRequests(Duration(ms: 100));      // Delay
-server.returnInvalidJson(true);                   // Invalid JSON
-server.returnIncompleteConflict(true);            // Incomplete conflict response
-server.returnWrongEntity(true);                   // Wrong entity
+server.failNextRequests(count, statusCode: 500);               // N errors
+server.delayNextRequests(const Duration(milliseconds: 100));   // Delay
+server.returnInvalidJson(true);                                // Invalid JSON
+server.returnIncompleteConflict(true);                         // Incomplete conflict response
+server.returnWrongEntity(true);                                // Wrong entity
+server.answerWritesWith((record) => {'data': record});         // Writes answer with something else
 
 // Settings
-server.conflictCheckEnabled = true;  // Enable conflict checking
+server.conflictCheckEnabled = true;     // Enable conflict checking
+server.replaysByIdempotencyKey = true;  // Answer a known X-Idempotency-Key from storage, 409s included
 
 // Inspection
 server.recordedRequests;  // List of all requests
@@ -193,6 +171,9 @@ server.requestCounts;     // Count by method
 ## Tests
 
 ```bash
+# Generate the e2e test database first
+dart run build_runner build
+
 # Run e2e tests
 dart test test/e2e/conflict_e2e_test.dart
 

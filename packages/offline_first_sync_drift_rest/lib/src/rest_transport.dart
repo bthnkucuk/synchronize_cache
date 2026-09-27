@@ -30,13 +30,15 @@ class RestTransport implements TransportAdapter {
   ///
   /// [base] is the base URL for all API requests.
   /// [token] is a function that returns the authorization token.
-  /// [client] is an optional HTTP client (defaults to a new client).
+  /// [client] is an optional HTTP client (defaults to a new client, which
+  /// [close] closes).
   /// [backoffMin] is the minimum retry delay (default: 1 second).
   /// [backoffMax] is the maximum retry delay (default: 2 minutes).
   /// [maxRetries] is the maximum number of retry attempts (default: 5).
   /// [pushConcurrency] is the number of parallel push requests (default: 1).
   /// [enableBatch] enables batch API mode (default: false).
-  /// [batchSize] is the maximum operations per batch request (default: 100).
+  /// [batchSize] is the maximum operations per batch request (default: 100,
+  /// at least 1).
   /// [batchPath] is the batch endpoint path (default: 'batch').
   RestTransport({
     required this.base,
@@ -50,7 +52,14 @@ class RestTransport implements TransportAdapter {
     this.batchSize = 100,
     this.batchPath = 'batch',
     this.requestTimeout = const Duration(seconds: 30),
-  }) : client = client ?? http.Client();
+  }) : client = client ?? http.Client(),
+       _ownsClient = client == null {
+    // Chunks of no operations never get to the end of the queue: the push
+    // looped forever, collecting empty chunks.
+    if (batchSize < 1) {
+      throw ArgumentError.value(batchSize, 'batchSize', 'must be at least 1');
+    }
+  }
 
   /// Base URL for all API requests.
   final Uri base;
@@ -60,6 +69,10 @@ class RestTransport implements TransportAdapter {
 
   /// HTTP client used for requests.
   final http.Client client;
+
+  /// Whether [client] was created by this transport, and so is closed by
+  /// [close].
+  final bool _ownsClient;
 
   /// Minimum delay between retry attempts.
   final Duration backoffMin;
@@ -93,13 +106,52 @@ class RestTransport implements TransportAdapter {
   /// retry is triggered and `SyncEngine.sync()` never returns. A timed-out
   /// attempt counts as a network failure and is retried like one.
   ///
-  /// `package:http` cannot cancel an in-flight request, so the abandoned
-  /// request is left to the client to clean up. Pass `null` to disable.
+  /// The timed-out request is aborted, which closes its connection, when
+  /// [client] supports it ([http.Abortable]) — `package:http`'s own clients
+  /// do. Pass `null` to disable.
   final Duration? requestTimeout;
 
-  Future<http.Response> _bounded(Future<http.Response> request) {
+  /// Closes the HTTP client this transport created.
+  ///
+  /// A [client] passed to the constructor belongs to the caller and stays
+  /// open. The connections of a client are only released when it is closed;
+  /// `SyncEngine.dispose()` does not call this.
+  void close() {
+    if (_ownsClient) client.close();
+  }
+
+  /// One attempt at a request: connecting, sending it and reading the whole
+  /// response body, within [requestTimeout].
+  ///
+  /// An attempt that runs out of time is aborted. Without that its request
+  /// stayed in flight after the transport had given up on it, and so did its
+  /// connection — one more open socket for every timeout.
+  Future<http.Response> _attempt(
+    String method,
+    Uri url,
+    Map<String, String> headers, [
+    String? body,
+  ]) {
     final limit = requestTimeout;
-    return limit == null ? request : request.timeout(limit);
+    final abort = Completer<void>();
+    final request = http.AbortableRequest(
+      method,
+      url,
+      abortTrigger: limit == null ? null : abort.future,
+    )..headers.addAll(headers);
+    if (body != null) request.body = body;
+
+    final response = client.send(request).then(http.Response.fromStream);
+    if (limit == null) return response;
+    // Still bounded by the timeout for a client that cannot abort: the
+    // attempt fails on time, and the request is left to that client.
+    return response.timeout(
+      limit,
+      onTimeout: () {
+        abort.complete();
+        throw TimeoutException('No response within $limit', limit);
+      },
+    );
   }
 
   /// URL below [base] for a developer-supplied [path]: a kind or a configured
@@ -150,6 +202,17 @@ class RestTransport implements TransportAdapter {
     return headers;
   }
 
+  /// `X-Idempotency-Key` of [op]'s request, the same for every attempt of
+  /// that request: a server that applied it can tell a retry.
+  ///
+  /// A push is keyed by the op's id. A force push is another request — it
+  /// has no base version, and after a merge another body — and gets a key of
+  /// its own, `{opId}:force:{fingerprint of the body}`. It used to carry the
+  /// op's key: a server that stores its answers by key, 409s included,
+  /// replayed the rejection, and the conflict could never be resolved.
+  String _idempotencyKey(Op op, {required bool force, String body = ''}) =>
+      force ? '${op.opId}:force:${_fingerprint(body)}' : op.opId;
+
   /// Pulls entities from the server with pagination.
   ///
   /// Makes a GET request to `/{kind}` with query parameters:
@@ -177,7 +240,9 @@ class RestTransport implements TransportAdapter {
     if (afterId != null) params['afterId'] = afterId;
 
     final res = await _withRetry(
-      () => client.get(_url(kind, params), headers: _headers(auth)),
+      'GET',
+      _url(kind, params),
+      headers: _headers(auth),
     );
 
     if (res.statusCode >= 200 && res.statusCode < 300) {
@@ -344,12 +409,12 @@ class RestTransport implements TransportAdapter {
         }).toList(),
       };
 
-      final res = await _withRetry(() async {
-        final req = http.Request('POST', _url(batchPath))
-          ..headers.addAll(_headers(auth))
-          ..body = jsonEncode(payload);
-        return http.Response.fromStream(await client.send(req));
-      });
+      final res = await _withRetry(
+        'POST',
+        _url(batchPath),
+        headers: _headers(auth),
+        body: jsonEncode(payload),
+      );
 
       if (res.statusCode >= 200 && res.statusCode < 300) {
         final body = jsonDecode(res.body) as Map<String, Object?>;
@@ -392,13 +457,23 @@ class RestTransport implements TransportAdapter {
 
   OpPushResult _parseBatchItem(Map<String, Object?> item) {
     final opId = item['opId'] as String;
-    final statusCode = item['statusCode'] as int? ?? 200;
+    final statusCode = item['statusCode'];
 
     PushResult result;
 
-    if (statusCode >= 200 && statusCode < 300) {
+    if (statusCode is! int) {
+      // The status is the one thing that says what became of the op. A
+      // result without one used to count as a 200: the op was acknowledged
+      // and dropped from the queue whether the server had applied it or not.
+      result = PushError(
+        TransportException.parseError(
+          jsonEncode(item),
+          FormatException('Batch result of op $opId has no integer statusCode'),
+        ),
+      );
+    } else if (statusCode >= 200 && statusCode < 300) {
       result = PushSuccess(
-        serverData: item['data'] as Map<String, Object?>?,
+        serverData: _record(item['data']),
         serverVersion: item['version']?.toString(),
       );
     } else if (statusCode == 404) {
@@ -450,12 +525,6 @@ class RestTransport implements TransportAdapter {
     // An upsert without an id is a create: POST to the collection.
     final uri = id.isEmpty ? _url(op.kind) : _entityUrl(op.kind, id);
 
-    final headers = _headers(auth);
-    headers['X-Idempotency-Key'] = op.opId;
-    if (force) {
-      headers['X-Force-Update'] = 'true';
-    }
-
     // Prepare payload with _baseUpdatedAt for conflict detection
     final payload = Map<String, Object?>.from(op.payloadJson);
     if (op.baseUpdatedAt != null && !force) {
@@ -479,14 +548,19 @@ class RestTransport implements TransportAdapter {
       );
     }
 
-    final res = await _withRetry(() async {
-      final req = http.Request(method, uri)
-        ..headers.addAll(headers)
-        ..body = body;
-      return http.Response.fromStream(await client.send(req));
-    });
+    final headers = _headers(auth);
+    headers['X-Idempotency-Key'] = _idempotencyKey(
+      op,
+      force: force,
+      body: body,
+    );
+    if (force) {
+      headers['X-Force-Update'] = 'true';
+    }
 
-    return _parseResponse(res, op.kind, op.id);
+    final res = await _withRetry(method, uri, headers: headers, body: body);
+
+    return _parseResponse(res);
   }
 
   Future<PushResult> _pushDelete(
@@ -495,7 +569,7 @@ class RestTransport implements TransportAdapter {
     bool force = false,
   }) async {
     final headers = _headers(auth);
-    headers['X-Idempotency-Key'] = op.opId;
+    headers['X-Idempotency-Key'] = _idempotencyKey(op, force: force);
     if (force) {
       headers['X-Force-Delete'] = 'true';
     }
@@ -510,10 +584,7 @@ class RestTransport implements TransportAdapter {
 
     final deleteUri = _entityUrl(op.kind, op.id, queryParams);
 
-    final res = await _withRetry(() async {
-      final req = http.Request('DELETE', deleteUri)..headers.addAll(headers);
-      return http.Response.fromStream(await client.send(req));
-    });
+    final res = await _withRetry('DELETE', deleteUri, headers: headers);
 
     if (res.statusCode == 204 || res.statusCode == 200) {
       return const PushSuccess();
@@ -527,20 +598,20 @@ class RestTransport implements TransportAdapter {
     return PushError(TransportException.httpError(res.statusCode, res.body));
   }
 
-  PushResult _parseResponse(http.Response res, String kind, String id) {
+  PushResult _parseResponse(http.Response res) {
     if (res.statusCode >= 200 && res.statusCode < 300) {
-      Map<String, Object?>? serverData;
-      String? serverVersion;
-
+      Object? body;
       if (res.body.isNotEmpty) {
         try {
-          serverData = jsonDecode(res.body) as Map<String, Object?>?;
-        } catch (_) {}
+          body = jsonDecode(res.body);
+        } on FormatException {
+          body = null;
+        }
       }
-
-      serverVersion = res.headers['etag'];
-
-      return PushSuccess(serverData: serverData, serverVersion: serverVersion);
+      return PushSuccess(
+        serverData: _record(body),
+        serverVersion: res.headers['etag'],
+      );
     }
 
     if (res.statusCode == 404) {
@@ -604,18 +675,31 @@ class RestTransport implements TransportAdapter {
   }
 
   /// The server's record, in the documented order: `current`, `serverData`,
-  /// then the body as a whole. The whole body only counts when it looks like
-  /// an entity — an error envelope such as `{"error": "…"}` is not one.
+  /// then the body as a whole — when it is a [_record].
   Map<String, Object?>? _conflictRecord(Map<String, Object?> body) {
     for (final key in const ['current', 'serverData']) {
       final nested = body[key];
       if (nested is Map<String, Object?> && nested.isNotEmpty) return nested;
     }
+    return _record(body);
+  }
 
+  /// [value] when it is a record the engine can take for the entity's row:
+  /// an object with an id or an `updatedAt` field. An error envelope such as
+  /// `{"error": "…"}` is not one.
+  ///
+  /// A successful write used to pass any object on as the server's row —
+  /// `{"ok": true}`, a `{"data": …}` envelope, `{}`. The engine could not
+  /// read it, the acknowledgement of the whole batch was rolled back, and
+  /// the kind's push, and with it its pull, failed on every sync from then
+  /// on. Without a record a write is a success without a version, like a
+  /// `204`: the next pull brings the row.
+  Map<String, Object?>? _record(Object? value) {
+    if (value is! Map<String, Object?>) return null;
     final looksLikeEntity =
-        SyncFields.idFields.any(body.containsKey) ||
-        SyncFields.updatedAtFields.any(body.containsKey);
-    return looksLikeEntity ? body : null;
+        SyncFields.idFields.any(value.containsKey) ||
+        SyncFields.updatedAtFields.any(value.containsKey);
+    return looksLikeEntity ? value : null;
   }
 
   DateTime? _conflictTimestamp(
@@ -653,9 +737,7 @@ class RestTransport implements TransportAdapter {
       final auth = await token();
       final uri = _entityUrl(kind, id);
 
-      final res = await _withRetry(
-        () => client.get(uri, headers: _headers(auth)),
-      );
+      final res = await _withRetry('GET', uri, headers: _headers(auth));
 
       if (res.statusCode == 200) {
         final Map<String, Object?> data;
@@ -682,20 +764,28 @@ class RestTransport implements TransportAdapter {
     }
   }
 
+  /// Sends a request until its answer is not worth retrying or the retries
+  /// are used up.
+  ///
+  /// Every attempt is the same request — the same [headers], the
+  /// `X-Idempotency-Key` included — so that a server which already applied
+  /// it can tell.
   Future<http.Response> _withRetry(
-    Future<http.Response> Function() send,
-  ) async {
+    String method,
+    Uri url, {
+    required Map<String, String> headers,
+    String? body,
+  }) async {
     var attempt = 0;
     var delay = backoffMin;
 
     while (true) {
       attempt++;
       try {
-        final res = await _bounded(send());
+        final res = await _attempt(method, url, headers, body);
         if (_isRetryable(res.statusCode)) {
           if (attempt > maxRetries) return res;
-          final ra = _retryAfter(res.headers['retry-after']);
-          await Future<void>.delayed(ra ?? delay);
+          await Future<void>.delayed(_retryAfter(res) ?? delay);
           delay = _nextBackoff(delay);
           continue;
         }
@@ -716,11 +806,25 @@ class RestTransport implements TransportAdapter {
 
   bool _isRetryable(int code) => code == 429 || (code >= 500 && code < 600);
 
-  Duration? _retryAfter(String? h) {
-    if (h == null) return null;
-    final s = int.tryParse(h);
-    if (s != null) return _clamp(Duration(seconds: s), backoffMin, backoffMax);
-    return null;
+  /// How long [res] asks to wait before the next attempt, clamped to
+  /// [backoffMin]..[backoffMax]: its `Retry-After` in seconds or as an
+  /// HTTP-date (RFC 9110 §10.2.3). Null when it says neither.
+  ///
+  /// A date is measured from the response's own `Date` when it has one, so
+  /// that a device clock that is off does not shorten or stretch the wait.
+  Duration? _retryAfter(http.Response res) {
+    final value = res.headers['retry-after'];
+    if (value == null) return null;
+
+    final seconds = int.tryParse(value);
+    if (seconds != null) {
+      return _clamp(Duration(seconds: seconds), backoffMin, backoffMax);
+    }
+
+    final until = _httpDate(value);
+    if (until == null) return null;
+    final now = _httpDate(res.headers['date'] ?? '') ?? DateTime.now().toUtc();
+    return _clamp(until.difference(now), backoffMin, backoffMax);
   }
 
   Duration _clamp(Duration value, Duration min, Duration max) {
@@ -742,12 +846,55 @@ class RestTransport implements TransportAdapter {
   Future<bool> health() async {
     try {
       final auth = await token();
-      final res = await _bounded(
-        client.get(_url('health'), headers: _headers(auth)),
-      );
+      final res = await _attempt('GET', _url('health'), _headers(auth));
       return res.statusCode >= 200 && res.statusCode < 300;
     } catch (_) {
       return false;
     }
   }
 }
+
+/// FNV-1a (32 bit) of [text]'s UTF-8 bytes, as 8 hex digits.
+///
+/// Stable across runs, platforms and Dart versions, which `String.hashCode`
+/// is not. The multiplication by the FNV prime (2^24 + 403) is split in two
+/// so that it stays exact on the web, where an int is a double.
+String _fingerprint(String text) {
+  var hash = 0x811c9dc5;
+  for (final byte in utf8.encode(text)) {
+    hash ^= byte;
+    hash = (((hash << 24) & 0xffffffff) + hash * 403) & 0xffffffff;
+  }
+  return hash.toRadixString(16).padLeft(8, '0');
+}
+
+/// An HTTP-date in the form RFC 9110 §5.6.7 has senders generate
+/// (IMF-fixdate, `Sun, 06 Nov 1994 08:49:37 GMT`), or null. The two obsolete
+/// forms are not read.
+DateTime? _httpDate(String value) {
+  final match = _imfFixdate.firstMatch(value.trim());
+  if (match == null) return null;
+  final month = _months.indexOf(match[2]!) + 1;
+  if (month == 0) return null;
+  int field(int group) => int.parse(match[group]!);
+  return DateTime.utc(field(3), month, field(1), field(4), field(5), field(6));
+}
+
+final _imfFixdate = RegExp(
+  r'^[A-Z][a-z]{2}, (\d{2}) ([A-Z][a-z]{2}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$',
+);
+
+const _months = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];

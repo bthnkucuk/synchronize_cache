@@ -5,6 +5,61 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- A force push carries an `X-Idempotency-Key` of its own,
+  `{opId}:force:{fingerprint of the body}`, instead of the key of the request
+  that was answered with the `409`. A server that stores its answers by key —
+  as the IETF Idempotency-Key draft and Stripe do, 409s included, and as
+  `docs/backend-transport.md` recommended — replayed the rejection: the
+  conflict could never be resolved, and every sync sent the same requests
+  again without an event saying so. A retry still carries the key of the
+  request it repeats, and a push still carries the op's `opId`.
+- A batch result without an integer `statusCode` is a `PushError`
+  (`TransportException.parseError`) of that operation. It used to count as a
+  `200`: the operation was acknowledged and left the queue whether the server
+  had applied it or not.
+- `batchSize` below 1 throws an `ArgumentError`. With `0` a batch push looped
+  forever.
+
+### Added
+
+- `RestTransport.close()` closes the HTTP client the transport created; a
+  `client` passed in stays open. `SyncEngine.dispose()` does not call it.
+- `createRestSyncEngine(requestTimeout: …)`. The helper did not pass the bound
+  on, so its users could neither shorten nor turn off the 30 s default.
+
+### Fixed
+
+- A `2xx` body that is not a record — `{"ok": true}`, a `{"data": …}`
+  envelope, `{}`, a batch `data` that is not an object — is a success without
+  a version, like a `204`. It was handed to the engine as the server's row:
+  the engine could not read it, the acknowledgement was rolled back, and the
+  kind's push, and with it its pull, failed on every sync. A body is a record
+  when it has an id or an `updatedAt` field, the rule a `409` already used.
+- A timed-out attempt is aborted, which closes its connection. It was given
+  up on but left in flight: one more open socket for every timeout, until the
+  client was closed.
+- `Retry-After` as an HTTP-date (the IMF-fixdate form), measured from the
+  response's own `Date`. Only seconds were read: a date was ignored, and the
+  retry went out after the shortest backoff.
+
+### Documentation
+
+- `docs/backend-transport.md`: compare versions as points in time, not as
+  strings (the client writes `_baseUpdatedAt` back as `…12:00:00.000Z`,
+  whatever form the server sent); a table of what the client does with each
+  status; how the client pages (every `pageToken` comes with the advanced
+  `updatedSince` and `afterId`, so a token must not be an offset); batch mode
+  still sends force pushes, fetches and pulls to the single-entity endpoints,
+  and the batch example is idempotent and soft-deletes; the engine never calls
+  `health()` and fetches only in `dropStuckOperations()`; `SyncEngine` cannot
+  use the `POST` path.
+- README: the fake e2e server is not importable (`test/` is not published);
+  `batchPath`, `requestTimeout` and `close()` are listed.
+
 ## [0.2.2] - 2026-09-19
 
 ### Changed

@@ -1,10 +1,14 @@
-// Regression tests for two RestTransport defects:
+// Regression tests for RestTransport defects:
 //  * entity ids were interpolated into the URL without encoding, so ids such
 //    as `a#b`, `a?b`, `a/b` or `..` addressed a different resource;
 //  * no request was ever bounded by a timeout, so a stalled connection hung
-//    pull/push/health forever.
+//    pull/push/health forever;
+//  * a timed-out request was given up on but not aborted: its connection
+//    stayed open, one more socket for every timeout;
+//  * the HTTP client the transport created was never closed.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -318,6 +322,134 @@ void main() {
       expect(transport.requestTimeout, const Duration(seconds: 30));
     });
   });
+
+  group('connections', () {
+    test('a timed-out attempt is aborted: its connection is closed', () async {
+      final server = await _SocketServer.start();
+      addTearDown(server.stop);
+      final transport = RestTransport(
+        base: server.url,
+        token: () async => 'Bearer test-token',
+        backoffMin: const Duration(milliseconds: 1),
+        backoffMax: const Duration(milliseconds: 2),
+        maxRetries: 2,
+        requestTimeout: const Duration(milliseconds: 100),
+      );
+      addTearDown(transport.close);
+
+      final result = await transport.push([upsert('a')]);
+
+      expect(result.results.single.result, isA<PushError>());
+      expect(server.connections, hasLength(3));
+      // Each of them stayed open after the transport had given up on it,
+      // until the client was closed.
+      await Future.wait(server.connections).timeout(const Duration(seconds: 2));
+    });
+
+    test('close() closes the connections of the client the transport '
+        'created', () async {
+      final server = await _SocketServer.start(
+        answer:
+            'HTTP/1.1 200 OK\r\n'
+            'Content-Type: application/json\r\n'
+            'Content-Length: 15\r\n'
+            '\r\n'
+            '{"status":"ok"}',
+      );
+      addTearDown(server.stop);
+      final transport = RestTransport(
+        base: server.url,
+        token: () async => 'Bearer test-token',
+      );
+
+      expect(await transport.health(), isTrue);
+      transport.close();
+
+      // Kept for the next request otherwise, for as long as the client lives.
+      expect(server.connections, hasLength(1));
+      await Future.wait(server.connections).timeout(const Duration(seconds: 2));
+    });
+
+    test('close() leaves a client that was passed in open: it is the '
+        'caller\'s', () {
+      var closed = false;
+
+      RestTransport(
+        base: Uri.parse('https://api.example.com'),
+        token: () async => '',
+        client: _ClosingSpy(() => closed = true),
+      ).close();
+
+      expect(closed, isFalse);
+    });
+  });
+}
+
+/// A server on bare sockets, so that a test sees when the client closes a
+/// connection.
+///
+/// It answers the first request of a connection with [answer], a raw HTTP
+/// response, and keeps the connection open; without an answer it never
+/// answers.
+class _SocketServer {
+  _SocketServer._(this._server, String? answer) {
+    _server.listen((socket) {
+      _sockets.add(socket);
+      final closed = Completer<void>();
+      _connections.add(closed.future);
+      void close([Object? _]) {
+        if (!closed.isCompleted) closed.complete();
+      }
+
+      var answered = false;
+      socket.listen(
+        (_) {
+          if (answer == null || answered) return;
+          answered = true;
+          socket.write(answer);
+        },
+        onDone: close,
+        onError: close,
+        cancelOnError: true,
+      );
+    });
+  }
+
+  static Future<_SocketServer> start({String? answer}) async => _SocketServer._(
+    await ServerSocket.bind(InternetAddress.loopbackIPv4, 0),
+    answer,
+  );
+
+  final ServerSocket _server;
+  final List<Socket> _sockets = [];
+  final List<Future<void>> _connections = [];
+
+  Uri get url => Uri.parse('http://${_server.address.host}:${_server.port}');
+
+  /// One future per connection accepted so far, completed when the client
+  /// closed it.
+  List<Future<void>> get connections => List.unmodifiable(_connections);
+
+  Future<void> stop() async {
+    for (final socket in _sockets) {
+      socket.destroy();
+    }
+    await _server.close();
+  }
+}
+
+/// A client that only reports being closed.
+class _ClosingSpy extends http.BaseClient {
+  _ClosingSpy(this._onClose);
+
+  final void Function() _onClose;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) =>
+      throw UnimplementedError();
+
+  @override
+  void close() => _onClose();
 }
 
 /// Sends the response headers immediately, then never delivers the body.

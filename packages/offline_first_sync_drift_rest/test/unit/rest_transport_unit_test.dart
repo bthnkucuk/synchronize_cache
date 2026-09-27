@@ -3,6 +3,7 @@
 // (happy paths) and the e2e tests (full sync flows) by pinning behavior at
 // each request/response boundary.
 import 'dart:convert';
+import 'dart:io' show HttpDate;
 
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -18,12 +19,13 @@ void main() {
     int batchSize = 100,
     int maxRetries = 3,
     Uri? base,
+    Duration backoffMax = const Duration(milliseconds: 5),
   }) => RestTransport(
     base: base ?? Uri.parse('https://api.example.com'),
     token: () async => 'Bearer test-token',
     client: client,
     backoffMin: const Duration(milliseconds: 1),
-    backoffMax: const Duration(milliseconds: 5),
+    backoffMax: backoffMax,
     maxRetries: maxRetries,
     pushConcurrency: pushConcurrency,
     enableBatch: enableBatch,
@@ -203,6 +205,56 @@ void main() {
       expect(res.results[0].isSuccess, isTrue);
       final ok = res.results[0].result as PushSuccess;
       expect(ok.serverData, isNull);
+    });
+
+    // The engine writes `serverData` into the local row. Anything that is not
+    // a record used to be handed over as one: the engine could not read it,
+    // the acknowledgement of the batch was rolled back, and the kind's push
+    // (and with it its pull) failed on every sync from then on.
+    for (final (label, body) in [
+      ('an acknowledgement', '{"ok": true}'),
+      ('an envelope around the record', '{"data": {"id": "e1"}}'),
+      ('an empty object', '{}'),
+      ('a JSON array', '[{"id": "e1"}]'),
+      ('a JSON string', '"saved"'),
+    ]) {
+      test('upsert 2xx with $label is a success without a version', () async {
+        final transport = buildTransport(
+          MockClient((req) async => http.Response(body, 200)),
+        );
+
+        final res = await transport.push([
+          UpsertOp(
+            opId: 'op-1',
+            kind: 'thing',
+            id: 'e1',
+            localTimestamp: DateTime.now().toUtc(),
+            payloadJson: const {'name': 'x'},
+          ),
+        ]);
+
+        final ok = res.results.single.result as PushSuccess;
+        expect(ok.serverData, isNull);
+      });
+    }
+
+    test('upsert 2xx with a record hands the record over', () async {
+      final record = {'id': 'e1', 'name': 'x', 'updated_at': '2024-06-01'};
+      final transport = buildTransport(
+        MockClient((req) async => http.Response(jsonEncode(record), 200)),
+      );
+
+      final res = await transport.push([
+        UpsertOp(
+          opId: 'op-1',
+          kind: 'thing',
+          id: 'e1',
+          localTimestamp: DateTime.now().toUtc(),
+          payloadJson: const {'name': 'x'},
+        ),
+      ]);
+
+      expect((res.results.single.result as PushSuccess).serverData, record);
     });
 
     test('upsert sets X-Idempotency-Key header from opId', () async {
@@ -831,39 +883,98 @@ void main() {
       );
     });
 
-    test('batch missing statusCode defaults to 200 (success)', () async {
-      final client = MockClient(
-        (req) async => http.Response(
-          jsonEncode({
-            'results': [
-              {
-                'opId': 'op-1',
-                // no statusCode field
-                'data': {'id': 'e1', 'name': 'ok'},
-                'version': 'v1',
-              },
-            ],
-          }),
-          200,
-        ),
-      );
-      final transport = buildTransport(client, enableBatch: true);
+    // `statusCode` is the one field that says what became of the op. A result
+    // without it used to count as a 200: the op was acknowledged and left the
+    // queue whether the server had applied it or not.
+    for (final (label, statusCode) in [
+      ('no statusCode', null),
+      ('a statusCode that is a string', '200'),
+      ('a statusCode that is not an integer', 200.5),
+    ]) {
+      test('a batch result with $label is that op\'s parse failure, '
+          'not a success', () async {
+        final client = MockClient(
+          (req) async => http.Response(
+            jsonEncode({
+              'results': [
+                {
+                  'opId': 'op-1',
+                  'statusCode': ?statusCode,
+                  'data': {'id': 'e1', 'name': 'ok'},
+                  'version': 'v1',
+                },
+                {'opId': 'op-2', 'statusCode': 200},
+              ],
+            }),
+            200,
+          ),
+        );
+        final transport = buildTransport(client, enableBatch: true);
 
-      final res = await transport.push([
-        UpsertOp(
-          opId: 'op-1',
-          kind: 'thing',
-          id: 'e1',
-          localTimestamp: DateTime.now().toUtc(),
-          payloadJson: const {'name': 'x'},
-        ),
-      ]);
+        final res = await transport.push([
+          for (final n in [1, 2])
+            UpsertOp(
+              opId: 'op-$n',
+              kind: 'thing',
+              id: 'e$n',
+              localTimestamp: DateTime.now().toUtc(),
+              payloadJson: const {'name': 'x'},
+            ),
+        ]);
 
-      expect(res.results[0].isSuccess, isTrue);
-      final ok = res.results[0].result as PushSuccess;
-      expect(ok.serverData!['name'], 'ok');
-      expect(ok.serverVersion, 'v1');
-    });
+        final error = (res.results[0].result as PushError).error;
+        expect(
+          error,
+          isA<TransportException>()
+              .having((e) => e.statusCode, 'statusCode', 0)
+              .having((e) => e.cause, 'cause', isA<FormatException>()),
+        );
+        // Counted against the op's retry budget: the server's answer is at
+        // fault, not the network.
+        expect(SyncErrorInfo.fromError(error).isEnvironmental, isFalse);
+        expect(res.results[1].isSuccess, isTrue);
+      });
+    }
+
+    for (final (label, data) in [
+      ('an acknowledgement', {'ok': true}),
+      ('a string', 'saved'),
+      ('a list', [1, 2]),
+    ]) {
+      test('a batch success whose data is $label is a success without a '
+          'version, for that op alone', () async {
+        final client = MockClient(
+          (req) async => http.Response(
+            jsonEncode({
+              'results': [
+                {'opId': 'op-1', 'statusCode': 200, 'data': data},
+                {
+                  'opId': 'op-2',
+                  'statusCode': 200,
+                  'data': {'id': 'e2'},
+                },
+              ],
+            }),
+            200,
+          ),
+        );
+        final transport = buildTransport(client, enableBatch: true);
+
+        final res = await transport.push([
+          for (final n in [1, 2])
+            UpsertOp(
+              opId: 'op-$n',
+              kind: 'thing',
+              id: 'e$n',
+              localTimestamp: DateTime.now().toUtc(),
+              payloadJson: const {'name': 'x'},
+            ),
+        ]);
+
+        expect((res.results[0].result as PushSuccess).serverData, isNull);
+        expect((res.results[1].result as PushSuccess).serverData, {'id': 'e2'});
+      });
+    }
 
     test('batch version coerces non-string (int) to string', () async {
       final client = MockClient(
@@ -961,6 +1072,21 @@ void main() {
           ),
         ),
       );
+    });
+
+    test('batchSize below 1 is rejected when the transport is made', () {
+      // Chunks of no operations never got to the end of the queue: the push
+      // looped forever, collecting empty chunks.
+      for (final size in [0, -1]) {
+        expect(
+          () => buildTransport(
+            MockClient((req) async => http.Response('', 200)),
+            enableBatch: true,
+            batchSize: size,
+          ),
+          throwsArgumentError,
+        );
+      }
     });
 
     test('batch chunks larger payloads by batchSize', () async {
@@ -1087,6 +1213,60 @@ void main() {
       expect(page.items, isEmpty);
       expect(attempts, 2);
     });
+
+    // RFC 9110 lets `Retry-After` be a date as well. It was read as seconds
+    // only: a date was ignored and the retry went out after the shortest
+    // backoff, however long the server had asked to wait.
+    for (final (label, headers) in [
+      (
+        'measured from the response\'s own Date',
+        () => {
+          // A server clock far from the device's: only the difference counts.
+          'date': 'Sun, 06 Nov 1994 08:49:37 GMT',
+          'retry-after': 'Sun, 06 Nov 1994 08:50:37 GMT',
+        },
+      ),
+      (
+        'measured from the device clock without a Date',
+        () => {
+          'retry-after': HttpDate.format(
+            DateTime.now().add(const Duration(minutes: 1)),
+          ),
+        },
+      ),
+    ]) {
+      test('Retry-After as an HTTP-date is honoured, $label', () async {
+        final waited = Stopwatch();
+        var attempts = 0;
+        final client = MockClient((req) async {
+          attempts++;
+          if (attempts == 1) {
+            waited.start();
+            return http.Response('slow down', 429, headers: headers());
+          }
+          waited.stop();
+          return http.Response(jsonEncode({'items': <Object?>[]}), 200);
+        });
+        final transport = buildTransport(
+          client,
+          maxRetries: 1,
+          backoffMax: const Duration(milliseconds: 300),
+        );
+
+        await transport.pull(
+          kind: 'thing',
+          updatedSince: DateTime.utc(2024),
+          pageSize: 10,
+        );
+
+        expect(attempts, 2);
+        // The minute it asked for, clamped to backoffMax — not backoffMin.
+        expect(
+          waited.elapsed,
+          greaterThanOrEqualTo(const Duration(milliseconds: 300)),
+        );
+      });
+    }
 
     test('network failure exhausts retries → throws NetworkException with attempt count', () async {
       var attempts = 0;

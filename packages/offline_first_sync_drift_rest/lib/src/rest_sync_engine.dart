@@ -4,6 +4,10 @@ import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:offline_first_sync_drift_rest/src/rest_transport.dart';
 
 /// One-liner helper that creates [RestTransport] and [SyncEngine] together.
+///
+/// The transport is not handed out, so nothing can [RestTransport.close] the
+/// HTTP client it creates: pass a [client] of your own, and close it, when
+/// the engine does not live as long as the app.
 SyncEngine<DB> createRestSyncEngine<DB extends GeneratedDatabase>({
   required DB db,
   required Uri base,
@@ -19,6 +23,7 @@ SyncEngine<DB> createRestSyncEngine<DB extends GeneratedDatabase>({
   bool enableBatch = false,
   int batchSize = 100,
   String batchPath = 'batch',
+  Duration? requestTimeout = const Duration(seconds: 30),
 }) {
   final transport = RestTransport(
     base: base,
@@ -31,6 +36,7 @@ SyncEngine<DB> createRestSyncEngine<DB extends GeneratedDatabase>({
     enableBatch: enableBatch,
     batchSize: batchSize,
     batchPath: batchPath,
+    requestTimeout: requestTimeout,
   );
 
   return SyncEngine<DB>(

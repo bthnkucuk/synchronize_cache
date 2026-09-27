@@ -11,13 +11,28 @@ import 'dart:io';
 /// - Пагинация при pull
 /// - Batch API для пакетной обработки
 class TestServer {
-  TestServer({this.conflictCheckEnabled = true});
+  TestServer({
+    this.conflictCheckEnabled = true,
+    this.replaysByIdempotencyKey = false,
+  });
 
   HttpServer? _server;
   int? _port;
 
   /// Включена ли проверка конфликтов.
   bool conflictCheckEnabled;
+
+  /// Answer a request whose `X-Idempotency-Key` was seen before with the
+  /// response stored for that key — whatever its status, 409s included —
+  /// the way the IETF Idempotency-Key draft and Stripe do.
+  bool replaysByIdempotencyKey;
+
+  /// Responses by `X-Idempotency-Key`, see [replaysByIdempotencyKey].
+  final Map<String, _StoredResponse> _responsesByKey = {};
+
+  /// What a successful write answers instead of the record, see
+  /// [answerWritesWith].
+  Object Function(Map<String, Object?> record)? _writeAnswer;
 
   /// In-memory storage: kind -> id -> data.
   final Map<String, Map<String, Map<String, Object?>>> _storage = {};
@@ -85,6 +100,8 @@ class TestServer {
     _returnInvalidJson = false;
     _returnIncompleteConflict = false;
     _returnWrongEntity = false;
+    _responsesByKey.clear();
+    _writeAnswer = null;
   }
 
   /// Сделать следующие N запросов неудачными с указанным кодом.
@@ -112,6 +129,13 @@ class TestServer {
   /// Возвращать неправильную сущность в conflict response.
   void returnWrongEntity(bool enabled) {
     _returnWrongEntity = enabled;
+  }
+
+  /// Answer successful writes with `answer(record)` instead of the record —
+  /// `(_) => {'ok': true}`, `(record) => {'data': record}` — or with the
+  /// record again when [answer] is null.
+  void answerWritesWith(Object Function(Map<String, Object?> record)? answer) {
+    _writeAnswer = answer;
   }
 
   DateTime _now() {
@@ -222,32 +246,17 @@ class TestServer {
         return;
       }
 
-      final kind = segments.first;
-
-      switch (method) {
-        case 'GET':
-          if (segments.length == 1) {
-            await _handlePull(request, kind);
-          } else {
-            await _handleFetch(request, kind, segments[1]);
-          }
-        case 'POST':
-          await _handleCreate(request, kind, body);
-        case 'PUT':
-          if (segments.length < 2) {
-            _sendError(request, 400, 'Missing entity ID');
-            return;
-          }
-          await _handleUpdate(request, kind, segments[1], body);
-        case 'DELETE':
-          if (segments.length < 2) {
-            _sendError(request, 400, 'Missing entity ID');
-            return;
-          }
-          await _handleDelete(request, kind, segments[1]);
-        default:
-          _sendError(request, 405, 'Method Not Allowed');
+      final key = request.headers.value('X-Idempotency-Key');
+      if (replaysByIdempotencyKey && key != null) {
+        final stored =
+            _responsesByKey[key] ??
+            await _answer(request, method, segments, body);
+        _responsesByKey[key] = stored;
+        _replay(request, stored);
+        return;
       }
+
+      await _route(request, method, segments, body);
     } catch (e, st) {
       // A bare "HTTP 500" in a failed test says nothing about its cause.
       stderr.writeln(
@@ -255,6 +264,67 @@ class TestServer {
       );
       _sendError(request, 500, 'Internal Server Error: $e\n$st');
     }
+  }
+
+  Future<void> _route(
+    HttpRequest request,
+    String method,
+    List<String> segments,
+    Map<String, Object?>? body,
+  ) async {
+    final kind = segments.first;
+
+    switch (method) {
+      case 'GET':
+        if (segments.length == 1) {
+          await _handlePull(request, kind);
+        } else {
+          await _handleFetch(request, kind, segments[1]);
+        }
+      case 'POST':
+        await _handleCreate(request, kind, body);
+      case 'PUT':
+        if (segments.length < 2) {
+          _sendError(request, 400, 'Missing entity ID');
+          return;
+        }
+        await _handleUpdate(request, kind, segments[1], body);
+      case 'DELETE':
+        if (segments.length < 2) {
+          _sendError(request, 400, 'Missing entity ID');
+          return;
+        }
+        await _handleDelete(request, kind, segments[1]);
+      default:
+        _sendError(request, 405, 'Method Not Allowed');
+    }
+  }
+
+  /// Handles [request] like [_route] does, and keeps the response.
+  Future<_StoredResponse> _answer(
+    HttpRequest request,
+    String method,
+    List<String> segments,
+    Map<String, Object?>? body,
+  ) async {
+    final captured = _MockHttpRequest(request);
+    await _route(captured, method, segments, body);
+    return (
+      statusCode: captured.responseCode,
+      headers: Map.of(captured.responseHeaders),
+      body: captured.responseBody,
+    );
+  }
+
+  void _replay(HttpRequest request, _StoredResponse stored) {
+    final response = request.response..statusCode = stored.statusCode;
+    stored.headers.forEach(response.headers.set);
+    if (stored.body case final body?) {
+      response
+        ..headers.contentType = ContentType.json
+        ..write(body);
+    }
+    response.close();
   }
 
   Future<void> _handleBatch(
@@ -324,8 +394,7 @@ class TestServer {
     if (mockReq.responseCode >= 200 && mockReq.responseCode < 300) {
       final res = <String, Object?>{'statusCode': mockReq.responseCode};
       if (mockReq.responseBody != null) {
-        final data = jsonDecode(mockReq.responseBody!) as Map<String, Object?>;
-        res['data'] = data;
+        res['data'] = jsonDecode(mockReq.responseBody!);
         res['version'] = mockReq.responseHeaders['ETag'];
       }
       return res;
@@ -466,7 +535,7 @@ class TestServer {
     _versions[kind]![id] = 1;
 
     request.response.headers.set('ETag', 'v1');
-    _sendJson(request, 201, data);
+    _sendRecord(request, 201, data);
   }
 
   Future<void> _handleUpdate(
@@ -499,7 +568,7 @@ class TestServer {
       _versions[kind]![id] = 1;
 
       request.response.headers.set('ETag', 'v1');
-      _sendJson(request, 201, data);
+      _sendRecord(request, 201, data);
       return;
     }
 
@@ -533,7 +602,7 @@ class TestServer {
     _versions[kind]![id] = version;
 
     request.response.headers.set('ETag', 'v$version');
-    _sendJson(request, 200, data);
+    _sendRecord(request, 200, data);
   }
 
   Future<void> _handleDelete(
@@ -617,6 +686,14 @@ class TestServer {
       ..close();
   }
 
+  /// A successful write's answer: the record, unless [answerWritesWith] says
+  /// otherwise.
+  void _sendRecord(
+    HttpRequest request,
+    int status,
+    Map<String, Object?> record,
+  ) => _sendJson(request, status, _writeAnswer?.call(record) ?? record);
+
   void _sendError(HttpRequest request, int status, String message) {
     _sendJson(request, status, {'error': message});
   }
@@ -624,6 +701,13 @@ class TestServer {
   String _generateId() =>
       DateTime.now().microsecondsSinceEpoch.toRadixString(36);
 }
+
+/// A response kept for an idempotency key.
+typedef _StoredResponse = ({
+  int statusCode,
+  Map<String, String> headers,
+  String? body,
+});
 
 /// Записанный запрос для проверки в тестах.
 class RecordedRequest {

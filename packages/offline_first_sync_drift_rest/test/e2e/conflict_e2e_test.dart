@@ -917,6 +917,66 @@ void main() {
     });
   });
 
+  // A server that stores every answer by `X-Idempotency-Key` and replays it,
+  // as the IETF Idempotency-Key draft and Stripe do — 409s included.
+  group('A server that replays its answers by X-Idempotency-Key', () {
+    test('lets a conflict be resolved: the force push is not answered with '
+        'the stored 409', () async {
+      final baseTime = DateTime.utc(2024, 1, 1, 12, 0, 0);
+
+      server
+        ..replaysByIdempotencyKey = true
+        ..seed('test_entity', {
+          'id': 'entity-1',
+          'name': 'Original',
+          'mood': 5,
+          'updated_at': baseTime.toIso8601String(),
+        })
+        ..update('test_entity', 'entity-1', {'energy': 8});
+
+      // autoPreserve, the default strategy: merge, then force-push.
+      final engine = createEngine();
+
+      await db.enqueue(
+        UpsertOp(
+          opId: 'op-1',
+          kind: 'test_entity',
+          id: 'entity-1',
+          localTimestamp: DateTime.now().toUtc(),
+          payloadJson: const {'id': 'entity-1', 'name': 'Client', 'mood': 9},
+          baseUpdatedAt: baseTime,
+        ),
+      );
+
+      final stats = await engine.sync();
+
+      // The force push used to go out under the key of the rejected request:
+      // the server answered it with the stored 409, three times, and the op
+      // stayed queued for every later sync to do the same.
+      final keys = [
+        for (final request in server.recordedRequests)
+          if (request.method == 'PUT')
+            request.headers.value('X-Idempotency-Key'),
+      ];
+      expect(keys, hasLength(2));
+      expect(keys.first, 'op-1');
+      expect(keys.last, isNot('op-1'));
+
+      expect(stats.conflictsResolved, 1);
+      expect(await db.takeOutbox(), isEmpty);
+      expect(
+        server.get('test_entity', 'entity-1'),
+        allOf(
+          containsPair('name', 'Client'),
+          containsPair('mood', 9),
+          containsPair('energy', 8),
+        ),
+      );
+
+      engine.dispose();
+    });
+  });
+
   group('Batch conflicts', () {
     test('handles multiple conflicts in single push', () async {
       final baseTime = DateTime.utc(2024, 1, 1, 12, 0, 0);
@@ -2142,6 +2202,45 @@ void main() {
         engine.dispose();
       },
     );
+
+    // What a successful write returns is written into the local row. A body
+    // that is not a record used to be handed over anyway: the engine could
+    // not read it, the acknowledgement was rolled back and the push threw —
+    // on every sync, so the kind's pull never ran again either.
+    for (final (label, answer) in [
+      ('an acknowledgement', (Map<String, Object?> _) => {'ok': true}),
+      (
+        'an envelope around the record',
+        (Map<String, Object?> record) => {'data': record},
+      ),
+    ]) {
+      test('a write answered with $label goes through, and the pull still '
+          'runs', () async {
+        server.answerWritesWith(answer);
+
+        final engine = createEngine();
+
+        await db.enqueue(
+          UpsertOp(
+            opId: 'op-1',
+            kind: 'test_entity',
+            id: 'entity-1',
+            localTimestamp: DateTime.now().toUtc(),
+            payloadJson: const {'id': 'entity-1', 'name': 'Client'},
+          ),
+        );
+
+        final stats = await engine.sync();
+
+        expect(stats.pushed, 1);
+        expect(await db.takeOutbox(), isEmpty);
+        // Brought by the pull that follows the push.
+        final rows = await db.select(db.testEntities).get();
+        expect(rows.single.name, 'Client');
+
+        engine.dispose();
+      });
+    }
 
     test('handles network error during pull', () async {
       server.seed('test_entity', {
