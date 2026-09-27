@@ -42,6 +42,10 @@ dispose()   // every call afterwards throws
 in order, the same user twice is one start, two that arrive together start only
 the later one, and a `start` that fails becomes an `IndexingErrorEvent`.
 
+An app without accounts calls `start()`: the user id defaults to `''`, the
+scope of every row without an owner — the rows of a table without a user
+column, and those whose user column is null or empty.
+
 ---
 
 ## Registration
@@ -74,6 +78,19 @@ belongs to another table.
 
 ---
 
+### Build setup
+
+The `.drift` include brings the package's tables into the host database, which
+means the host generates drift code in **modular** mode: `drift_dev:analyzer` +
+`drift_dev:modular` enabled in `build.yaml`, the default `drift_dev` builder
+disabled. The monolithic builder would generate the host its own copy of the
+package's row classes; the engine finds its tables by their generated types
+(`TableInfo<SearchLookup, SearchLookupData>`), so with two classes of that name
+it finds nothing and reports "table not found". No `sqlite: modules:` entry is
+needed — the FTS5 tables are created by the engine at runtime, one per kind, and
+the include declares only regular tables. `example/todo_advanced/frontend/
+build.yaml` is a complete configuration.
+
 ## How indexing works
 
 **Triggers.** `start()` writes three triggers per table
@@ -88,6 +105,13 @@ queues nothing.
 times before the engine gets to it is indexed once. `seq` strictly increases
 while a row is queued, which is what makes the drain safe.
 
+**Bookkeeping.** A batch is read through the index on `seq`, in the order it
+is taken, and reading stops at the batch size: taking the next batch costs the
+batch, not the queue (0.5 ms instead of 8.8 ms at 100,000 queued rows, where
+the planner's own choice read and sorted the whole kind every time). What is
+left of a pass is counted when it starts, when it has done all it knew of,
+and otherwise at most every `progressInterval` — not before every batch.
+
 **Pass 1 — text.** A batch is read with one query per kind, every document is
 built in its own try/catch *before* anything is written, and the whole batch is
 written in one transaction. The queue row is deleted in that same transaction,
@@ -97,7 +121,9 @@ while it was being indexed stays queued.
 **Pass 2 — content.** Kinds with a `content` callback keep their queue row
 (`content_pending`) after pass 1, so the title is searchable at once. The
 callbacks run outside any transaction, at most `contentConcurrency` at a time,
-and what they return is written in one transaction, guarded by the same `seq`.
+and what they return is written as it arrives, `contentWriteChunk` texts per
+transaction, guarded by the same `seq` — a batch of big attachments is never
+held in memory at once. `maxContentLength` cuts a text before it is written.
 
 **Backfill.** The first `start()` of a user queues every row of every kind with
 one `INSERT … SELECT` per kind.
@@ -234,6 +260,10 @@ for, not interpreted.
 `IndexingCompleted(stats, took)`, `IndexingErrorEvent(error, stackTrace)`,
 `DocumentFailedEvent(…)`, `IndexingFailuresSuppressed(count)` and
 `RebuildStarted(kinds, reason, at)`. A pass with nothing to do says nothing.
+`total` is counted when the pass starts, when it has done all it knew of, and
+at most every `progressInterval` in between, so a row written during the pass
+reaches it at the next count; the last event of a pass that ran to its end
+has `done == total`.
 
 A stream says nothing about what happened before anyone listened, and an app
 that awaits `start()` before its first frame misses exactly the event it wants:
@@ -242,7 +272,10 @@ the rebuild that start decided on (a repaired storage, a bumped
 and `at`.
 
 `watchIndexState()` gives `IndexState(documents, queued, stuck, contentPending,
-isIndexing, isPaused)` for a status line, and follows the signed-in user.
+isIndexing, isPaused)` for a status line, and follows the signed-in user. It is
+throttled like `watch`: while a pass writes, the numbers are read at most once
+per `watchThrottle` (one pass over the queue each time) and always once more
+after the last write; a pass starting or ending, and a pause, show at once.
 
 ---
 
@@ -252,18 +285,21 @@ isIndexing, isPaused)` for a status line, and follows the signed-in user.
 |---|---|---|
 | `foldings` | `{}` | Letters the tokenizer does not fold (`SearchFolding.turkish`, `.german`, `.nordic`, `.polish`, `.southSlavic`, `.icelandic`, `.french`, `.greek`, `.cyrillic`) |
 | `queryVariants` | `null` | More spellings of a query word, from the app |
-| `debounce` | 250 ms | How long a write waits for more writes before a pass starts |
+| `indexDebounce` | 250 ms | How long a write waits for more writes before a pass starts (the search field's delay is `results(debounce:)`) |
 | `batchSize` | 200 | Queued rows per batch |
+| `progressInterval` | 500 ms | How often a pass counts again what is left, for `IndexingProgress.total` |
 | `maxTryCount` | 5 | Attempts before a document is stuck |
 | `indexVersion` | 1 | Bump it when what goes into a document changes |
 | `backoffMin` / `backoffMax` | 2 s / 5 min | Wait between attempts of a failed document |
 | `contentConcurrency` | 3 | `content` callbacks in flight at once |
 | `contentGiveUpAfter` | 7 days | When a content that keeps failing for free is parked |
+| `contentWriteChunk` | 20 | `content` texts written per transaction, as they arrive |
+| `maxContentLength` | `null` | Longest `content` kept, in UTF-16 code units; longer texts are cut before they are written. The knob that bounds the index when attachments are big |
 | `isTransient` | `null` | Which errors of a callback cost no attempt |
 | `snippetTokens` | 32 | How much of the content a snippet shows (FTS5 allows at most 64) |
 | `minQueryLength` | 3 | The shortest word worth searching for; below it a query is not run (`tooShort`). Lower it for CJK, which turns the `LIKE` fallback on |
 | `weights` | `(10, 4, 1)` | What a match is worth in title, description, content |
-| `watchThrottle` | 300 ms | How often a `watch` may re-run while the index is written |
+| `watchThrottle` | 300 ms | How often a `watch` or `watchIndexState()` may re-run while the index is written |
 | `mergeAfterDocuments` | 2000 | Documents per pass before the tables are tidied |
 | `maxFailureEventsPerDrain` | 100 | Failures reported one by one before a summary |
 
@@ -290,6 +326,8 @@ isIndexing, isPaused)` for a status line, and follows the signed-in user.
   `LIKE` over the titles and descriptions of each kind, newest first, with
   `usedFallback` set: exact characters, no folding, no content, and a scan
   rather than an index lookup.
+- **Content beyond `maxContentLength` is not searched.** An app that sets it
+  trades the tail of long texts for an index of bounded size.
 - **Triggers cost something on mass writes.** A wipe of 50,000 rows queues
   50,000 rows. Wrap bulk work in `withoutIndexing(() async {…})`: the triggers
   keep queueing, the drain waits, and one pass afterwards does the work once.

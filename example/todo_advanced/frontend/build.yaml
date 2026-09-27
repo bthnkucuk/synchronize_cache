@@ -23,11 +23,12 @@ targets:
           # `_baseUpdatedAt`, it never equals the server's version, and every
           # edit is rejected as a conflict.
           store_date_time_values_as_text: true
-          sqlite:
-            modules:
-              # `global_search` is a `CREATE VIRTUAL TABLE … USING fts5(…)`;
-              # without this the generator cannot parse it at all.
-              - fts5
+          fatal_warnings: true
+          # No `sqlite: modules:` entry is needed for search_engine: its FTS5
+          # tables are created by the engine at runtime, one per kind, and its
+          # `.drift` include declares only regular tables. (That list only
+          # tells drift's SQL analyzer which modules to accept in `.drift`
+          # files; it adds nothing to the SQLite library the app ships with.)
 
       drift_dev:modular:
         enabled: true

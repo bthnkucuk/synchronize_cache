@@ -13,6 +13,7 @@ targets:
           generate_values_in_copy_with: true
           named_parameters: true
           named_parameters_always_required: false
+          fatal_warnings: true
 
       drift_dev:modular:
         enabled: true
