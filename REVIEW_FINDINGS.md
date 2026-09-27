@@ -11,7 +11,7 @@ Yöntem: 5 paralel inceleme ajanı (salt-okunur) + en ciddi iddiaların elle do�
 | ✅ okundu | İlgili kod okunarak doğrulandı |
 | 📋 ajan | Ajanın kendi kanıtıyla raporladığı; bağımsız olarak yeniden doğrulanmadı — düzeltmeden önce doğrula |
 
-## Durum (2026-09-21; çekirdek 0.2.4, REST 0.2.2, search_engine 0.2.2 — diğer paketler 0.2.0)
+## Durum (2026-09-22; çekirdek 0.2.4, REST 0.2.2, search_engine 0.3.0 — diğer paketler 0.2.0)
 
 **Düzeltildi** (her biri kırmızı→yeşil regresyon testiyle + `todo_advanced` "Sync scenarios" ekranında
 Playwright ile tarayıcıda önce FAIL, sonra PASS olarak kanıtlandı): **K1-1, K1-2, K1-3, K1-4, K1-6, K1-7(a,b)**.
@@ -57,6 +57,21 @@ K2-44 için tarayıcı senaryosu yok: tarayıcıda `DateTime` zaten ms hassasiye
 
 **Düzeltildi — 0.2.4 (`fix/pull-and-engine-robustness`)** — her biri kırmızı→yeşil testle, tarayıcıda önce 15/21 → sonra 21/21:
 **K1-13** (+ üç köşe), **K1-14** (+ bayat işaretçi), **K1-15**, **K2-1**, **K2-2**, **K2-21**, **K2-48…K2-52**. Aynı sürümde davranış değiştirmeyen yapısal iş: `SyncEngine` birincil constructor'a geçti ve 879 → 630 satıra indi (`StuckOperationsService`, `EnqueuePushScheduler`, `sync_run_result.dart`, tek `_reportedRun` iskeleti). Ayrıntı ve 7 Sonnet ajanının doğrulanmış ama açık kalan bulguları: aşağıda "Sonnet incelemesi (2026-09-21)".
+
+**search_engine v2 — 0.3.0 (`feat/search-engine-v2`)** — paket baştan yazıldı; eski API (`SearchIndexer`,
+`searchableTable(...)`, `SearchContentLoader`/`SearchContentParser`, `watchSearchGlobal`) kaldırıldı, yerini tek bir
+`SearchEngine` aldı. Değişiklik yakalama artık cursor değil **SQLite tetikleyicileri**: her insert/update/delete,
+satırı kim yazmış olursa olsun (uygulama kodu, `sync()`'in pull'u, ham SQL, başka bir isolate) kalıcı bir kuyruğa
+(`search_queue`) düşüyor ve motor kuyruğu batch'ler hâlinde FTS5 dokümanlarına çeviriyor. Bu, **K1-16**'yı kökünden
+kaldırıyor: sıra artık satırın `updated_at`'ine değil varışına bakıyor. Hatalar doküman başına: bir satırın metni,
+yazımı ya da `content` geri çağrısı fırlatırsa yalnız o doküman deneme bütçesinden yiyor, `maxTryCount` sonrası
+"stuck" oluyor ve `getStuckDocuments()` / `retryStuckDocuments()` ile görünür kalıyor — sessiz `catch {}` yok, her
+şey `engine.events`'te → **K1-17**. Ayrıca: kind başına ayrı FTS5 tablosu, nesil (generation) ile "yanında kur, tek
+transaction'da takas et" yeniden indeksleme, sorgu tarafında yapılandırılabilir harf katlamaları
+(`SearchConfig.foldings` — `ı`, `ß`, `ø`, `ά` gibi hiçbir tokenizer'ın katlamadığı harfler), 1–2 karakterlik
+sorgular için `LIKE` yedeği, toplu yazmalar için `withoutIndexing()`. 208 test yeşil; her ★ garantisi mutasyon
+kontrolüyle doğrulandı (mutasyon → kırmızı → geri alındı). Belgeler: `packages/search_engine/README.md` ve
+`docs/search-engine.md` (bir de "Limitations" bölümü: neyi yapamadığı).
 
 **Açık kalanlar:** Kademe 2 / Kademe 3'ün geri kalanı; aşağıdaki "Yeni açık maddeler" ve "Sonnet incelemesi (2026-09-21) → Açık".
 
@@ -188,12 +203,12 @@ Yöntem: 7 Sonnet ajanı (tarayıcıda uygulama testi, çekirdek, REST, search_e
 | K2-50 | öğe 2 kez gönderildi (1'i full resync başlamadan önce) | 1 kez |
 | K1-13, K1-14, K2-48, K2-49 | FAIL (önceki kanıtla aynı) | PASS |
 
-**Açık — doğrulandı, bu dalın kapsamı dışında:**
+**Açık — doğrulandı, bu dalın kapsamı dışında** (K1-16 ve K1-17 sonradan `search_engine` 0.3.0'da kapandı; yukarıdaki "search_engine v2" notuna bakın):
 
 | ID | Bulgu | Yer | Durum | Efor |
 |---|---|---|---|---|
-| K1-16 | **Arama, pull ile gelen eski tarihli satırları hiç indekslemiyor.** `SearchIndexer` cursor'ı satırın `updated_at`'i üzerinde ilerliyor; yerel bir yazma cursor'ı "şimdi"ye taşıyor, sonradan pull'la gelen ve `updated_at`'i daha eski olan satırlar `readSince`'e hiç girmiyor. Tarayıcıda yeniden üretildi: önce yerel todo, sonra 93 satırlık pull → "3 documents indexed", kalıcı. Boş cihazda aynı 93 satır indeksleniyor. README'nin "pull ile gelen satırlar yeniden başlatmadan aranabilir" iddiasıyla çelişiyor. Düzeltme tasarım gerektiriyor (varış sırasına dayalı işaretleme: tetikleyiciyle "kirli satır" tablosu ya da indekslenen sürümü `search_lookup`'ta tutup fark taraması). | `search_engine/lib/src/search_indexer.dart`, `example/.../search/app_search.dart` | ✅ çalıştırıldı (uygulamada) + okundu | M |
-| K1-17 | **`SearchIndexer`'da zehirli satır** (K1-13'ün ikizi): bir satırın `toJson`/`toGlobalSearch`/`indexNow`'u fırlatırsa batch yarıda kesiliyor, cursor ilerlemiyor, `catch (e) {}` hatayı **sessizce** yutuyor (hata callback'i yok) → o (kullanıcı, kind) için sonraki hiçbir satır bir daha indekslenmiyor. Ajan gerçek bileşenlerle yeniden üretti (3 `refreshAll()` sonrası da takılı). `search_index_cursors.dart` yorumu "her başarılı satırdan sonra ilerler" diyor, kod batch sonunda ilerletiyor. | `search_indexer.dart:75-150` | 📋 ajan (çalıştırdı) + ✅ okundu | S–M |
+| K1-16 | **Arama, pull ile gelen eski tarihli satırları hiç indekslemiyor.** `SearchIndexer` cursor'ı satırın `updated_at`'i üzerinde ilerliyor; yerel bir yazma cursor'ı "şimdi"ye taşıyor, sonradan pull'la gelen ve `updated_at`'i daha eski olan satırlar `readSince`'e hiç girmiyor. Tarayıcıda yeniden üretildi: önce yerel todo, sonra 93 satırlık pull → "3 documents indexed", kalıcı. Boş cihazda aynı 93 satır indeksleniyor. README'nin "pull ile gelen satırlar yeniden başlatmadan aranabilir" iddiasıyla çelişiyor. Düzeltme tasarım gerektiriyor (varış sırasına dayalı işaretleme: tetikleyiciyle "kirli satır" tablosu ya da indekslenen sürümü `search_lookup`'ta tutup fark taraması).  **✔ DÜZELTİLDİ (search_engine 0.3.0):** cursor gitti; tetikleyiciler her yazmayı `search_queue`'ya koyuyor, pull ile gelen eski tarihli satır da dâhil (`engine/triggers_test.dart`, `drain_test.dart`). | `search_engine/lib/src/search_indexer.dart` (kaldırıldı), `example/.../search/app_search.dart` | ✅ çalıştırıldı (uygulamada) + okundu | M |
+| K1-17 | **`SearchIndexer`'da zehirli satır** (K1-13'ün ikizi): bir satırın `toJson`/`toGlobalSearch`/`indexNow`'u fırlatırsa batch yarıda kesiliyor, cursor ilerlemiyor, `catch (e) {}` hatayı **sessizce** yutuyor (hata callback'i yok) → o (kullanıcı, kind) için sonraki hiçbir satır bir daha indekslenmiyor. Ajan gerçek bileşenlerle yeniden üretti (3 `refreshAll()` sonrası da takılı). `search_index_cursors.dart` yorumu "her başarılı satırdan sonra ilerler" diyor, kod batch sonunda ilerletiyor.  **✔ DÜZELTİLDİ (search_engine 0.3.0):** doküman tek tek, kendi try/catch'inde kuruluyor; fırlatan satır yalnız kendi bütçesini harcıyor, batch'in geri kalanı yazılıyor, hata `DocumentFailedEvent` olarak yayılıyor ve `maxTryCount` sonrası stuck listesine düşüyor (`engine/events_test.dart`, `maintenance_test.dart`). | `search_indexer.dart:75-150` (kaldırıldı) | 📋 ajan (çalıştırdı) + ✅ okundu | S–M |
 | K2-53 | REST `pull`: 200 + yanlış şekilli JSON (`[…]`, `null`, `{"items":"x"}`) ham `TypeError` fırlatıyor (`TransportException.parseError` değil); `fetch` aynı durumu `NetworkException` olarak etiketliyor (çevresel sayılır). | `rest_transport.dart:186-191, 662-682` | 📋 ajan (çalıştırdı) + ✅ okundu | S |
 | K2-54 | REST batch modu (`enableBatch: true`): zarf isteği 2xx değilse `_pushBatchChunk` **fırlatıyor** (tek-op modu gibi op başına `PushError` dönmüyor) → önceki chunk'ların başarı sonuçları kayboluyor, hata hiç sayılmıyor (ör. kalıcı `413` → sonsuza dek aynı hata), push fırlattığı için o koşuda pull da çalışmıyor. | `rest_transport.dart:281-390` | 📋 ajan (çalıştırdı) + ✅ okundu | S–M |
 | K2-55 | Örnek backend (`todo_advanced`) kendi dokümante ettiği sözleşmeyi uygulamıyor: `updatedSince` için katı `>` ve `afterId` hiç okunmuyor → cursor'la aynı milisaniyede sonradan yazılan kayıt o istemciye hiç gitmiyor. Pencere dar (ms) ama bu kod "referans sunucu" diye kopyalanıyor; saniye hassasiyetli bir DB'de düzenli kayıp olur. Bozuk `updatedSince` 400 yerine tam liste dönüyor. | `backend/lib/repositories/sync_repository.dart:93`, `backend/lib/api/sync_api.dart` | ✅ okundu (ajan probe ile çalıştırdı) | S |

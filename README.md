@@ -35,6 +35,7 @@ Built on [Drift](https://drift.simonbinder.eu/) (best Flutter ORM) + Outbox patt
     - [Custom merge](#custom-merge)
     - [Per-table strategy](#per-table-strategy)
   - [Events and stats](#events-and-stats)
+  - [Full-text search](#full-text-search)
   - [Server requirements](#server-requirements)
   - [CI/CD](#cicd)
   - [Detailed comparison](#detailed-comparison)
@@ -521,6 +522,36 @@ print('Conflicts: ${stats.conflicts}');
 print('Resolved: ${stats.conflictsResolved}');
 print('Errors: ${stats.errors}');
 ```
+
+---
+
+## Full-text search
+
+`packages/search_engine` is the search side of the same idea: the tables you
+already sync become searchable, and the database keeps the index up to date.
+
+```dart
+class ProjectNotes extends Table with SyncColumns, Searchable {
+  @override String get searchKind => 'notes';
+  @override SearchText get searchText =>
+      SearchText(title: title, description: description, scope: projectId);
+}
+
+final search = SearchEngine(db: db, tables: [db.projectNotes]);
+search.followUser(auth.userIds);
+
+// A search field: debounced, latest query wins, grouped and highlighted.
+search.results(queryController.textStream);
+```
+
+SQLite triggers put every insert, update and delete into a durable queue — no
+matter who wrote the row: your code, a `sync()`, raw SQL, another isolate —
+and the engine turns queued rows into FTS5 documents in batches. It has the
+same vocabulary as `SyncEngine`: a queue with a retry budget, stuck documents
+you can inspect and retry, an event stream, one configuration object.
+
+- [`packages/search_engine/README.md`](packages/search_engine/README.md) — quick start and the 0.2.x migration table
+- [`docs/search-engine.md`](docs/search-engine.md) — lifecycle, indexing, failures, rebuilds, the query API, every configuration field, and what it cannot do
 
 ---
 
