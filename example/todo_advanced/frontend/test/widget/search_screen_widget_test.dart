@@ -70,6 +70,28 @@ void main() {
           ),
         );
 
+    // The channels the chips are built from: nothing in the app lists them,
+    // the messages do. Three of these say the same word, one says a
+    // hashtag that is no channel.
+    for (final (id, channel, body) in [
+      ('m2', 'duyurular', 'sunucu bakımda'),
+      ('m3', 'destek', 'sunucu yanıt vermiyor'),
+      ('m4', 'random', 'sunucu yine mi çöktü'),
+      ('m5', 'random', 'kim #kahve istiyor'),
+    ]) {
+      await db
+          .into(db.messages)
+          .insert(
+            MessagesCompanion.insert(
+              id: id,
+              sender: 'Işıl Kaya',
+              body: body,
+              channel: channel,
+              updatedAt: DateTime.utc(2026),
+            ),
+          );
+    }
+
     // Twenty-five quotes carrying the same word, so one page (twenty per
     // kind) cannot show them all.
     for (var i = 0; i < 25; i++) {
@@ -150,6 +172,23 @@ void main() {
     await settleQuery(tester);
   }
 
+  /// The chip of [channel].
+  Finder chip(String channel) => find.widgetWithText(FilterChip, '#$channel');
+
+  /// Whether the chip of [channel] is picked.
+  bool picked(WidgetTester tester, String channel) =>
+      tester.widget<FilterChip>(chip(channel)).selected;
+
+  /// What the search box holds.
+  String box(WidgetTester tester) =>
+      tester.widget<TextField>(find.byType(TextField)).controller!.text;
+
+  /// Taps the chip of [channel] and lets the query behind it run again.
+  Future<void> pick(WidgetTester tester, String channel) async {
+    await tester.tap(chip(channel));
+    await settleQuery(tester);
+  }
+
   /// Disposes the tree and lets drift's timers finish, so no stream outlives
   /// the test.
   Future<void> close(WidgetTester tester) async {
@@ -160,7 +199,7 @@ void main() {
   testWidgets('says what is indexed before anything is typed', (tester) async {
     await open(tester);
 
-    expect(find.textContaining('30 documents indexed'), findsOneWidget);
+    expect(find.textContaining('34 documents indexed'), findsOneWidget);
     expect(find.text('Type to search'), findsOneWidget);
 
     await close(tester);
@@ -222,30 +261,123 @@ void main() {
     await close(tester);
   });
 
-  testWidgets('the channel filter belongs to messages alone', (tester) async {
+  testWidgets('the channel chips are the channels the messages are in', (
+    tester,
+  ) async {
     await open(tester);
-    expect(find.text('Any channel'), findsNothing);
 
-    await selectKind(tester, 'Messages');
+    expect(chip('destek'), findsOneWidget);
+    expect(chip('duyurular'), findsOneWidget);
+    expect(chip('random'), findsOneWidget);
+    expect(
+      find.byType(FilterChip),
+      findsNWidgets(3),
+      reason: 'a channel no message is in is not offered',
+    );
 
-    expect(find.text('Any channel'), findsOneWidget);
+    await close(tester);
+  });
+
+  testWidgets('two channel chips find the messages of both, and nothing '
+      'else', (tester) async {
+    await open(tester);
+    await type(tester, 'sunucu');
+    expect(find.textContaining('3 results'), findsOneWidget);
+
+    await pick(tester, 'duyurular');
+    await pick(tester, 'destek');
+
+    expect(picked(tester, 'duyurular'), isTrue);
+    expect(picked(tester, 'destek'), isTrue);
+    expect(find.textContaining('2 results'), findsOneWidget);
+    expect(
+      find.textContaining('çöktü', findRichText: true),
+      findsNothing,
+      reason: 'that one is in #random',
+    );
 
     await close(tester);
   });
 
   testWidgets('a channel that has no match answers nothing', (tester) async {
     await open(tester);
-    await selectKind(tester, 'Messages');
     await type(tester, 'harbour');
-    expect(find.textContaining('1 result'), findsOneWidget);
+    expect(find.textContaining('3 results'), findsOneWidget);
 
-    await tester.tap(find.text('Any channel').last);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('#destek').last);
-    await settleQuery(tester);
+    await pick(tester, 'destek');
 
     expect(find.textContaining('0 results'), findsOneWidget);
     expect(find.textContaining('Nothing matches'), findsOneWidget);
+
+    await close(tester);
+  });
+
+  testWidgets('a typed #tag becomes a picked chip and leaves the box', (
+    tester,
+  ) async {
+    await open(tester);
+    await type(tester, '#duyurular sunucu');
+
+    expect(box(tester), 'sunucu');
+    expect(picked(tester, 'duyurular'), isTrue);
+    expect(find.textContaining('1 result'), findsOneWidget);
+    expect(find.textContaining('bakımda', findRichText: true), findsWidgets);
+
+    await close(tester);
+  });
+
+  testWidgets('a tag is taken once a space follows it', (tester) async {
+    await open(tester);
+    await type(tester, '#destek');
+
+    expect(box(tester), '#destek', reason: 'it may begin a longer word');
+    expect(picked(tester, 'destek'), isFalse);
+
+    await type(tester, '#destek ');
+
+    expect(box(tester), isEmpty);
+    expect(picked(tester, 'destek'), isTrue);
+    expect(find.text('Type to search'), findsOneWidget);
+
+    await close(tester);
+  });
+
+  testWidgets('a #word that is no channel is searched for as text', (
+    tester,
+  ) async {
+    await open(tester);
+    await type(tester, '#kahve ');
+
+    expect(box(tester), '#kahve ');
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is FilterChip && widget.selected,
+      ),
+      findsNothing,
+    );
+    expect(find.textContaining('1 result'), findsOneWidget);
+    expect(find.textContaining('istiyor', findRichText: true), findsWidgets);
+
+    await close(tester);
+  });
+
+  testWidgets('a kind without channels shows no channel chips, and drops '
+      'the picked ones', (tester) async {
+    await open(tester);
+    await pick(tester, 'random');
+
+    await selectKind(tester, 'Todos');
+
+    expect(find.byType(FilterChip), findsNothing);
+
+    await selectKind(tester, 'Messages');
+
+    expect(chip('random'), findsOneWidget);
+    expect(
+      picked(tester, 'random'),
+      isFalse,
+      reason: 'a chip nobody could see does not keep filtering',
+    );
 
     await close(tester);
   });

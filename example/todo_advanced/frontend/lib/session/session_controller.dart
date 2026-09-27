@@ -80,7 +80,8 @@ final class SessionController extends ChangeNotifier {
     await _switchTo(last);
   });
 
-  /// Signs [name] in, closing the session of whoever was signed in before.
+  /// Signs [name] in, closing the session of whoever was signed in before
+  /// and signing them out on the server.
   ///
   /// Throws [InvalidUserName] for a name the backend would refuse. Signing
   /// in the user who already is does nothing.
@@ -124,7 +125,13 @@ final class SessionController extends ChangeNotifier {
     _error = null;
     // The screens say whose data is opening from the first moment on.
     notifyListeners();
+    // The one leaving is signed out, as by Sign out: left valid on the
+    // server, their token would outlive the session that used it, and every
+    // switch on a shared device would leave one more behind. Their data
+    // stays, for their next sign-in, which gets a new token.
+    final leaving = _session?.credentials;
     await _closeSession();
+    await leaving?.signOut();
     try {
       _session = await _openSession(userId);
       await _settings.rememberSignIn(userId);

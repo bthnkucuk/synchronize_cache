@@ -180,9 +180,10 @@ class _ItemSyncSheet extends StatelessWidget {
       builder: (context) => AlertDialog(
         title: const Text('Discard this change?'),
         content: const Text(
-          'The queued change is thrown away. What you see on this device '
-          'stays as it is, but the server will never learn about it — the '
-          'next time you receive changes, it will be overwritten.',
+          'The queued change is thrown away, and this item goes back to what '
+          'the server has — what you changed here is undone right away. (Or, '
+          'if the server does not have it, it goes.) While the server cannot '
+          'be reached, nothing is thrown away.',
         ),
         actions: [
           TextButton(

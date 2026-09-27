@@ -160,7 +160,7 @@ void main() {
           updatedAt: DateTime.now().toUtc(),
         ),
       );
-      simulationService.poisonNextLists(kind: 'todos');
+      simulationService.poisonNextLists(user: 'alice', kind: 'todos');
       when(() => context.request)
           .thenReturn(Request.get(Uri.parse('http://localhost/todos')));
 
@@ -181,7 +181,12 @@ void main() {
     });
 
     test('armed list failures let some requests through first', () async {
-      simulationService.failListsAfter(after: 1, count: 1, status: 503);
+      simulationService.failListsAfter(
+        user: 'alice',
+        after: 1,
+        count: 1,
+        status: 503,
+      );
       when(() => context.request)
           .thenReturn(Request.get(Uri.parse('http://localhost/todos')));
 
@@ -203,7 +208,7 @@ void main() {
           updatedAt: DateTime.now().toUtc(),
         ),
       );
-      simulationService.answerNextListsWithEmptyPage();
+      simulationService.answerNextListsWithEmptyPage(user: 'alice');
 
       when(() => context.request)
           .thenReturn(Request.get(Uri.parse('http://localhost/todos')));
@@ -278,6 +283,49 @@ void main() {
       expect(body['title'], 'Updated');
     });
 
+    // The app stores 255 characters of a title. A longer one written here
+    // would be skipped by every device's pull, for good — so it never is.
+    test('refuses a title longer than the clients can store, naming the '
+        'field and the limit', () async {
+      final now = DateTime.now().toUtc();
+      repository.create(
+        Todo(id: 'todo-1', userId: 'alice', title: 'Original', updatedAt: now),
+      );
+
+      when(() => context.request).thenReturn(
+        Request.put(
+          Uri.parse('http://localhost/todos/todo-1'),
+          body: jsonEncode({'title': 'x' * 256}),
+          headers: {},
+        ),
+      );
+
+      final response = await todos_id.onRequest(context, 'todo-1');
+
+      expect(response.statusCode, HttpStatus.badRequest);
+      final body = jsonDecode(await response.body()) as Map<String, dynamic>;
+      expect(
+        body['error'],
+        'title must be at most 255 characters, and this one has 256',
+      );
+      expect(repository.get('todo-1')!.title, 'Original');
+    });
+
+    test('takes a title of exactly the longest length', () async {
+      when(() => context.request).thenReturn(
+        Request.put(
+          Uri.parse('http://localhost/todos/todo-1'),
+          body: jsonEncode({'title': 'x' * 255}),
+          headers: {},
+        ),
+      );
+
+      final response = await todos_id.onRequest(context, 'todo-1');
+
+      expect(response.statusCode, HttpStatus.ok);
+      expect(repository.get('todo-1')!.title, hasLength(255));
+    });
+
     test('returns 409 conflict when base_updated_at mismatch', () async {
       final now = DateTime.now().toUtc();
       repository.create(
@@ -322,7 +370,7 @@ void main() {
         ..create(
           Todo(id: 'todo-2', userId: 'alice', title: 'Other', updatedAt: now),
         );
-      simulationService.poisonNextConflicts(entityId: 'todo-1');
+      simulationService.poisonNextConflicts(user: 'alice', entityId: 'todo-1');
 
       Future<Map<String, dynamic>> conflictOf(String id) async {
         when(() => context.request).thenReturn(

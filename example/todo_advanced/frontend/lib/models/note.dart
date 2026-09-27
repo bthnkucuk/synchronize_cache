@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart' show Value;
 import 'package:json_annotation/json_annotation.dart';
 
 part 'note.g.dart';
@@ -34,8 +35,12 @@ class Note {
   /// signed-in user. Null on rows from before users existed.
   final String? userId;
 
-  /// Note title (required).
+  /// Note title (required), at most [maxTitleLength] characters.
   final String title;
+
+  /// The longest [title] this device can store — the same limit as a
+  /// todo's, see `Todo.maxTitleLength`.
+  static const maxTitleLength = 255;
 
   /// Free-form body.
   final String? body;
@@ -70,29 +75,33 @@ class Note {
 
   /// Creates a copy with updated fields.
   ///
-  /// Like `Todo.copyWith` it cannot *clear* a nullable field; build the copy
-  /// by hand when you need `body` to become null.
+  /// Like `Todo.copyWith`, a nullable field takes a [Value]:
+  /// `body: const Value(null)` clears it, leaving it out keeps it.
   Note copyWith({
     String? id,
-    String? userId,
+    Value<String?> userId = const Value.absent(),
     String? title,
-    String? body,
+    Value<String?> body = const Value.absent(),
     bool? pinned,
-    String? attachmentUrl,
+    Value<String?> attachmentUrl = const Value.absent(),
     DateTime? updatedAt,
-    DateTime? deletedAt,
-    DateTime? deletedAtLocal,
+    Value<DateTime?> deletedAt = const Value.absent(),
+    Value<DateTime?> deletedAtLocal = const Value.absent(),
   }) {
     return Note(
       id: id ?? this.id,
-      userId: userId ?? this.userId,
+      userId: userId.present ? userId.value : this.userId,
       title: title ?? this.title,
-      body: body ?? this.body,
+      body: body.present ? body.value : this.body,
       pinned: pinned ?? this.pinned,
-      attachmentUrl: attachmentUrl ?? this.attachmentUrl,
+      attachmentUrl: attachmentUrl.present
+          ? attachmentUrl.value
+          : this.attachmentUrl,
       updatedAt: updatedAt ?? this.updatedAt,
-      deletedAt: deletedAt ?? this.deletedAt,
-      deletedAtLocal: deletedAtLocal ?? this.deletedAtLocal,
+      deletedAt: deletedAt.present ? deletedAt.value : this.deletedAt,
+      deletedAtLocal: deletedAtLocal.present
+          ? deletedAtLocal.value
+          : this.deletedAtLocal,
     );
   }
 

@@ -26,6 +26,10 @@ final class FakeBackend {
   /// While false, every request fails the way a missing network does.
   bool reachable = true;
 
+  /// While set, every request waits for it before it is answered: a sync
+  /// that stays under way as long as a test needs.
+  Future<void>? hold;
+
   var _issued = 0;
 
   /// The users the tokens of these requests belonged to, in order — `null`
@@ -36,6 +40,8 @@ final class FakeBackend {
   ];
 
   Future<http.Response> _answer(http.Request request) async {
+    final hold = this.hold;
+    if (hold != null) await hold;
     if (!reachable) {
       throw http.ClientException('No route to the fake backend', request.url);
     }

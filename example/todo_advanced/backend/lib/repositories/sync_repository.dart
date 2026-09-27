@@ -264,7 +264,25 @@ class SyncRepository<T extends SyncRecord> {
     return _processedIdempotencyKeys.contains(_scopedKey(userId, key));
   }
 
-  /// Clears all data (for testing, and for `POST /reset`).
+  /// Removes every record of [userId], tombstones included, and the
+  /// idempotency keys of their requests, and returns what was removed.
+  /// Nobody else's records are touched. For `POST /reset`.
+  ///
+  /// Nothing is announced: see `routes/reset.dart`.
+  List<T> clearUser(String userId) {
+    final removed = [
+      for (final record in _records.values)
+        if (record.userId == userId) record,
+    ];
+    for (final record in removed) {
+      _records.remove(record.id);
+    }
+    final prefix = _scopedKey(userId, '');
+    _processedIdempotencyKeys.removeWhere((key) => key.startsWith(prefix));
+    return removed;
+  }
+
+  /// Clears all data, every user's (for tests).
   void clear() {
     _records.clear();
     _processedIdempotencyKeys.clear();

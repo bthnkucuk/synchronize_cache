@@ -1,6 +1,11 @@
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:uuid/uuid.dart';
 
+import '../auth/auth_client.dart';
 import '../database/database.dart';
+
+const _uuid = Uuid();
 
 /// Result of running one [Scenario].
 @immutable
@@ -16,7 +21,8 @@ class ScenarioOutcome {
 }
 
 /// Everything a scenario needs: a scratch database that is wiped before every
-/// run, the URL of the demo backend, and whom to run as.
+/// run, the URL of the demo backend, and whom to run as — a user made up for
+/// the run, see [ScenarioRunner].
 @immutable
 class ScenarioContext {
   const ScenarioContext({
@@ -29,7 +35,8 @@ class ScenarioContext {
   final AppDatabase db;
   final String backendUrl;
 
-  /// The signed-in user the scenario runs as.
+  /// The user the scenario runs as: `scenario-` and six hex digits, signed
+  /// in for this run alone.
   final String user;
 
   /// The scenario's own token for [user], signed in for the run — not the
@@ -70,4 +77,86 @@ class Scenario {
   final String expectation;
 
   final ScenarioBody run;
+}
+
+/// Runs scenarios the way the scenario screens do: each one as a user made
+/// up for it, never as whoever is signed in.
+///
+/// A scenario writes to the server — it creates, edits and deletes, and arms
+/// the `/simulate/*` hooks — and a pull or a live update carries each of
+/// those writes to every device of the user it ran as. Run as the signed-in
+/// user, the sync scenarios once took a user's list from 4 todos to 38. So
+/// every run signs in a user of its own: `scenario-` and six random hex
+/// digits, its own `POST /auth/login`, its own token, on the scratch
+/// database [wipe] empties first. Nothing of the signed-in user changes,
+/// on this device or on the server, and no two runs share a record or an
+/// armed hook. Afterwards the run's records go (`POST /reset` as that user)
+/// and so does its token: nobody will sign in as that user again.
+final class ScenarioRunner {
+  /// [auth] signs the made-up users in and out; without one the runner
+  /// makes its own, and [close] closes it.
+  ScenarioRunner({
+    required this.db,
+    required this.backendUrl,
+    required this.wipe,
+    AuthClient? auth,
+  }) : _auth = auth ?? AuthClient(backendUrl: Uri.parse(backendUrl)),
+       _ownsAuth = auth == null;
+
+  /// The scratch database every run starts from.
+  final AppDatabase db;
+  final String backendUrl;
+
+  /// Empties [db] before a run; which tables that is depends on the list.
+  final Future<void> Function(AppDatabase db) wipe;
+
+  final AuthClient _auth;
+  final bool _ownsAuth;
+
+  /// Whom the run under way — or the last one — ran as.
+  String? get user => _user;
+  String? _user;
+
+  /// Runs [scenario] as a user nobody has used before, and clears what the
+  /// run left on the server afterwards. A scenario that throws fails, with
+  /// the error.
+  Future<ScenarioOutcome> run(Scenario scenario) async {
+    final user = _user = 'scenario-${_uuid.v4().substring(0, 6)}';
+    String? token;
+    try {
+      token = await _auth.login(user);
+      await wipe(db);
+      return await scenario.run(
+        ScenarioContext(
+          db: db,
+          backendUrl: backendUrl,
+          user: user,
+          token: token,
+        ),
+      );
+    } catch (error) {
+      return ScenarioOutcome.fail('Scenario crashed: $error');
+    } finally {
+      if (token != null) await _cleanUp(token);
+    }
+  }
+
+  /// The run's records, attachments and armed hooks go, and its token with
+  /// them. A scenario may have signed the token out already, and then the
+  /// records stay — as unreachable as they would be anyway.
+  Future<void> _cleanUp(String token) async {
+    try {
+      await http.post(
+        Uri.parse('$backendUrl/reset'),
+        headers: {'Authorization': 'Bearer $token'},
+      );
+      await _auth.logout(token);
+    } on Object {
+      // Unreachable now: it all goes with the server's memory.
+    }
+  }
+
+  void close() {
+    if (_ownsAuth) _auth.close();
+  }
 }

@@ -84,55 +84,82 @@ class TodoRepository {
     return todo;
   }
 
-  /// Updates an existing todo.
+  /// Changes the fields of [todo] the caller gives a new value, and nothing
+  /// else.
   ///
-  /// Tracks changed fields for efficient merge on conflict.
+  /// [todo] is the row the user was shown — by a form, by the list — and a
+  /// field whose value differs from it is the user's edit. The edits are
+  /// laid over the row as it is *now*, read again inside the write: another
+  /// window of the app on this database, or a pull, may have changed it
+  /// since [todo] was read. Writing [todo] back whole would quietly undo
+  /// that change, and the engine would push the undo as this device's own
+  /// edit. Two edits of the same field are last-write-wins: the later save
+  /// is what stays.
+  ///
+  /// `null` leaves [title], [completed] and [priority] as they are. The
+  /// nullable fields take a [Value], like a drift companion does:
+  /// `Value(null)` clears [description] or [dueDate], and leaving them out
+  /// keeps them — a plain `null` could not say which of the two it meant.
+  ///
+  /// The queued operation names exactly the fields that changed
+  /// (`changedFields`, in the snake_case of the JSON payload), which is what
+  /// a conflict is merged by and what the engine lays over the server's row
+  /// when it re-bases the operation. Nothing changed, nothing is written.
+  /// Throws a [StateError] when the todo was deleted meanwhile.
   Future<Todo> update(
     Todo todo, {
     String? title,
-    String? description,
+    Value<String?> description = const Value.absent(),
     bool? completed,
     int? priority,
-    DateTime? dueDate,
-  }) async {
-    final now = DateTime.now().toUtc();
-    final changedFields = <String>{};
-
-    // Track which fields changed
-    if (title != null && title != todo.title) changedFields.add('title');
-    if (description != todo.description) changedFields.add('description');
-    if (completed != null && completed != todo.completed) {
-      changedFields.add('completed');
-    }
+    Value<DateTime?> dueDate = const Value.absent(),
+  }) {
     // Validate priority range (1-5)
     final validPriority = priority?.clamp(1, 5);
-    if (validPriority != null && validPriority != todo.priority) {
-      changedFields.add('priority');
-    }
-    // changedFields are matched against the JSON payload, whose keys are
-    // snake_case (`FieldRename.snake`); 'dueDate' never matched anything.
-    if (dueDate != todo.dueDate) changedFields.add('due_date');
+    final changedFields = {
+      if (title != null && title != todo.title) 'title',
+      if (description.present && description.value != todo.description)
+        'description',
+      if (completed != null && completed != todo.completed) 'completed',
+      if (validPriority != null && validPriority != todo.priority) 'priority',
+      if (dueDate.present && dueDate.value != todo.dueDate) 'due_date',
+    };
 
-    final updated = todo.copyWith(
-      title: title ?? todo.title,
-      description: description,
-      completed: completed ?? todo.completed,
-      priority: validPriority ?? todo.priority,
-      dueDate: dueDate,
-      updatedAt: now,
-    );
+    return _db.transaction(() async {
+      final current = await getById(todo.id);
+      if (current == null ||
+          current.deletedAt != null ||
+          current.deletedAtLocal != null) {
+        throw StateError('"${todo.title}" was deleted while it was edited');
+      }
+      if (changedFields.isEmpty) return current;
 
-    await _writer.replaceAndEnqueue(
-      updated,
-      baseUpdatedAt: todo.updatedAt,
-      changedFields: changedFields.isNotEmpty ? changedFields : null,
-      localTimestamp: now,
-    );
+      final now = DateTime.now().toUtc();
+      bool changed(String field) => changedFields.contains(field);
+      final updated = current.copyWith(
+        title: changed('title') ? title : null,
+        description: changed('description')
+            ? description
+            : const Value.absent(),
+        completed: changed('completed') ? completed : null,
+        priority: changed('priority') ? validPriority : null,
+        dueDate: changed('due_date') ? dueDate : const Value.absent(),
+        updatedAt: now,
+      );
 
-    return updated;
+      await _writer.replaceAndEnqueue(
+        updated,
+        // The row the edits were laid over, not the one [todo] was read at.
+        baseUpdatedAt: current.updatedAt,
+        changedFields: changedFields,
+        localTimestamp: now,
+      );
+      return updated;
+    });
   }
 
-  /// Toggles the completed status of a todo.
+  /// Toggles the completed status of a todo — and only that: its
+  /// description and due date are not part of the change.
   Future<Todo> toggleCompleted(Todo todo) {
     return update(todo, completed: !todo.completed);
   }
@@ -146,7 +173,7 @@ class TodoRepository {
     // server is still the one below: a server-side tombstone carries a new
     // `updated_at`, and anything derived from this table — the search index
     // above all — only notices a row whose version moved forward.
-    final deleted = todo.copyWith(deletedAtLocal: now, updatedAt: now);
+    final deleted = todo.copyWith(deletedAtLocal: Value(now), updatedAt: now);
     await _writer.writeAndEnqueueDelete(
       localWrite: () async {
         await _db.update(_db.todos).replace(deleted.toInsertable());

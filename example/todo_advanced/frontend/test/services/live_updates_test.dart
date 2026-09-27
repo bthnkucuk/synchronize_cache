@@ -3,87 +3,43 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:todo_advanced_frontend/services/live_updates.dart';
-import 'package:web_socket_channel/web_socket_channel.dart';
 
-/// A channel the test drives by hand, standing in for the backend's `/ws`.
-class _FakeChannel implements WebSocketChannel {
-  _FakeChannel();
-
-  final _incoming = StreamController<dynamic>();
-  final sent = <dynamic>[];
-  bool closed = false;
-
-  /// Delivers a frame. A closed socket silently swallows it, exactly as a
-  /// real one would once the app has hung up.
-  void emit(Object frame) {
-    if (!_incoming.isClosed) _incoming.add(frame);
-  }
-
-  void drop() => _incoming.close();
-
-  @override
-  Stream<dynamic> get stream => _incoming.stream;
-
-  @override
-  WebSocketSink get sink => _FakeSink(this);
-
-  @override
-  Future<void> get ready => Future.value();
-
-  @override
-  noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-
-  @override
-  int? get closeCode => null;
-
-  @override
-  String? get closeReason => null;
-
-  @override
-  String? get protocol => null;
-}
-
-class _FakeSink implements WebSocketSink {
-  _FakeSink(this._channel);
-
-  final _FakeChannel _channel;
-
-  @override
-  void add(dynamic data) => _channel.sent.add(data);
-
-  @override
-  Future<void> close([int? closeCode, String? closeReason]) async {
-    _channel.closed = true;
-    if (!_channel._incoming.isClosed) await _channel._incoming.close();
-  }
-
-  @override
-  Future<void> addStream(Stream<dynamic> stream) async {}
-
-  @override
-  void addError(Object error, [StackTrace? stackTrace]) {}
-
-  @override
-  Future<void> get done => Future.value();
-}
+import '../helpers/fake_feed_channel.dart';
 
 void main() {
-  late _FakeChannel channel;
+  // The feed follows the app lifecycle: it closes while the app is not on
+  // screen.
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late FakeFeedChannel channel;
   late List<String> pulled;
+  late int caughtUp;
   late List<String> logged;
   late LiveUpdates live;
 
-  LiveUpdates build() => LiveUpdates(
+  LiveUpdates build({String? userId}) => LiveUpdates(
     backendUrl: Uri.parse('http://localhost:8080'),
+    userId: userId,
     onChanged: (kind) async => pulled.add(kind),
+    onReconnected: () async => caughtUp++,
     log: logged.add,
     connect: (_) => channel,
     debounce: const Duration(milliseconds: 10),
   );
 
+  /// Switches [feed] on and lets the catch-up after connecting run, so what
+  /// a test sends next is news.
+  Future<void> connect([LiveUpdates? feed]) async {
+    await (feed ?? live).setEnabled(value: true);
+    channel.emit(jsonEncode({'type': 'hello', 'clients': 1}));
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(caughtUp, 1);
+  }
+
   setUp(() {
-    channel = _FakeChannel();
+    channel = FakeFeedChannel();
     pulled = [];
+    caughtUp = 0;
     logged = [];
     live = build();
   });
@@ -105,9 +61,20 @@ void main() {
     expect(live.description, contains('2 apps online'));
   });
 
-  test('a changed frame pulls that kind and logs why', () async {
+  test('connecting catches up once, and a frame that arrives before that is '
+      'part of it', () async {
     await live.setEnabled(value: true);
-    channel.emit(jsonEncode({'type': 'hello', 'clients': 1}));
+    channel.emit(
+      jsonEncode({'type': 'changed', 'kind': 'todos', 'id': 'todo-1'}),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+
+    expect(caughtUp, 1);
+    expect(pulled, isEmpty);
+  });
+
+  test('a changed frame pulls that kind and logs why', () async {
+    await connect();
     channel.emit(
       jsonEncode({
         'type': 'changed',
@@ -122,39 +89,57 @@ void main() {
     expect(logged, contains('Woken by server: todos changed elsewhere'));
   });
 
-  test('a burst of frames becomes one pull per kind', () async {
-    await live.setEnabled(value: true);
-    for (var i = 0; i < 5; i++) {
-      channel.emit(
-        jsonEncode({'type': 'changed', 'kind': 'todos', 'id': 'todo-$i'}),
-      );
-    }
-    channel.emit(
-      jsonEncode({'type': 'changed', 'kind': 'notes', 'id': 'note-1'}),
-    );
-    await Future<void>.delayed(const Duration(milliseconds: 40));
-
-    expect(pulled, ['todos', 'notes']);
-  });
-
-  group('signed in as one user', () {
-    late LiveUpdates alices;
-
-    setUp(() {
-      alices = LiveUpdates(
+  test(
+    'a burst of frames becomes one pull per kind, one after the other',
+    () async {
+      final order = <String>[];
+      final todos = Completer<void>();
+      live.dispose();
+      live = LiveUpdates(
         backendUrl: Uri.parse('http://localhost:8080'),
-        userId: 'alice',
-        onChanged: (kind) async => pulled.add(kind),
+        onChanged: (kind) async {
+          order.add('$kind started');
+          if (kind == 'todos') await todos.future;
+          order.add('$kind done');
+        },
+        onReconnected: () async => caughtUp++,
         log: logged.add,
         connect: (_) => channel,
         debounce: const Duration(milliseconds: 10),
       );
-    });
+      await connect();
+
+      for (var i = 0; i < 5; i++) {
+        channel.emit(
+          jsonEncode({'type': 'changed', 'kind': 'todos', 'id': 'todo-$i'}),
+        );
+      }
+      channel.emit(
+        jsonEncode({'type': 'changed', 'kind': 'notes', 'id': 'note-1'}),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(order, ['todos started']);
+
+      todos.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(order, [
+        'todos started',
+        'todos done',
+        'notes started',
+        'notes done',
+      ]);
+    },
+  );
+
+  group('signed in as one user', () {
+    late LiveUpdates alices;
+
+    setUp(() => alices = build(userId: 'alice'));
 
     tearDown(() => alices.dispose());
 
     test('a change of another user wakes nobody', () async {
-      await alices.setEnabled(value: true);
+      await connect(alices);
       channel.emit(
         jsonEncode({
           'type': 'changed',
@@ -172,7 +157,7 @@ void main() {
 
     test('a change of her own pulls, and so does one that names nobody — a '
         'server from before users', () async {
-      await alices.setEnabled(value: true);
+      await connect(alices);
       channel
         ..emit(
           jsonEncode({
@@ -192,7 +177,7 @@ void main() {
   });
 
   test('a frame that is not JSON, or has no kind, is ignored', () async {
-    await live.setEnabled(value: true);
+    await connect();
     channel
       ..emit('not json at all')
       ..emit(jsonEncode({'type': 'changed'}))

@@ -29,6 +29,10 @@ dependencies:
   diacritic: ^0.1.6
   # The live change feed: one implementation for the browser and the VM.
   web_socket_channel: ^3.0.3
+  # What the feed's frames cause — collecting them, catching up, backing
+  # off, the app lifecycle — is this package's, as in any app of the library.
+  sync_socket_wake_listener:
+    path: ../../../packages/sync_socket_wake_listener
 
 dev_dependencies:
   flutter_test:

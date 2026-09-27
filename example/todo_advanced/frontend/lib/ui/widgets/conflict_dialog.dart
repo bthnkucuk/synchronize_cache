@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -276,10 +277,10 @@ class _MergeEditor extends StatelessWidget {
             serverValue: serverTodo.description ?? '(empty)',
             currentValue: mergedTodo.description ?? '(empty)',
             onLocalSelected: () => onChanged(
-              mergedTodo.copyWith(description: localTodo.description),
+              mergedTodo.copyWith(description: Value(localTodo.description)),
             ),
             onServerSelected: () => onChanged(
-              mergedTodo.copyWith(description: serverTodo.description),
+              mergedTodo.copyWith(description: Value(serverTodo.description)),
             ),
           ),
 
@@ -316,10 +317,12 @@ class _MergeEditor extends StatelessWidget {
             localValue: _formatDate(localTodo.dueDate),
             serverValue: _formatDate(serverTodo.dueDate),
             currentValue: _formatDate(mergedTodo.dueDate),
-            onLocalSelected: () =>
-                onChanged(mergedTodo.copyWith(dueDate: localTodo.dueDate)),
-            onServerSelected: () =>
-                onChanged(mergedTodo.copyWith(dueDate: serverTodo.dueDate)),
+            onLocalSelected: () => onChanged(
+              mergedTodo.copyWith(dueDate: Value(localTodo.dueDate)),
+            ),
+            onServerSelected: () => onChanged(
+              mergedTodo.copyWith(dueDate: Value(serverTodo.dueDate)),
+            ),
           ),
       ],
     );

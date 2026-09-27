@@ -44,10 +44,15 @@ Future<ConflictResolution> resolveNoteConflict(
     changedFields: conflict.changedFields,
   );
 
+  // `serverFields` is every field not taken from this device — the ones
+  // both devices hold the same as well. "Which field came from where" is
+  // only a question for the fields where they differ, so those are named.
+  bool differs(String field) =>
+      conflict.localData[field] != conflict.serverData[field];
   log(
     'Note "${merged.data['title']}" merged automatically — '
-    '${_fields('this device', merged.localFields)}, '
-    '${_fields('the other device', merged.serverFields)}.',
+    '${_fields('this device', merged.localFields.where(differs))}, '
+    '${_fields('the other device', merged.serverFields.where(differs))}.',
   );
 
   return AcceptMerged(
@@ -59,5 +64,5 @@ Future<ConflictResolution> resolveNoteConflict(
   );
 }
 
-String _fields(String who, Set<String> fields) =>
+String _fields(String who, Iterable<String> fields) =>
     fields.isEmpty ? 'nothing from $who' : '${fields.join(', ')} from $who';

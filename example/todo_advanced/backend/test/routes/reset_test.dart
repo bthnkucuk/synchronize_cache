@@ -4,11 +4,13 @@ import 'dart:io';
 import 'package:dart_frog/dart_frog.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:test/test.dart';
+import 'package:todo_advanced_backend/auth/authentication.dart';
 import 'package:todo_advanced_backend/models/note.dart';
 import 'package:todo_advanced_backend/models/todo.dart';
 import 'package:todo_advanced_backend/repositories/attachment_store.dart';
 import 'package:todo_advanced_backend/repositories/note_repository.dart';
 import 'package:todo_advanced_backend/repositories/todo_repository.dart';
+import 'package:todo_advanced_backend/services/simulation_service.dart';
 
 import '../../routes/reset.dart' as reset;
 
@@ -18,45 +20,112 @@ void main() {
   late TodoRepository todos;
   late NoteRepository notes;
   late AttachmentStore attachments;
+  late SimulationService simulations;
   late _MockRequestContext context;
 
   setUp(() {
     todos = TodoRepository();
     notes = NoteRepository();
     attachments = AttachmentStore();
+    simulations = SimulationService(todos, notes, attachments);
     context = _MockRequestContext();
     when(() => context.read<TodoRepository>()).thenReturn(todos);
     when(() => context.read<NoteRepository>()).thenReturn(notes);
     when(() => context.read<AttachmentStore>()).thenReturn(attachments);
+    when(() => context.read<SimulationService>()).thenReturn(simulations);
+    when(() => context.read<AuthenticatedUser?>()).thenReturn(null);
   });
 
-  test('POST /reset clears every kind, and the attachments with '
-      'them', () async {
+  /// A todo, a note with an attachment, and an armed failure of [user]'s.
+  void seed(String user) {
     final now = DateTime.now().toUtc();
     todos.create(
-      Todo(id: 'todo-1', userId: 'alice', title: 'Todo', updatedAt: now),
+      Todo(id: '$user-todo', userId: user, title: 'Todo', updatedAt: now),
     );
     notes.create(
-      Note(id: 'note-1', userId: 'alice', title: 'Note', updatedAt: now),
+      Note(id: '$user-note', userId: user, title: 'Note', updatedAt: now),
     );
-    attachments.put('note-1', 'The transcript.');
+    attachments.put('$user-note', 'The transcript.');
+    simulations.failNextWrites(user: user, status: 503);
+  }
 
-    when(() => context.request)
-        .thenReturn(Request.post(Uri.parse('http://localhost/reset')));
+  bool hasData(String user) =>
+      todos.list(userId: user, includeDeleted: true).isNotEmpty ||
+      notes.list(userId: user, includeDeleted: true).isNotEmpty ||
+      attachments.get('$user-note') != null ||
+      simulations.armedFor(user).isNotEmpty;
 
-    final response = reset.onRequest(context);
+  Future<Response> post({String? token, Object? body}) {
+    when(() => context.read<AuthenticatedUser?>())
+        .thenReturn(token == null ? null : AuthenticatedUser(token));
+    when(() => context.request).thenReturn(
+      Request.post(
+        Uri.parse('http://localhost/reset'),
+        body: body == null ? null : jsonEncode(body),
+      ),
+    );
+    return reset.onRequest(context);
+  }
+
+  test('POST /reset clears the caller\'s records, attachments and armed '
+      'simulations — and nobody else\'s', () async {
+    seed('alice');
+    seed('bob');
+
+    final response = await post(token: 'alice');
 
     expect(response.statusCode, HttpStatus.ok);
-    expect(jsonDecode(await response.body()), {'status': 'cleared'});
-    expect(todos.list(userId: 'alice', includeDeleted: true), isEmpty);
-    expect(notes.list(userId: 'alice', includeDeleted: true), isEmpty);
-    expect(attachments.get('note-1'), isNull);
+    expect(jsonDecode(await response.body()), {
+      'status': 'cleared',
+      'user': 'alice',
+      'todos': 1,
+      'notes': 1,
+    });
+    expect(hasData('alice'), isFalse);
+    expect(todos.get('bob-todo'), isNotNull);
+    expect(notes.get('bob-note'), isNotNull);
+    expect(attachments.get('bob-note'), 'The transcript.');
+    expect(simulations.armedFor('bob'), contains('fail_writes'));
   });
 
-  test('returns 405 for non-POST methods', () {
+  test('without a token it clears the user the body names', () async {
+    seed('alice');
+    seed('bob');
+
+    final response = await post(body: {'user': 'bob'});
+
+    expect(response.statusCode, HttpStatus.ok);
+    expect(hasData('bob'), isFalse);
+    expect(hasData('alice'), isTrue);
+  });
+
+  test('naming nobody is refused, and clears nothing', () async {
+    seed('alice');
+
+    final response = await post();
+
+    expect(response.statusCode, HttpStatus.badRequest);
+    final body = jsonDecode(await response.body()) as Map<String, dynamic>;
+    expect(body['error'], contains('{"user": "alice"}'));
+    expect(hasData('alice'), isTrue);
+  });
+
+  test('a token cannot reset somebody else', () async {
+    seed('bob');
+
+    final response = await post(token: 'alice', body: {'user': 'bob'});
+
+    expect(response.statusCode, HttpStatus.forbidden);
+    expect(hasData('bob'), isTrue);
+  });
+
+  test('returns 405 for non-POST methods', () async {
     when(() => context.request)
         .thenReturn(Request.get(Uri.parse('http://localhost/reset')));
 
-    expect(reset.onRequest(context).statusCode, HttpStatus.methodNotAllowed);
+    expect(
+      (await reset.onRequest(context)).statusCode,
+      HttpStatus.methodNotAllowed,
+    );
   });
 }

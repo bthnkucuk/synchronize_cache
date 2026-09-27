@@ -1,15 +1,15 @@
 import 'dart:convert';
 
 import 'package:dart_frog/dart_frog.dart';
-import 'package:todo_advanced_backend/auth/user_directory.dart';
+import 'package:todo_advanced_backend/auth/authentication.dart';
 import 'package:todo_advanced_backend/services/simulation_service.dart';
 
 /// `POST /simulate/prioritize` — body:
 /// `{"id": "<todo id>", "priority": 1, "user"?: "alice"}`.
 ///
-/// "Another device changed this todo's priority." With `user` the todo has
-/// to be that user's, otherwise `404` — the answer the sync API gives for
-/// somebody else's record.
+/// "Another device changed this todo's priority." With a token or a `user`
+/// the todo has to be that user's, otherwise `404` — the answer the sync API
+/// gives for somebody else's record.
 Future<Response> onRequest(RequestContext context) async {
   if (context.request.method != HttpMethod.post) {
     return Response(statusCode: 405);
@@ -23,7 +23,7 @@ Future<Response> onRequest(RequestContext context) async {
 
     final id = json['id'] as String?;
     final priority = json['priority'] as int?;
-    final user = optionalUser(json['user']);
+    final user = actingUserIfAny(context, json['user']);
 
     if (id == null || priority == null) {
       return Response(
@@ -55,8 +55,8 @@ Future<Response> onRequest(RequestContext context) async {
       body: jsonEncode({'message': 'Priority changed', 'todo': todo.toJson()}),
       headers: {'Content-Type': 'application/json'},
     );
-  } on InvalidUserName catch (e) {
-    return Response.json(statusCode: 400, body: {'error': e.message});
+  } on CallerRefused catch (e) {
+    return Response.json(statusCode: e.statusCode, body: {'error': e.message});
   } catch (_) {
     return Response(
       statusCode: 400,

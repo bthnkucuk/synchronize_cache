@@ -463,11 +463,12 @@ Future<ScenarioOutcome> _stalledServerIsBounded(ScenarioContext ctx) async {
       );
     }
 
-    await http.post(
-      Uri.parse('${ctx.backendUrl}/simulate/delay'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'milliseconds': stall.inMilliseconds, 'requests': 1}),
-    );
+    // Armed with the scenario's token: the delay is this user's, and so is
+    // the health probe it stalls.
+    await _simulate(ctx, 'delay', {
+      'milliseconds': stall.inMilliseconds,
+      'requests': 1,
+    });
 
     final stopwatch = Stopwatch()..start();
     final healthy = await transport.health();
@@ -1879,8 +1880,8 @@ Future<void> _serverSidePriorityChange(
 }) async {
   final response = await http.post(
     Uri.parse('${ctx.backendUrl}/simulate/prioritize'),
-    headers: {'Content-Type': 'application/json'},
-    body: jsonEncode({'id': id, 'priority': priority, 'user': ctx.user}),
+    headers: {...ctx.authorization, 'Content-Type': 'application/json'},
+    body: jsonEncode({'id': id, 'priority': priority}),
   );
   if (response.statusCode != 200) {
     throw StateError(
@@ -1889,7 +1890,9 @@ Future<void> _serverSidePriorityChange(
   }
 }
 
-/// Arms one of the backend's `POST /simulate/<what>` switches.
+/// Arms one of the backend's `POST /simulate/<what>` switches — for the
+/// scenario's user, whose token it carries: only that user's requests use it
+/// up, and a `requests: 0` disarms nobody else's.
 Future<void> _simulate(
   ScenarioContext ctx,
   String what,
@@ -1897,7 +1900,7 @@ Future<void> _simulate(
 ) async {
   final response = await http.post(
     Uri.parse('${ctx.backendUrl}/simulate/$what'),
-    headers: {'Content-Type': 'application/json'},
+    headers: {...ctx.authorization, 'Content-Type': 'application/json'},
     body: jsonEncode(body),
   );
   if (response.statusCode != 200) {

@@ -90,7 +90,11 @@ void main() {
   group('with fail_attachments armed', () {
     test('the download fails exactly as often as it was armed', () async {
       attachments.put('note-1', 'The transcript.');
-      simulationService.failNextAttachments(status: 503, count: 2);
+      simulationService.failNextAttachments(
+        user: 'alice',
+        status: 503,
+        count: 2,
+      );
 
       expect(download('note-1').statusCode, 503);
       expect(download('note-1').statusCode, 503);
@@ -98,7 +102,7 @@ void main() {
     });
 
     test('a download of an id that does not exist fails too', () async {
-      simulationService.failNextAttachments(status: 503);
+      simulationService.failNextAttachments(user: 'alice', status: 503);
 
       // The outage is the server's, not the document's: an armed failure
       // covers every download, so a scenario does not have to line up the
@@ -109,7 +113,7 @@ void main() {
 
     test('a pull is not touched by it, and does not use up a slot', () async {
       attachments.put('note-1', 'The transcript.');
-      simulationService.failNextAttachments(status: 503);
+      simulationService.failNextAttachments(user: 'alice', status: 503);
 
       when(() => context.request)
           .thenReturn(Request.get(Uri.parse('http://localhost:8080/notes')));
@@ -123,18 +127,18 @@ void main() {
   test('a download consumes nothing that was armed for the sync API', () async {
     attachments.put('note-1', 'The transcript.');
     simulationService
-      ..failNextWrites(status: 401)
-      ..failListsAfter(after: 0)
-      ..answerNextListsWithEmptyPage()
-      ..delayNextRequests(const Duration(seconds: 6));
+      ..failNextWrites(user: 'alice', status: 401)
+      ..failListsAfter(user: 'alice', after: 0)
+      ..answerNextListsWithEmptyPage(user: 'alice')
+      ..delayNextRequests(const Duration(seconds: 6), user: 'alice');
 
     expect(download('note-1').statusCode, HttpStatus.ok);
 
-    expect(simulationService.takeWriteFailure(), 401);
-    expect(simulationService.takeListFailure(), 503);
-    expect(simulationService.takeEmptyPage(), isTrue);
+    expect(simulationService.takeWriteFailure(user: 'alice'), 401);
+    expect(simulationService.takeListFailure(user: 'alice'), 503);
+    expect(simulationService.takeEmptyPage(user: 'alice'), isTrue);
     expect(
-      simulationService.takeDelay(DelayTarget.api),
+      simulationService.takeDelay(DelayTarget.api, user: 'alice'),
       const Duration(seconds: 6),
     );
   });

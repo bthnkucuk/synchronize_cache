@@ -34,9 +34,9 @@ List<Scenario> userScenarios({
     id: 'U2',
     title: 'A change waits for its own user',
     expectation:
-        'A change bob makes offline stays queued while alice is signed in: '
-        'her sync does not send it and the server never sees it under her '
-        'name. Back to bob, online, it is sent.',
+        'A change bob makes offline stays queued while alice is signed in, '
+        'online: her sync does not send it and the server never sees it '
+        'under her name. Back to bob, it is sent.',
     run: (ctx) => _queuedChangeWaitsForItsUser(openLab(ctx)),
   ),
   Scenario(
@@ -44,8 +44,8 @@ List<Scenario> userScenarios({
     title: 'Switching back costs no pull',
     expectation:
         'Switching back to alice shows her rows and her search results at '
-        'once: the only request of the switch is her sign-in, because her '
-        'database was kept.',
+        'once: the switch signs bob out and her in, and pulls nothing, '
+        'because her database was kept.',
     run: (ctx) => _switchingBackNeedsNoPull(openLab(ctx)),
   ),
   Scenario(
@@ -176,6 +176,9 @@ Future<ScenarioOutcome> _queuedChangeWaitsForItsUser(UserLab lab) async {
     final todo = await session.todos.create(title: 'Written offline by bob');
     await session.sync.sendNow();
     final queuedOffline = (await session.db.takeOutbox()).length;
+    // The switch is the device's, and alice's sync has to be able to send
+    // for its sending nothing of bob's to mean anything.
+    session.sync.networkSwitch.online = true;
 
     session = await lab.switchTo(alice);
     final path = '/todos/${todo.id}';

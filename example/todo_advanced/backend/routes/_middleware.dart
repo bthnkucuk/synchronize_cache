@@ -7,9 +7,9 @@ import 'package:todo_advanced_backend/repositories/todo_repository.dart';
 import 'package:todo_advanced_backend/services/change_hub.dart';
 import 'package:todo_advanced_backend/services/simulation_service.dart';
 
-/// The kinds that take part in sync. Everything the simulations do is scoped
-/// to these paths, so `/health`, `/reset` and `/ws` are never delayed or
-/// failed by an armed experiment.
+/// The kinds that take part in sync. The simulated write failures are
+/// scoped to these paths, so `/health`, `/reset` and `/ws` are never failed
+/// by an armed experiment.
 const _syncKinds = {'todos', 'notes'};
 
 final _changeHub = ChangeHub();
@@ -35,7 +35,8 @@ final _simulationService = SimulationService(
 /// The chain, outermost last: the providers, CORS (so a preflight never
 /// needs a token and a `401` still carries the CORS headers), then the
 /// sign-in check, and only behind it the armed simulations — a request that
-/// is refused for its token consumes no delay and no simulated failure.
+/// is refused for its token consumes no delay and no simulated failure, and
+/// one that gets through consumes only what its own user armed.
 Handler middleware(Handler handler) {
   return handler
       .use(_writeSimulationMiddleware())
@@ -51,26 +52,31 @@ Handler middleware(Handler handler) {
       .use(provider<SimulationService>((_) => _simulationService));
 }
 
-/// Applies the artificial latency armed via `POST /simulate/delay`.
+/// Applies the artificial latency armed via `POST /simulate/delay` — the
+/// caller's own, so one user's slow server is nobody else's.
 ///
-/// Sits inside the CORS middleware so preflight requests are never delayed,
-/// and skips the `/simulate` routes themselves. `/health` is deliberately
-/// included: "the server answers, but far too slowly" is exactly what the
-/// health probe before a sync run has to survive.
+/// Sits inside the CORS middleware so preflight requests are never delayed.
+/// Only the paths of a [DelayTarget] are: `/todos`, `/notes` and `/health`,
+/// and the downloads from `/attachments`. `/health` is deliberately
+/// included — "the server answers, but far too slowly" is exactly what the
+/// health probe before a sync run has to survive — and it is the caller's
+/// because the probe carries the user's token like every sync request. A
+/// probe without a token (a `curl`) belongs to nobody and is never delayed.
 ///
 /// `/ws` is skipped — an armed delay is meant for one API call, and eating
 /// it with a socket handshake that happens to reconnect at the same moment
 /// would make the experiment unrepeatable.
 ///
-/// `/attachments` is not skipped but scoped: it has its own [DelayTarget], so
-/// a delay armed the old way (no `target`) never slows a download, and one
-/// armed with `{"target": "attachments"}` slows nothing else.
+/// `/attachments` has a [DelayTarget] of its own, so a delay armed the old
+/// way (no `target`) never slows a download, and one armed with
+/// `{"target": "attachments"}` slows nothing else.
 Middleware _delayMiddleware() {
   return (handler) {
     return (context) async {
-      final path = context.request.uri.path;
-      if (!path.startsWith('/simulate') && path != '/ws') {
-        final delay = _simulationService.takeDelay(DelayTarget.ofPath(path));
+      final target = DelayTarget.ofPath(context.request.uri.path);
+      final caller = context.read<AuthenticatedUser?>();
+      if (target != null && caller != null) {
+        final delay = _simulationService.takeDelay(target, user: caller.id);
         if (delay > Duration.zero) {
           await Future<void>.delayed(delay);
         }
@@ -81,7 +87,8 @@ Middleware _delayMiddleware() {
 }
 
 /// Answers writes with the failure armed via `POST /simulate/fail_writes`,
-/// or with the bare `409` armed via `POST /simulate/bare_conflict`.
+/// or with the bare `409` armed via `POST /simulate/bare_conflict` — both
+/// the caller's own.
 Middleware _writeSimulationMiddleware() {
   const writes = {HttpMethod.put, HttpMethod.post, HttpMethod.delete};
   return (handler) {
@@ -89,11 +96,15 @@ Middleware _writeSimulationMiddleware() {
       final request = context.request;
       if (writes.contains(request.method) &&
           _syncKinds.contains(_kindOf(request))) {
+        // A write to a sync kind got past the sign-in check: its user is
+        // known.
+        final user = context.read<AuthenticatedUser>().id;
         // `fail_writes` can name a single record; the id is the second path
         // segment (`PUT /todos/{id}`), which is what the sync client uses
         // for every upsert and delete.
         final status = _simulationService.takeWriteFailure(
-          _entityIdOf(request),
+          user: user,
+          entityId: _entityIdOf(request),
         );
         if (status != null) {
           return Response.json(
@@ -101,7 +112,7 @@ Middleware _writeSimulationMiddleware() {
             body: {'error': 'simulated $status'},
           );
         }
-        if (_simulationService.takeBareConflict()) {
+        if (_simulationService.takeBareConflict(user: user)) {
           return Response.json(statusCode: 409, body: {'error': 'conflict'});
         }
       }

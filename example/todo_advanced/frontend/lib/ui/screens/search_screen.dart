@@ -6,7 +6,6 @@ import 'package:search_engine/search_engine.dart';
 
 import '../../search/app_search.dart';
 import '../../search/paged_results.dart';
-import '../../search/search_lab_data.dart';
 import '../widgets/lab_generator_bar.dart';
 import '../widgets/search_hit_tile.dart';
 import 'search_lab_screen.dart';
@@ -39,6 +38,14 @@ const searchKinds = [
 /// Every kind has its own index table, so selecting a chip is not a filter
 /// over everything — it is a search of that kind alone, and stays fast
 /// however much else is indexed.
+///
+/// The channels of the messages are chips too, built from what the index
+/// holds (`watchScopesOf('messages')`) rather than from a list in the app:
+/// the data is the list. Several can be picked, and a message in any of
+/// them is a hit. A channel can also be typed — `#destek sunucu` is the
+/// word "sunucu" in #destek: once a space follows the tag it becomes a
+/// picked chip and leaves the box. A `#word` that is no channel is searched
+/// for as it is.
 class SearchScreen extends StatefulWidget {
   const SearchScreen({super.key});
 
@@ -55,8 +62,15 @@ class _SearchScreenState extends State<SearchScreen> {
   final _typed = StreamController<String>.broadcast();
 
   Set<String>? _kinds;
-  String? _scope;
   SearchSort _sort = SearchSort.relevance;
+
+  /// The channels the messages are in, as the index has them: what the
+  /// chips offer, and what a typed tag may name.
+  List<String> _channels = const [];
+  StreamSubscription<List<String>>? _channelSubscription;
+
+  /// The channels picked, by chip or by a typed tag.
+  Set<String> _scopes = const {};
 
   /// What is on screen: the page the stream produced plus the ones "Show
   /// more" fetched. A new answer from the stream replaces the lot, which is
@@ -68,13 +82,18 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   void initState() {
     super.initState();
-    _controller.addListener(() => _typed.add(_controller.text));
+    _controller.addListener(_onTyped);
+    _channelSubscription = context
+        .read<AppSearch>()
+        .watchScopesOf('messages')
+        .listen(_onChannels);
     _listen();
   }
 
   @override
   void dispose() {
     unawaited(_subscription?.cancel());
+    unawaited(_channelSubscription?.cancel());
     unawaited(_typed.close());
     _controller.dispose();
     super.dispose();
@@ -91,7 +110,7 @@ class _SearchScreenState extends State<SearchScreen> {
           // box instead of waiting for the next keystroke.
           _typed.stream.startingWith(_controller.text),
           kinds: _kinds,
-          scope: _scope,
+          scopes: _scopes,
           sort: _sort,
         )
         .listen((results) {
@@ -105,17 +124,68 @@ class _SearchScreenState extends State<SearchScreen> {
 
   void _update({
     Set<String>? kinds,
-    String? scope,
-    bool clearScope = false,
+    bool everyKind = false,
+    Set<String>? scopes,
     SearchSort? sort,
   }) {
     setState(() {
-      _kinds = kinds ?? _kinds;
-      _scope = clearScope ? null : (scope ?? _scope);
+      _kinds = everyKind ? null : (kinds ?? _kinds);
+      // A kind without channels hides the chips, and a channel nobody can
+      // see must not keep filtering — every hit of such a kind would go.
+      _scopes = _reachesMessages ? (scopes ?? _scopes) : const {};
       _sort = sort ?? _sort;
       _listen();
     });
   }
+
+  /// Whether messages — the one kind with channels — can answer the search.
+  bool get _reachesMessages => _kinds?.contains('messages') ?? true;
+
+  /// A new list of channels. A picked one that is gone is dropped, and a
+  /// tag typed before its channel was known is taken now.
+  void _onChannels(List<String> channels) {
+    if (!mounted) return;
+    final picked = _scopes.intersection(channels.toSet());
+    setState(() => _channels = channels);
+    if (picked.length != _scopes.length) _update(scopes: picked);
+    _takeTags();
+  }
+
+  /// Passes what is typed on — once the finished tags in it have become
+  /// chips, which rewrites the box and brings it back here.
+  void _onTyped() {
+    if (_takeTags()) return;
+    _typed.add(_controller.text);
+  }
+
+  /// Turns the tags in the box that name a channel into picked chips, and
+  /// takes them out of the text. Returns whether there were any.
+  ///
+  /// Only finished tags — followed by a space — unless the box was
+  /// submitted: `#gen` on the way to `#genel` is left alone, and so is
+  /// `#genel` until the space after it, so a channel that begins another
+  /// word does not swallow it. While a kind without channels is picked
+  /// there are no chips to turn a tag into, and a tag is text.
+  bool _takeTags({bool finished = false}) {
+    if (!_reachesMessages) return false;
+    final text = _controller.text;
+    final typing = finished ? '' : _lastWord.stringMatch(text) ?? '';
+    final tags = parseScopeTags(
+      text.substring(0, text.length - typing.length),
+      _channels,
+    );
+    if (tags.scopes.isEmpty) return false;
+    final rest = '${tags.text}$typing';
+    _controller.value = TextEditingValue(
+      text: rest,
+      selection: TextSelection.collapsed(offset: rest.length),
+    );
+    _update(scopes: {..._scopes, ...tags.scopes});
+    return true;
+  }
+
+  /// The word at the end of the box, which the reader may still be typing.
+  static final _lastWord = RegExp(r'\S*$');
 
   /// Fetches the page after the last one and appends it.
   Future<void> _showMore() async {
@@ -133,8 +203,6 @@ class _SearchScreenState extends State<SearchScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final messagesOnly = _kinds?.contains('messages') ?? false;
-
     return Scaffold(
       body: Column(
         children: [
@@ -159,6 +227,7 @@ class _SearchScreenState extends State<SearchScreen> {
                             ),
                     ),
                     onChanged: (_) => setState(() {}),
+                    onSubmitted: (_) => _takeTags(finished: true),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -184,11 +253,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 ChoiceChip(
                   label: const Text('Everything'),
                   selected: _kinds == null,
-                  onSelected: (_) => setState(() {
-                    _kinds = null;
-                    _scope = null;
-                    _listen();
-                  }),
+                  onSelected: (_) => _update(everyKind: true),
                 ),
                 for (final entry in searchKinds)
                   Padding(
@@ -197,10 +262,7 @@ class _SearchScreenState extends State<SearchScreen> {
                       avatar: Icon(entry.icon, size: 18),
                       label: Text(entry.label),
                       selected: _kinds?.contains(entry.kind) ?? false,
-                      onSelected: (_) => _update(
-                        kinds: {entry.kind},
-                        clearScope: entry.kind != 'messages',
-                      ),
+                      onSelected: (_) => _update(kinds: {entry.kind}),
                     ),
                   ),
               ],
@@ -227,23 +289,33 @@ class _SearchScreenState extends State<SearchScreen> {
                   onSelectionChanged: (selected) =>
                       _update(sort: selected.first),
                 ),
-                const Spacer(),
-                if (messagesOnly)
-                  DropdownButton<String?>(
-                    value: _scope,
-                    hint: const Text('Any channel'),
-                    items: [
-                      const DropdownMenuItem(child: Text('Any channel')),
-                      for (final channel in labChannels)
-                        DropdownMenuItem(
-                          value: channel,
-                          child: Text('#$channel'),
-                        ),
-                    ],
-                    onChanged: (channel) => channel == null
-                        ? _update(clearScope: true)
-                        : _update(scope: channel),
+                // The channels the messages are in, as the index has them —
+                // offered while messages can answer at all.
+                if (_reachesMessages && _channels.isNotEmpty) ...[
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          for (final channel in _channels)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: FilterChip(
+                                label: Text('#$channel'),
+                                selected: _scopes.contains(channel),
+                                onSelected: (picked) => _update(
+                                  scopes: picked
+                                      ? {..._scopes, channel}
+                                      : _scopes.difference({channel}),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                   ),
+                ],
               ],
             ),
           ),
@@ -393,7 +465,9 @@ class _Results extends StatelessWidget {
             'finds "Iğdır", and the hit still shows the word as it was '
             'written.\n\n'
             'Add rows above to fill the index and watch what a query costs '
-            'at a thousand, ten thousand and a hundred thousand.',
+            'at a thousand, ten thousand and a hundred thousand.\n\n'
+            'A channel can be typed: "#destek sunucu" looks for "sunucu" in '
+            'the messages of #destek.',
             textAlign: TextAlign.center,
             style: theme.textTheme.bodyMedium?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,

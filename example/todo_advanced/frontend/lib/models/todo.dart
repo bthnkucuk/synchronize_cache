@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart' show Value;
 import 'package:json_annotation/json_annotation.dart';
 
 part 'todo.g.dart';
@@ -29,8 +30,14 @@ class Todo {
   /// signed-in user. Null on rows from before users existed.
   final String? userId;
 
-  /// Todo title (required).
+  /// Todo title (required), at most [maxTitleLength] characters.
   final String title;
+
+  /// The longest [title] this device can store: the local table declares
+  /// the column `withLength(max: 255)`, and SQLite counts UTF-16 code units
+  /// — an emoji is two or more. The form stops there and the backend refuses
+  /// anything longer, so no device is ever sent a title it cannot store.
+  static const maxTitleLength = 255;
 
   /// Optional description.
   final String? description;
@@ -58,29 +65,37 @@ class Todo {
   Map<String, dynamic> toJson() => _$TodoToJson(this);
 
   /// Creates a copy with updated fields.
+  ///
+  /// A nullable field takes a [Value], as in drift's own data classes:
+  /// `description: const Value(null)` clears it, leaving it out keeps it. A
+  /// plain `String?` cannot tell the two apart — `null` had to mean "keep",
+  /// so a copy could never clear anything, and the merge editor could not
+  /// pick an empty description.
   Todo copyWith({
     String? id,
-    String? userId,
+    Value<String?> userId = const Value.absent(),
     String? title,
-    String? description,
+    Value<String?> description = const Value.absent(),
     bool? completed,
     int? priority,
-    DateTime? dueDate,
+    Value<DateTime?> dueDate = const Value.absent(),
     DateTime? updatedAt,
-    DateTime? deletedAt,
-    DateTime? deletedAtLocal,
+    Value<DateTime?> deletedAt = const Value.absent(),
+    Value<DateTime?> deletedAtLocal = const Value.absent(),
   }) {
     return Todo(
       id: id ?? this.id,
-      userId: userId ?? this.userId,
+      userId: userId.present ? userId.value : this.userId,
       title: title ?? this.title,
-      description: description ?? this.description,
+      description: description.present ? description.value : this.description,
       completed: completed ?? this.completed,
       priority: priority ?? this.priority,
-      dueDate: dueDate ?? this.dueDate,
+      dueDate: dueDate.present ? dueDate.value : this.dueDate,
       updatedAt: updatedAt ?? this.updatedAt,
-      deletedAt: deletedAt ?? this.deletedAt,
-      deletedAtLocal: deletedAtLocal ?? this.deletedAtLocal,
+      deletedAt: deletedAt.present ? deletedAt.value : this.deletedAt,
+      deletedAtLocal: deletedAtLocal.present
+          ? deletedAtLocal.value
+          : this.deletedAtLocal,
     );
   }
 

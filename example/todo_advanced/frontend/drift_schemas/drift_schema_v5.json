@@ -211,6 +211,16 @@
         "was_declared_in_moor": false,
         "columns": [
           {
+            "name": "id",
+            "getter_name": "id",
+            "moor_type": "int",
+            "nullable": false,
+            "customConstraints": null,
+            "default_dart": null,
+            "default_client_dart": null,
+            "dsl_features": []
+          },
+          {
             "name": "original_id",
             "getter_name": "originalId",
             "moor_type": "string",
@@ -234,16 +244,6 @@
             "name": "user_id",
             "getter_name": "userId",
             "moor_type": "string",
-            "nullable": false,
-            "customConstraints": null,
-            "default_dart": null,
-            "default_client_dart": null,
-            "dsl_features": []
-          },
-          {
-            "name": "fts_rowid",
-            "getter_name": "ftsRowid",
-            "moor_type": "int",
             "nullable": false,
             "customConstraints": null,
             "default_dart": null,
@@ -285,10 +285,7 @@
         "without_rowid": false,
         "constraints": [],
         "explicit_pk": [
-          "original_id",
-          "kind",
-          "user_id",
-          "generation"
+          "id"
         ]
       }
     },
@@ -314,9 +311,9 @@
       "type": "index",
       "data": {
         "on": 3,
-        "name": "idx_search_lookup_kind_rowid",
-        "sql": "CREATE INDEX IF NOT EXISTS idx_search_lookup_kind_rowid ON search_lookup (kind, generation, fts_rowid)",
-        "unique": false,
+        "name": "idx_search_lookup_document",
+        "sql": "CREATE UNIQUE INDEX IF NOT EXISTS idx_search_lookup_document ON search_lookup (kind, user_id, generation, original_id)",
+        "unique": true,
         "columns": []
       }
     },
@@ -1238,7 +1235,7 @@
       "sql": [
         {
           "dialect": "sqlite",
-          "sql": "CREATE TABLE IF NOT EXISTS \"search_lookup\" (\"original_id\" TEXT NOT NULL, \"kind\" TEXT NOT NULL, \"user_id\" TEXT NOT NULL, \"fts_rowid\" INTEGER NOT NULL, \"generation\" INTEGER NOT NULL DEFAULT 0, \"scope\" TEXT NULL, \"updated_at_ms\" INTEGER NULL, PRIMARY KEY (\"original_id\", \"kind\", \"user_id\", \"generation\"));"
+          "sql": "CREATE TABLE IF NOT EXISTS \"search_lookup\" (\"id\" INTEGER NOT NULL, \"original_id\" TEXT NOT NULL, \"kind\" TEXT NOT NULL, \"user_id\" TEXT NOT NULL, \"generation\" INTEGER NOT NULL DEFAULT 0, \"scope\" TEXT NULL, \"updated_at_ms\" INTEGER NULL, PRIMARY KEY (\"id\"));"
         }
       ]
     },
@@ -1252,11 +1249,11 @@
       ]
     },
     {
-      "name": "idx_search_lookup_kind_rowid",
+      "name": "idx_search_lookup_document",
       "sql": [
         {
           "dialect": "sqlite",
-          "sql": "CREATE INDEX IF NOT EXISTS idx_search_lookup_kind_rowid ON search_lookup (kind, generation, fts_rowid)"
+          "sql": "CREATE UNIQUE INDEX IF NOT EXISTS idx_search_lookup_document ON search_lookup (kind, user_id, generation, original_id)"
         }
       ]
     },

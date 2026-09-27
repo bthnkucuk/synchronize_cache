@@ -1,14 +1,16 @@
 import 'dart:convert';
 
 import 'package:dart_frog/dart_frog.dart';
+import 'package:todo_advanced_backend/auth/authentication.dart';
 import 'package:todo_advanced_backend/services/simulation_service.dart';
 
 /// `POST /simulate/fail_lists` — body: `{"after": 1, "requests": 1,
-/// "status": 503}`.
+/// "status": 503, "user"?: "alice"}`.
 ///
-/// Lets `after` list requests through and fails the next `requests` with
-/// `status`: a connection that drops in the middle of a long download, such
-/// as a full resync. `requests: 0` disarms it.
+/// Lets the caller's next `after` list requests through and fails the next
+/// `requests` with `status`: a connection that drops in the middle of a long
+/// download, such as a full resync. The caller is the user of the token the
+/// request carries, or else the `user` it names. `requests: 0` disarms it.
 Future<Response> onRequest(RequestContext context) async {
   if (context.request.method != HttpMethod.post) {
     return Response(statusCode: 405);
@@ -19,6 +21,7 @@ Future<Response> onRequest(RequestContext context) async {
     final json = body.isEmpty
         ? const <String, dynamic>{}
         : jsonDecode(body) as Map<String, dynamic>;
+    final user = actingUser(context, json['user']);
     final after = json['after'] as int? ?? 0;
     final requests = json['requests'] as int? ?? 1;
     final status = json['status'] as int? ?? 503;
@@ -27,13 +30,16 @@ Future<Response> onRequest(RequestContext context) async {
     }
 
     context.read<SimulationService>().failListsAfter(
+      user: user,
       after: after,
       count: requests,
       status: status,
     );
     return Response.json(
-      body: {'message': 'List failures armed', 'after': after},
+      body: {'message': 'List failures armed', 'user': user, 'after': after},
     );
+  } on CallerRefused catch (e) {
+    return Response.json(statusCode: e.statusCode, body: {'error': e.message});
   } on Object {
     return Response.json(
       statusCode: 400,

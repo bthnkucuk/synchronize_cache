@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:search_engine/search_engine.dart';
 import 'package:todo_advanced_frontend/app/device.dart';
@@ -110,6 +111,36 @@ void main() {
       const SearchQuery(text: 'kestanelik'),
     );
     expect(found.hits.map((hit) => hit.id), ['n1']);
+  });
+
+  // The lab's airplane mode is the device's: everything the device sends
+  // goes through it, not only the sync.
+  test('with the connection switched off, neither a sign-in nor an '
+      'attachment download leaves the device', () async {
+    // The app's own environment: its sign-ins go through the switch too.
+    environment = SessionEnvironment(
+      backendUrl: Uri.parse('http://backend.test'),
+      device: const Device('B'),
+      openDatabase: (_) => AppDatabase(NativeDatabase.memory()),
+      client: backend.client,
+      liveUpdates: false,
+    );
+    final alice = await open('alice');
+    final attachment = Uri.parse('http://backend.test/attachments/n1');
+
+    environment.network.online = false;
+    final before = backend.requests.length;
+
+    expect(await alice.credentials.renew(), isFalse);
+    await expectLater(
+      alice.downloads.get(attachment),
+      throwsA(isA<http.ClientException>()),
+    );
+    expect(backend.requests, hasLength(before));
+
+    environment.network.online = true;
+    expect(await alice.credentials.renew(), isTrue);
+    expect((await alice.downloads.get(attachment)).statusCode, 200);
   });
 
   test('closing defers a conflict nobody answered, and closes the '

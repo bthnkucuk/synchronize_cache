@@ -27,8 +27,45 @@ class LabScreen extends StatefulWidget {
 }
 
 class _LabScreenState extends State<LabScreen> {
-  String? _armed;
-  String? _poisonedId;
+  /// What the server has armed for this user, as `GET /simulate/state` last
+  /// said. The ARMED badges show this, not what this screen remembers having
+  /// asked for: syncs use the slots up, another tab of the same user may arm
+  /// or disarm them, and a reload forgets whatever a screen knew.
+  ArmedSimulations _server = ArmedSimulations.none;
+
+  late final SyncService _sync = context.read<SyncService>();
+  LastSyncSummary? _seenSync;
+
+  @override
+  void initState() {
+    super.initState();
+    _seenSync = _sync.lastSync;
+    _sync.addListener(_syncChanged);
+    _refresh();
+  }
+
+  @override
+  void dispose() {
+    _sync.removeListener(_syncChanged);
+    super.dispose();
+  }
+
+  /// A sync that finished may have used an armed slot up.
+  void _syncChanged() {
+    final last = _sync.lastSync;
+    if (identical(last, _seenSync)) return;
+    _seenSync = last;
+    _refresh();
+  }
+
+  Future<void> _refresh() async {
+    try {
+      final armed = await _actions.armed();
+      if (mounted) setState(() => _server = armed);
+    } on Object {
+      // The server cannot be asked: the badges keep what they last knew.
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -78,9 +115,10 @@ class _LabScreenState extends State<LabScreen> {
           ),
           const SizedBox(height: 4),
           Text(
-            'Those run by themselves against a scratch database and report '
-            'pass or fail. The experiments below are the opposite: you '
-            'drive them, on your real data.',
+            'Those run by themselves, each as a user made up for it on a '
+            'scratch database, and report pass or fail — nothing of yours is '
+            'touched. The experiments below are the opposite: you drive '
+            'them, on your real data.',
             style: theme.textTheme.bodySmall,
           ),
           const Divider(height: 28),
@@ -93,9 +131,12 @@ class _LabScreenState extends State<LabScreen> {
                 'press Send now.',
             youShouldSee:
                 'The item is chipped "Only on this device" or "Changes not '
-                'sent yet", the pending count grows, and the reason says '
-                '"No connection to the server". Switch the connection back '
-                'on and press Send now: everything goes.',
+                'sent yet", then "Waiting to retry" once Send now has tried; '
+                'the pending count grows, and the reason says "No connection '
+                'to the server". Live updates say "reconnecting…", and no '
+                'sign-in or attachment download gets out either — only these '
+                'buttons do: they are the other device. Switch the '
+                'connection back on and press Send now: everything goes.',
             mustNotHappen:
                 'Nothing may be lost, and attempts must stay at 0 — a dead '
                 'network is not the item\'s fault, so it must never become '
@@ -125,12 +166,12 @@ class _LabScreenState extends State<LabScreen> {
             mustNotHappen:
                 'The item must never become stuck: an expired token is the '
                 'session\'s problem, not the item\'s.',
-            armed: _armed == 'auth',
+            armed: _server.failsWrites(401),
             control: _ArmButton(
               label: 'Arm 6 failing writes (401)',
-              armed: _armed == 'auth',
-              onArm: () => _arm('auth', () => _actions.failWrites(status: 401)),
-              onDisarm: _disarm,
+              armed: _server.failsWrites(401),
+              onArm: () => _arm(() => _actions.failWrites(status: 401)),
+              onDisarm: () => _disarm(_actions.stopFailingWrites),
             ),
           ),
 
@@ -144,13 +185,12 @@ class _LabScreenState extends State<LabScreen> {
             mustNotHappen:
                 'Attempts must stay at 0 and the queue must survive — an '
                 'outage must not eat anybody\'s work.',
-            armed: _armed == 'server',
+            armed: _server.failsWrites(503),
             control: _ArmButton(
               label: 'Arm 6 failing writes (503)',
-              armed: _armed == 'server',
-              onArm: () =>
-                  _arm('server', () => _actions.failWrites(status: 503)),
-              onDisarm: _disarm,
+              armed: _server.failsWrites(503),
+              onArm: () => _arm(() => _actions.failWrites(status: 503)),
+              onDisarm: () => _disarm(_actions.stopFailingWrites),
             ),
           ),
 
@@ -167,8 +207,8 @@ class _LabScreenState extends State<LabScreen> {
             mustNotHappen:
                 'Everything else must keep syncing — one bad item may not '
                 'block the queue.',
-            armed: _poisonedId != null,
-            control: _poisonedId == null
+            armed: _server.poisonedId != null,
+            control: _server.poisonedId == null
                 ? _Buttons(
                     children: [
                       FilledButton.tonal(
@@ -180,10 +220,7 @@ class _LabScreenState extends State<LabScreen> {
                 : _Buttons(
                     children: [
                       OutlinedButton(
-                        onPressed: () async {
-                          await _actions.stopFailingWrites();
-                          if (mounted) setState(() => _poisonedId = null);
-                        },
+                        onPressed: () => _disarm(_actions.stopFailingWrites),
                         child: const Text('Stop rejecting it'),
                       ),
                     ],
@@ -269,12 +306,14 @@ class _LabScreenState extends State<LabScreen> {
                 'transport timeout instead of waiting for the server.',
             mustNotHappen:
                 'The UI must not freeze, and sync must not hang forever.',
-            armed: _armed == 'delay',
+            armed: _server.delaysSync,
             control: _ArmButton(
               label: 'Make the next request take 6 s',
-              armed: _armed == 'delay',
-              onArm: () => _arm('delay', _actions.delayNextRequest),
-              onDisarm: _disarm,
+              armed: _server.delaysSync,
+              onArm: () => _arm(_actions.delayNextRequest),
+              // The delay, not the failing writes: this used to disarm
+              // `fail_writes` and leave the slow server armed.
+              onDisarm: () => _disarm(_actions.stopDelaying),
             ),
           ),
 
@@ -307,14 +346,14 @@ class _LabScreenState extends State<LabScreen> {
 
   LabActions get _actions => context.read<LabActions>();
 
-  Future<void> _arm(String id, Future<void> Function() action) async {
+  Future<void> _arm(Future<void> Function() action) async {
     await _run(action, 'Armed');
-    if (mounted) setState(() => _armed = id);
+    await _refresh();
   }
 
-  Future<void> _disarm() async {
-    await _run(_actions.stopFailingWrites, 'Disarmed');
-    if (mounted) setState(() => _armed = null);
+  Future<void> _disarm(Future<void> Function() action) async {
+    await _run(action, 'Disarmed');
+    await _refresh();
   }
 
   Future<void> _poisonFirstTodo() async {
@@ -324,7 +363,7 @@ class _LabScreenState extends State<LabScreen> {
       () => _actions.failWrites(status: 422, requests: 100, entityId: todo.id),
       'The server will now reject "${todo.title}"',
     );
-    if (mounted) setState(() => _poisonedId = todo.id);
+    await _refresh();
   }
 
   Future<void> _editFirstTodoElsewhere() async {

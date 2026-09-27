@@ -252,8 +252,9 @@ class _SyncPanelState extends State<SyncPanel> {
       builder: (context) => AlertDialog(
         title: Text('Discard ${sync.stuckCount} stuck change(s)?'),
         content: const Text(
-          'They are thrown away for good. This device keeps what it shows, '
-          'but the server never learns about these changes.',
+          'They are thrown away for good, and their items go back to what '
+          'the server has — what was changed here is undone. While the '
+          'server cannot be reached, nothing is thrown away.',
         ),
         actions: [
           TextButton(

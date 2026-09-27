@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:offline_first_sync_drift_rest/offline_first_sync_drift_rest.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../database/database.dart';
 import '../repositories/settings_repository.dart';
@@ -12,6 +13,7 @@ import '../sync/note_sync.dart';
 import 'auto_sync.dart';
 import 'conflict_handler.dart';
 import 'item_sync_state_store.dart';
+import 'live_feed_socket.dart';
 import 'live_updates.dart';
 import 'network_switch.dart';
 import 'notes_conflict_policy.dart';
@@ -37,6 +39,21 @@ String _sanitizeError(Object error) {
     return 'Sync failed. Please try again.';
   }
   return message;
+}
+
+/// A sync error the way the sync log shows it: the phase, and all of the
+/// text — which [_sanitizeError] shortens for the panel.
+String _describeSyncError(SyncPhase phase, Object error) {
+  final where = switch (phase) {
+    SyncPhase.push => 'Push',
+    SyncPhase.pull => 'Pull',
+  };
+  // `exceptionName` rather than `toString`, which adds the cause the
+  // message already quotes.
+  final text = error is SyncException
+      ? '${error.exceptionName}: ${error.message}'
+      : '$error';
+  return '$where error: $text';
 }
 
 /// What the last run of a sync did.
@@ -76,8 +93,10 @@ class SyncService extends ChangeNotifier {
   /// none. [onUnauthorized] is called when the server refuses it with `401`
   /// — its job is to get a new one, which the next request then carries.
   /// [userId] is whose `/ws` wakes to follow; with [liveUpdates] false the
-  /// feed stays off whatever the settings say. [client] is what the
-  /// requests go through, underneath the lab's network switch.
+  /// feed stays off whatever the settings say, and [connectLiveFeed] opens
+  /// it (tests hand in a fake). [client] is what the requests go through,
+  /// underneath [networkSwitch] — the device's, which the feed's socket goes
+  /// through as well.
   SyncService({
     required AppDatabase db,
     required String baseUrl,
@@ -91,6 +110,7 @@ class SyncService extends ChangeNotifier {
     String? userId,
     http.Client? client,
     bool liveUpdates = true,
+    ChannelFactory? connectLiveFeed,
     int maxRetries = 1,
     int maxPushRetries = 5,
   }) : _db = db,
@@ -128,10 +148,14 @@ class SyncService extends ChangeNotifier {
     live = LiveUpdates(
       backendUrl: Uri.parse(baseUrl),
       userId: userId,
-      onChanged: _pullBecauseServerSaidSo,
+      onChanged: (kind) => _pullBecauseServerSaidSo({kind}),
+      // What changed while the feed was down is not sent again.
+      onReconnected: () => _pullBecauseServerSaidSo(kinds),
+      connect: (url) => _openFeed(url, connectLiveFeed),
       log: (message) => _conflictHandler.logEvent(message),
     );
     live.addListener(notifyListeners);
+    this.networkSwitch.addListener(_networkSwitched);
   }
 
   final AppDatabase _db;
@@ -172,6 +196,9 @@ class SyncService extends ChangeNotifier {
 
   /// The backend's live change feed.
   late final LiveUpdates live;
+
+  /// The live feed's socket, the last one opened.
+  WebSocketChannel? _feed;
 
   StreamSubscription<int>? _pendingSubscription;
   StreamSubscription<int>? _stuckSubscription;
@@ -412,13 +439,28 @@ class SyncService extends ChangeNotifier {
   /// is no `search.refresh()` here any more.
   Future<SyncStats> fullResync({bool clearData = false}) async {
     _begin();
+    // `fullResync` answers with the totals only. What went wrong on the way
+    // — a pulled row this device could not store, say — is read off the
+    // events while it runs, the way `syncRun` reads it for the other
+    // buttons, so that the panel says why here too.
+    SyncErrorInfo? firstError;
+    final errors = _engine.events.listen((event) {
+      firstError ??= switch (event) {
+        SyncErrorEvent(:final errorInfo) ||
+        OperationFailedEvent(:final errorInfo) => errorInfo,
+        _ => null,
+      };
+    });
     try {
       final stats = await _engine.fullResync(clearData: clearData);
-      _finish('Full resync', stats, null, 0);
+      final stuck = (await _engine.getStuckOperations()).length;
+      _finish('Full resync', stats, firstError, stuck);
       return stats;
     } on Object catch (e) {
       _fail(e);
       rethrow;
+    } finally {
+      await errors.cancel();
     }
   }
 
@@ -518,7 +560,10 @@ class SyncService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Throws stuck operations away. The local rows keep whatever they have.
+  /// Throws stuck operations away, and puts their rows back the way the
+  /// server has them — the engine fetches each one (a row the server does
+  /// not have is removed). An operation whose row cannot be fetched, with no
+  /// connection, is kept.
   Future<void> discardStuck() async {
     await _engine.dropStuckOperations();
     _conflictHandler.logEvent(
@@ -537,16 +582,21 @@ class SyncService extends ChangeNotifier {
     }
   }
 
-  /// Triggers server-side simulation endpoint.
+  /// Triggers server-side simulation endpoint — for this service's user,
+  /// whose token it carries: the backend arms a hook for the user who asks.
   Future<void> triggerServerSimulation(
     String endpoint,
     Map<String, dynamic> body,
   ) async {
     try {
       final uri = Uri.parse('${_transport.base}$endpoint');
+      final authorization = await _transport.token();
       final response = await http.post(
         uri,
-        headers: {'Content-Type': 'application/json'},
+        headers: {
+          'Content-Type': 'application/json',
+          if (authorization.isNotEmpty) 'Authorization': authorization,
+        },
         body: jsonEncode(body),
       );
 
@@ -567,10 +617,43 @@ class SyncService extends ChangeNotifier {
     }
   }
 
-  /// A pull of one kind, because the server said that kind changed.
-  Future<void> _pullBecauseServerSaidSo(String kind) async {
-    if (isSyncing) return;
-    await _run('Live update', pushKinds: const {}, pullKinds: {kind});
+  /// Opens the live feed's socket through the lab's network switch, like
+  /// every other request of this device: while it is off, opening one fails
+  /// the way it does without a network, and the feed says "reconnecting…"
+  /// and keeps retrying until it is on again. [connect] is the tests'; the
+  /// app opens it the way the wake listener would ([openLiveFeedSocket]).
+  WebSocketChannel _openFeed(Uri url, ChannelFactory? connect) {
+    if (!networkSwitch.online) {
+      throw WebSocketChannelException(
+        'No connection (switched off in the Sync lab)',
+      );
+    }
+    return _feed = (connect ?? openLiveFeedSocket)(url);
+  }
+
+  /// Switching the connection off drops the socket that is open, as losing
+  /// the network does.
+  void _networkSwitched() {
+    if (networkSwitch.online) return;
+    final feed = _feed;
+    _feed = null;
+    unawaited(feed?.sink.close());
+  }
+
+  /// A pull of [kinds], because the server said they changed — or, after
+  /// the feed reconnected, because anything may have.
+  ///
+  /// A sync that is running already may have pulled before the change, so
+  /// this one waits for it instead of being dropped; the feed runs one such
+  /// pull at a time.
+  Future<void> _pullBecauseServerSaidSo(Set<String> kinds) async {
+    while (isSyncing && !_closed) {
+      final idle = _idle;
+      if (idle == null) break;
+      await idle.future;
+    }
+    if (_closed) return;
+    await _run('Live update', pushKinds: const {}, pullKinds: kinds);
   }
 
   void _handleEvent(SyncEvent event) {
@@ -595,11 +678,18 @@ class SyncService extends ChangeNotifier {
         _progress = 1;
         notifyListeners();
 
-      case SyncErrorEvent(:final error, :final errorInfo):
+      case SyncErrorEvent(:final phase, :final error, :final errorInfo):
         _error = _sanitizeError(error);
         _setStatus(SyncStatus.error);
         notifyListeners();
         _signInAgainIfRefused(errorInfo);
+        // The whole text, not the panel's summary of it: for a pulled row
+        // this device could not store, the engine names the row's id in it,
+        // and this line is the only place that says which row never arrived.
+        _conflictHandler.logEvent(
+          _describeSyncError(phase, error),
+          level: SyncLogLevel.error,
+        );
 
       case OperationPushedEvent(
         :final kind,
@@ -696,6 +786,7 @@ class SyncService extends ChangeNotifier {
 
   @override
   void dispose() {
+    networkSwitch.removeListener(_networkSwitched);
     _pendingSubscription?.cancel();
     _stuckSubscription?.cancel();
     _engineSubscription?.cancel();

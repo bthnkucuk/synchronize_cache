@@ -13,11 +13,21 @@ const _jsonHeaders = {'Content-Type': 'application/json'};
 /// Thrown by a [RecordParser] when the request body is not a valid record.
 ///
 /// The message is what the client sees in `{"error": …}` of the `400`, so
-/// write it for a human ("title is required and must be 1-500 characters").
+/// write it for a human ("title is required and must be 1-255 characters").
 class InvalidRecord implements Exception {
   const InvalidRecord(this.message);
   final String message;
 }
+
+/// The longest `title` a record may have.
+///
+/// Not this server's limit but its clients': the example app's local tables
+/// declare `title` as `withLength(max: 255)`, and a pulled row the local
+/// database refuses is skipped — on every device, for good, because the
+/// cursor moves past it. A title no client can store must therefore never
+/// exist here, so a longer one is refused before it is written. The app's
+/// forms stop at the same length, and never send one.
+const maxTitleLength = 255;
 
 /// Builds the record a write wants to store, or throws [InvalidRecord].
 ///
@@ -31,14 +41,21 @@ typedef RecordParser<T extends SyncRecord> = T Function(
   DateTime now,
 );
 
-/// Reads the `title` every kind in this example requires.
+/// Reads the `title` every kind in this example requires: 1 to
+/// [maxTitleLength] characters, counted the way a Dart `String` and the
+/// clients' SQLite count them (UTF-16 code units — an emoji is two or more).
 String requiredTitle(Map<String, dynamic> json) {
   final title = json['title'];
-  if (title == null ||
-      title is! String ||
-      title.isEmpty ||
-      title.length > 500) {
-    throw const InvalidRecord('title is required and must be 1-500 characters');
+  if (title is! String || title.isEmpty) {
+    throw const InvalidRecord(
+      'title is required and must be 1-$maxTitleLength characters',
+    );
+  }
+  if (title.length > maxTitleLength) {
+    throw InvalidRecord(
+      'title must be at most $maxTitleLength characters, and this one has '
+      '${title.length}',
+    );
   }
   return title;
 }
@@ -106,8 +123,9 @@ class SyncApi<T extends SyncRecord> {
     final limit = (int.tryParse(params['limit'] ?? '') ?? 500).clamp(1, 1000);
     final pageToken = params['pageToken'];
 
-    // Armed via `POST /simulate/fail_lists`: the connection drops mid-download.
-    final failure = simulations.takeListFailure();
+    // Armed via `POST /simulate/fail_lists` — by this user: the connection
+    // drops mid-download.
+    final failure = simulations.takeListFailure(user: userId);
     if (failure != null) {
       return Response(
         statusCode: failure,
@@ -118,7 +136,7 @@ class SyncApi<T extends SyncRecord> {
 
     // Armed via `POST /simulate/empty_page`: nothing on this page, more behind
     // it. The token matches no record, so the next request starts from the top.
-    if (simulations.takeEmptyPage(kind)) {
+    if (simulations.takeEmptyPage(user: userId, kind: kind)) {
       const next = 'after-the-empty-page';
       return Response(
         body: jsonEncode({'items': <Object>[], 'nextPageToken': next}),
@@ -151,7 +169,7 @@ class SyncApi<T extends SyncRecord> {
     // Armed via `POST /simulate/poison_row`. The record sits at the front of
     // the page with the first real record's version, so it never decides
     // where the client's cursor ends up.
-    if (items.isNotEmpty && simulations.takePoisonedList(kind)) {
+    if (items.isNotEmpty && simulations.takePoisonedList(kind, user: userId)) {
       items.insert(0, {
         for (final key in items.first.keys) key: null,
         'id': '!poisoned-${DateTime.now().microsecondsSinceEpoch}',
@@ -277,7 +295,7 @@ class SyncApi<T extends SyncRecord> {
     final record = current.toJson();
     // Armed via `POST /simulate/poison_conflict`: what the client is told
     // about the record it conflicts with is not something it can read.
-    final reported = simulations.takePoisonedConflict(current.id)
+    final reported = simulations.takePoisonedConflict(current.id, user: userId)
         ? {
             for (final key in record.keys) key: null,
             'id': current.id,

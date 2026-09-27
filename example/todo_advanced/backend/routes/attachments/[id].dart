@@ -26,9 +26,14 @@ Response onRequest(RequestContext context, String id) {
     return Response(statusCode: 405);
   }
 
-  // Armed via `POST /simulate/fail_attachments`, and taken before the lookup
-  // so an armed outage covers every download, not only the ones that exist.
-  final failure = context.read<SimulationService>().takeAttachmentFailure();
+  final caller = context.read<AuthenticatedUser>().id;
+
+  // Armed via `POST /simulate/fail_attachments` by this user, and taken
+  // before the lookup so an armed outage covers every download of theirs,
+  // not only the ones that exist.
+  final failure = context.read<SimulationService>().takeAttachmentFailure(
+    user: caller,
+  );
   if (failure != null) {
     return Response.json(
       statusCode: failure,
@@ -36,7 +41,6 @@ Response onRequest(RequestContext context, String id) {
     );
   }
 
-  final caller = context.read<AuthenticatedUser>().id;
   final note = context.read<NoteRepository>().find(id, userId: caller);
   final text = note == null ? null : context.read<AttachmentStore>().get(id);
   if (text == null) {

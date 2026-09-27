@@ -1,4 +1,6 @@
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MaxLengthEnforcement;
 import 'package:provider/provider.dart';
 
 import '../../models/todo.dart';
@@ -73,23 +75,28 @@ class _TodoEditScreenState extends State<TodoEditScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            // Title
+            // Title — as long as the local table stores it, and not a
+            // character more: typing stops at the limit, and the counter
+            // shows how close it is.
             TextFormField(
               controller: _titleController,
               decoration: const InputDecoration(
                 labelText: 'Title',
                 hintText: 'Enter todo title',
                 border: OutlineInputBorder(),
-                counterText: '',
               ),
-              maxLength: 500,
+              maxLength: Todo.maxTitleLength,
+              maxLengthEnforcement: MaxLengthEnforcement.enforced,
               textCapitalization: TextCapitalization.sentences,
               validator: (value) {
                 if (value == null || value.trim().isEmpty) {
                   return 'Title is required';
                 }
-                if (value.length > 500) {
-                  return 'Title must be 500 characters or less';
+                // The counter counts what you see; the database counts
+                // UTF-16 code units, and an emoji is two or more of them.
+                if (value.trim().length > Todo.maxTitleLength) {
+                  return 'Too long to store: ${Todo.maxTitleLength} '
+                      'characters at most, and an emoji counts as two or more';
                 }
                 return null;
               },
@@ -151,14 +158,19 @@ class _TodoEditScreenState extends State<TodoEditScreen> {
       final repo = context.read<TodoRepository>();
 
       if (_isEditing) {
+        // Everything the form shows. What goes into the row is only what
+        // differs from the todo the form was opened with — so a field this
+        // window left alone cannot undo what another window saved to it.
         await repo.update(
           widget.todo!,
           title: _titleController.text.trim(),
-          description: _descriptionController.text.trim().isEmpty
-              ? null
-              : _descriptionController.text.trim(),
+          description: Value(
+            _descriptionController.text.trim().isEmpty
+                ? null
+                : _descriptionController.text.trim(),
+          ),
           priority: _priority,
-          dueDate: _dueDate,
+          dueDate: Value(_dueDate),
           completed: _completed,
         );
       } else {

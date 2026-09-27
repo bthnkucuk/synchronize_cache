@@ -13,6 +13,7 @@ import '../search/search_lab_data.dart';
 import '../search/search_lab_runner.dart';
 import '../services/conflict_handler.dart';
 import '../services/lab_actions.dart';
+import '../services/network_switch.dart';
 import '../services/sync_service.dart';
 import '../sync/note_sync.dart';
 import '../sync/todo_sync.dart';
@@ -20,17 +21,52 @@ import '../sync/todo_sync.dart';
 /// What opening a [Session] takes from the app: which backend, which device,
 /// and how a database is opened.
 final class SessionEnvironment {
-  SessionEnvironment({
+  /// [auth] signs users in; without one it is a client of [backendUrl] that
+  /// goes through [network] — the lab's "no connection" cuts sign-ins too.
+  factory SessionEnvironment({
+    required Uri backendUrl,
+    required Device device,
+    AuthClient? auth,
+    NetworkSwitch? network,
+    AppDatabase Function(String name)? openDatabase,
+    http.Client? client,
+    bool liveUpdates = true,
+  }) {
+    final airplane = network ?? NetworkSwitch();
+    return SessionEnvironment._(
+      backendUrl: backendUrl,
+      device: device,
+      network: airplane,
+      auth:
+          auth ??
+          AuthClient(
+            backendUrl: backendUrl,
+            client: SwitchableClient(airplane, inner: client),
+          ),
+      openDatabase: openDatabase ?? ((name) => AppDatabase.open(name: name)),
+      client: client,
+      liveUpdates: liveUpdates,
+    );
+  }
+
+  SessionEnvironment._({
     required this.backendUrl,
     required this.device,
+    required this.network,
     required this.auth,
-    AppDatabase Function(String name)? openDatabase,
-    this.client,
-    this.liveUpdates = true,
-  }) : openDatabase = openDatabase ?? ((name) => AppDatabase.open(name: name));
+    required this.openDatabase,
+    required this.client,
+    required this.liveUpdates,
+  });
 
   final Uri backendUrl;
   final Device device;
+
+  /// The Sync lab's airplane mode — the device's, so it stays as it is when
+  /// another user signs in. The sync, the live feed, the sign-ins and the
+  /// attachment downloads of every session go through it; the lab's own
+  /// actions, the pretend other device, do not.
+  final NetworkSwitch network;
 
   /// Signs the session's user in, and again after a `401`.
   final AuthClient auth;
@@ -75,7 +111,7 @@ final class Session {
     required this.sync,
     required this.labRunner,
     required this.labActions,
-    required this._downloads,
+    required this.downloads,
   });
 
   /// Signs [userId] in and opens their data on this device.
@@ -96,8 +132,12 @@ final class Session {
     final noteSync = noteSyncTable(db);
     final settings = SettingsRepository(db);
     // An attachment is as private as its note: its download carries the
-    // same token as the sync does.
-    final downloads = AuthorizedClient(credentials, inner: environment.client);
+    // same token as the sync does. And it is this device's request, so the
+    // lab's "no connection" cuts it like the sync.
+    final downloads = SwitchableClient(
+      environment.network,
+      inner: AuthorizedClient(credentials, inner: environment.client),
+    );
     final search = AppSearch(db, client: downloads);
     final conflicts = ConflictHandler();
 
@@ -122,6 +162,7 @@ final class Session {
         onUnauthorized: credentials.renew,
         userId: userId,
         client: environment.client,
+        networkSwitch: environment.network,
         liveUpdates: environment.liveUpdates,
       ),
       // Above the screens, not inside one: a hundred thousand rows take
@@ -170,7 +211,10 @@ final class Session {
   final SearchLabRunner labRunner;
   final LabActions labActions;
 
-  final http.Client _downloads;
+  /// What the attachment downloads go through: the user's token, and the
+  /// device's network switch.
+  final http.Client downloads;
+
   bool _closed = false;
 
   /// Ends the session and closes the database, after everything that uses
@@ -191,7 +235,7 @@ final class Session {
     await search.stop();
     search.dispose();
     labActions.dispose();
-    _downloads.close();
+    downloads.close();
     labRunner.dispose();
     conflicts.dispose();
     await db.close();

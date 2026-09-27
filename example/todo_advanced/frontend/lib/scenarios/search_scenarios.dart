@@ -95,6 +95,16 @@ final List<Scenario> searchScenarios = [
         'same hits — never an empty result.',
     run: _searchAnswersDuringARebuild,
   ),
+  const Scenario(
+    id: 'S8',
+    title: 'The channels come from the data, and a #tag narrows the search',
+    expectation:
+        'After messages are written in three channels, scopesOf lists exactly '
+        'those three; a search narrowed to two of them returns only their '
+        'messages; and "#duyurular sunucu" parses to the word "sunucu" in '
+        '#duyurular, which finds the messages of that channel alone.',
+    run: _channelsComeFromTheData,
+  ),
 ];
 
 /// Empties every row the search scenarios write.
@@ -593,6 +603,93 @@ Future<ScenarioOutcome> _searchAnswersDuringARebuild(
 }
 
 // ---------------------------------------------------------------------------
+// S8
+// ---------------------------------------------------------------------------
+
+/// The channels S8 writes its messages in: three of the lab's four, so a
+/// list that came from anywhere but the data would give itself away.
+const _s8Channels = ['duyurular', 'destek', 'random'];
+
+/// Messages per channel in S8, every one of them about the same word.
+const _s8PerChannel = 4;
+
+Future<ScenarioOutcome> _channelsComeFromTheData(ScenarioContext ctx) async {
+  final search = _engine(ctx, config: _quiet);
+  try {
+    for (final channel in _s8Channels) {
+      for (var i = 0; i < _s8PerChannel; i++) {
+        await ctx.db
+            .into(ctx.db.messages)
+            .insert(
+              MessagesCompanion.insert(
+                id: 'scenario-$channel-$i',
+                sender: 'Işıl Kaya',
+                body: 'sunucu yanıt vermiyor, deneme $i',
+                channel: channel,
+                updatedAt: DateTime.utc(2026, 5, 1, 9, i),
+              ),
+              mode: InsertMode.insertOrReplace,
+            );
+      }
+    }
+    await _start(ctx, search);
+    final stats = await search.indexNow();
+
+    final channels = await search.scopesOf('messages');
+    const two = {'duyurular', 'destek'};
+    final narrowed = await _channelsOfHits(search, 'sunucu', two);
+    // What a search field makes of a channel typed in front of the words.
+    final typed = parseScopeTags('#duyurular sunucu', channels);
+    final tagged = await _channelsOfHits(search, typed.text, typed.scopes);
+
+    final evidence =
+        '${stats.indexed} messages indexed; scopesOf(messages) is '
+        '$channels; the search narrowed to #duyurular and #destek returned '
+        '${narrowed.length} of ${_s8Channels.length * _s8PerChannel} '
+        'messages, from ${narrowed.toSet()}; "#duyurular sunucu" parsed to '
+        '"${typed.text}" in ${typed.scopes}, whose search returned '
+        '${tagged.length}, from ${tagged.toSet()}.';
+
+    if (channels.join(' ') == 'destek duyurular random' &&
+        narrowed.length == two.length * _s8PerChannel &&
+        narrowed.every(two.contains) &&
+        typed == const ScopeTags(text: 'sunucu', scopes: {'duyurular'}) &&
+        tagged.length == _s8PerChannel &&
+        tagged.every((channel) => channel == 'duyurular')) {
+      return ScenarioOutcome.pass(
+        'The channels are the three the messages were written in, read from '
+        'the index rather than from a list in the app; two of them narrow a '
+        'search to their messages alone, and a typed #tag narrows it the '
+        'way a picked chip does. $evidence',
+      );
+    }
+    return ScenarioOutcome.fail(
+      'The channels, or what they narrow a search to, are not what the '
+      'messages say. $evidence',
+    );
+  } finally {
+    search.dispose();
+  }
+}
+
+/// The channel of every message [text] finds in [scopes], hit by hit.
+Future<List<String?>> _channelsOfHits(
+  SearchEngine<AppDatabase> search,
+  String text,
+  Set<String> scopes,
+) async {
+  final found = await search.search(
+    SearchQuery(
+      text: text,
+      kinds: const {'messages'},
+      scopes: scopes,
+      limit: 50,
+    ),
+  );
+  return [for (final hit in found.hits) hit.scope];
+}
+
+// ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
 
@@ -836,7 +933,8 @@ Future<int> _tryCountOf(
   return row?.tryCount ?? 0;
 }
 
-/// Arms one of the backend's `POST /simulate/<what>` switches.
+/// Arms one of the backend's `POST /simulate/<what>` switches, with the
+/// scenario's token: what it arms or does is that user's.
 Future<void> _simulate(
   ScenarioContext ctx,
   String what,
@@ -844,7 +942,7 @@ Future<void> _simulate(
 ) async {
   final response = await http.post(
     Uri.parse('${ctx.backendUrl}/simulate/$what'),
-    headers: {'Content-Type': 'application/json'},
+    headers: {...ctx.authorization, 'Content-Type': 'application/json'},
     body: jsonEncode(body),
   );
   if (response.statusCode != 200) {

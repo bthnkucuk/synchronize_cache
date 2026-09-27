@@ -93,12 +93,25 @@ class AppSearch {
 
   /// Search as the user types: the debounce, dropping the answers of queries
   /// the user has typed past, and the empty field are all in here.
+  ///
+  /// [scopes] narrows it to the channels picked on the screen; a message in
+  /// any of them is a hit, and a kind without channels has none.
   Stream<SearchResults> results(
     Stream<String> input, {
     Set<String>? kinds,
-    String? scope,
+    Set<String>? scopes,
     SearchSort sort = SearchSort.relevance,
-  }) => _engine.results(input, kinds: kinds, scope: scope, sort: sort);
+  }) => _engine.results(input, kinds: kinds, scopes: scopes, sort: sort);
+
+  /// The channels of [kind] — its `SearchText.scope` values — that the index
+  /// holds documents in, sorted: what the chips on the search screen are
+  /// built from, and what a typed `#tag` may name. Nothing in the app keeps
+  /// a list of them; the data is the list.
+  Future<List<String>> scopesOf(String kind) => _engine.scopesOf(kind);
+
+  /// [scopesOf], and a new list whenever indexing changes it.
+  Stream<List<String>> watchScopesOf(String kind) =>
+      _engine.watchScopesOf(kind);
 
   /// The row behind a hit, so tapping one can open it.
   Future<Row?> rowOf<Row>(SearchHit hit) => _engine.rowOf<Row>(hit);

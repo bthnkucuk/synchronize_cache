@@ -8,6 +8,11 @@ import 'package:http/http.dart' as http;
 /// *server* outage (503), and the whole point of the experiment is that a
 /// dead network and a dead server look different to the user and identical
 /// to the retry budget — neither counts against the item.
+///
+/// There is one per device (`SessionEnvironment.network`), and everything
+/// the device sends goes through it: the sync, the live feed's socket, the
+/// sign-ins and the attachment downloads. Only the lab's own actions do not
+/// — they are the pretend *other* device, which still has its network.
 class NetworkSwitch extends ChangeNotifier {
   bool _online = true;
 

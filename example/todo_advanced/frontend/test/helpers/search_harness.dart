@@ -48,7 +48,7 @@ Future<List<String>> hitIds(
   AppSearch search,
   String text, {
   Set<String>? kinds,
-  String? scope,
+  Set<String>? scopes,
   SearchSort sort = SearchSort.relevance,
   int limit = 50,
 }) async {
@@ -56,7 +56,7 @@ Future<List<String>> hitIds(
     SearchQuery(
       text: text,
       kinds: kinds,
-      scope: scope,
+      scopes: scopes,
       sort: sort,
       limit: limit,
     ),

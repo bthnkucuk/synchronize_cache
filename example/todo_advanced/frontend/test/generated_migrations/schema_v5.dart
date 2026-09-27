@@ -804,6 +804,14 @@ class SearchLookup extends Table
   final GeneratedDatabase attachedDatabase;
   final String? _alias;
   SearchLookup(this.attachedDatabase, [this._alias]);
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    $customConstraints: 'NOT NULL',
+  );
   late final GeneratedColumn<String> originalId = GeneratedColumn<String>(
     'original_id',
     aliasedName,
@@ -825,14 +833,6 @@ class SearchLookup extends Table
     aliasedName,
     false,
     type: DriftSqlType.string,
-    requiredDuringInsert: true,
-    $customConstraints: 'NOT NULL',
-  );
-  late final GeneratedColumn<int> ftsRowid = GeneratedColumn<int>(
-    'fts_rowid',
-    aliasedName,
-    false,
-    type: DriftSqlType.int,
     requiredDuringInsert: true,
     $customConstraints: 'NOT NULL',
   );
@@ -863,10 +863,10 @@ class SearchLookup extends Table
   );
   @override
   List<GeneratedColumn> get $columns => [
+    id,
     originalId,
     kind,
     userId,
-    ftsRowid,
     generation,
     scope,
     updatedAtMs,
@@ -877,16 +877,15 @@ class SearchLookup extends Table
   String get actualTableName => $name;
   static const String $name = 'search_lookup';
   @override
-  Set<GeneratedColumn> get $primaryKey => {
-    originalId,
-    kind,
-    userId,
-    generation,
-  };
+  Set<GeneratedColumn> get $primaryKey => {id};
   @override
   SearchLookupData map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
     return SearchLookupData(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}id'],
+      )!,
       originalId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}original_id'],
@@ -898,10 +897,6 @@ class SearchLookup extends Table
       userId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}user_id'],
-      )!,
-      ftsRowid: attachedDatabase.typeMapping.read(
-        DriftSqlType.int,
-        data['${effectivePrefix}fts_rowid'],
       )!,
       generation: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
@@ -924,27 +919,25 @@ class SearchLookup extends Table
   }
 
   @override
-  List<String> get customConstraints => const [
-    'PRIMARY KEY(original_id, kind, user_id, generation)',
-  ];
+  List<String> get customConstraints => const ['PRIMARY KEY(id)'];
   @override
   bool get dontWriteConstraints => true;
 }
 
 class SearchLookupData extends DataClass
     implements Insertable<SearchLookupData> {
+  final int id;
   final String originalId;
   final String kind;
   final String userId;
-  final int ftsRowid;
   final int generation;
   final String? scope;
   final int? updatedAtMs;
   const SearchLookupData({
+    required this.id,
     required this.originalId,
     required this.kind,
     required this.userId,
-    required this.ftsRowid,
     required this.generation,
     this.scope,
     this.updatedAtMs,
@@ -952,10 +945,10 @@ class SearchLookupData extends DataClass
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
     map['original_id'] = Variable<String>(originalId);
     map['kind'] = Variable<String>(kind);
     map['user_id'] = Variable<String>(userId);
-    map['fts_rowid'] = Variable<int>(ftsRowid);
     map['generation'] = Variable<int>(generation);
     if (!nullToAbsent || scope != null) {
       map['scope'] = Variable<String>(scope);
@@ -968,10 +961,10 @@ class SearchLookupData extends DataClass
 
   SearchLookupCompanion toCompanion(bool nullToAbsent) {
     return SearchLookupCompanion(
+      id: Value(id),
       originalId: Value(originalId),
       kind: Value(kind),
       userId: Value(userId),
-      ftsRowid: Value(ftsRowid),
       generation: Value(generation),
       scope: scope == null && nullToAbsent
           ? const Value.absent()
@@ -988,10 +981,10 @@ class SearchLookupData extends DataClass
   }) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return SearchLookupData(
+      id: serializer.fromJson<int>(json['id']),
       originalId: serializer.fromJson<String>(json['originalId']),
       kind: serializer.fromJson<String>(json['kind']),
       userId: serializer.fromJson<String>(json['userId']),
-      ftsRowid: serializer.fromJson<int>(json['ftsRowid']),
       generation: serializer.fromJson<int>(json['generation']),
       scope: serializer.fromJson<String?>(json['scope']),
       updatedAtMs: serializer.fromJson<int?>(json['updatedAtMs']),
@@ -1001,10 +994,10 @@ class SearchLookupData extends DataClass
   Map<String, dynamic> toJson({ValueSerializer? serializer}) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
       'originalId': serializer.toJson<String>(originalId),
       'kind': serializer.toJson<String>(kind),
       'userId': serializer.toJson<String>(userId),
-      'ftsRowid': serializer.toJson<int>(ftsRowid),
       'generation': serializer.toJson<int>(generation),
       'scope': serializer.toJson<String?>(scope),
       'updatedAtMs': serializer.toJson<int?>(updatedAtMs),
@@ -1012,30 +1005,30 @@ class SearchLookupData extends DataClass
   }
 
   SearchLookupData copyWith({
+    int? id,
     String? originalId,
     String? kind,
     String? userId,
-    int? ftsRowid,
     int? generation,
     Value<String?> scope = const Value.absent(),
     Value<int?> updatedAtMs = const Value.absent(),
   }) => SearchLookupData(
+    id: id ?? this.id,
     originalId: originalId ?? this.originalId,
     kind: kind ?? this.kind,
     userId: userId ?? this.userId,
-    ftsRowid: ftsRowid ?? this.ftsRowid,
     generation: generation ?? this.generation,
     scope: scope.present ? scope.value : this.scope,
     updatedAtMs: updatedAtMs.present ? updatedAtMs.value : this.updatedAtMs,
   );
   SearchLookupData copyWithCompanion(SearchLookupCompanion data) {
     return SearchLookupData(
+      id: data.id.present ? data.id.value : this.id,
       originalId: data.originalId.present
           ? data.originalId.value
           : this.originalId,
       kind: data.kind.present ? data.kind.value : this.kind,
       userId: data.userId.present ? data.userId.value : this.userId,
-      ftsRowid: data.ftsRowid.present ? data.ftsRowid.value : this.ftsRowid,
       generation: data.generation.present
           ? data.generation.value
           : this.generation,
@@ -1049,10 +1042,10 @@ class SearchLookupData extends DataClass
   @override
   String toString() {
     return (StringBuffer('SearchLookupData(')
+          ..write('id: $id, ')
           ..write('originalId: $originalId, ')
           ..write('kind: $kind, ')
           ..write('userId: $userId, ')
-          ..write('ftsRowid: $ftsRowid, ')
           ..write('generation: $generation, ')
           ..write('scope: $scope, ')
           ..write('updatedAtMs: $updatedAtMs')
@@ -1061,107 +1054,95 @@ class SearchLookupData extends DataClass
   }
 
   @override
-  int get hashCode => Object.hash(
-    originalId,
-    kind,
-    userId,
-    ftsRowid,
-    generation,
-    scope,
-    updatedAtMs,
-  );
+  int get hashCode =>
+      Object.hash(id, originalId, kind, userId, generation, scope, updatedAtMs);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is SearchLookupData &&
+          other.id == this.id &&
           other.originalId == this.originalId &&
           other.kind == this.kind &&
           other.userId == this.userId &&
-          other.ftsRowid == this.ftsRowid &&
           other.generation == this.generation &&
           other.scope == this.scope &&
           other.updatedAtMs == this.updatedAtMs);
 }
 
 class SearchLookupCompanion extends UpdateCompanion<SearchLookupData> {
+  final Value<int> id;
   final Value<String> originalId;
   final Value<String> kind;
   final Value<String> userId;
-  final Value<int> ftsRowid;
   final Value<int> generation;
   final Value<String?> scope;
   final Value<int?> updatedAtMs;
-  final Value<int> rowid;
   const SearchLookupCompanion({
+    this.id = const Value.absent(),
     this.originalId = const Value.absent(),
     this.kind = const Value.absent(),
     this.userId = const Value.absent(),
-    this.ftsRowid = const Value.absent(),
     this.generation = const Value.absent(),
     this.scope = const Value.absent(),
     this.updatedAtMs = const Value.absent(),
-    this.rowid = const Value.absent(),
   });
   SearchLookupCompanion.insert({
+    this.id = const Value.absent(),
     required String originalId,
     required String kind,
     required String userId,
-    required int ftsRowid,
     this.generation = const Value.absent(),
     this.scope = const Value.absent(),
     this.updatedAtMs = const Value.absent(),
-    this.rowid = const Value.absent(),
   }) : originalId = Value(originalId),
        kind = Value(kind),
-       userId = Value(userId),
-       ftsRowid = Value(ftsRowid);
+       userId = Value(userId);
   static Insertable<SearchLookupData> custom({
+    Expression<int>? id,
     Expression<String>? originalId,
     Expression<String>? kind,
     Expression<String>? userId,
-    Expression<int>? ftsRowid,
     Expression<int>? generation,
     Expression<String>? scope,
     Expression<int>? updatedAtMs,
-    Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
+      if (id != null) 'id': id,
       if (originalId != null) 'original_id': originalId,
       if (kind != null) 'kind': kind,
       if (userId != null) 'user_id': userId,
-      if (ftsRowid != null) 'fts_rowid': ftsRowid,
       if (generation != null) 'generation': generation,
       if (scope != null) 'scope': scope,
       if (updatedAtMs != null) 'updated_at_ms': updatedAtMs,
-      if (rowid != null) 'rowid': rowid,
     });
   }
 
   SearchLookupCompanion copyWith({
+    Value<int>? id,
     Value<String>? originalId,
     Value<String>? kind,
     Value<String>? userId,
-    Value<int>? ftsRowid,
     Value<int>? generation,
     Value<String?>? scope,
     Value<int?>? updatedAtMs,
-    Value<int>? rowid,
   }) {
     return SearchLookupCompanion(
+      id: id ?? this.id,
       originalId: originalId ?? this.originalId,
       kind: kind ?? this.kind,
       userId: userId ?? this.userId,
-      ftsRowid: ftsRowid ?? this.ftsRowid,
       generation: generation ?? this.generation,
       scope: scope ?? this.scope,
       updatedAtMs: updatedAtMs ?? this.updatedAtMs,
-      rowid: rowid ?? this.rowid,
     );
   }
 
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
     if (originalId.present) {
       map['original_id'] = Variable<String>(originalId.value);
     }
@@ -1170,9 +1151,6 @@ class SearchLookupCompanion extends UpdateCompanion<SearchLookupData> {
     }
     if (userId.present) {
       map['user_id'] = Variable<String>(userId.value);
-    }
-    if (ftsRowid.present) {
-      map['fts_rowid'] = Variable<int>(ftsRowid.value);
     }
     if (generation.present) {
       map['generation'] = Variable<int>(generation.value);
@@ -1183,23 +1161,19 @@ class SearchLookupCompanion extends UpdateCompanion<SearchLookupData> {
     if (updatedAtMs.present) {
       map['updated_at_ms'] = Variable<int>(updatedAtMs.value);
     }
-    if (rowid.present) {
-      map['rowid'] = Variable<int>(rowid.value);
-    }
     return map;
   }
 
   @override
   String toString() {
     return (StringBuffer('SearchLookupCompanion(')
+          ..write('id: $id, ')
           ..write('originalId: $originalId, ')
           ..write('kind: $kind, ')
           ..write('userId: $userId, ')
-          ..write('ftsRowid: $ftsRowid, ')
           ..write('generation: $generation, ')
           ..write('scope: $scope, ')
-          ..write('updatedAtMs: $updatedAtMs, ')
-          ..write('rowid: $rowid')
+          ..write('updatedAtMs: $updatedAtMs')
           ..write(')'))
         .toString();
   }
@@ -4803,9 +4777,9 @@ class DatabaseAtV5 extends GeneratedDatabase {
     'idx_search_lookup_user_kind_scope',
     'CREATE INDEX IF NOT EXISTS idx_search_lookup_user_kind_scope ON search_lookup (user_id, kind, scope)',
   );
-  late final Index idxSearchLookupKindRowid = Index(
-    'idx_search_lookup_kind_rowid',
-    'CREATE INDEX IF NOT EXISTS idx_search_lookup_kind_rowid ON search_lookup (kind, generation, fts_rowid)',
+  late final Index idxSearchLookupDocument = Index(
+    'idx_search_lookup_document',
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_search_lookup_document ON search_lookup (kind, user_id, generation, original_id)',
   );
   late final SearchIndex searchIndex = SearchIndex(this);
   late final SyncCursors syncCursors = SyncCursors(this);
@@ -4852,7 +4826,7 @@ class DatabaseAtV5 extends GeneratedDatabase {
     idxSearchQueueSeq,
     searchLookup,
     idxSearchLookupUserKindScope,
-    idxSearchLookupKindRowid,
+    idxSearchLookupDocument,
     searchIndex,
     syncCursors,
     syncOutboxMeta,

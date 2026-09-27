@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:todo_advanced_frontend/models/note.dart';
 
@@ -55,7 +56,7 @@ void main() {
 
     test('two notes that differ only in their attachment are not equal', () {
       final without = Note(id: 'n1', title: 'Groceries', updatedAt: now);
-      final with_ = without.copyWith(attachmentUrl: 'http://a/b');
+      final with_ = without.copyWith(attachmentUrl: const Value('http://a/b'));
 
       expect(with_, isNot(without));
       expect(with_.hashCode, isNot(without.hashCode));

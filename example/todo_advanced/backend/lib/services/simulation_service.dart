@@ -19,6 +19,12 @@ export 'package:todo_advanced_backend/services/delay_target.dart';
 /// Each simulation is *armed* for a number of requests and then consumed, so
 /// a demo can set one up and watch exactly one sync run hit it.
 ///
+/// Every armed simulation belongs to the user who armed it: only that user's
+/// requests consume it, [armedFor] lists it, and disarming it (a count of 0)
+/// or [resetUser] touches nobody else's. Two people trying the lab on one
+/// demo backend — or a person and the automated scenarios, each run of which
+/// is a user of its own — never use up or clear each other's experiments.
+///
 /// The "another device" hooks act on a record they are pointed at by id; a
 /// `user` narrows them to that user's records, so a record of anybody else
 /// is not found — the same answer the sync API gives.
@@ -29,188 +35,236 @@ class SimulationService {
   final NoteRepository _notes;
   final AttachmentStore _attachments;
 
-  Duration _pendingDelay = Duration.zero;
-  int _delayedRequests = 0;
-  DelayTarget _delayTarget = DelayTarget.api;
+  /// What each user has armed, by user id.
+  final Map<String, _Armed> _armed = {};
 
-  /// Makes the next [count] requests to [target] respond only after [delay].
+  _Armed _of(String user) => _armed.putIfAbsent(user, _Armed.new);
+
+  /// What [user] has armed and not used up, by the name of the hook that
+  /// arms each — `delay`, `fail_writes`, … — with what is left of it, in the
+  /// shape of the body that arms it. What `GET /simulate/state` answers.
+  Map<String, Map<String, Object?>> armedFor(String user) =>
+      _armed[user]?.toJson() ?? const {};
+
+  /// Disarms everything [user] armed. Part of `POST /reset`.
+  void resetUser(String user) => _armed.remove(user);
+
+  /// Makes [user]'s next [count] requests to [target] respond only after
+  /// [delay].
   ///
   /// Simulates a stalled connection (captive portal, overloaded server) so
   /// clients can demonstrate their request timeout handling. [target] says
   /// whether that connection stalls the sync API or the attachment
   /// downloads — never both, so one scenario cannot use up the other's slots.
+  /// `count: 0` disarms it.
   void delayNextRequests(
     Duration delay, {
+    required String user,
     int count = 1,
     DelayTarget target = DelayTarget.api,
   }) {
-    _pendingDelay = delay;
-    _delayedRequests = count;
-    _delayTarget = target;
+    _of(user)
+      ..delay = delay
+      ..delayedRequests = count
+      ..delayTarget = target;
   }
 
-  /// Returns the delay to apply to the current request to [target] and
+  /// Returns the delay to apply to [user]'s current request to [target] and
   /// consumes one slot. A delay armed for the other target is left alone.
-  Duration takeDelay(DelayTarget target) {
-    if (_delayedRequests <= 0 || _delayTarget != target) return Duration.zero;
-    _delayedRequests--;
-    return _pendingDelay;
+  Duration takeDelay(DelayTarget target, {required String user}) {
+    final armed = _armed[user];
+    if (armed == null ||
+        armed.delayedRequests <= 0 ||
+        armed.delayTarget != target) {
+      return Duration.zero;
+    }
+    armed.delayedRequests--;
+    return armed.delay;
   }
 
-  int _failingAttachments = 0;
-  int _attachmentFailureStatus = 503;
-
-  /// Makes the next [count] attachment downloads fail with [status].
+  /// Makes [user]'s next [count] attachment downloads fail with [status].
   ///
   /// The note keeps syncing normally while the text behind it cannot be
   /// fetched: exactly the situation a client that indexes remote content has
   /// to retry its way out of. Only `GET /attachments/{id}` consumes these
   /// slots, and it consumes nobody else's. `count: 0` disarms it.
-  void failNextAttachments({required int status, int count = 1}) {
-    _attachmentFailureStatus = status;
-    _failingAttachments = count;
+  void failNextAttachments({
+    required String user,
+    required int status,
+    int count = 1,
+  }) {
+    _of(user)
+      ..attachmentFailureStatus = status
+      ..failingAttachments = count;
   }
 
-  /// The status the current attachment download must fail with, or `null`.
-  int? takeAttachmentFailure() {
-    if (_failingAttachments <= 0) return null;
-    _failingAttachments--;
-    return _attachmentFailureStatus;
+  /// The status [user]'s current attachment download must fail with, or
+  /// `null`.
+  int? takeAttachmentFailure({required String user}) {
+    final armed = _armed[user];
+    if (armed == null || armed.failingAttachments <= 0) return null;
+    armed.failingAttachments--;
+    return armed.attachmentFailureStatus;
   }
 
-  int _bareConflicts = 0;
-
-  /// Makes the next [count] writes answer `409` with an error body instead
-  /// of the current record.
+  /// Makes [user]'s next [count] writes answer `409` with an error body
+  /// instead of the current record.
   ///
   /// This is what a proxy, an API gateway or a framework's default error
   /// handler puts in front of a real backend: a conflict status that does
   /// not carry the row the client would need to resolve it.
-  void answerNextWritesWithBareConflict({int count = 1}) =>
-      _bareConflicts = count;
+  void answerNextWritesWithBareConflict({
+    required String user,
+    int count = 1,
+  }) => _of(user).bareConflicts = count;
 
-  /// Whether the current write must be answered with a bare `409`.
-  bool takeBareConflict() {
-    if (_bareConflicts <= 0) return false;
-    _bareConflicts--;
+  /// Whether [user]'s current write must be answered with a bare `409`.
+  bool takeBareConflict({required String user}) {
+    final armed = _armed[user];
+    if (armed == null || armed.bareConflicts <= 0) return false;
+    armed.bareConflicts--;
     return true;
   }
 
-  int _failingWrites = 0;
-  int _failureStatus = 503;
-  String? _failingEntityId;
-
-  /// Makes the next [count] writes fail with [status] (a `401` for an expired
-  /// token, a `503` for an outage) without applying them.
+  /// Makes [user]'s next [count] writes fail with [status] (a `401` for an
+  /// expired token, a `503` for an outage) without applying them.
   ///
   /// With [entityId] only writes to that one record fail. That is how a
   /// single poisoned item is demonstrated: it burns through the client's
   /// retry budget and ends up stuck, while every other record keeps syncing.
-  void failNextWrites({required int status, int count = 1, String? entityId}) {
-    _failureStatus = status;
-    _failingWrites = count;
-    _failingEntityId = entityId;
+  /// `count: 0` disarms it.
+  void failNextWrites({
+    required String user,
+    required int status,
+    int count = 1,
+    String? entityId,
+  }) {
+    _of(user)
+      ..writeFailureStatus = status
+      ..failingWrites = count
+      ..failingEntityId = entityId;
   }
 
-  /// The status the current write to [entityId] must fail with, or `null`.
+  /// The status [user]'s current write to [entityId] must fail with, or
+  /// `null`.
   ///
   /// A scoped failure is only consumed by the record it names, so the slots
   /// are not eaten by unrelated traffic.
-  int? takeWriteFailure([String? entityId]) {
-    if (_failingWrites <= 0) return null;
-    if (_failingEntityId != null && _failingEntityId != entityId) return null;
-    _failingWrites--;
-    return _failureStatus;
+  int? takeWriteFailure({required String user, String? entityId}) {
+    final armed = _armed[user];
+    if (armed == null || armed.failingWrites <= 0) return null;
+    final only = armed.failingEntityId;
+    if (only != null && only != entityId) return null;
+    armed.failingWrites--;
+    return armed.writeFailureStatus;
   }
 
-  int _emptyPages = 0;
-  String? _emptyPageKind;
-
-  /// Makes the next [count] list requests return an empty page that still
-  /// names a next page.
+  /// Makes [user]'s next [count] list requests return an empty page that
+  /// still names a next page.
   ///
   /// Servers that filter rows after paginating (row-level permissions, a
   /// DynamoDB `FilterExpression`) legitimately produce such pages. With
   /// [kind] only `GET /todos` or only `GET /notes` is affected, so the
   /// experiment is not consumed by whichever pull happens to run first.
-  void answerNextListsWithEmptyPage({int count = 1, String? kind}) {
-    _emptyPages = count;
-    _emptyPageKind = kind;
+  void answerNextListsWithEmptyPage({
+    required String user,
+    int count = 1,
+    String? kind,
+  }) {
+    _of(user)
+      ..emptyPages = count
+      ..emptyPageKind = kind;
   }
 
-  int _poisonedLists = 0;
-  String? _poisonedKind;
-  int _failingLists = 0;
-  int _listsBeforeFailing = 0;
-  int _listFailureStatus = 503;
+  /// Whether [user]'s current list request for [kind] must return an empty
+  /// page.
+  bool takeEmptyPage({required String user, String? kind}) {
+    final armed = _armed[user];
+    if (armed == null || armed.emptyPages <= 0) return false;
+    final only = armed.emptyPageKind;
+    if (only != null && only != kind) return false;
+    armed.emptyPages--;
+    return true;
+  }
 
-  /// Makes the next [count] non-empty list responses (of [kind], or of any
-  /// kind) carry one record the client cannot read: its required fields are
-  /// `null`.
+  /// Makes [user]'s next [count] non-empty list responses (of [kind], or of
+  /// any kind) carry one record the client cannot read: its required fields
+  /// are `null`.
   ///
   /// One such row — a bad migration, a field another client wrote with the
   /// wrong type — is all it takes to find out whether a client skips it or
   /// stops syncing that kind for good.
-  void poisonNextLists({int count = 1, String? kind}) {
-    _poisonedLists = count;
-    _poisonedKind = kind;
+  void poisonNextLists({required String user, int count = 1, String? kind}) {
+    _of(user)
+      ..poisonedLists = count
+      ..poisonedListKind = kind;
   }
 
-  /// Whether the current list response must carry a poisoned record.
-  bool takePoisonedList(String kind) {
-    if (_poisonedLists <= 0) return false;
-    if (_poisonedKind != null && _poisonedKind != kind) return false;
-    _poisonedLists--;
+  /// Whether [user]'s current list response of [kind] must carry a poisoned
+  /// record.
+  bool takePoisonedList(String kind, {required String user}) {
+    final armed = _armed[user];
+    if (armed == null || armed.poisonedLists <= 0) return false;
+    final only = armed.poisonedListKind;
+    if (only != null && only != kind) return false;
+    armed.poisonedLists--;
     return true;
   }
 
-  int _poisonedConflicts = 0;
-  String? _poisonedConflictId;
-
-  /// Makes the next [count] conflict answers (`409`) about [entityId] carry a
-  /// `current` record the client cannot read: its fields are `null`.
+  /// Makes the next [count] conflict answers (`409`) to [user] about
+  /// [entityId] carry a `current` record the client cannot read: its fields
+  /// are `null`.
   ///
   /// The push-side twin of [poisonNextLists]: does one conflict the client
   /// cannot resolve fail its whole sync, or only that one operation?
-  void poisonNextConflicts({required String entityId, int count = 1}) {
-    _poisonedConflicts = count;
-    _poisonedConflictId = entityId;
+  void poisonNextConflicts({
+    required String user,
+    required String entityId,
+    int count = 1,
+  }) {
+    _of(user)
+      ..poisonedConflicts = count
+      ..poisonedConflictId = entityId;
   }
 
-  /// Whether the current `409` about [entityId] must carry a poisoned record.
-  bool takePoisonedConflict(String entityId) {
-    if (_poisonedConflicts <= 0 || _poisonedConflictId != entityId) {
+  /// Whether the current `409` to [user] about [entityId] must carry a
+  /// poisoned record.
+  bool takePoisonedConflict(String entityId, {required String user}) {
+    final armed = _armed[user];
+    if (armed == null ||
+        armed.poisonedConflicts <= 0 ||
+        armed.poisonedConflictId != entityId) {
       return false;
     }
-    _poisonedConflicts--;
+    armed.poisonedConflicts--;
     return true;
   }
 
-  /// Lets [after] list requests through, then fails the next [count] with
-  /// [status]: a connection that drops in the middle of a long download.
-  void failListsAfter({required int after, int count = 1, int status = 503}) {
-    _listsBeforeFailing = after;
-    _failingLists = count;
-    _listFailureStatus = status;
+  /// Lets [user]'s next [after] list requests through, then fails the next
+  /// [count] with [status]: a connection that drops in the middle of a long
+  /// download.
+  void failListsAfter({
+    required String user,
+    required int after,
+    int count = 1,
+    int status = 503,
+  }) {
+    _of(user)
+      ..listsBeforeFailing = after
+      ..failingLists = count
+      ..listFailureStatus = status;
   }
 
-  /// The status the current list request must fail with, or `null`.
-  int? takeListFailure() {
-    if (_failingLists <= 0) return null;
-    if (_listsBeforeFailing > 0) {
-      _listsBeforeFailing--;
+  /// The status [user]'s current list request must fail with, or `null`.
+  int? takeListFailure({required String user}) {
+    final armed = _armed[user];
+    if (armed == null || armed.failingLists <= 0) return null;
+    if (armed.listsBeforeFailing > 0) {
+      armed.listsBeforeFailing--;
       return null;
     }
-    _failingLists--;
-    return _listFailureStatus;
-  }
-
-  /// Whether the current list request for [kind] must return an empty page.
-  bool takeEmptyPage([String? kind]) {
-    if (_emptyPages <= 0) return false;
-    if (_emptyPageKind != null && _emptyPageKind != kind) return false;
-    _emptyPages--;
-    return true;
+    armed.failingLists--;
+    return armed.listFailureStatus;
   }
 
   /// The live record [id] of [records], or `null` when there is none, it
@@ -355,4 +409,72 @@ class SimulationService {
     }
     return null;
   }
+}
+
+/// What one user has armed. A slot whose count is 0 is not armed.
+final class _Armed {
+  Duration delay = Duration.zero;
+  int delayedRequests = 0;
+  DelayTarget delayTarget = DelayTarget.api;
+
+  int failingAttachments = 0;
+  int attachmentFailureStatus = 503;
+
+  int bareConflicts = 0;
+
+  int failingWrites = 0;
+  int writeFailureStatus = 503;
+  String? failingEntityId;
+
+  int emptyPages = 0;
+  String? emptyPageKind;
+
+  int poisonedLists = 0;
+  String? poisonedListKind;
+
+  int poisonedConflicts = 0;
+  String? poisonedConflictId;
+
+  int failingLists = 0;
+  int listsBeforeFailing = 0;
+  int listFailureStatus = 503;
+
+  /// The armed slots, each under the name of its hook and in the shape of
+  /// the body that arms it — so what was posted is what comes back, minus
+  /// what was used up.
+  Map<String, Map<String, Object?>> toJson() => {
+    if (delayedRequests > 0)
+      'delay': {
+        'milliseconds': delay.inMilliseconds,
+        'requests': delayedRequests,
+        'target': delayTarget.name,
+      },
+    if (failingWrites > 0)
+      'fail_writes': {
+        'status': writeFailureStatus,
+        'requests': failingWrites,
+        'id': ?failingEntityId,
+      },
+    if (bareConflicts > 0) 'bare_conflict': {'requests': bareConflicts},
+    if (emptyPages > 0)
+      'empty_page': {'pages': emptyPages, 'kind': ?emptyPageKind},
+    if (poisonedLists > 0)
+      'poison_row': {'lists': poisonedLists, 'kind': ?poisonedListKind},
+    if (poisonedConflicts > 0)
+      'poison_conflict': {
+        'id': poisonedConflictId,
+        'requests': poisonedConflicts,
+      },
+    if (failingLists > 0)
+      'fail_lists': {
+        'after': listsBeforeFailing,
+        'requests': failingLists,
+        'status': listFailureStatus,
+      },
+    if (failingAttachments > 0)
+      'fail_attachments': {
+        'requests': failingAttachments,
+        'status': attachmentFailureStatus,
+      },
+  };
 }

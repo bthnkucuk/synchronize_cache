@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../../auth/auth_client.dart';
 import '../../database/database.dart';
 import '../../main.dart' show kBackendUrl;
 import '../../scenarios/scenario.dart';
@@ -10,13 +9,12 @@ import '../../session/session.dart';
 /// Runs a list of behaviour checks against the demo backend and shows the
 /// evidence for each one.
 ///
-/// Scenarios use their own scratch database, so the todos in the main app are
-/// never touched. [wipe] empties it before every run: which tables that is
-/// depends on the list, so it comes with it.
-///
-/// They run as the signed-in user, with a token of their own: the screen
-/// signs that user in once for its runs, so a scenario that signs its token
-/// out leaves the app signed in.
+/// Scenarios use their own scratch database, and every run is a user of its
+/// own ([ScenarioRunner]): the signed-in user's todos are never touched —
+/// not on this device, and not on the server, from where a pull would bring
+/// whatever a scenario wrote into the main app. [wipe] empties the scratch
+/// database before every run: which tables that is depends on the list, so
+/// it comes with it.
 class ScenariosScreen extends StatefulWidget {
   const ScenariosScreen({
     required this.title,
@@ -37,26 +35,23 @@ class _ScenariosScreenState extends State<ScenariosScreen> {
   late final AppDatabase _db = AppDatabase.open(
     name: 'todo_advanced_scenarios',
   );
+  late final _runner = ScenarioRunner(
+    db: _db,
+    backendUrl: kBackendUrl,
+    wipe: widget.wipe,
+  );
   final Map<String, ScenarioOutcome> _outcomes = {};
   String? _running;
 
+  /// Who is signed in — named on the screen only, to say that nothing of
+  /// theirs is used.
   late final String _user = context.read<Session>().userId;
-  final _auth = AuthClient(backendUrl: Uri.parse(kBackendUrl));
-  String? _token;
 
   @override
   void dispose() {
+    _runner.close();
     _db.close();
-    _auth.close();
     super.dispose();
-  }
-
-  /// The scenarios' token, signed in on first use and again whenever a
-  /// scenario has signed it out.
-  Future<String> _scenarioToken() async {
-    final known = _token;
-    if (known != null && await _auth.userOf(known) == _user) return known;
-    return _token = await _auth.login(_user);
   }
 
   Future<void> _run(Scenario scenario) async {
@@ -65,20 +60,7 @@ class _ScenariosScreenState extends State<ScenariosScreen> {
       _outcomes.remove(scenario.id);
     });
 
-    ScenarioOutcome outcome;
-    try {
-      await widget.wipe(_db);
-      outcome = await scenario.run(
-        ScenarioContext(
-          db: _db,
-          backendUrl: kBackendUrl,
-          user: _user,
-          token: await _scenarioToken(),
-        ),
-      );
-    } catch (error) {
-      outcome = ScenarioOutcome.fail('Scenario crashed: $error');
-    }
+    final outcome = await _runner.run(scenario);
 
     if (!mounted) return;
     setState(() {
@@ -108,7 +90,9 @@ class _ScenariosScreenState extends State<ScenariosScreen> {
           Text(
             'Each scenario states a behaviour the library must guarantee and '
             'checks it against the real engine and backend ($kBackendUrl), '
-            'signed in as $_user.',
+            'as a user made up for that run — "scenario-" and six random '
+            'characters — on a scratch database, so nothing of $_user\'s '
+            'changes, on this device or on the server.',
             style: Theme.of(context).textTheme.bodyMedium,
           ),
           const SizedBox(height: 12),

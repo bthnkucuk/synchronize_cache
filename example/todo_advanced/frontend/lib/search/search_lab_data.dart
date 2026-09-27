@@ -65,7 +65,10 @@ const _people = [
 ];
 
 /// The channels messages are written in — `SearchText.scope` of that kind.
-const labChannels = ['general', 'random', 'duyurular', 'destek'];
+///
+/// Stored as names, without a `#`: the `#` is how the search screen shows a
+/// channel and how a reader types one, not part of it.
+const labChannels = ['duyurular', 'destek', 'random', 'genel'];
 
 /// A word that occurs nowhere else, so its hit count is known in advance.
 const markerWord = 'zanzibar';
@@ -257,7 +260,7 @@ final class SearchLabData {
     required String kind,
     required String title,
     required String body,
-    String channel = 'general',
+    String channel = 'genel',
     DateTime? now,
   }) async {
     final id = 'lab-hand-${DateTime.now().microsecondsSinceEpoch}';

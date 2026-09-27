@@ -6,8 +6,8 @@
 /// `GET /attachments/{id}` — which is the whole point of the exercise, since
 /// that download can be slow, fail, or arrive long after the note did.
 ///
-/// In memory like everything else here; `POST /reset` empties it with the
-/// records it belongs to.
+/// In memory like everything else here; `POST /reset` removes a user's with
+/// the notes they belong to.
 class AttachmentStore {
   final Map<String, String> _texts = {};
 
@@ -22,6 +22,10 @@ class AttachmentStore {
   /// that cached the old text has to notice the note's new `updated_at`.
   void put(String id, String text) => _texts[id] = text;
 
-  /// Drops every attachment. Used by `POST /reset`.
+  /// Drops the attachment stored under [id], if there is one. Used by
+  /// `POST /reset`, for the notes of the user it clears.
+  void remove(String id) => _texts.remove(id);
+
+  /// Drops every attachment.
   void clear() => _texts.clear();
 }

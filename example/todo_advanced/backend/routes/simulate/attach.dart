@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:dart_frog/dart_frog.dart';
-import 'package:todo_advanced_backend/auth/user_directory.dart';
+import 'package:todo_advanced_backend/auth/authentication.dart';
 import 'package:todo_advanced_backend/services/simulation_service.dart';
 
 /// `POST /simulate/attach` — body:
@@ -19,10 +19,10 @@ import 'package:todo_advanced_backend/services/simulation_service.dart';
 /// device gets an address it can actually reach: call the server by its LAN
 /// address and the note points at that same host.
 ///
-/// With `user` the note has to be that user's, otherwise `404` — the answer
-/// the sync API gives for somebody else's record. The attachment is then
-/// that user's too: `GET /attachments/{id}` hands it to them and to nobody
-/// else.
+/// With a token or a `user` the note has to be that user's, otherwise `404`
+/// — the answer the sync API gives for somebody else's record. The
+/// attachment is then that user's too: `GET /attachments/{id}` hands it to
+/// them and to nobody else.
 ///
 /// The counterpart for the note's own fields is `/simulate/edit_note`.
 Future<Response> onRequest(RequestContext context) async {
@@ -36,7 +36,7 @@ Future<Response> onRequest(RequestContext context) async {
 
     final id = json['id'] as String?;
     final text = json['text'] as String?;
-    final user = optionalUser(json['user']);
+    final user = actingUserIfAny(context, json['user']);
 
     if (id == null || id.isEmpty) {
       return Response.json(
@@ -65,8 +65,8 @@ Future<Response> onRequest(RequestContext context) async {
     return Response.json(
       body: {'message': 'Attachment stored', 'note': note.toJson()},
     );
-  } on InvalidUserName catch (e) {
-    return Response.json(statusCode: 400, body: {'error': e.message});
+  } on CallerRefused catch (e) {
+    return Response.json(statusCode: e.statusCode, body: {'error': e.message});
   } on Object {
     return Response.json(
       statusCode: 400,

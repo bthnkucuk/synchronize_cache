@@ -97,6 +97,25 @@ void main() {
       final body = jsonDecode(await response.body()) as Map<String, dynamic>;
       expect(body['error'], contains('title is required'));
     });
+
+    test('rejects a title longer than the clients can store', () async {
+      when(() => context.request).thenReturn(
+        Request.post(
+          Uri.parse('http://localhost/notes'),
+          body: jsonEncode({'id': 'note-1', 'title': 'x' * 300}),
+        ),
+      );
+
+      final response = await notes_index.onRequest(context);
+
+      expect(response.statusCode, HttpStatus.badRequest);
+      final body = jsonDecode(await response.body()) as Map<String, dynamic>;
+      expect(
+        body['error'],
+        'title must be at most 255 characters, and this one has 300',
+      );
+      expect(repository.get('note-1'), isNull);
+    });
   });
 
   group('GET /notes', () {
@@ -205,7 +224,10 @@ void main() {
           updatedAt: DateTime.now().toUtc(),
         ),
       );
-      simulationService.answerNextListsWithEmptyPage(kind: 'notes');
+      simulationService.answerNextListsWithEmptyPage(
+        user: 'alice',
+        kind: 'notes',
+      );
 
       when(() => context.request)
           .thenReturn(Request.get(Uri.parse('http://localhost/notes')));

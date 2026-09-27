@@ -13,11 +13,16 @@ enum DelayTarget {
   /// Only `GET /attachments/{id}`.
   attachments;
 
-  /// The target a request for [path] belongs to.
+  /// The target a request for [path] belongs to, or `null` for a path no
+  /// delay ever applies to: `/ws`, `/auth/*`, `/reset` and the hooks.
   ///
   /// Used by the delay middleware, which sees paths rather than routes.
-  static DelayTarget ofPath(String path) =>
-      path.startsWith('/attachments') ? attachments : api;
+  static DelayTarget? ofPath(String path) =>
+      switch (Uri(path: path).pathSegments.firstOrNull) {
+        'todos' || 'notes' || 'health' => api,
+        'attachments' => attachments,
+        _ => null,
+      };
 
   /// The target called [name], or `null` when there is no such target — the
   /// caller answers `400` and names the ones that exist.

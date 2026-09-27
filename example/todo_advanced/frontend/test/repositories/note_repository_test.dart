@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart' show InvalidDataException, Value;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:todo_advanced_frontend/database/database.dart';
 import 'package:todo_advanced_frontend/repositories/note_repository.dart';
@@ -54,6 +55,19 @@ void main() {
       expect(note.deletedAt, isNull);
       expect(note.deletedAtLocal, isNull);
     });
+
+    // What the form and the backend stop at has to be exactly what the
+    // table stores — see the same test for todos.
+    test('stores a title of Note.maxTitleLength characters and not one '
+        'more', () async {
+      final longest = await repo.create(title: 'x' * Note.maxTitleLength);
+      expect((await repo.getById(longest.id))!.title, hasLength(255));
+
+      await expectLater(
+        repo.create(title: 'x' * (Note.maxTitleLength + 1)),
+        throwsA(isA<InvalidDataException>()),
+      );
+    });
   });
 
   group('update', () {
@@ -61,7 +75,7 @@ void main() {
       final note = await repo.create(title: 'Groceries', body: 'Milk');
       await db.customStatement('DELETE FROM sync_outbox');
 
-      await repo.update(note, title: 'Shopping', body: 'Milk');
+      await repo.update(note, title: 'Shopping', body: const Value('Milk'));
 
       final queued = await outbox();
       expect(queued.single['op'], 'upsert');
@@ -73,7 +87,7 @@ void main() {
     test('clearing the body really clears it', () async {
       final note = await repo.create(title: 'Groceries', body: 'Milk');
 
-      final updated = await repo.update(note, title: 'Groceries');
+      final updated = await repo.update(note, body: const Value(null));
 
       expect(updated.body, isNull);
       expect((await repo.getById(note.id))!.body, isNull);
@@ -86,6 +100,31 @@ void main() {
 
       expect(pinned.pinned, isTrue);
       expect(pinned.body, 'Milk');
+    });
+
+    // Like todos: two windows of one device, each form holding the note as
+    // it was when it opened.
+    test('two windows editing different fields keep both edits', () async {
+      final note = await repo.create(title: 'Groceries', body: 'Milk');
+      final window1 = (await repo.getById(note.id))!;
+      final window2 = (await repo.getById(note.id))!;
+
+      await repo.update(
+        window1,
+        title: 'Shopping',
+        body: Value(window1.body),
+        pinned: window1.pinned,
+      );
+      await repo.update(
+        window2,
+        title: window2.title,
+        body: const Value('Milk, bread'),
+        pinned: window2.pinned,
+      );
+
+      final row = (await repo.getById(note.id))!;
+      expect(row.title, 'Shopping');
+      expect(row.body, 'Milk, bread');
     });
 
     test('the local updatedAt moves forward on an edit', () async {
@@ -145,6 +184,27 @@ void main() {
 
       expect(updated.attachmentUrl, note.attachmentUrl);
       expect((await repo.getById('n1'))!.attachmentUrl, note.attachmentUrl);
+    });
+
+    test('an attachment that arrived while the form was open is '
+        'kept', () async {
+      final note = await repo.create(title: 'Interview');
+      final shown = (await repo.getById(note.id))!;
+      // Meanwhile a pull brings the address of a document another device
+      // attached to it.
+      const url = 'http://localhost:8080/attachments/interview';
+      await (db.update(db.notes)..where((n) => n.id.equals(note.id))).write(
+        const NotesCompanion(attachmentUrl: Value(url)),
+      );
+
+      await repo.update(
+        shown,
+        title: 'Interview notes',
+        body: Value(shown.body),
+        pinned: shown.pinned,
+      );
+
+      expect((await repo.getById(note.id))!.attachmentUrl, url);
     });
 
     test('the payload sent to the server still names the attachment', () async {

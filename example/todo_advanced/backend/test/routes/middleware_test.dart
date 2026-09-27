@@ -29,8 +29,13 @@ void main() {
   /// A valid token of alice's, for the requests that need one.
   late String token;
 
-  /// Who the middleware told the routes the caller is, per request.
+  /// Who the middleware told the routes the caller is, per request — on a
+  /// path that needs a token.
   AuthenticatedUser? caller;
+
+  /// Whose token the request carried, on any path: what the delay and the
+  /// hooks read.
+  AuthenticatedUser? known;
 
   /// Whether the request reached the handler behind the middleware.
   late bool handled;
@@ -64,6 +69,15 @@ void main() {
       caller = create();
       return context;
     });
+    when(() => context.provide<AuthenticatedUser?>(any())).thenAnswer((call) {
+      final create =
+          call.positionalArguments.first as AuthenticatedUser? Function();
+      known = create();
+      return context;
+    });
+    // The middlewares behind the sign-in check read what it provided.
+    when(() => context.read<AuthenticatedUser>()).thenAnswer((_) => caller!);
+    when(() => context.read<AuthenticatedUser?>()).thenAnswer((_) => known);
     when(() => context.provide<TodoRepository>(any())).thenReturn(context);
     when(() => context.provide<NoteRepository>(any())).thenReturn(context);
     when(() => context.provide<AttachmentStore>(any())).thenReturn(context);
@@ -89,6 +103,7 @@ void main() {
     bool signedIn = true,
   }) async {
     caller = null;
+    known = null;
     handled = false;
     final header = authorization ?? (signedIn ? 'Bearer $token' : null);
     when(() => context.request).thenReturn(
@@ -111,9 +126,9 @@ void main() {
   });
 
   tearDown(() {
-    simulations
-      ..delayNextRequests(Duration.zero, count: 0)
-      ..failNextWrites(status: 503, count: 0);
+    for (final user in ['alice', 'bob']) {
+      simulations.resetUser(user);
+    }
   });
 
   group('signing in', () {
@@ -166,8 +181,8 @@ void main() {
     test('a refused request consumes no armed delay and no armed '
         'failure', () async {
       simulations
-        ..delayNextRequests(const Duration(seconds: 6))
-        ..failNextWrites(status: 503);
+        ..delayNextRequests(const Duration(seconds: 6), user: 'alice')
+        ..failNextWrites(user: 'alice', status: 503);
 
       final response = await request(
         '/todos/todo-1',
@@ -177,10 +192,13 @@ void main() {
 
       expect(response.statusCode, 401);
       expect(
-        simulations.takeDelay(DelayTarget.api),
+        simulations.takeDelay(DelayTarget.api, user: 'alice'),
         const Duration(seconds: 6),
       );
-      expect(simulations.takeWriteFailure('todo-1'), 503);
+      expect(
+        simulations.takeWriteFailure(user: 'alice', entityId: 'todo-1'),
+        503,
+      );
     });
 
     for (final path in [
@@ -233,33 +251,114 @@ void main() {
     );
   });
 
+  // Two people on one demo backend: what one of them arms is theirs.
+  group('an armed simulation belongs to whoever armed it', () {
+    test('another user\'s requests neither wait for it nor use it '
+        'up', () async {
+      final bob = users.login('bob').token;
+      simulations.delayNextRequests(const Duration(seconds: 6), user: 'alice');
+
+      final waited = Stopwatch()..start();
+      await request('/todos', authorization: 'Bearer $bob');
+
+      expect(waited.elapsed, lessThan(const Duration(seconds: 1)));
+      expect(
+        simulations.takeDelay(DelayTarget.api, user: 'alice'),
+        const Duration(seconds: 6),
+      );
+    });
+
+    test('alice\'s failing writes fail hers, not bob\'s', () async {
+      final bob = users.login('bob').token;
+      simulations.failNextWrites(user: 'alice', status: 503, count: 2);
+
+      final his = await request(
+        '/todos/todo-1',
+        method: 'PUT',
+        authorization: 'Bearer $bob',
+      );
+      expect(his.statusCode, 200);
+      expect(handled, isTrue);
+
+      final hers = await request('/todos/todo-1', method: 'PUT');
+      expect(hers.statusCode, 503);
+      expect(handled, isFalse);
+      expect(simulations.armedFor('alice')['fail_writes']?['requests'], 1);
+    });
+
+    test('a health probe with her token takes her delay; one without a '
+        'token is nobody\'s', () async {
+      simulations.delayNextRequests(Duration.zero, user: 'alice', count: 2);
+
+      await request('/health', signedIn: false);
+      expect(simulations.armedFor('alice')['delay']?['requests'], 2);
+
+      await request('/health');
+      expect(simulations.armedFor('alice')['delay']?['requests'], 1);
+    });
+
+    test('a hook with a token acts for its user; a stale token is refused '
+        'as on the sync API', () async {
+      await request('/simulate/state');
+      expect(handled, isTrue);
+      expect(known?.id, 'alice');
+
+      final stale = users.login('alice').token;
+      users.logout(stale);
+      final refused = await request(
+        '/simulate/fail_writes',
+        method: 'POST',
+        authorization: 'Bearer $stale',
+      );
+      expect(refused.statusCode, 401);
+      expect(handled, isFalse);
+    });
+
+    test('a stale token does not stop a health probe', () async {
+      final stale = users.login('alice').token;
+      users.logout(stale);
+
+      await request('/health', authorization: 'Bearer $stale');
+
+      expect(handled, isTrue);
+      expect(known, isNull);
+    });
+  });
+
   group('an armed delay', () {
     test('without a target is left alone by an attachment download', () async {
       await request('/health');
-      simulations.delayNextRequests(const Duration(seconds: 6));
+      simulations.delayNextRequests(const Duration(seconds: 6), user: 'alice');
 
       await request('/attachments/note-1');
 
       expect(
-        simulations.takeDelay(DelayTarget.api),
+        simulations.takeDelay(DelayTarget.api, user: 'alice'),
         const Duration(seconds: 6),
       );
     });
 
     test('without a target is consumed by a pull', () async {
       await request('/health');
-      simulations.delayNextRequests(Duration.zero);
+      simulations.delayNextRequests(Duration.zero, user: 'alice');
 
       await request('/notes');
 
-      expect(simulations.takeDelay(DelayTarget.api), Duration.zero);
-      expect(simulations.takeDelay(DelayTarget.attachments), Duration.zero);
+      expect(
+        simulations.takeDelay(DelayTarget.api, user: 'alice'),
+        Duration.zero,
+      );
+      expect(
+        simulations.takeDelay(DelayTarget.attachments, user: 'alice'),
+        Duration.zero,
+      );
     });
 
     test('for attachments is left alone by a pull', () async {
       await request('/health');
       simulations.delayNextRequests(
         const Duration(seconds: 6),
+        user: 'alice',
         target: DelayTarget.attachments,
       );
 
@@ -267,7 +366,7 @@ void main() {
       await request('/todos/todo-1');
 
       expect(
-        simulations.takeDelay(DelayTarget.attachments),
+        simulations.takeDelay(DelayTarget.attachments, user: 'alice'),
         const Duration(seconds: 6),
       );
     });
@@ -276,6 +375,7 @@ void main() {
       await request('/health');
       simulations.delayNextRequests(
         const Duration(milliseconds: 20),
+        user: 'alice',
         target: DelayTarget.attachments,
       );
 
@@ -287,7 +387,10 @@ void main() {
         waited.elapsed,
         greaterThanOrEqualTo(const Duration(milliseconds: 20)),
       );
-      expect(simulations.takeDelay(DelayTarget.attachments), Duration.zero);
+      expect(
+        simulations.takeDelay(DelayTarget.attachments, user: 'alice'),
+        Duration.zero,
+      );
     });
   });
 }

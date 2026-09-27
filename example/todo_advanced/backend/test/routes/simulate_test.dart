@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dart_frog/dart_frog.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:test/test.dart';
+import 'package:todo_advanced_backend/auth/authentication.dart';
 import 'package:todo_advanced_backend/auth/user_directory.dart';
 import 'package:todo_advanced_backend/models/note.dart';
 import 'package:todo_advanced_backend/models/todo.dart';
@@ -23,6 +24,7 @@ import '../../routes/simulate/fail_attachments.dart'
 import '../../routes/simulate/fail_writes.dart' as simulate_fail_writes;
 import '../../routes/simulate/prioritize.dart' as simulate_prioritize;
 import '../../routes/simulate/reminder.dart' as simulate_reminder;
+import '../../routes/simulate/state.dart' as simulate_state;
 
 class _MockRequestContext extends Mock implements RequestContext {}
 
@@ -33,6 +35,12 @@ void main() {
   late SimulationService simulationService;
   late UserDirectory users;
   late _MockRequestContext context;
+
+  /// The user whose token the request carries — `null` for none.
+  void signedIn(String? user) {
+    when(() => context.read<AuthenticatedUser?>())
+        .thenReturn(user == null ? null : AuthenticatedUser(user));
+  }
 
   setUp(() {
     users = UserDirectory();
@@ -47,12 +55,140 @@ void main() {
     context = _MockRequestContext();
     when(() => context.read<SimulationService>()).thenReturn(simulationService);
     when(() => context.read<UserDirectory>()).thenReturn(users);
+    // Alice's app arms these with her token, as the Sync lab does; the
+    // tests of a `curl` without one say so.
+    signedIn('alice');
   });
 
   tearDown(() {
     repository.clear();
     noteRepository.clear();
     attachments.clear();
+  });
+
+  // Every armed experiment is the caller's: two people on one demo backend
+  // never use up, see or clear each other's.
+  group('whose experiment', () {
+    Future<Response> arm(String path, Map<String, Object?> body) {
+      when(() => context.request).thenReturn(
+        Request.post(
+          Uri.parse('http://localhost/simulate/$path'),
+          body: jsonEncode(body),
+        ),
+      );
+      return switch (path) {
+        'fail_writes' => simulate_fail_writes.onRequest(context),
+        'delay' => simulate_delay.onRequest(context),
+        _ => throw ArgumentError(path),
+      };
+    }
+
+    Future<Map<String, dynamic>> state({String query = ''}) async {
+      when(() => context.request).thenReturn(
+        Request.get(Uri.parse('http://localhost/simulate/state$query')),
+      );
+      final response = simulate_state.onRequest(context);
+      expect(response.statusCode, HttpStatus.ok);
+      return jsonDecode(await response.body()) as Map<String, dynamic>;
+    }
+
+    test('what alice arms, only her requests use up', () async {
+      await arm('fail_writes', {'status': 503, 'requests': 1});
+
+      expect(simulationService.takeWriteFailure(user: 'bob'), isNull);
+      expect(simulationService.takeWriteFailure(user: 'alice'), 503);
+    });
+
+    test('GET /simulate/state lists the caller\'s armed hooks and nobody '
+        'else\'s, with what is left of them', () async {
+      await arm('fail_writes', {'status': 422, 'requests': 5, 'id': 'todo-1'});
+      await arm('delay', {'milliseconds': 6000});
+      simulationService.failNextAttachments(user: 'bob', status: 503);
+      simulationService.takeWriteFailure(user: 'alice', entityId: 'todo-1');
+
+      expect(await state(), {
+        'user': 'alice',
+        'armed': {
+          'fail_writes': {'status': 422, 'requests': 4, 'id': 'todo-1'},
+          'delay': {'milliseconds': 6000, 'requests': 1, 'target': 'api'},
+        },
+      });
+    });
+
+    test('a used-up or disarmed hook is not in the state', () async {
+      await arm('fail_writes', {'status': 401, 'requests': 1});
+      simulationService.takeWriteFailure(user: 'alice');
+      await arm('delay', {'milliseconds': 6000});
+      await arm('delay', {'milliseconds': 0, 'requests': 0});
+
+      expect((await state())['armed'], isEmpty);
+    });
+
+    test('disarming clears the caller\'s own, and leaves bob\'s', () async {
+      simulationService.failNextWrites(user: 'bob', status: 503, count: 3);
+      await arm('fail_writes', {'status': 503, 'requests': 3});
+
+      await arm('fail_writes', {'status': 503, 'requests': 0});
+
+      expect(simulationService.takeWriteFailure(user: 'alice'), isNull);
+      expect(simulationService.takeWriteFailure(user: 'bob'), 503);
+    });
+
+    test('without a token a hook arms for the user it names — the curl '
+        'examples', () async {
+      signedIn(null);
+
+      final response = await arm('fail_writes', {
+        'status': 503,
+        'requests': 1,
+        'user': 'Bob',
+      });
+
+      expect(response.statusCode, HttpStatus.ok);
+      expect(simulationService.takeWriteFailure(user: 'bob'), 503);
+      expect(await state(query: '?user=bob'), {'user': 'bob', 'armed': {}});
+    });
+
+    test('a hook that names nobody is refused, and arms nothing', () async {
+      signedIn(null);
+
+      final response = await arm('fail_writes', {'status': 503});
+
+      expect(response.statusCode, HttpStatus.badRequest);
+      final body = jsonDecode(await response.body()) as Map<String, dynamic>;
+      expect(body['error'], contains('Authorization: Bearer'));
+      expect(body['error'], contains('{"user": "alice"}'));
+    });
+
+    test('a token cannot arm anything for somebody else', () async {
+      final response = await arm('fail_writes', {'status': 503, 'user': 'bob'});
+
+      expect(response.statusCode, HttpStatus.forbidden);
+      expect(simulationService.takeWriteFailure(user: 'bob'), isNull);
+    });
+
+    test('with a token, "another device" acts on the token\'s user\'s '
+        'records only', () async {
+      repository.create(
+        Todo(
+          id: 'bobs-todo',
+          userId: 'bob',
+          title: 'His',
+          updatedAt: DateTime.utc(2024),
+        ),
+      );
+      when(() => context.request).thenReturn(
+        Request.post(
+          Uri.parse('http://localhost/simulate/prioritize'),
+          body: jsonEncode({'id': 'bobs-todo', 'priority': 1}),
+        ),
+      );
+
+      final response = await simulate_prioritize.onRequest(context);
+
+      expect(response.statusCode, HttpStatus.notFound);
+      expect(repository.get('bobs-todo')!.priority, 3);
+    });
   });
 
   group('POST /simulate/reminder', () {
@@ -314,9 +450,9 @@ void main() {
       final response = await simulate_bare_conflict.onRequest(context);
 
       expect(response.statusCode, HttpStatus.ok);
-      expect(simulationService.takeBareConflict(), isTrue);
-      expect(simulationService.takeBareConflict(), isTrue);
-      expect(simulationService.takeBareConflict(), isFalse);
+      expect(simulationService.takeBareConflict(user: 'alice'), isTrue);
+      expect(simulationService.takeBareConflict(user: 'alice'), isTrue);
+      expect(simulationService.takeBareConflict(user: 'alice'), isFalse);
     });
 
     test('defaults to one write and rejects nonsense', () async {
@@ -327,8 +463,8 @@ void main() {
         (await simulate_bare_conflict.onRequest(context)).statusCode,
         HttpStatus.ok,
       );
-      expect(simulationService.takeBareConflict(), isTrue);
-      expect(simulationService.takeBareConflict(), isFalse);
+      expect(simulationService.takeBareConflict(user: 'alice'), isTrue);
+      expect(simulationService.takeBareConflict(user: 'alice'), isFalse);
 
       when(() => context.request).thenReturn(
         Request.post(
@@ -357,9 +493,9 @@ void main() {
         final response = await simulate_fail_writes.onRequest(context);
 
         expect(response.statusCode, HttpStatus.ok);
-        expect(simulationService.takeWriteFailure(), 401);
-        expect(simulationService.takeWriteFailure(), 401);
-        expect(simulationService.takeWriteFailure(), isNull);
+        expect(simulationService.takeWriteFailure(user: 'alice'), 401);
+        expect(simulationService.takeWriteFailure(user: 'alice'), 401);
+        expect(simulationService.takeWriteFailure(user: 'alice'), isNull);
       },
     );
 
@@ -374,7 +510,7 @@ void main() {
       final response = await simulate_fail_writes.onRequest(context);
 
       expect(response.statusCode, HttpStatus.badRequest);
-      expect(simulationService.takeWriteFailure(), isNull);
+      expect(simulationService.takeWriteFailure(user: 'alice'), isNull);
     });
 
     test('an armed id fails only that record, and only it uses up a '
@@ -390,16 +526,29 @@ void main() {
       expect(response.statusCode, HttpStatus.ok);
 
       // Other records keep flowing, and do not eat the armed slots.
-      expect(simulationService.takeWriteFailure('healthy'), isNull);
-      expect(simulationService.takeWriteFailure(), isNull);
+      expect(
+        simulationService.takeWriteFailure(user: 'alice', entityId: 'healthy'),
+        isNull,
+      );
+      expect(simulationService.takeWriteFailure(user: 'alice'), isNull);
 
-      expect(simulationService.takeWriteFailure('poisoned'), 422);
-      expect(simulationService.takeWriteFailure('poisoned'), 422);
-      expect(simulationService.takeWriteFailure('poisoned'), isNull);
+      expect(
+        simulationService.takeWriteFailure(user: 'alice', entityId: 'poisoned'),
+        422,
+      );
+      expect(
+        simulationService.takeWriteFailure(user: 'alice', entityId: 'poisoned'),
+        422,
+      );
+      expect(
+        simulationService.takeWriteFailure(user: 'alice', entityId: 'poisoned'),
+        isNull,
+      );
     });
 
     test('arming without an id goes back to failing every write', () async {
       simulationService.failNextWrites(
+        user: 'alice',
         status: 422,
         count: 1,
         entityId: 'poisoned',
@@ -413,7 +562,10 @@ void main() {
       );
       await simulate_fail_writes.onRequest(context);
 
-      expect(simulationService.takeWriteFailure('anything'), 503);
+      expect(
+        simulationService.takeWriteFailure(user: 'alice', entityId: 'anything'),
+        503,
+      );
     });
   });
 
@@ -429,8 +581,8 @@ void main() {
       final response = await simulate_empty_page.onRequest(context);
 
       expect(response.statusCode, HttpStatus.ok);
-      expect(simulationService.takeEmptyPage(), isTrue);
-      expect(simulationService.takeEmptyPage(), isFalse);
+      expect(simulationService.takeEmptyPage(user: 'alice'), isTrue);
+      expect(simulationService.takeEmptyPage(user: 'alice'), isFalse);
     });
 
     test('an armed kind is not consumed by the other kind', () async {
@@ -445,9 +597,18 @@ void main() {
         (await simulate_empty_page.onRequest(context)).statusCode,
         HttpStatus.ok,
       );
-      expect(simulationService.takeEmptyPage('todos'), isFalse);
-      expect(simulationService.takeEmptyPage('notes'), isTrue);
-      expect(simulationService.takeEmptyPage('notes'), isFalse);
+      expect(
+        simulationService.takeEmptyPage(user: 'alice', kind: 'todos'),
+        isFalse,
+      );
+      expect(
+        simulationService.takeEmptyPage(user: 'alice', kind: 'notes'),
+        isTrue,
+      );
+      expect(
+        simulationService.takeEmptyPage(user: 'alice', kind: 'notes'),
+        isFalse,
+      );
     });
 
     test('returns 405 for non-POST methods', () async {
@@ -550,6 +711,32 @@ void main() {
         (await simulate_edit_note.onRequest(context)).statusCode,
         HttpStatus.notFound,
       );
+    });
+
+    test('refuses a title no client could store, and changes '
+        'nothing', () async {
+      noteRepository.create(
+        Note(
+          id: 'note-1',
+          userId: 'alice',
+          title: 'Original',
+          updatedAt: DateTime.utc(2024),
+        ),
+      );
+
+      when(() => context.request).thenReturn(
+        Request.post(
+          Uri.parse('http://localhost/simulate/edit_note'),
+          body: jsonEncode({'id': 'note-1', 'title': 'x' * 256}),
+        ),
+      );
+
+      final response = await simulate_edit_note.onRequest(context);
+
+      expect(response.statusCode, HttpStatus.badRequest);
+      final body = jsonDecode(await response.body()) as Map<String, dynamic>;
+      expect(body['error'], contains('at most 255 characters'));
+      expect(noteRepository.get('note-1')!.title, 'Original');
     });
 
     test('returns 400 when nothing would change', () async {
@@ -781,19 +968,19 @@ void main() {
       final response = await arm({'requests': 2, 'status': 503});
 
       expect(response.statusCode, HttpStatus.ok);
-      expect(simulationService.takeAttachmentFailure(), 503);
-      expect(simulationService.takeAttachmentFailure(), 503);
-      expect(simulationService.takeAttachmentFailure(), isNull);
+      expect(simulationService.takeAttachmentFailure(user: 'alice'), 503);
+      expect(simulationService.takeAttachmentFailure(user: 'alice'), 503);
+      expect(simulationService.takeAttachmentFailure(user: 'alice'), isNull);
     });
 
     test('defaults to one 503 and disarms with requests: 0', () async {
       expect((await arm(const <String, Object?>{})).statusCode, HttpStatus.ok);
-      expect(simulationService.takeAttachmentFailure(), 503);
-      expect(simulationService.takeAttachmentFailure(), isNull);
+      expect(simulationService.takeAttachmentFailure(user: 'alice'), 503);
+      expect(simulationService.takeAttachmentFailure(user: 'alice'), isNull);
 
       await arm({'requests': 5, 'status': 404});
       expect((await arm({'requests': 0})).statusCode, HttpStatus.ok);
-      expect(simulationService.takeAttachmentFailure(), isNull);
+      expect(simulationService.takeAttachmentFailure(user: 'alice'), isNull);
     });
 
     test('rejects a status that is not a failure', () async {
@@ -803,7 +990,7 @@ void main() {
 
       final body = jsonDecode(await response.body()) as Map<String, dynamic>;
       expect(body['error'], contains('status 400-599'));
-      expect(simulationService.takeAttachmentFailure(), isNull);
+      expect(simulationService.takeAttachmentFailure(user: 'alice'), isNull);
     });
 
     // The whole point of a separate simulation: the note keeps syncing while
@@ -812,24 +999,33 @@ void main() {
     test('nothing else consumes the armed downloads', () async {
       await arm({'requests': 1, 'status': 503});
 
-      expect(simulationService.takeWriteFailure('note-1'), isNull);
-      expect(simulationService.takeListFailure(), isNull);
-      expect(simulationService.takeEmptyPage('notes'), isFalse);
-      expect(simulationService.takeDelay(DelayTarget.api), Duration.zero);
-      expect(simulationService.takeBareConflict(), isFalse);
+      expect(
+        simulationService.takeWriteFailure(user: 'alice', entityId: 'note-1'),
+        isNull,
+      );
+      expect(simulationService.takeListFailure(user: 'alice'), isNull);
+      expect(
+        simulationService.takeEmptyPage(user: 'alice', kind: 'notes'),
+        isFalse,
+      );
+      expect(
+        simulationService.takeDelay(DelayTarget.api, user: 'alice'),
+        Duration.zero,
+      );
+      expect(simulationService.takeBareConflict(user: 'alice'), isFalse);
 
-      expect(simulationService.takeAttachmentFailure(), 503);
+      expect(simulationService.takeAttachmentFailure(user: 'alice'), 503);
     });
 
     test('arming it leaves the sync API simulations alone', () async {
       simulationService
-        ..failNextWrites(status: 401)
-        ..failListsAfter(after: 0);
+        ..failNextWrites(user: 'alice', status: 401)
+        ..failListsAfter(user: 'alice', after: 0);
 
       await arm({'requests': 1, 'status': 503});
 
-      expect(simulationService.takeWriteFailure(), 401);
-      expect(simulationService.takeListFailure(), 503);
+      expect(simulationService.takeWriteFailure(user: 'alice'), 401);
+      expect(simulationService.takeListFailure(user: 'alice'), 503);
     });
 
     test('returns 405 for non-POST methods', () async {
@@ -865,11 +1061,11 @@ void main() {
       expect(body['target'], 'api');
 
       expect(
-        simulationService.takeDelay(DelayTarget.attachments),
+        simulationService.takeDelay(DelayTarget.attachments, user: 'alice'),
         Duration.zero,
       );
       expect(
-        simulationService.takeDelay(DelayTarget.api),
+        simulationService.takeDelay(DelayTarget.api, user: 'alice'),
         const Duration(milliseconds: 6000),
       );
     });
@@ -877,17 +1073,20 @@ void main() {
     test('target attachments stalls the downloads only', () async {
       await arm({'milliseconds': 6000, 'requests': 2, 'target': 'attachments'});
 
-      expect(simulationService.takeDelay(DelayTarget.api), Duration.zero);
       expect(
-        simulationService.takeDelay(DelayTarget.attachments),
+        simulationService.takeDelay(DelayTarget.api, user: 'alice'),
+        Duration.zero,
+      );
+      expect(
+        simulationService.takeDelay(DelayTarget.attachments, user: 'alice'),
         const Duration(milliseconds: 6000),
       );
       expect(
-        simulationService.takeDelay(DelayTarget.attachments),
+        simulationService.takeDelay(DelayTarget.attachments, user: 'alice'),
         const Duration(milliseconds: 6000),
       );
       expect(
-        simulationService.takeDelay(DelayTarget.attachments),
+        simulationService.takeDelay(DelayTarget.attachments, user: 'alice'),
         Duration.zero,
       );
     });
@@ -902,9 +1101,12 @@ void main() {
 
       final body = jsonDecode(await response.body()) as Map<String, dynamic>;
       expect(body['error'], contains('api, attachments'));
-      expect(simulationService.takeDelay(DelayTarget.api), Duration.zero);
       expect(
-        simulationService.takeDelay(DelayTarget.attachments),
+        simulationService.takeDelay(DelayTarget.api, user: 'alice'),
+        Duration.zero,
+      );
+      expect(
+        simulationService.takeDelay(DelayTarget.attachments, user: 'alice'),
         Duration.zero,
       );
     });

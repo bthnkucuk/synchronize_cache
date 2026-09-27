@@ -5,7 +5,6 @@ import 'package:provider/provider.dart';
 
 import 'app/device.dart';
 import 'app/todo_advanced_app.dart';
-import 'auth/auth_client.dart';
 import 'database/device_database.dart';
 import 'session/device_settings.dart';
 import 'session/session.dart';
@@ -38,10 +37,11 @@ void main() async {
   // own on every device; the device's own database only remembers who.
   final device = Device.fromEnvironment();
   final backendUrl = Uri.parse(kBackendUrl);
+  // Signs users in through the device's network switch, like every other
+  // request of the device.
   final environment = SessionEnvironment(
     backendUrl: backendUrl,
     device: device,
-    auth: AuthClient(backendUrl: backendUrl),
   );
   final sessions = SessionController(
     device: device,

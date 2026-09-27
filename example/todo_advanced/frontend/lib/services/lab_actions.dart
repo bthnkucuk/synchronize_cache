@@ -1,6 +1,32 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+
+/// What `GET /simulate/state` says the signed-in user has armed: each hook
+/// under its own name (`fail_writes`, `delay`, …), with what is left of it,
+/// in the shape of the body that armed it.
+@immutable
+final class ArmedSimulations {
+  const ArmedSimulations(this.slots);
+
+  /// Nothing armed.
+  static const none = ArmedSimulations({});
+
+  final Map<String, Map<String, Object?>> slots;
+
+  /// Whether every write of this user fails with [status] — not one record.
+  bool failsWrites(int status) {
+    final slot = slots['fail_writes'];
+    return slot != null && slot['status'] == status && slot['id'] == null;
+  }
+
+  /// The one record whose writes fail, when `fail_writes` names one.
+  String? get poisonedId => slots['fail_writes']?['id'] as String?;
+
+  /// Whether the sync API — not the attachment downloads — is slowed down.
+  bool get delaysSync => slots['delay']?['target'] == 'api';
+}
 
 /// What the Sync lab does *to the server*, as if it were another device of
 /// the signed-in user.
@@ -10,10 +36,11 @@ import 'package:http/http.dart' as http;
 /// without also cutting off the pretend other device — otherwise you could
 /// never arm an experiment while offline.
 ///
-/// The other device belongs to the same [user]: the "another device edited
-/// it" hooks name them, so they touch only that user's records, and a
-/// delete goes through [client] — which must carry the user's token, like
-/// every request to `/todos` and `/notes`.
+/// Everything goes through [client], which must carry the user's token, like
+/// every request to `/todos` and `/notes`: the backend arms what the lab
+/// asks for *for that user* — only their requests use it up, and disarming
+/// it clears nobody else's — and the "another device edited it" hooks touch
+/// only their records.
 class LabActions {
   LabActions({
     required this.backendUrl,
@@ -50,6 +77,32 @@ class LabActions {
   /// Makes the next request answer only after [milliseconds].
   Future<void> delayNextRequest({int milliseconds = 6000}) =>
       _post('/simulate/delay', {'milliseconds': milliseconds, 'requests': 1});
+
+  /// Disarms [delayNextRequest] (and [delayAttachments]: the user has one
+  /// delay, for one of the two).
+  Future<void> stopDelaying() =>
+      _post('/simulate/delay', {'milliseconds': 0, 'requests': 0});
+
+  /// What the server has armed for this user right now — which is what the
+  /// lab's ARMED badges show, rather than what the screen remembers having
+  /// asked for: a slot is used up by syncs, and may have been armed from
+  /// another tab.
+  Future<ArmedSimulations> armed() async {
+    final response = await _send(
+      () => _client.get(Uri.parse('$backendUrl/simulate/state')),
+    );
+    if (response.statusCode != 200) {
+      throw StateError(
+        '/simulate/state failed: ${response.statusCode} ${response.body}',
+      );
+    }
+    final armed = (jsonDecode(response.body) as Map<String, dynamic>)['armed'];
+    return ArmedSimulations({
+      for (final MapEntry(:key, :value)
+          in (armed as Map<String, dynamic>).entries)
+        key: (value as Map<String, dynamic>).cast<String, Object?>(),
+    });
+  }
 
   /// Another device attaches a document to a note.
   ///
@@ -99,9 +152,11 @@ class LabActions {
 
   /// Another device deletes a record for good.
   Future<void> deleteElsewhere(String kind, String id) async {
-    final response = await _client.delete(
-      Uri.parse('$backendUrl/$kind/$id'),
-      headers: {'X-Force-Delete': 'true'},
+    final response = await _send(
+      () => _client.delete(
+        Uri.parse('$backendUrl/$kind/$id'),
+        headers: {'X-Force-Delete': 'true'},
+      ),
     );
     if (response.statusCode >= 300 && response.statusCode != 404) {
       throw StateError(
@@ -111,14 +166,24 @@ class LabActions {
   }
 
   Future<void> _post(String path, Map<String, Object?> body) async {
-    final response = await _client.post(
-      Uri.parse('$backendUrl$path'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode(body),
+    final response = await _send(
+      () => _client.post(
+        Uri.parse('$backendUrl$path'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode(body),
+      ),
     );
     if (response.statusCode >= 300) {
       throw StateError('$path failed: ${response.statusCode} ${response.body}');
     }
+  }
+
+  /// Sends [request], and once more after a `401`: the client has signed in
+  /// again by then (a restarted server forgets every token), and a button
+  /// that fails once for that would only be confusing.
+  Future<http.Response> _send(Future<http.Response> Function() request) async {
+    final response = await request();
+    return response.statusCode == 401 ? request() : response;
   }
 
   void dispose() => _client.close();

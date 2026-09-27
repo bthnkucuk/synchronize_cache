@@ -1,4 +1,6 @@
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MaxLengthEnforcement;
 import 'package:provider/provider.dart';
 
 import '../../models/note.dart';
@@ -67,16 +69,29 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            // As long as the local table stores it: typing stops at the
+            // limit, and the counter shows how close it is.
             TextFormField(
               controller: _titleController,
               decoration: const InputDecoration(
                 labelText: 'Title',
                 border: OutlineInputBorder(),
               ),
+              maxLength: Note.maxTitleLength,
+              maxLengthEnforcement: MaxLengthEnforcement.enforced,
               textInputAction: TextInputAction.next,
-              validator: (value) => value == null || value.trim().isEmpty
-                  ? 'A note needs a title'
-                  : null,
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'A note needs a title';
+                }
+                // The counter counts what you see; the database counts
+                // UTF-16 code units, and an emoji is two or more of them.
+                if (value.trim().length > Note.maxTitleLength) {
+                  return 'Too long to store: ${Note.maxTitleLength} '
+                      'characters at most, and an emoji counts as two or more';
+                }
+                return null;
+              },
             ),
             const SizedBox(height: 16),
             TextFormField(
@@ -109,25 +124,40 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
     setState(() => _isSaving = true);
     final repo = context.read<NoteRepository>();
     final navigator = Navigator.of(context);
+    final messenger = ScaffoldMessenger.of(context);
     final title = _titleController.text.trim();
     final body = _bodyController.text.trim();
 
-    final note = widget.note;
-    if (note == null) {
-      await repo.create(
-        title: title,
-        body: body.isEmpty ? null : body,
-        pinned: _pinned,
+    // A save that fails says so and gives the form back; without this the
+    // button stayed a spinner for good and the error went nowhere.
+    try {
+      final note = widget.note;
+      if (note == null) {
+        await repo.create(
+          title: title,
+          body: body.isEmpty ? null : body,
+          pinned: _pinned,
+        );
+      } else {
+        // Everything the form shows; only what differs from the note it was
+        // opened with goes into the row — see `NoteRepository.update`.
+        await repo.update(
+          note,
+          title: title,
+          body: Value(body.isEmpty ? null : body),
+          pinned: _pinned,
+        );
+      }
+      if (mounted) navigator.pop();
+    } on Object catch (error) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Not saved: $error'),
+          backgroundColor: Colors.red,
+        ),
       );
-    } else {
-      await repo.update(
-        note,
-        title: title,
-        body: body.isEmpty ? null : body,
-        pinned: _pinned,
-      );
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
     }
-
-    if (mounted) navigator.pop();
   }
 }

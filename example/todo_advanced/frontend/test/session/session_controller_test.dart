@@ -117,9 +117,21 @@ void main() {
       const SearchQuery(text: 'lighthouse'),
     );
     expect(found.hits.map((hit) => hit.id), [todo.id]);
+    // Bob's token revoked, hers issued — and nothing pulled.
     expect(backend.requests.skip(requestsBefore).map((r) => r.url.path), [
+      '/auth/logout',
       '/auth/login',
     ]);
+  });
+
+  test('a switch signs the user who leaves out on the server', () async {
+    await controller.signIn('alice');
+    final hers = controller.session!.credentials.token;
+
+    await controller.signIn('bob');
+
+    expect(backend.tokens, isNot(contains(hers)));
+    expect(backend.tokens.values, ['bob']);
   });
 
   test('a change queued for alice is not sent by bob\'s sync, and is by '

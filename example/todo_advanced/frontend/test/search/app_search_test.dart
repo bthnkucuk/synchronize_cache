@@ -313,25 +313,42 @@ void main() {
           ),
         );
 
-    test('the channel filter keeps only that channel', () async {
-      await message(id: 'm1', channel: 'general', body: 'harbour lantern');
+    test('the channel chips keep only the channels picked', () async {
+      await message(id: 'm1', channel: 'genel', body: 'harbour lantern');
       await message(id: 'm2', channel: 'random', body: 'harbour meadow');
+      await message(id: 'm3', channel: 'destek', body: 'harbour signal');
       await search.indexNow();
 
-      expect((await hitIds(search, 'harbour')).toSet(), {'m1', 'm2'});
-      expect(await hitIds(search, 'harbour', scope: 'random'), ['m2']);
+      expect((await hitIds(search, 'harbour')).toSet(), {'m1', 'm2', 'm3'});
+      expect(await hitIds(search, 'harbour', scopes: {'random'}), ['m2']);
+      expect(
+        (await hitIds(search, 'harbour', scopes: {'random', 'destek'})).toSet(),
+        {'m2', 'm3'},
+      );
+    });
+
+    test('the channels are the ones the indexed messages are in', () async {
+      await message(id: 'm1', channel: 'random', body: 'harbour lantern');
+      await message(id: 'm2', channel: 'genel', body: 'harbour meadow');
+      await message(id: 'm3', channel: 'random', body: 'harbour signal');
+      expect(await search.scopesOf('messages'), isEmpty);
+
+      await search.indexNow();
+
+      expect(await search.scopesOf('messages'), ['genel', 'random']);
+      expect(await search.watchScopesOf('messages').first, ['genel', 'random']);
     });
 
     test('sorting by recency puts the newest row first', () async {
       await message(
         id: 'old',
-        channel: 'general',
+        channel: 'genel',
         body: 'harbour lantern',
         at: DateTime.utc(2026),
       );
       await message(
         id: 'new',
-        channel: 'general',
+        channel: 'genel',
         body: 'harbour meadow',
         at: DateTime.utc(2026, 6),
       );

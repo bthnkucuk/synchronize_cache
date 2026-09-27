@@ -5,6 +5,7 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:todo_advanced_frontend/auth/auth_client.dart';
@@ -325,8 +326,10 @@ void main() {
         priority: todo.priority,
       );
 
-      // Local marks as not completed (same field conflict)
-      await repo.update(todo, completed: false);
+      // Local edits it too, still showing it as not completed. (Setting
+      // `completed: false` again would be no edit at all — an update that
+      // changes nothing queues nothing — so the edit is to the priority.)
+      await repo.update(todo, priority: 1);
 
       final syncFuture = syncService.sync();
 
@@ -395,7 +398,7 @@ void main() {
       // Merge: keep server's description, local's priority
       final info = conflictHandler.currentConflict!;
       final merged = info.localTodo.copyWith(
-        description: info.serverTodo.description,
+        description: Value(info.serverTodo.description),
         priority: info.localTodo.priority,
       );
 
@@ -533,7 +536,11 @@ void main() {
       );
 
       // Local changes description and priority
-      await repo.update(todo, description: 'Local Desc', priority: 1);
+      await repo.update(
+        todo,
+        description: const Value('Local Desc'),
+        priority: 1,
+      );
 
       final syncFuture = syncService.sync();
 
@@ -583,7 +590,9 @@ void main() {
       // Local also adds notes
       await repo.update(
         todo,
-        description: 'Initial notes\n\nLocal added: Remember to call client',
+        description: const Value(
+          'Initial notes\n\nLocal added: Remember to call client',
+        ),
       );
 
       final syncFuture = syncService.sync();
@@ -600,7 +609,9 @@ void main() {
           'Initial notes\n\n'
           'Server added: Meeting notes from John\n\n'
           'Local added: Remember to call client';
-      final merged = info.localTodo.copyWith(description: mergedDesc);
+      final merged = info.localTodo.copyWith(
+        description: const Value(mergedDesc),
+      );
 
       conflictHandler.resolveWithMerged(merged);
       await syncFuture;
@@ -772,7 +783,7 @@ void main() {
       final info = conflictHandler.currentConflict!;
       final merged = info.localTodo.copyWith(
         title: info.serverTodo.title,
-        description: info.serverTodo.description,
+        description: Value(info.serverTodo.description),
       );
       conflictHandler.resolveWithMerged(merged);
 

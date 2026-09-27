@@ -1,6 +1,8 @@
 @Tags(['widget'])
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
@@ -168,6 +170,69 @@ void main() {
 
       // Merge editor should appear
       expect(find.text('Merge Editor'), findsOneWidget);
+    });
+
+    // "(empty)" is a value like any other: picking it has to send no
+    // description, not keep whatever was picked before.
+    testWidgets('the merge editor can pick an empty description', (
+      tester,
+    ) async {
+      final now = DateTime.now().toUtc();
+      Map<String, Object?> json(String? description) => {
+        'id': 'test-id',
+        'title': 'Call Ann',
+        'description': description,
+        'completed': false,
+        'priority': 3,
+        'updated_at': now.toIso8601String(),
+      };
+      final conflict = ConflictInfo(
+        conflict: Conflict(
+          kind: 'todos',
+          entityId: 'test-id',
+          opId: 'op-123',
+          localData: json(null),
+          serverData: json('About the lease'),
+          localTimestamp: now,
+          serverTimestamp: now,
+        ),
+        localTodo: Todo(id: 'test-id', title: 'Call Ann', updatedAt: now),
+        serverTodo: Todo(
+          id: 'test-id',
+          title: 'Call Ann',
+          description: 'About the lease',
+          updatedAt: now,
+        ),
+      );
+      await tester.pumpWidget(createApp(conflict));
+      await tester.pumpAndSettle();
+      ConflictResolution? answer;
+      unawaited(
+        conflictHandler.resolve(conflict.conflict).then((r) => answer = r),
+      );
+      await tester.pump();
+
+      await tester.tap(find.text('Merge'));
+      await tester.pumpAndSettle();
+      Future<void> tap(Finder finder) async {
+        await tester.ensureVisible(finder);
+        await tester.pumpAndSettle();
+        await tester.tap(finder);
+        await tester.pump();
+      }
+
+      Finder choice(String value) =>
+          find.ancestor(of: find.text(value), matching: find.byType(InkWell));
+      // The other device's description first, then back to none.
+      await tap(choice('About the lease'));
+      await tap(choice('(empty)'));
+      await tap(find.text('Apply Merge'));
+      await tester.pumpAndSettle();
+
+      expect(answer, isA<AcceptMerged>());
+      final merged = (answer! as AcceptMerged).mergedData;
+      expect(merged.containsKey('description'), isTrue);
+      expect(merged['description'], isNull);
     });
 
     testWidgets('shows conflicting fields indicator', (tester) async {
