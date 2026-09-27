@@ -4,8 +4,8 @@ import 'package:search_engine/src/models/search_folding.dart';
 /// How the search engine indexes: the counterpart of `SyncConfig`.
 ///
 /// Every field has a default that works; pass the ones your app cares about
-/// and use [copyWith] to derive variants (tests usually shorten [debounce]
-/// and the backoff).
+/// and use [copyWith] to derive variants (tests usually shorten
+/// [indexDebounce] and the backoff).
 @immutable
 final class const SearchConfig({
   /// Letters the tokenizer does not fold, which a query should find anyway:
@@ -29,13 +29,27 @@ final class const SearchConfig({
   /// ```
   final Iterable<String> Function(String term)? queryVariants,
 
-  /// How long the engine waits after a write before draining the queue, so a
+  /// How long the engine waits after a write before it starts a pass, so a
   /// burst of writes is indexed once. `indexNow()` ignores it.
-  final Duration debounce = const Duration(milliseconds: 250),
+  ///
+  /// The write side of indexing. What a search field waits after the last
+  /// keystroke is another delay, `SearchEngine.results(debounce:)`.
+  final Duration indexDebounce = const Duration(milliseconds: 250),
 
   /// How many queued rows one pass reads at a time. A drain keeps taking
   /// batches until nothing is due.
   final int batchSize = 200,
+
+  /// How often a pass counts again what is left to do, for the `total` of
+  /// `IndexingProgress`.
+  ///
+  /// A count reads every row that is left, so a pass does not count before
+  /// each batch: once when it starts, then at most this often, and once more
+  /// when it has done everything it knew of — which is what keeps
+  /// `done == total` true for its last event. A row written while the pass
+  /// runs reaches the total at the next count. The engine's clock decides
+  /// what "this often" is, so a test that moves the clock moves it too.
+  final Duration progressInterval = const Duration(milliseconds: 500),
 
   /// Failed attempts a document gets before it counts as stuck and is left
   /// alone. A change to the row resets its counter.
@@ -63,6 +77,27 @@ final class const SearchConfig({
   /// for before the engine stops trying. A URL that has answered nothing
   /// for a week will not answer tomorrow either.
   final Duration contentGiveUpAfter = const Duration(days: 7),
+
+  /// How many `content` texts are written per transaction.
+  ///
+  /// Texts are written as their callbacks answer, a chunk at a time, instead
+  /// of once the whole batch has answered: two hundred notes with a 500 KB
+  /// attachment each would otherwise be 100 MB held in memory before the
+  /// first of them reached the index. About two chunks and the callbacks in
+  /// flight is what waits at any moment. Smaller chunks hold less and commit
+  /// more often.
+  final int contentWriteChunk = 20,
+
+  /// The longest `content` the index keeps, in UTF-16 code units — what
+  /// `String.length` counts. Longer texts are cut to it before they are
+  /// written; `null` keeps everything.
+  ///
+  /// The one knob that bounds the size of the index when attachments are
+  /// big: a transcript of a whole book costs as much index as its text, and
+  /// the index is on the device. What is cut off is not found — a match
+  /// further into a document than this does not make it a hit. Titles and
+  /// descriptions are never cut.
+  final int? maxContentLength,
 
   /// How much of the content a snippet shows, in tokens. FTS5 accepts at
   /// most 64.
@@ -93,10 +128,11 @@ final class const SearchConfig({
   /// often it occurs.
   final (double title, double description, double content) weights = (10, 4, 1),
 
-  /// How often a `watch` may re-run while the index is being written. A
-  /// bulk drain writes a hundred thousand documents in a few hundred
-  /// batches; a result list that re-ran for each of them would keep a device
-  /// busy for nothing. The last state is always delivered.
+  /// How often a `watch` — and `watchIndexState()` — may re-run while the
+  /// index is being written. A bulk drain writes a hundred thousand
+  /// documents in a few hundred batches; a result list or a status line that
+  /// re-ran for each of them would keep a device busy for nothing. The last
+  /// state is always delivered.
   final Duration watchThrottle = const Duration(milliseconds: 300),
 
   /// Documents one pass may index before the engine tidies the tables it
@@ -119,19 +155,23 @@ final class const SearchConfig({
   /// the web.
   final bool Function(Object error)? isTransient,
 }) {
-  /// Returns a copy with the given fields replaced. A callback cannot be
-  /// cleared this way; build a new [SearchConfig] for that.
+  /// Returns a copy with the given fields replaced. A callback, and a
+  /// [maxContentLength] that is set, cannot be cleared this way; build a new
+  /// [SearchConfig] for that.
   SearchConfig copyWith({
     Set<SearchFolding>? foldings,
     Iterable<String> Function(String term)? queryVariants,
-    Duration? debounce,
+    Duration? indexDebounce,
     int? batchSize,
+    Duration? progressInterval,
     int? maxTryCount,
     int? indexVersion,
     Duration? backoffMin,
     Duration? backoffMax,
     int? contentConcurrency,
     Duration? contentGiveUpAfter,
+    int? contentWriteChunk,
+    int? maxContentLength,
     bool Function(Object error)? isTransient,
     int? mergeAfterDocuments,
     int? maxFailureEventsPerDrain,
@@ -142,14 +182,17 @@ final class const SearchConfig({
   }) => SearchConfig(
     foldings: foldings ?? this.foldings,
     queryVariants: queryVariants ?? this.queryVariants,
-    debounce: debounce ?? this.debounce,
+    indexDebounce: indexDebounce ?? this.indexDebounce,
     batchSize: batchSize ?? this.batchSize,
+    progressInterval: progressInterval ?? this.progressInterval,
     maxTryCount: maxTryCount ?? this.maxTryCount,
     indexVersion: indexVersion ?? this.indexVersion,
     backoffMin: backoffMin ?? this.backoffMin,
     backoffMax: backoffMax ?? this.backoffMax,
     contentConcurrency: contentConcurrency ?? this.contentConcurrency,
     contentGiveUpAfter: contentGiveUpAfter ?? this.contentGiveUpAfter,
+    contentWriteChunk: contentWriteChunk ?? this.contentWriteChunk,
+    maxContentLength: maxContentLength ?? this.maxContentLength,
     isTransient: isTransient ?? this.isTransient,
     mergeAfterDocuments: mergeAfterDocuments ?? this.mergeAfterDocuments,
     maxFailureEventsPerDrain:

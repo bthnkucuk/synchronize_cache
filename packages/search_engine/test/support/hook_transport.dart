@@ -1,4 +1,5 @@
 import 'package:search_engine/search_engine.dart';
+import 'package:search_engine/src/models/search_document.dart';
 
 /// Wraps a transport and lets a test get between the engine and the index:
 /// throw where a write would fail, or change the database underneath a pass

@@ -105,6 +105,37 @@ void main() {
 
       expect(results.groups.map((group) => group.kind), equals(['tags']));
     });
+
+    test(
+      'the total is the same on every page, the last one included',
+      () async {
+        const first = SearchQuery(text: 'foxes', kinds: {'notes'}, limit: 2);
+
+        final totals = [
+          for (final query in [
+            first,
+            first.nextPage(),
+            first.nextPage().nextPage(),
+          ])
+            (await search.search(query)).groups.single.total,
+        ];
+
+        expect(totals, equals([5, 5, 5]));
+      },
+    );
+
+    test('a page past the end of a kind leaves the kind out', () async {
+      final results = await search.search(
+        const SearchQuery(text: 'foxes', limit: 2, offset: 4),
+      );
+
+      expect(
+        results.groups.map((group) => group.kind),
+        equals(['notes']),
+        reason: 'notes still have a fifth match; the three tags are behind',
+      );
+      expect(results.groups.single.hits, hasLength(1));
+    });
   });
 
   group('ranking', () {
@@ -311,6 +342,15 @@ void main() {
         isTrue,
         reason: 'the fallback marks what it matched too',
       );
+    });
+
+    test('the fallback counts every match, not the page', () async {
+      final results = await search.search(
+        const SearchQuery(text: 'ab', limit: 1),
+      );
+
+      expect(results.groups.single.hits, hasLength(1));
+      expect(results.groups.single.total, equals(2));
     });
 
     test('two CJK characters are a whole word, and still found', () async {

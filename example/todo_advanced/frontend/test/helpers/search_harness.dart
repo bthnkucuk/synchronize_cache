@@ -17,7 +17,7 @@ AppSearch createTestSearch(
   db,
   client: client,
   config: appSearchConfig.copyWith(
-    debounce: debounce,
+    indexDebounce: debounce,
     maxTryCount: maxTryCount,
     backoffMin: Duration.zero,
     backoffMax: Duration.zero,

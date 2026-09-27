@@ -6,12 +6,12 @@ import 'package:test/test.dart';
 import 'test_database.dart';
 import 'test_database.drift.dart';
 
-/// A configuration that never wakes the engine up on its own: the debounce is
-/// far longer than any test, so what a test sees is exactly what its own
+/// A configuration that never wakes the engine up on its own: the index
+/// debounce is far longer than any test, so what a test sees is exactly what its own
 /// `indexNow()` did. The backoff is zero so a failing document is due again
 /// on the next call instead of after minutes.
 const SearchConfig quiet = SearchConfig(
-  debounce: Duration(seconds: 30),
+  indexDebounce: Duration(seconds: 30),
   backoffMin: Duration.zero,
   backoffMax: Duration.zero,
 );

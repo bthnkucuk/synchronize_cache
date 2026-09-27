@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
 import 'package:search_engine/search_engine.dart';
+import 'package:search_engine/src/models/search_document.dart';
 import 'package:test/test.dart';
 
 import '../support/harness.dart';

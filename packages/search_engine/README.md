@@ -43,7 +43,17 @@ class AppDatabase extends $AppDatabase with SearchDatabaseMixin { /* … */ }
 // 3. One engine, for as long as the app lives.
 final search = SearchEngine(db: db, tables: [db.projectNotes]);
 search.followUser(auth.userIds);   // or await search.start(userId: uid);
+                                   // no accounts at all: await search.start();
 ```
+
+> **Build setup.** The include brings the package's tables into your database,
+> so your app has to generate drift code in *modular* mode (`drift_dev:analyzer`
+> + `drift_dev:modular` in `build.yaml`, the default `drift_dev` builder off).
+> With the default monolithic builder your app would generate its own copy of
+> the package's row classes, and the engine — which finds its tables by their
+> generated types — would report "table not found". No `sqlite: modules:` entry
+> is needed: the FTS5 tables are created by the engine at runtime. A complete
+> `build.yaml` is in `example/todo_advanced/frontend/`.
 
 In a widget. The stream is built once — a field or `initState`, never
 `build`, which would start a new search on every frame:
@@ -140,6 +150,12 @@ Errors that are not about the row (`TimeoutException`, `SearchRetryLater`, or
 whatever `SearchConfig.isTransient` accepts) cost no attempt; everything else
 brings the document closer to `getStuckDocuments()`.
 
+Content is written as the callbacks answer, `SearchConfig.contentWriteChunk`
+texts per transaction, so a batch of big attachments is never held in memory
+all at once. `SearchConfig.maxContentLength` is the one knob that bounds the
+size of the index: longer texts are cut before they are written, and what is
+cut off is not found.
+
 ## Letters the index does not fold
 
 The tokenizer folds accents: `sehir` finds `şehir`, `cagri` finds `ÇAĞRI`, and
@@ -215,7 +231,7 @@ The old API is gone, not deprecated.
 | `SearchEngine(normalizer: …)` | nothing: the tokenizer folds accents; `SearchConfig.foldings` for the rest |
 | `SearchEngine(errorHandler: …)` | `engine.events` (`DocumentFailedEvent`, `IndexingErrorEvent`) |
 | `db.watchSearchGlobal(query:, userId:, …)` | `engine.watch(SearchQuery(text: …))` / `results(stream)` |
-| `GlobalSearch` (hit, with `hl*` marker strings) | `SearchHit` with `List<SearchSegment>`; `SearchDocument` is the write model |
+| `GlobalSearch` (hit, with `hl*` marker strings) | `SearchHit` with `List<SearchSegment>` |
 | `pending_search_items`, `search_index_cursors` | `search_queue`, `search_state`, `search_index` — `resetSearchSchema(m)` |
 | `global_search` (one FTS5 table) | one table per kind, created and swapped by the engine |
 

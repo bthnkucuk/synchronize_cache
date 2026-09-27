@@ -6,6 +6,7 @@
 import 'package:search_engine/search_engine.dart';
 import 'package:search_engine/src/internal/fts_query.dart';
 import 'package:search_engine/src/internal/query_folding.dart';
+import 'package:search_engine/src/models/search_document.dart';
 import 'package:test/test.dart';
 
 import 'support/harness.dart';

@@ -5,8 +5,9 @@ import 'package:search_engine/src/config.dart';
 import 'package:search_engine/src/internal/fts_index.dart';
 import 'package:search_engine/src/internal/fts_query.dart';
 import 'package:search_engine/src/internal/query_folding.dart';
-import 'package:search_engine/src/models/search_document.dart';
 import 'package:search_engine/src/internal/segments.dart';
+import 'package:search_engine/src/internal/sql_statement.dart';
+import 'package:search_engine/src/models/search_document.dart';
 import 'package:search_engine/src/models/search_query.dart';
 import 'package:search_engine/src/models/search_results.dart';
 import 'package:search_engine/src/search_database.dart';
@@ -205,6 +206,8 @@ final class DriftFtsSearchTransport implements SearchTransport {
     return plan.terms.isEmpty ? null : plan;
   }
 
+  /// Two statements: the page, which carries the total, and the highlights
+  /// of what is on it.
   Future<SearchGroup?> _group(FtsQuery plan) async {
     final page = await _rows(plan.page());
     if (page.isEmpty) return null;
@@ -216,7 +219,7 @@ final class DriftFtsSearchTransport implements SearchTransport {
     };
     return SearchGroup(
       kind: plan.kind,
-      total: (await _rows(plan.total())).single.read<int>('total'),
+      total: page.first.read<int>('total'),
       hits: [
         for (final row in page)
           _hit(plan.kind, row, marked[row.read<int>('fts_rowid')]),
@@ -233,7 +236,7 @@ final class DriftFtsSearchTransport implements SearchTransport {
     ];
     return SearchGroup(
       kind: plan.kind,
-      total: (await _rows(plan.fallbackTotal())).single.read<int>('total'),
+      total: page.first.read<int>('total'),
       hits: [
         for (final row in page)
           _hitOf(

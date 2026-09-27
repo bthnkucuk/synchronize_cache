@@ -5,6 +5,56 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Breaking
+
+- `SearchConfig.debounce` is now `SearchConfig.indexDebounce`: it is the
+  write-side delay before a pass. The search field's delay is
+  `results(debounce:)`, which is unchanged.
+- `SearchDocument` is no longer exported. It is the engine's write model,
+  built from the registered tables and never by an app; hits are
+  `SearchHit`. Its 0.2.x leftovers (`fromSql`, `hl*`, `displayed*`) are gone.
+
+### Added
+
+- `start()` without a user id: an app without accounts no longer invents
+  one. The default is `''`, the scope every row without an owner is indexed
+  under. `followUser` is unchanged.
+- `SearchConfig.progressInterval` (500 ms): how often a pass counts again
+  what is left, for `IndexingProgress.total`.
+- `SearchConfig.contentWriteChunk` (20): `content` texts written per
+  transaction, as the callbacks answer.
+- `SearchConfig.maxContentLength` (`null`): longer `content` is cut before it
+  is written — the one knob that bounds the index when attachments are big.
+
+### Changed
+
+Bookkeeping that grew with the size of the queue on every batch — O(n²/batch)
+over a backfill — is now per batch or per interval. Measured at 100,000
+queued rows (native SQLite, medians, both variants in the same test):
+
+- Taking the next batch reads it through `idx_search_queue_seq`, in `seq`
+  order, and stops at the batch size instead of reading and sorting the
+  whole kind: 8.8 ms → 0.5 ms per batch near the end of the queue.
+- A pass no longer counts what is left before every batch: once at its
+  start, when it has done all it knew of, and at most every
+  `progressInterval` — 501 → 101 counts in a 100,000-row pass of 500 batches,
+  and the count near the end reads what is left (7.5 ms → 0.1 ms). The last
+  `IndexingProgress` of a pass that ran to its end still has `done == total`.
+- `watchIndexState()` is throttled by `watchThrottle` (trailing, so the state
+  the index settles in is always delivered), reads the queue in one pass
+  instead of three (23.4 ms → 16.6 ms), shows a pass starting or ending and a
+  pause at once, and does not repeat an equal state. A 100-batch drain reads
+  it about 5 times instead of 102.
+- A search runs each kind's `MATCH` once: the page carries the kind's total
+  (`COUNT(*) OVER ()`), two statements per kind instead of three
+  (29.7 ms → 24.5 ms at 20,000 matches). Totals and paging are unchanged; a
+  page past the end of a kind still leaves the kind out.
+- The content pass writes as the callbacks answer, a chunk per transaction,
+  instead of holding a batch's texts until the last one answered: about two
+  chunks wait in memory instead of the whole batch.
+
 ## [0.3.0] - 2026-09-22
 
 Rewritten around what the database already knows: triggers queue every change,

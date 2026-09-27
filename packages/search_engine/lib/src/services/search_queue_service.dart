@@ -1,12 +1,10 @@
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:search_engine/src/config.dart';
+import 'package:search_engine/src/internal/due_query.dart';
 import 'package:search_engine/src/internal/queue_filters.dart';
 import 'package:search_engine/src/internal/search_schema.dart';
 import 'package:search_engine/src/internal/source_binding.dart';
-import 'package:search_engine/src/models/index_state.dart';
-import 'package:search_engine/src/tables/search_index.dart';
-import 'package:search_engine/src/tables/search_lookup.dart';
 import 'package:search_engine/src/tables/search_queue.dart';
 import 'package:search_engine/src/tables/search_queue.drift.dart';
 
@@ -26,7 +24,8 @@ final class SearchQueueService {
 
   SearchQueue get _q => _queue.asDslTable;
 
-  /// The next rows to index for [userId], oldest first.
+  /// The next rows to index for [userId], oldest first — through the
+  /// `seq` index, for the reason [DueQuery] gives.
   ///
   /// [afterSeq] is the drain's cursor within one run: a row that failed keeps
   /// its `seq` and is therefore left alone until the next run, while a row
@@ -41,24 +40,23 @@ final class SearchQueueService {
     required int limit,
   }) {
     if (kinds.isEmpty) return Future.value(const <SearchQueueRow>[]);
-    final nowMs = now.toUtc().millisecondsSinceEpoch;
-    final query = _db.select(_queue)
-      ..where(
-        (t) =>
-            ownedBy(t, userId) &
-            t.kind.isIn(kinds) &
-            t.seq.isBiggerThanValue(afterSeq) &
-            t.tryCount.isSmallerThanValue(maxTryCount) &
-            (t.nextAttemptAtMs.isNull() |
-                t.nextAttemptAtMs.isSmallerOrEqualValue(nowMs)),
-      )
-      ..orderBy([(t) => OrderingTerm(expression: t.seq)])
-      ..limit(limit);
-    return query.get();
+    final statement = DueQuery(
+      _queue,
+      userId: userId,
+      kinds: kinds,
+      afterSeq: afterSeq,
+      now: now,
+      maxTryCount: maxTryCount,
+    ).rows(limit: limit);
+    return _db
+        .customSelect(statement.sql, variables: statement.variables)
+        .asyncMap((row) => _queue.map(row.data))
+        .get();
   }
 
   /// How many rows [takeDue] would still take — what a pass reports as the
-  /// total it is working through.
+  /// total it is working through. Read through the same index, so a count
+  /// from a cursor near the end of the queue reads only what is left.
   Future<int> countDue({
     required String userId,
     required Set<String> kinds,
@@ -67,19 +65,18 @@ final class SearchQueueService {
     required int maxTryCount,
   }) async {
     if (kinds.isEmpty) return 0;
-    final nowMs = now.toUtc().millisecondsSinceEpoch;
-    final count = _q.entityId.count();
-    final query = _db.selectOnly(_queue)
-      ..addColumns([count])
-      ..where(
-        ownedBy(_q, userId) &
-            _q.kind.isIn(kinds) &
-            _q.seq.isBiggerThanValue(afterSeq) &
-            _q.tryCount.isSmallerThanValue(maxTryCount) &
-            (_q.nextAttemptAtMs.isNull() |
-                _q.nextAttemptAtMs.isSmallerOrEqualValue(nowMs)),
-      );
-    return (await query.getSingle()).read(count) ?? 0;
+    final statement = DueQuery(
+      _queue,
+      userId: userId,
+      kinds: kinds,
+      afterSeq: afterSeq,
+      now: now,
+      maxTryCount: maxTryCount,
+    ).count();
+    final row = await _db
+        .customSelect(statement.sql, variables: statement.variables)
+        .getSingle();
+    return row.read<int>('due');
   }
 
   /// Rows of [kind] that nobody has tried to write yet: what a rebuild is
@@ -319,75 +316,6 @@ final class SearchQueueService {
   /// The SQL name of [column], quoted — the only way identifiers reach the
   /// statements in this package.
   static String _name(Column<Object> column) => quoteIdentifier(column.name);
-
-  /// Makes every [watchState] stream read again, for the things that
-  /// change without a row changing — "a pass has started", "a pass is over".
-  void notifyChanged() => _db.markTablesUpdated([_queue]);
-
-  /// The numbers behind [IndexState], in one query.
-  ///
-  /// It reads from the source tables as well, although it does not select
-  /// from them: the trigger that queues a row runs inside SQLite, where
-  /// drift cannot see it, so a write to `project_notes` would otherwise not
-  /// refresh a count of what is queued. What the engine itself writes —
-  /// every acknowledgement, every failure — goes through drift and refreshes
-  /// it as a pass progresses.
-  Stream<IndexState> watchState({
-    required String userId,
-    required int maxTryCount,
-    required Set<ResultSetImplementation<Table, Object?>> sources,
-    required bool Function() isIndexing,
-    required bool Function() isPaused,
-  }) {
-    final lookupTable = lookupTableOf(_db);
-    final indexTable = searchIndexTable(_db);
-    final SearchLookup l = lookupTable.asDslTable;
-    final SearchIndex i = indexTable.asDslTable;
-    final lookup = quoteIdentifier(lookupTable.actualTableName);
-    final index = quoteIdentifier(indexTable.actualTableName);
-    final queue = quoteIdentifier(_queue.actualTableName);
-    final owned = '(${_name(_q.userId)} = ? OR ${_name(_q.userId)} = ?)';
-    // A kind that is being rebuilt holds two generations of lookup rows.
-    // Only the live one is what a user can find, so only it is counted: a
-    // status line that doubled its way through a rebuild would be a bug
-    // report.
-    final documents =
-        'SELECT COUNT(*) FROM $lookup l JOIN $index i '
-        'ON i.${_name(i.kind)} = l.${_name(l.kind)} '
-        'AND i.${_name(i.liveGeneration)} = l.${_name(l.generation)} '
-        'WHERE (l.${_name(l.userId)} = ? OR l.${_name(l.userId)} = ?)';
-    return _db
-        .customSelect(
-          'SELECT '
-          '($documents) AS documents, '
-          '(SELECT COUNT(*) FROM $queue WHERE $owned '
-          'AND ${_name(_q.tryCount)} < ?) AS queued, '
-          '(SELECT COUNT(*) FROM $queue WHERE $owned '
-          'AND ${_name(_q.tryCount)} >= ?) AS stuck, '
-          '(SELECT COUNT(*) FROM $queue WHERE $owned '
-          'AND ${_name(_q.tryCount)} < ? '
-          'AND ${_name(_q.contentPending)} = 1) AS content_pending',
-          variables: [
-            for (var i = 0; i < 4; i++) ...[
-              Variable.withString(userId),
-              Variable.withString(''),
-              if (i > 0) Variable.withInt(maxTryCount),
-            ],
-          ],
-          readsFrom: {_queue, lookupTable, indexTable, ...sources},
-        )
-        .watch()
-        .map(
-          (rows) => IndexState(
-            documents: rows.single.read<int>('documents'),
-            queued: rows.single.read<int>('queued'),
-            stuck: rows.single.read<int>('stuck'),
-            contentPending: rows.single.read<int>('content_pending'),
-            isIndexing: isIndexing(),
-            isPaused: isPaused(),
-          ),
-        );
-  }
 
   /// Keeps one unlucky row from storing a megabyte of stack trace.
   static String _shorten(String error) =>

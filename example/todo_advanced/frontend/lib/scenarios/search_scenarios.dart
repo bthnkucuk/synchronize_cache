@@ -618,7 +618,7 @@ SearchEngine<AppDatabase> _engine(
   return SearchEngine<AppDatabase>(
     db: ctx.db,
     config: appSearchConfig.copyWith(
-      debounce: config,
+      indexDebounce: config,
       // A failed document is due again at the next pass instead of in
       // minutes: a scenario that waits for a backoff is a scenario nobody
       // runs twice.

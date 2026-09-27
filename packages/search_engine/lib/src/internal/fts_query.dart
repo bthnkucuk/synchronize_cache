@@ -3,6 +3,7 @@ import 'package:meta/meta.dart';
 import 'package:search_engine/src/config.dart';
 import 'package:search_engine/src/internal/query_folding.dart';
 import 'package:search_engine/src/internal/segments.dart';
+import 'package:search_engine/src/internal/sql_statement.dart';
 import 'package:search_engine/src/models/search_query.dart';
 
 /// What the trigram tokenizer can index: nothing shorter than this.
@@ -29,10 +30,6 @@ final RegExp _whitespace = RegExp(r'\s+');
 const int _titleColumn = 2;
 const int _descriptionColumn = 3;
 const int _contentColumn = 4;
-
-/// One statement, with what has to be bound to it.
-@internal
-typedef Statement = ({String sql, List<Variable<Object>> variables});
 
 /// Builds the statements of a search over one kind's table.
 ///
@@ -95,8 +92,16 @@ final class FtsQuery {
     ].join(' AND ');
   }
 
-  /// The hits of one page: what matched, ordered and paged on the regular
-  /// table so that `scope` and recency are index lookups.
+  /// The hits of one page, and how many matches the kind has in all: what
+  /// matched, ordered and paged on the regular table so that `scope` and
+  /// recency are index lookups.
+  ///
+  /// The total rides along on every row, as a window over the whole match
+  /// that SQLite computes before it applies the limit. The `MATCH` — the
+  /// expensive part — therefore runs once for the page and its count, where
+  /// a `COUNT(*)` of its own would run it a second time. A page past the end
+  /// of the matches has no row to carry the total, and needs none: a kind
+  /// with nothing on the page is left out of the results.
   Statement page() {
     final order = query.sort == SearchSort.recency
         ? 'l.updated_at_ms DESC, m.rank'
@@ -104,7 +109,7 @@ final class FtsQuery {
     return (
       sql:
           'SELECT m.rowid AS fts_rowid, l.original_id, l.user_id, l.scope, '
-          'l.updated_at_ms '
+          'l.updated_at_ms, COUNT(*) OVER () AS total '
           'FROM (${_matching()}) m '
           'JOIN search_lookup l ON l.kind = ? AND l.generation = ? '
           'AND l.fts_rowid = m.rowid '
@@ -120,21 +125,6 @@ final class FtsQuery {
       ],
     );
   }
-
-  /// How many matches this kind has, page or no page.
-  Statement total() => (
-    sql:
-        'SELECT COUNT(*) AS total FROM (${_matching()}) m '
-        'JOIN search_lookup l ON l.kind = ? AND l.generation = ? '
-        'AND l.fts_rowid = m.rowid '
-        '${_scopeFilter()}',
-    variables: [
-      ..._matchingVariables(),
-      Variable.withString(kind),
-      Variable.withInt(generation),
-      ?_scopeVariable(),
-    ],
-  );
 
   /// The marked-up text of the rows on the page — the only ones a reader
   /// will see, and the only ones worth the work.
@@ -168,11 +158,12 @@ final class FtsQuery {
   /// For Chinese or Japanese one or two characters are a whole word, which
   /// is what this is for. What it cannot do is match the content, or fold
   /// anything the tokenizer would have folded: only the spellings of the
-  /// query are tried, and it reads every row of the kind.
+  /// query are tried, and it reads every row of the kind — once, with the
+  /// total riding along the way it does on [page].
   Statement fallbackPage() => (
     sql:
         'SELECT f.rowid AS fts_rowid, l.original_id, l.user_id, l.scope, '
-        'l.updated_at_ms, f.title, f.description '
+        'l.updated_at_ms, f.title, f.description, COUNT(*) OVER () AS total '
         'FROM $table f JOIN search_lookup l ON l.kind = ? AND l.generation = ? '
         'AND l.fts_rowid = f.rowid '
         'WHERE ${_owned('f')} AND ${_like()} ${_scopeFilter(join: 'AND')}'
@@ -185,22 +176,6 @@ final class FtsQuery {
       ?_scopeVariable(),
       Variable.withInt(query.limit),
       Variable.withInt(query.offset),
-    ],
-  );
-
-  /// See [fallbackPage].
-  Statement fallbackTotal() => (
-    sql:
-        'SELECT COUNT(*) AS total FROM $table f '
-        'JOIN search_lookup l ON l.kind = ? AND l.generation = ? '
-        'AND l.fts_rowid = f.rowid '
-        'WHERE ${_owned('f')} AND ${_like()} ${_scopeFilter(join: 'AND')}',
-    variables: [
-      Variable.withString(kind),
-      Variable.withInt(generation),
-      Variable.withString(userId),
-      ..._likeVariables(),
-      ?_scopeVariable(),
     ],
   );
 

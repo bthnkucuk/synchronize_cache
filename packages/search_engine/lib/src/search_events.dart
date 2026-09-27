@@ -42,9 +42,12 @@ final class const IndexingStarted(final int queued) implements SearchEvent {
   String toString() => 'IndexingStarted($queued queued)';
 }
 
-/// One batch of a pass is done. [total] is what the pass knows about so far;
-/// it grows when rows are written while it runs, and the last event of a
-/// pass always has `done == total`.
+/// One batch of a pass is done. [total] is what the pass knows about so far.
+///
+/// A pass counts what is left when it starts, when it has done all it knew
+/// of, and otherwise at most once per `SearchConfig.progressInterval`: a row
+/// written while it runs reaches [total] at the next count, not at once. The
+/// last event of a pass that ran to its end always has `done == total`.
 @immutable
 final class const IndexingProgress(final int done, final int total)
     implements SearchEvent {

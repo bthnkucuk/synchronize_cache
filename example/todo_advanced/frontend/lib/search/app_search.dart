@@ -128,7 +128,7 @@ class AppSearch {
   /// How long the engine waits after a write before indexing, so a burst of
   /// writes becomes one pass. The Search lab shows it next to the time it
   /// measures from a write to the first hit.
-  Duration get debounce => _config.debounce;
+  Duration get debounce => _config.indexDebounce;
 
   /// Installs the triggers, queues whatever was never indexed, and starts
   /// indexing in the background. It does not wait for the index to be

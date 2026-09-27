@@ -4,8 +4,12 @@
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
 import 'package:search_engine/search_engine.dart';
+import 'package:search_engine/src/internal/fts_query.dart';
+import 'package:search_engine/src/internal/query_folding.dart';
+import 'package:search_engine/src/models/search_document.dart';
 import 'package:test/test.dart';
 
+import 'support/cost.dart';
 import 'support/harness.dart';
 import 'support/test_database.dart';
 
@@ -105,14 +109,14 @@ void main() {
       );
 
       expect(results.hits.map((hit) => hit.id), equals(['r1']));
-      // The page, its highlights and the total — three statements, all of
-      // them about one table. (The fourth is the one read that says which
-      // generation of it is live.)
+      // The page, which carries the total, and its highlights — two
+      // statements, both about one table. (The third is the one read that
+      // says which generation of it is live.)
       final documents = [
         for (final statement in counter.selects)
           if (statement.contains('global_search__')) statement,
       ];
-      expect(documents, hasLength(3));
+      expect(documents, hasLength(2));
       for (final statement in documents) {
         expect(statement, contains('global_search__notes__g0'));
         expect(statement, isNot(contains('global_search__article__g0')));
@@ -311,6 +315,101 @@ void main() {
       await _settle();
 
       expect(pages, containsAllInOrder(<int>[0, 1, 0]));
+    });
+  });
+
+  group('a page and its total', () {
+    /// A kind with [rows] documents that all match "river".
+    Future<void> riverDocuments(int rows) async {
+      await db.customStatement(
+        'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n '
+        'WHERE i < ?) '
+        'INSERT INTO global_search__notes__g0 (rowid, original_id, user_id, '
+        "title, description, content) SELECT i, 'n' || i, 'u', "
+        "'note ' || i || ' about the river', 'a description', '' FROM n",
+        [rows],
+      );
+      await db.customStatement(
+        'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n '
+        'WHERE i < ?) '
+        'INSERT INTO search_lookup (original_id, kind, user_id, fts_rowid, '
+        "generation, updated_at_ms) SELECT 'n' || i, 'notes', 'u', i, 0, i "
+        'FROM n',
+        [rows],
+      );
+    }
+
+    FtsQuery river() => const FtsQuery(
+      query: SearchQuery(text: 'river'),
+      userId: 'u',
+      table: 'global_search__notes__g0',
+      kind: 'notes',
+      generation: 0,
+      folding: QueryFolding(),
+      config: SearchConfig(),
+    );
+
+    test('the page reads the match once and carries the total', () async {
+      await riverDocuments(50);
+      final page = river().page();
+
+      final plan = await planOf(db, page);
+      final rows = await db
+          .customSelect(page.sql, variables: page.variables)
+          .get();
+
+      expect(
+        plan.where((step) => step.contains('VIRTUAL TABLE')),
+        hasLength(1),
+        reason: 'one MATCH for the page and its count',
+      );
+      expect(rows, hasLength(20), reason: 'the page is the page');
+      expect(rows.map((row) => row.read<int>('total')).toSet(), equals({50}));
+    });
+
+    test('at 20,000 matches the page with its total costs less than the '
+        'page and a count of its own', () async {
+      await riverDocuments(20000);
+      final page = river().page();
+      // What a search ran before: the same page without the window, and a
+      // COUNT over the same match and join.
+      final pageAlone = (
+        sql: page.sql.replaceFirst(', COUNT(*) OVER () AS total', ''),
+        variables: page.variables,
+      );
+      final count = (
+        sql:
+            'SELECT COUNT(*) AS total'
+            '${page.sql.substring(page.sql.indexOf(' FROM ('), page.sql.indexOf(' ORDER BY '))}',
+        variables: page.variables.sublist(0, page.variables.length - 2),
+      );
+      final carried =
+          (await db.customSelect(page.sql, variables: page.variables).get())
+              .first
+              .read<int>('total');
+      final counted =
+          (await db
+                  .customSelect(count.sql, variables: count.variables)
+                  .getSingle())
+              .read<int>('total');
+      expect(carried, equals(counted), reason: 'the totals are unchanged');
+
+      final (together, apart) = await compareMedians(
+        () => run(db, page),
+        () async {
+          await run(db, pageAlone);
+          await run(db, count);
+        },
+      );
+
+      expect(together, lessThan(apart));
+      // Information only.
+      // ignore: avoid_print
+      print(
+        'a page and its total at $counted matches: one statement '
+        '${together.inMicroseconds / 1000} ms, page + count '
+        '${apart.inMicroseconds / 1000} ms',
+      );
     });
   });
 

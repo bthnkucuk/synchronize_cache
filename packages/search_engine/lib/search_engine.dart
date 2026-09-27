@@ -48,7 +48,6 @@ library;
 
 export 'src/config.dart';
 export 'src/exceptions.dart';
-export 'src/models/search_document.dart';
 export 'src/models/index_state.dart';
 export 'src/models/index_stats.dart';
 export 'src/models/search_dependency.dart';

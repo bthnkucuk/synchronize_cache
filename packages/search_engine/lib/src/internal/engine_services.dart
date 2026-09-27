@@ -8,6 +8,7 @@ import 'package:search_engine/src/search_events.dart';
 import 'package:search_engine/src/services/backfill_service.dart';
 import 'package:search_engine/src/services/content_service.dart';
 import 'package:search_engine/src/services/index_service.dart';
+import 'package:search_engine/src/services/index_state_service.dart';
 import 'package:search_engine/src/services/search_queue_service.dart';
 import 'package:search_engine/src/services/search_state_service.dart';
 import 'package:search_engine/src/services/search_trigger_service.dart';
@@ -38,6 +39,7 @@ final class SearchServices {
     return SearchServices._(
       queue: queue,
       state: state,
+      indexState: IndexStateService(db, throttle: config.watchThrottle),
       triggers: SearchTriggerService(db),
       index: IndexService(
         db: db,
@@ -66,6 +68,7 @@ final class SearchServices {
   SearchServices._({
     required this.queue,
     required this.state,
+    required this.indexState,
     required this.triggers,
     required this.index,
     required this.backfill,
@@ -77,6 +80,9 @@ final class SearchServices {
 
   /// What the engine remembers per (user, kind).
   final SearchStateService state;
+
+  /// The numbers of a status line: documents, queued, stuck.
+  final IndexStateService indexState;
 
   /// The SQLite triggers that fill the queue.
   final SearchTriggerService triggers;

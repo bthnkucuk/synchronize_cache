@@ -10,7 +10,11 @@ import 'package:search_engine/src/models/search_results.dart';
 /// without leaking implementation details.
 ///
 /// The default implementation is `DriftFtsSearchTransport`, which the engine
-/// builds when no transport is passed.
+/// builds when no transport is passed; pass one yourself to index into a
+/// database that is not the engine's own. The write side takes the engine's
+/// internal document model, which this package does not export: documents
+/// are the engine's to build, and a backend of another kind is written
+/// inside this package, next to the model it depends on.
 abstract interface class const SearchTransport() {
   /// Makes the backend ready for exactly these [kinds] and returns the ones
   /// whose documents have to be written again — a rebuild that was

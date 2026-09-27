@@ -61,7 +61,24 @@ final class IndexService {
     required String userId,
     bool Function() shouldContinue = _always,
   }) async {
+    if (!shouldContinue()) return const IndexStats();
     final kinds = _bindings.keys.toSet();
+    Future<int> countFrom(int afterSeq) => _queue.countDue(
+      userId: userId,
+      kinds: kinds,
+      afterSeq: afterSeq,
+      now: _clock(),
+      maxTryCount: _config.maxTryCount,
+    );
+
+    var total = await countFrom(0);
+    // A pass with nothing to do says nothing at all: the engine wakes up
+    // after every write, and most of those wake-ups find their work already
+    // done by the one before.
+    if (total == 0) return const IndexStats();
+    _events.emit(IndexingStarted(total));
+    var countedAt = _clock();
+
     final failures = FailureReporter(
       events: _events,
       cap: _config.maxFailureEventsPerDrain,
@@ -70,25 +87,8 @@ final class IndexService {
     var stats = const IndexStats();
     var afterSeq = 0;
     var done = 0;
-    var started = false;
 
     while (shouldContinue()) {
-      final due = await _queue.countDue(
-        userId: userId,
-        kinds: kinds,
-        afterSeq: afterSeq,
-        now: _clock(),
-        maxTryCount: _config.maxTryCount,
-      );
-      if (!started) {
-        // A pass with nothing to do says nothing at all: the engine wakes up
-        // after every write, and most of those wake-ups find their work
-        // already done by the one before.
-        if (due == 0) return stats;
-        _events.emit(IndexingStarted(due));
-        started = true;
-      }
-
       final batch = await _queue.takeDue(
         userId: userId,
         kinds: kinds,
@@ -97,21 +97,37 @@ final class IndexService {
         maxTryCount: _config.maxTryCount,
         limit: _config.batchSize,
       );
-      if (batch.isEmpty) break;
+      if (batch.isEmpty) {
+        // Nothing is left behind the cursor, so the total is what was done.
+        // It only differs when rows the count saw left the queue by another
+        // way — a `clear()` of the shared rows, a delete from another
+        // connection.
+        if (done > 0 && done != total) {
+          _events.emit(IndexingProgress(done, done));
+        }
+        break;
+      }
       afterSeq = batch.last.seq;
       stats += await _indexBatch(batch, failures);
       done += batch.length;
-      // `due` was counted before this batch and from the same cursor, so the
-      // total grows when writes arrive while the pass runs, and the last
-      // event of a pass always says `done == total`.
-      _events.emit(IndexingProgress(done, done + due - batch.length));
+      // A count reads every row that is left, so it is not taken per batch:
+      // once the pass has done what it knew of, and otherwise at most once
+      // per progressInterval. The first keeps the promise of the last event
+      // of a pass, `done == total`; the second is how rows written while the
+      // pass runs reach the total.
+      if (done >= total ||
+          _clock().difference(countedAt) >= _config.progressInterval) {
+        total = done + await countFrom(afterSeq);
+        countedAt = _clock();
+      }
+      _events.emit(IndexingProgress(done, total));
       // A backfill can be hundreds of batches; give whatever else is running
       // — a UI, the sync engine — its turn between them.
       await Future<void>.delayed(Duration.zero);
     }
 
     failures.finish();
-    if (started) _events.emit(IndexingCompleted(stats, took.elapsed));
+    _events.emit(IndexingCompleted(stats, took.elapsed));
     return stats;
   }
 

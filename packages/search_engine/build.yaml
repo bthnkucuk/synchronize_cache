@@ -11,9 +11,9 @@ targets:
           generate_values_in_copy_with: true
           named_parameters: true
           named_parameters_always_required: false
-          sqlite:
-            modules:
-              - fts5
+          # The FTS5 tables are created at runtime, one per kind; the .drift
+          # include declares only regular tables, so no `sqlite: modules:`.
+          fatal_warnings: true
 
       drift_dev:modular:
         enabled: true

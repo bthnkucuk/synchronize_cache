@@ -1,10 +1,14 @@
 import 'dart:async';
 
+import 'package:drift/drift.dart' hide isNull, isNotNull;
+import 'package:drift/native.dart';
 import 'package:search_engine/search_engine.dart';
+import 'package:search_engine/src/services/content_service.dart';
 import 'package:test/test.dart';
 
 import '../support/harness.dart';
 import '../support/hook_transport.dart';
+import '../support/statement_log.dart';
 import '../support/test_database.dart';
 
 /// An error that means nothing to the engine — a row it cannot make sense of.
@@ -196,7 +200,7 @@ void main() {
           notesWithContent(db, content: (note) async => throw const _Offline()),
         ],
         config: const SearchConfig(
-          debounce: Duration(seconds: 30),
+          indexDebounce: Duration(seconds: 30),
           backoffMin: Duration(minutes: 1),
           backoffMax: Duration(hours: 1),
         ).copyWith(isTransient: (e) => e is _Offline),
@@ -390,6 +394,126 @@ void main() {
       document.updatedAtMs,
       equals(DateTime.utc(2026, 1, 1).millisecondsSinceEpoch),
     );
+  });
+
+  group('writing what comes back', () {
+    const notes = 100;
+    const chunk = 20;
+
+    Future<void> putNotes(TestDatabase db) async {
+      for (var i = 0; i < notes; i++) {
+        await putNote(db, id: 'n$i', title: 'note $i');
+      }
+    }
+
+    test('texts are written a chunk per transaction', () async {
+      final log = StatementLog();
+      final watched = TestDatabase(NativeDatabase.memory().interceptWith(log));
+      addTearDown(watched.close);
+      final search = engineFor(
+        watched,
+        tables: [
+          notesWithContent(
+            watched,
+            content: (note) async => 'the text of ${note.id}',
+          ),
+        ],
+        config: quiet.copyWith(contentWriteChunk: chunk),
+      );
+      await search.start(userId: 'u1');
+      await putNotes(watched);
+      log.reset();
+
+      final stats = await search.indexNow();
+
+      expect(stats.contentResolved, equals(notes));
+      expect(
+        log.transactions,
+        equals(1 + (notes / chunk).ceil()),
+        reason: 'one for the documents, then one per chunk of texts',
+      );
+      expect(await hits(search, 'the text of n99'), equals(['n99']));
+    });
+
+    test('texts are written as they arrive, not once the batch has '
+        'answered', () async {
+      var answered = 0;
+      var written = 0;
+      var waiting = 0;
+      final search = engineFor(
+        db,
+        tables: [
+          notesWithContent(
+            db,
+            content: (note) async {
+              await Future<void>.delayed(Duration.zero);
+              answered++;
+              waiting = answered - written > waiting
+                  ? answered - written
+                  : waiting;
+              return 'the text of ${note.id}';
+            },
+          ),
+        ],
+        transport: HookTransport(
+          DriftFtsSearchTransport(db),
+          onUpsertContent: (_) async => written++,
+        ),
+        config: quiet.copyWith(contentWriteChunk: chunk),
+      );
+      await search.start(userId: 'u1');
+      await putNotes(db);
+
+      await search.indexNow();
+
+      expect(written, equals(notes));
+      expect(
+        waiting,
+        lessThanOrEqualTo(2 * chunk + quiet.contentConcurrency),
+        reason:
+            'no more than about two chunks of text may wait in memory '
+            '(at most $waiting did)',
+      );
+    });
+
+    test('a content longer than maxContentLength is cut before it is '
+        'written', () async {
+      final search = engineFor(
+        db,
+        tables: [
+          notesWithContent(
+            db,
+            content: (note) async => 'beginning ${'x' * 100} ending',
+          ),
+        ],
+        config: quiet.copyWith(maxContentLength: 40),
+      );
+      await search.start(userId: 'u1');
+      await putNote(db, id: 'n1', title: 'a long one');
+
+      await search.indexNow();
+
+      expect(await hits(search, 'beginning'), equals(['n1']));
+      expect(
+        await hits(search, 'ending'),
+        isEmpty,
+        reason: 'what is cut off is not found',
+      );
+      final stored = await db
+          .customSelect('SELECT content FROM global_search__notes__g0')
+          .getSingle();
+      expect(stored.read<String>('content'), hasLength(40));
+    });
+
+    test('a cut never leaves half a character behind', () {
+      const text = 'ab😀cd';
+
+      expect(cutContent(text, 3), equals('ab'));
+      expect(cutContent(text, 4), equals('ab😀'));
+      expect(cutContent(text, null), equals(text));
+      expect(cutContent(text, 100), equals(text));
+      expect(cutContent(text, 0), isEmpty);
+    });
   });
 
   test('a soft-deleted row keeps no document and no content', () async {

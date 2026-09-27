@@ -4,6 +4,7 @@ import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:search_engine/src/config.dart';
 import 'package:search_engine/src/exceptions.dart';
+import 'package:search_engine/src/internal/chunked_writer.dart';
 import 'package:search_engine/src/internal/concurrency.dart';
 import 'package:search_engine/src/internal/failure_reporter.dart';
 import 'package:search_engine/src/internal/source_binding.dart';
@@ -22,6 +23,9 @@ typedef PendingContent = ({
   SourceBinding binding,
   TypedResult source,
 });
+
+/// What a `content` callback returned, on its way into the index.
+typedef _Resolved = ({SearchQueueRow row, String content});
 
 /// The second pass: the text that is not in the row.
 ///
@@ -53,21 +57,31 @@ final class ContentService {
   ) async {
     if (pending.isEmpty) return const IndexStats();
 
-    // 1. Run the callbacks — outside any transaction, because they wait for
-    //    things the database knows nothing about.
-    final resolved = <({PendingContent item, String content})>[];
     final failed = <({SearchQueueRow row, Object error})>[];
     final postponed = <({SearchQueueRow row, Object error, bool givenUp})>[];
+    var resolved = 0;
 
+    // 1. Run the callbacks — outside any transaction, because they wait for
+    //    things the database knows nothing about — and write what they
+    //    return as it arrives, SearchConfig.contentWriteChunk texts per
+    //    transaction. Held until the last callback had answered, a batch of
+    //    big attachments would be a batch of them in memory at once.
+    final writer = ChunkedWriter<_Resolved>(
+      size: _config.contentWriteChunk,
+      write: (chunk) => _write(chunk, failed),
+    );
     await forEachLimited(
       pending,
       limit: _config.contentConcurrency,
       task: (item) async {
+        // A chunk the database would not take at all ends the pass; fetching
+        // more for it would be work for nobody. What is left stays queued.
+        if (writer.hasFailed) return;
+        final String content;
         try {
-          final content = await item.binding.contentOf!(
+          content = await item.binding.contentOf!(
             item.binding.rowOf(item.source),
           );
-          resolved.add((item: item, content: content));
         } catch (error) {
           // An error the row is not to blame for costs it no attempt — until
           // it has been failing for so long that there is nothing to wait
@@ -81,35 +95,18 @@ final class ContentService {
           } else {
             failed.add((row: item.row, error: error));
           }
+          return;
         }
+        resolved++;
+        await writer.add((
+          row: item.row,
+          content: cutContent(content, _config.maxContentLength),
+        ));
       },
     );
+    await writer.close();
 
-    // 2. Write what came back, all of it in one transaction.
-    if (resolved.isNotEmpty) {
-      await _transport.writeBatch(() async {
-        for (final entry in resolved) {
-          final row = entry.item.row;
-          try {
-            // Both writes carry the `seq` that was read: a callback that
-            // comes back after its row changed again writes nothing, and the
-            // newer version stays queued for its own pass.
-            await _transport.upsertContent(
-              originalId: row.entityId,
-              kind: row.kind,
-              userId: row.userId,
-              content: entry.content,
-              ifQueuedSeq: row.seq,
-            );
-            await _queue.ack(row);
-          } catch (error) {
-            failed.add((row: row, error: error));
-          }
-        }
-      });
-    }
-
-    // 3. Book what did not work out, and say so.
+    // 2. Book what did not work out, and say so.
     final now = _clock();
     await _queue.failAll(failed, now: now, config: _config);
     await _queue.postponeAll(postponed, now: now, config: _config);
@@ -133,11 +130,36 @@ final class ContentService {
     }
 
     return IndexStats(
-      contentResolved: resolved.length,
+      contentResolved: resolved,
       contentPending: failed.length + postponed.length,
       failed: failed.length + postponed.length,
     );
   }
+
+  /// Writes one chunk in one transaction, each text still on its own: a
+  /// write that fails is that row's failure, and the chunk commits.
+  Future<void> _write(
+    List<_Resolved> chunk,
+    List<({SearchQueueRow row, Object error})> failed,
+  ) => _transport.writeBatch(() async {
+    for (final entry in chunk) {
+      try {
+        // Both writes carry the `seq` that was read: a callback that comes
+        // back after its row changed again writes nothing, and the newer
+        // version stays queued for its own pass.
+        await _transport.upsertContent(
+          originalId: entry.row.entityId,
+          kind: entry.row.kind,
+          userId: entry.row.userId,
+          content: entry.content,
+          ifQueuedSeq: entry.row.seq,
+        );
+        await _queue.ack(entry.row);
+      } catch (error) {
+        failed.add((row: entry.row, error: error));
+      }
+    }
+  });
 
   /// Whether this document has been waiting for its content for longer than
   /// [SearchConfig.contentGiveUpAfter].
@@ -156,4 +178,19 @@ final class ContentService {
       error is TimeoutException ||
       error is SearchRetryLater ||
       (_config.isTransient?.call(error) ?? false);
+}
+
+/// [content], cut to [maxLength] UTF-16 code units — what `String.length`
+/// counts — or as it is when [maxLength] is `null`.
+///
+/// Never between the two halves of a character outside the Basic
+/// Multilingual Plane (an emoji, most CJK extensions): half a character is
+/// not text, and SQLite would store it as a replacement character.
+@internal
+String cutContent(String content, int? maxLength) {
+  if (maxLength == null || content.length <= maxLength) return content;
+  if (maxLength <= 0) return '';
+  final last = content.codeUnitAt(maxLength - 1);
+  final splitsAPair = last >= 0xD800 && last <= 0xDBFF;
+  return content.substring(0, splitsAPair ? maxLength - 1 : maxLength);
 }

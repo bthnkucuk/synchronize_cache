@@ -33,14 +33,15 @@ import 'package:synchronized/synchronized.dart';
 /// ```dart
 /// final search = SearchEngine(
 ///   db: db,
-///   config: const SearchConfig(normalizer: normalizeForSearch),
+///   config: const SearchConfig(foldings: {SearchFolding.turkish}),
 ///   tables: [
 ///     db.projectNotes,                              // columns say it all
 ///     SearchableTable.of(db.todos, kind: 'todo'),   // overrides
 ///   ],
 /// );
 ///
-/// search.followUser(auth.userIds);   // or start(userId:) / stop() by hand
+/// search.followUser(auth.userIds);   // or start(userId:) / stop() by hand;
+///                                    // start() in an app without accounts
 ///
 /// final results = await search.search(const SearchQuery(text: 'rhubarb'));
 /// for (final group in results.groups) {
@@ -63,9 +64,9 @@ class SearchEngine<DB extends GeneratedDatabase>({
   /// index in the same database.
   SearchTransport? transport,
 
-  /// Where the engine reads the time: retry schedules, backoff, the moment a
-  /// backfill happened. Only tests pass it, to move time on instead of
-  /// waiting for it.
+  /// Where the engine reads the time: retry schedules, backoff, how often a
+  /// pass counts what is left, the moment a backfill happened. Only tests
+  /// pass it, to move time on instead of waiting for it.
   @visibleForTesting DateTime Function()? clock,
 }) {
   this {
@@ -92,12 +93,10 @@ class SearchEngine<DB extends GeneratedDatabase>({
     clock: _now,
   );
   late final WakeUps _wakeUps = WakeUps(
-    debounce: _config.debounce,
+    debounce: _config.indexDebounce,
     onWake: _drainInBackground,
   );
-  late final PauseSwitch _pause = PauseSwitch(
-    onChanged: _services.queue.notifyChanged,
-  );
+  late final PauseSwitch _pause = PauseSwitch(onChanged: _stateChanged);
   late final AfterPass _afterPass = AfterPass(
     queue: _services.queue,
     transport: _transport,
@@ -123,6 +122,11 @@ class SearchEngine<DB extends GeneratedDatabase>({
       StreamController<SearchEvent>.broadcast();
   final StreamController<String?> _userChanges =
       StreamController<String?>.broadcast();
+
+  /// "A pass started", "a pass is over", "paused", "resumed": engine state
+  /// that no table holds, told to the streams that show it.
+  final StreamController<void> _stateChanges =
+      StreamController<void>.broadcast();
 
   String? _userId;
   bool _disposed = false;
@@ -156,7 +160,9 @@ class SearchEngine<DB extends GeneratedDatabase>({
   /// The signed-in user whose rows are being indexed, `null` while stopped.
   String? get userId => _userId;
 
-  /// The index backend — query it until the engine's own query API lands.
+  /// The index backend the engine writes to and searches: the one passed to
+  /// the constructor, or the SQLite FTS5 index it built for [SearchEngine]'s
+  /// database.
   SearchTransport get transport => _transport;
 
   /// The configuration this engine was built with.
@@ -176,7 +182,12 @@ class SearchEngine<DB extends GeneratedDatabase>({
   ///
   /// Calling it again for another user switches: the rows of the first user
   /// stay indexed and searchable when that user signs in again.
-  Future<void> start({required String userId}) {
+  ///
+  /// An app without accounts calls `start()`: [userId] defaults to `''`,
+  /// the scope every row without an owner is indexed under — the rows of a
+  /// table without a user column, and those whose user column is null or
+  /// empty. There is no user id to invent.
+  Future<void> start({String userId = ''}) {
     _checkNotDisposed();
     return _lifecycle.synchronized(() async {
       _checkNotDisposed();
@@ -218,9 +229,10 @@ class SearchEngine<DB extends GeneratedDatabase>({
 
   /// Indexes everything that is due right now and reports what it did.
   ///
-  /// What tests and "the sync has finished" hooks call: it ignores the
-  /// debounce and takes batch after batch until nothing is left. Documents
-  /// that failed wait for their backoff instead of being tried again here.
+  /// What tests and "the sync has finished" hooks call: it ignores
+  /// [SearchConfig.indexDebounce] and takes batch after batch until nothing
+  /// is left. Documents that failed wait for their backoff instead of being
+  /// tried again here.
   Future<IndexStats> indexNow() {
     _requireUser('indexNow()');
     if (isPaused) {
@@ -453,16 +465,24 @@ class SearchEngine<DB extends GeneratedDatabase>({
 
   /// How far the index is, and whether it is moving — for a status line. It
   /// follows the signed-in user and reports zeroes while nobody is.
+  ///
+  /// Throttled like [watch]: while a pass writes batch after batch the
+  /// numbers are read again at most once per `SearchConfig.watchThrottle`,
+  /// and always once more after the last write, so the state the index
+  /// settles in is the one that is shown. A pass starting or ending, and a
+  /// pause, are shown at once. A state equal to the one before is not
+  /// emitted again.
   Stream<IndexState> watchIndexState() => _userChanges.stream
       .startWith(_userId)
       .distinct()
       .switchMap(
         (userId) => userId == null
             ? Stream.value(const IndexState())
-            : _services.queue.watchState(
+            : _services.indexState.watch(
                 userId: userId,
                 maxTryCount: _config.maxTryCount,
                 sources: _watchedTables,
+                engineChanges: _stateChanges.stream,
                 isIndexing: () => _isIndexing,
                 isPaused: () => isPaused,
               ),
@@ -497,6 +517,7 @@ class SearchEngine<DB extends GeneratedDatabase>({
     _userId = null;
     unawaited(_wakeUps.detach());
     unawaited(_userChanges.close());
+    unawaited(_stateChanges.close());
     unawaited(_events.close());
   }
 
@@ -537,7 +558,7 @@ class SearchEngine<DB extends GeneratedDatabase>({
     if (userId == null) {
       throw StateError(
         'SearchEngine.$call has no user to work for. Call '
-        'start(userId: …) first.',
+        'start(userId: …) first — or start() in an app without accounts.',
       );
     }
     return userId;
@@ -576,7 +597,11 @@ class SearchEngine<DB extends GeneratedDatabase>({
   void _setIndexing({required bool indexing}) {
     if (_isIndexing == indexing || _disposed) return;
     _isIndexing = indexing;
-    _services.queue.notifyChanged();
+    _stateChanged();
+  }
+
+  void _stateChanged() {
+    if (!_stateChanges.isClosed) _stateChanges.add(null);
   }
 
   /// Schedules the next pass for the earliest document that is waiting out a

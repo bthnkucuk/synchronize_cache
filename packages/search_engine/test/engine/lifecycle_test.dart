@@ -1,4 +1,5 @@
 import 'package:search_engine/search_engine.dart';
+import 'package:search_engine/src/models/search_document.dart';
 import 'package:test/test.dart';
 
 import '../support/harness.dart';
@@ -62,6 +63,25 @@ void main() {
       await search.indexNow();
       expect(await hits(search, 'other user'), equals(['n2']));
     });
+  });
+
+  test('an app without accounts starts without a user id', () async {
+    await putTag(db, id: 't1', label: 'a shared tag');
+    await putNote(db, id: 'n1', userId: '', title: 'a note without an owner');
+    await putNote(db, id: 'n2', title: 'a note of a signed-in user');
+    final search = engineFor(db, tables: [db.notes, db.tags]);
+
+    await search.start();
+    await search.indexNow();
+
+    expect(search.userId, isEmpty, reason: "'' is the shared scope");
+    expect(await hits(search, 'shared tag'), equals(['t1']));
+    expect(await hits(search, 'without an owner'), equals(['n1']));
+    expect(
+      await hits(search, 'signed-in user'),
+      isEmpty,
+      reason: 'a row with an owner waits for that owner',
+    );
   });
 
   group('backfill', () {
@@ -242,7 +262,9 @@ void main() {
       () async {
         final search = engineFor(
           db,
-          config: quiet.copyWith(debounce: const Duration(milliseconds: 5)),
+          config: quiet.copyWith(
+            indexDebounce: const Duration(milliseconds: 5),
+          ),
         );
         await search.start(userId: 'u1');
 
@@ -258,7 +280,7 @@ void main() {
     test('a stopped engine does not index anything', () async {
       final search = engineFor(
         db,
-        config: quiet.copyWith(debounce: const Duration(milliseconds: 5)),
+        config: quiet.copyWith(indexDebounce: const Duration(milliseconds: 5)),
       );
       await search.start(userId: 'u1');
       await search.stop();

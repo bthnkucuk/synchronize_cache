@@ -13,7 +13,7 @@ void main() {
     search = engineFor(
       db,
       tables: [db.notes],
-      config: quiet.copyWith(debounce: const Duration(milliseconds: 5)),
+      config: quiet.copyWith(indexDebounce: const Duration(milliseconds: 5)),
     );
     await search.start(userId: 'u1');
   });

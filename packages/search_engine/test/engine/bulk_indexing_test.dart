@@ -154,11 +154,14 @@ void main() {
     expect(await queued(db), isEmpty);
     expect(await hits(search, 'bulk content of n4999'), equals(['n4999']));
 
-    // Two transactions per batch: the documents, then their content.
+    // One transaction per batch for the documents, and one per
+    // contentWriteChunk texts for their content: chunks, never documents.
+    final contentChunks = (rows / const SearchConfig().contentWriteChunk)
+        .ceil();
     expect(
       counter.transactions,
-      lessThanOrEqualTo(batches * 2 + 2),
-      reason: 'the content pass must write a batch at a time as well',
+      lessThanOrEqualTo(batches + contentChunks + 2),
+      reason: 'the content pass must write a chunk at a time as well',
     );
     expect(counter.sourceLoads, lessThanOrEqualTo(batches + 1));
 
