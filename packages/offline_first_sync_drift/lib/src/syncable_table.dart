@@ -38,6 +38,27 @@ class SyncableTable<T> {
   /// Gets an entity updatedAt. By default searches common timestamp fields.
   final DateTime Function(T entity)? getUpdatedAt;
 
+  /// The column of [table] whose value is the entity id this library keys
+  /// operations on — what [idOf] returns — or null when the table offers
+  /// none.
+  ///
+  /// A single-column primary key is the app's own statement of what
+  /// identifies a row, so it is taken as it stands, also when it is named
+  /// something other than `id`. A table keyed on several columns
+  /// (`primaryKey => {userId, id}`, how an app that holds more than one
+  /// account at a time declares its tables) carries the entity id in its
+  /// `id` column instead.
+  ///
+  /// Null means the engine cannot pick one row out by its entity id: it then
+  /// leaves the row alone and says so rather than guess a column. Give such
+  /// a table a column named `id` holding the entity id, or a single-column
+  /// primary key.
+  GeneratedColumn<Object>? get entityIdColumn {
+    final pk = table.$primaryKey;
+    if (pk.length == 1) return pk.first;
+    return table.columnsByName[SyncFields.id];
+  }
+
   /// Gets Insertable from an entity.
   Insertable<T> getInsertable(T entity) {
     if (toInsertable != null) {

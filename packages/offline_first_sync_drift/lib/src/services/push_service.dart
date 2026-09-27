@@ -413,22 +413,22 @@ final class PushService {
   }
 
   /// Read the local row's `updated_at` for `(kind, id)` via a generic SELECT
-  /// keyed on the registered table's primary-key column. Returns `null` if the
-  /// row is absent or the table has a composite primary key (defensive — keep
-  /// the op's existing `baseUpdatedAt` rather than guess).
+  /// keyed on the column that holds the entity id
+  /// ([SyncableTable.entityIdColumn]). Returns `null` if the row is absent or
+  /// the table has no such column (defensive — keep the op's existing
+  /// `baseUpdatedAt` rather than guess).
   Future<DateTime?> _readLocalUpdatedAt(
     SyncableTable<dynamic> tableConfig,
     String id,
   ) async {
-    final pk = tableConfig.table.$primaryKey;
-    if (pk.length != 1) return null;
+    final idColumn = tableConfig.entityIdColumn;
+    if (idColumn == null) return null;
 
-    final pkColumn = pk.first.name;
     final tableName = tableConfig.table.actualTableName;
 
     final rows = await _db
         .customSelect(
-          'SELECT * FROM $tableName WHERE $pkColumn = ? LIMIT 1',
+          'SELECT * FROM "$tableName" WHERE "${idColumn.name}" = ? LIMIT 1',
           variables: [Variable.withString(id)],
           readsFrom: {tableConfig.table},
         )

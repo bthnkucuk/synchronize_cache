@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `SyncableTable.entityIdColumn`: the column whose value is the entity id
+  this library keys operations on — the single primary-key column when there
+  is one, otherwise the column named `id`, and null when the table has
+  neither.
+
+### Fixed
+
+- **Discarding a creation now removes its row on tables keyed on more than
+  one column.** `dropStuckOperations()` removes the local row when the server
+  answers "not found", but it only did so for tables with a single-column
+  primary key — an app that scopes every table to its owner
+  (`primaryKey => {userId, id}`) got the operation dropped and the row left
+  behind, the orphan that looks synced this method exists to prevent. The row
+  is now found by `SyncableTable.entityIdColumn`. A table that has no such
+  column keeps its row (nothing is guessed, a delete on the wrong column
+  would take rows the user still wants) and reports a `DatabaseException` on
+  the events stream, naming the table and the column it lacks; its operations
+  are dropped as asked. A row the database itself refuses to delete is
+  reported the same way, with its own message rather than the one about
+  restoring a row from the server.
+- **A base version keeps its microseconds on tables keyed on more than one
+  column.** An operation enqueued before the outbox stored microseconds has a
+  base truncated to milliseconds; the push recovers the full-precision value
+  from the unchanged local row, which it could only find on a table with a
+  single-column primary key. Everywhere else the truncated base went out and
+  a server that compares versions for equality rejected it as stale. That
+  lookup now uses `SyncableTable.entityIdColumn` too, and quotes the
+  identifiers it interpolates.
+
 ## [0.2.4] - 2026-09-21
 
 ### Fixed

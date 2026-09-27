@@ -122,50 +122,93 @@ final class StuckOperationsService<DB extends GeneratedDatabase> {
     await _db.transaction(() async {
       // An edit made while the server was being asked owns the row now.
       if (!await _hasLiveOps(kind, id)) {
-        try {
-          if (serverRow != null) {
+        if (serverRow != null) {
+          try {
             await _db.into(tableConfig.table).insertOnConflictUpdate(serverRow);
-          } else if (result is FetchNotFound) {
-            await _deleteLocalRow(tableConfig, id);
+          } on Object catch (e, st) {
+            _reportUnrestoredRow(kind, id, e, st);
           }
-        } on Object catch (e, st) {
-          _reportUnrestoredRow(kind, id, e, st);
+        } else if (result is FetchNotFound) {
+          try {
+            await _deleteLocalRow(tableConfig, id);
+          } on Object catch (e, st) {
+            _reportUnremovedRow(kind, id, e, st);
+          }
         }
       }
       await _outbox.ack(opIds);
     });
   }
 
+  /// Removes the local row of `(kind, [id])`, keyed on the column that holds
+  /// the entity id.
+  ///
+  /// Throws a [DatabaseException] when the table has no such column, so that
+  /// the caller reports it and leaves the row alone: a delete keyed on a
+  /// guessed column would take rows the user still wants.
   Future<void> _deleteLocalRow(
     SyncableTable<dynamic> tableConfig,
     String id,
   ) async {
-    final pk = tableConfig.table.$primaryKey;
-    if (pk.length != 1) return;
+    final table = tableConfig.table;
+    final idColumn = tableConfig.entityIdColumn;
+    if (idColumn == null) {
+      throw DatabaseException(
+        'Cannot remove the local row of "${tableConfig.kind}" $id, which the '
+        'server does not have: table "${table.actualTableName}" has no '
+        'single-column primary key and no column named "${SyncFields.id}" to '
+        'match the entity id against. The row stays as it is; give the table '
+        'a column named "${SyncFields.id}" holding the entity id, or a '
+        'single-column primary key.',
+      );
+    }
     await _db.customUpdate(
-      'DELETE FROM "${tableConfig.table.actualTableName}" '
-      'WHERE "${pk.first.name}" = ?',
+      'DELETE FROM "${table.actualTableName}" WHERE "${idColumn.name}" = ?',
       variables: [Variable.withString(id)],
-      updates: {tableConfig.table},
+      updates: {table},
       updateKind: UpdateKind.delete,
     );
   }
 
+  /// The operations of `(kind, [id])` were dropped as asked, but the server
+  /// has a row this app could not write back.
   void _reportUnrestoredRow(
     String kind,
     String id,
     Object error,
     StackTrace stackTrace,
-  ) {
+  ) => _reportRow(
+    'Dropped the stuck operations of "$kind" $id, but its row could not be '
+    'restored from the server',
+    error,
+    stackTrace,
+  );
+
+  /// The same the other way round: the server does not have the row, so the
+  /// local one had to go, and it could not.
+  void _reportUnremovedRow(
+    String kind,
+    String id,
+    Object error,
+    StackTrace stackTrace,
+  ) => _reportRow(
+    'Dropped the stuck operations of "$kind" $id, but its row could not be '
+    'removed although the server does not have it',
+    error,
+    stackTrace,
+  );
+
+  /// A failure this engine raised itself already says what happened and what
+  /// to do, so it reaches the app as it is. Anything else — an app's
+  /// `fromJson`, the database — is wrapped in a [ParseException] that says
+  /// which row it belongs to, since the bare error rarely names one.
+  void _reportRow(String what, Object error, StackTrace stackTrace) {
     _events.emit(
       SyncErrorEvent(
         SyncPhase.push,
-        ParseException(
-          'Dropped the stuck operations of "$kind" $id, but its row could '
-          'not be restored from the server: $error',
-          error,
-          stackTrace,
-        ),
+        error is SyncException
+            ? error
+            : ParseException('$what: $error', error, stackTrace),
         stackTrace,
       ),
     );

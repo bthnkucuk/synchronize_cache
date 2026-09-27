@@ -185,10 +185,14 @@ class SyncEngine<DB extends GeneratedDatabase>({
   /// connection — is **kept**, so that "no operation queued" keeps meaning
   /// "same as the server"; a [SyncErrorEvent] reports it.
   ///
-  /// Two cases leave the row as it is: newer operations of the same row are
-  /// still queued (the row is theirs, also when they were enqueued while the
-  /// server was being asked), or the server's version is one this app cannot
-  /// read (dropped as asked, and reported with a [ParseException]).
+  /// Three cases leave the row as it is: newer operations of the same row
+  /// are still queued (the row is theirs, also when they were enqueued while
+  /// the server was being asked), the server's version is one this app cannot
+  /// read (reported as a [ParseException]), or the server has no such row
+  /// and its table offers no column to find the row by — neither a
+  /// single-column primary key nor one named `id`
+  /// ([SyncableTable.entityIdColumn]), reported as a [DatabaseException] that
+  /// names the table. The last two drop the operations as asked.
   Future<void> dropStuckOperations({Set<String>? kinds}) =>
       _stuckOperations.drop(kinds: kinds);
 

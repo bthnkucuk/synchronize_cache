@@ -97,9 +97,106 @@ class TestItems extends Table with SyncColumns {
   Set<Column> get primaryKey => {id};
 }
 
+/// A row scoped to its owner, the way an app that keeps several accounts in
+/// one database declares its tables: the key is `(user_id, id)` and the
+/// entity id the outbox carries is the `id` part of it.
+class ScopedItem {
+  ScopedItem({
+    required this.userId,
+    required this.id,
+    required this.updatedAt,
+    this.deletedAt,
+    this.deletedAtLocal,
+    required this.name,
+  });
+
+  final String userId;
+  final String id;
+  final DateTime updatedAt;
+  final DateTime? deletedAt;
+  final DateTime? deletedAtLocal;
+  final String name;
+
+  factory ScopedItem.fromJson(Map<String, dynamic> json) => ScopedItem(
+    userId: json['user_id'] as String,
+    id: json['id'] as String,
+    updatedAt: DateTime.parse(json['updated_at'] as String),
+    deletedAt: json['deleted_at'] != null
+        ? DateTime.parse(json['deleted_at'] as String)
+        : null,
+    name: json['name'] as String,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'user_id': userId,
+    'id': id,
+    'updated_at': updatedAt.toIso8601String(),
+    'deleted_at': deletedAt?.toIso8601String(),
+    'name': name,
+  };
+}
+
+@UseRowClass(ScopedItem, generateInsertable: true)
+class ScopedItems extends Table with SyncColumns {
+  TextColumn get userId => text()();
+  TextColumn get id => text()();
+  TextColumn get name => text()();
+
+  @override
+  Set<Column> get primaryKey => {userId, id};
+}
+
+/// A row keyed on two columns, neither of them called `id`: nothing here can
+/// be matched against the entity id an outbox operation carries.
+class SlugItem {
+  SlugItem({
+    required this.userId,
+    required this.slug,
+    required this.updatedAt,
+    this.deletedAt,
+    this.deletedAtLocal,
+    required this.name,
+  });
+
+  final String userId;
+  final String slug;
+  final DateTime updatedAt;
+  final DateTime? deletedAt;
+  final DateTime? deletedAtLocal;
+  final String name;
+
+  factory SlugItem.fromJson(Map<String, dynamic> json) => SlugItem(
+    userId: json['user_id'] as String,
+    slug: json['slug'] as String,
+    updatedAt: DateTime.parse(json['updated_at'] as String),
+    deletedAt: json['deleted_at'] != null
+        ? DateTime.parse(json['deleted_at'] as String)
+        : null,
+    name: json['name'] as String,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'user_id': userId,
+    'slug': slug,
+    'updated_at': updatedAt.toIso8601String(),
+    'deleted_at': deletedAt?.toIso8601String(),
+    'name': name,
+  };
+}
+
+@UseRowClass(SlugItem, generateInsertable: true)
+class SlugItems extends Table with SyncColumns {
+  TextColumn get userId => text()();
+  TextColumn get slug => text()();
+  TextColumn get name => text()();
+
+  @override
+  Set<Column> get primaryKey => {userId, slug};
+}
+
 @DriftDatabase(
   include: {'package:offline_first_sync_drift/src/sync_tables.drift'},
-  tables: [TestItems],
+  tables: [TestItems, ScopedItems, SlugItems],
 )
 class TestDatabase extends $TestDatabase with SyncDatabaseMixin {
   TestDatabase([QueryExecutor? executor])

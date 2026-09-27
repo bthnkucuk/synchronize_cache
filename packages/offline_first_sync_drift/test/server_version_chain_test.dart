@@ -11,6 +11,9 @@ import 'fixtures/test_database.dart';
 
 const _kind = 'test_item';
 
+/// A kind whose table is keyed on `(user_id, id)`.
+const _scopedKind = 'scoped_item';
+
 DateTime? _baseOf(Op op) => switch (op) {
   UpsertOp(:final baseUpdatedAt) => baseUpdatedAt,
   DeleteOp(:final baseUpdatedAt) => baseUpdatedAt,
@@ -120,6 +123,8 @@ void main() {
   late _ExactMatchServer server;
   late SyncableTable<TestItem> table;
   late SyncEntityWriter<TestItem, TestDatabase> writer;
+  late SyncableTable<ScopedItem> scopedTable;
+  late SyncEntityWriter<ScopedItem, TestDatabase> scopedWriter;
 
   setUp(() {
     db = TestDatabase();
@@ -134,6 +139,16 @@ void main() {
       getUpdatedAt: (item) => item.updatedAt,
     );
     writer = SyncWriter<TestDatabase>(db).forTable(table);
+    scopedTable = SyncableTable<ScopedItem>(
+      kind: _scopedKind,
+      table: db.scopedItems,
+      fromJson: ScopedItem.fromJson,
+      toJson: (item) => item.toJson(),
+      toInsertable: (item) => item.toInsertable(),
+      getId: (item) => item.id,
+      getUpdatedAt: (item) => item.updatedAt,
+    );
+    scopedWriter = SyncWriter<TestDatabase>(db).forTable(scopedTable);
   });
 
   tearDown(() => db.close());
@@ -149,8 +164,24 @@ void main() {
     return engine;
   }
 
+  /// An engine for the table keyed on `(user_id, id)` only: the tests that
+  /// hand out [_ExactMatchServer.nextPull] must keep it for their own kind.
+  SyncEngine<TestDatabase> scopedEngine() {
+    final engine = SyncEngine<TestDatabase>(
+      db: db,
+      transport: server,
+      tables: [scopedTable],
+    );
+    addTearDown(engine.dispose);
+    return engine;
+  }
+
   Future<TestItem> local(String id) async => (await (db.select(
     db.testItems,
+  )..where((t) => t.id.equals(id))).get()).single;
+
+  Future<ScopedItem> localScoped(String id) async => (await (db.select(
+    db.scopedItems,
   )..where((t) => t.id.equals(id))).get()).single;
 
   /// Creates an item and syncs it, so the local row carries the server version.
@@ -420,6 +451,50 @@ void main() {
 
       expect(_baseOf(server.dispatched.single), synced.updatedAt);
       expect(server.conflicts, 0);
+    });
+
+    test('recover it from a table keyed on more than one column too', () async {
+      // The lookup used to need a single-column primary key. An app that
+      // scopes its tables to the owner (`primaryKey => {userId, id}`) kept
+      // the truncated base and the server rejected it as stale.
+      final e = scopedEngine();
+      await scopedWriter.insertAndEnqueue(
+        ScopedItem(
+          userId: 'u1',
+          id: 'a',
+          name: 'created',
+          updatedAt: DateTime.now().toUtc(),
+        ),
+      );
+      await e.sync();
+      final synced = await localScoped('a');
+      expect(synced.updatedAt, server.versionOf('a'), reason: 'write-back');
+      expect(synced.updatedAt.microsecond, isNot(0));
+      server.dispatched.clear();
+
+      final truncated = DateTime.fromMillisecondsSinceEpoch(
+        synced.updatedAt.millisecondsSinceEpoch,
+        isUtc: true,
+      );
+      await db.customStatement(
+        'INSERT INTO sync_outbox '
+        '(op_id, kind, entity_id, op, payload, ts, try_count, base_updated_at) '
+        "VALUES ('legacy', '$_scopedKind', 'a', 'upsert', ?, ?, 0, ?)",
+        [
+          '{"user_id":"u1","id":"a","name":"legacy edit"}',
+          truncated.millisecondsSinceEpoch,
+          truncated.millisecondsSinceEpoch,
+        ],
+      );
+
+      await e.sync(pullKinds: const {});
+
+      expect(
+        server.conflicts,
+        0,
+        reason: 'a base the server cannot match is a stale one',
+      );
+      expect(_baseOf(server.dispatched.single), synced.updatedAt);
     });
   });
 }

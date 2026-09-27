@@ -10,7 +10,9 @@
 //    still under way.
 import 'dart:async';
 
-import 'package:drift/drift.dart' show Insertable, Value;
+import 'package:drift/drift.dart'
+    show ApplyInterceptor, Insertable, QueryExecutor, QueryInterceptor, Value;
+import 'package:drift/native.dart' show NativeDatabase;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:test/test.dart';
 
@@ -18,11 +20,40 @@ import '../fixtures/test_database.dart';
 
 const _kind = 'test_item';
 
+/// A kind whose table is keyed on `(user_id, id)`.
+const _scopedKind = 'scoped_item';
+
+/// A kind whose table is keyed on `(user_id, slug)`: nothing named `id`.
+const _slugKind = 'slug_item';
+
+/// The name of a row created on this device and never accepted anywhere.
+const _discardedCreation = 'the creation the user discarded';
+
 Map<String, Object?> _row(String id, int second, {Object? name = 'ok'}) => {
   'id': id,
   'name': name,
   'updated_at': DateTime.utc(2026, 5, 1, 12, 0, second).toIso8601String(),
 };
+
+Map<String, Object?> _scopedRow({required String name}) => {
+  'user_id': 'u1',
+  'id': 'a',
+  'name': name,
+  'updated_at': DateTime.utc(2026, 5, 1, 12, 0, 1).toIso8601String(),
+};
+
+/// A database that refuses to delete rows of `test_items`, the way a foreign
+/// key from another table would.
+class _RefusesDeletes extends QueryInterceptor {
+  @override
+  Future<int> runUpdate(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) => statement.startsWith('DELETE FROM "test_items"')
+      ? Future.error(StateError('FOREIGN KEY constraint failed'))
+      : super.runUpdate(executor, statement, args);
+}
 
 /// Serves [rows] with keyset paging, the way docs/backend-transport.md asks.
 class _Server implements TransportAdapter {
@@ -468,6 +499,36 @@ void main() {
       expect(errors.single.error, isA<ParseException>());
     });
 
+    test('drops it as asked when the database refuses to remove the row; the '
+        'row is left alone and the app is told why', () async {
+      await db.close();
+      db = TestDatabase(
+        NativeDatabase.memory().interceptWith(_RefusesDeletes()),
+      );
+      final e = await stuckEdit();
+      server.onFetch = (_) => const FetchNotFound();
+      final errors = <SyncErrorEvent>[];
+      final sub = e.events
+          .where((ev) => ev is SyncErrorEvent)
+          .cast<SyncErrorEvent>()
+          .listen(errors.add);
+      addTearDown(sub.cancel);
+
+      await e.dropStuckOperations();
+      await pumpEventQueue();
+
+      expect(await db.takeOutbox(limit: 10), isEmpty);
+      expect(await localIds(), ['a']);
+      expect(
+        errors.single.error,
+        isA<ParseException>().having(
+          (x) => x.message,
+          'message',
+          contains('could not be removed'),
+        ),
+      );
+    });
+
     test('one row that cannot be restored does not keep the others', () async {
       final e = await stuckEdit();
       // A second stuck edit, of another row.
@@ -567,6 +628,152 @@ void main() {
       expect((await db.takeOutbox(limit: 10)).map((op) => op.opId), [
         'edit-a-2',
       ]);
+    });
+
+    // An app that keeps several accounts in one database keys every table on
+    // `(user_id, id)`. Discarding a creation there has to remove the row too,
+    // or the engine leaves behind the very orphan it exists to prevent.
+    group('of a table keyed on more than one column', () {
+      SyncEngine<TestDatabase> compositeEngine() {
+        final engine = SyncEngine<TestDatabase>(
+          db: db,
+          transport: server,
+          tables: [
+            SyncableTable<ScopedItem>(
+              kind: _scopedKind,
+              table: db.scopedItems,
+              fromJson: ScopedItem.fromJson,
+              toJson: (e) => e.toJson(),
+              toInsertable: (e) => e.toInsertable(),
+              getId: (e) => e.id,
+              getUpdatedAt: (e) => e.updatedAt,
+            ),
+            SyncableTable<SlugItem>(
+              kind: _slugKind,
+              table: db.slugItems,
+              fromJson: SlugItem.fromJson,
+              toJson: (e) => e.toJson(),
+              toInsertable: (e) => e.toInsertable(),
+              getId: (e) => e.slug,
+              getUpdatedAt: (e) => e.updatedAt,
+            ),
+          ],
+          config: config,
+        );
+        addTearDown(engine.dispose);
+        return engine;
+      }
+
+      /// Pushes the creation of `a` until the server has rejected it for
+      /// good, leaving the row where only this device has it.
+      Future<SyncEngine<TestDatabase>> pushUntilStuck(
+        SyncEngine<TestDatabase> e,
+        String kind,
+      ) async {
+        await db.enqueue(
+          UpsertOp(
+            opId: 'create-a',
+            kind: kind,
+            id: 'a',
+            localTimestamp: DateTime.utc(2026, 5, 3),
+            payloadJson: const {
+              'user_id': 'u1',
+              'id': 'a',
+              'name': _discardedCreation,
+            },
+          ),
+        );
+        server.answer = (_) => PushError(TransportException.httpError(422));
+        for (var i = 0; i < config.maxOutboxTryCount; i++) {
+          await e.sync(pullKinds: const {});
+        }
+        expect(await e.getStuckOperations(), hasLength(1));
+        return e;
+      }
+
+      /// A creation the user gave up on, in a table keyed on `(user_id, id)`.
+      Future<SyncEngine<TestDatabase>> stuckScopedCreation() async {
+        final e = compositeEngine();
+        await db
+            .into(db.scopedItems)
+            .insert(
+              ScopedItemsCompanion.insert(
+                userId: 'u1',
+                id: 'a',
+                name: _discardedCreation,
+                updatedAt: DateTime.utc(2026, 5, 3),
+              ),
+            );
+        return pushUntilStuck(e, _scopedKind);
+      }
+
+      /// The same, in a table keyed on `(user_id, slug)`.
+      Future<SyncEngine<TestDatabase>> stuckSlugCreation() async {
+        final e = compositeEngine();
+        await db
+            .into(db.slugItems)
+            .insert(
+              SlugItemsCompanion.insert(
+                userId: 'u1',
+                slug: 'a',
+                name: _discardedCreation,
+                updatedAt: DateTime.utc(2026, 5, 3),
+              ),
+            );
+        return pushUntilStuck(e, _slugKind);
+      }
+
+      test(
+        'removes a row the server never had (a discarded creation)',
+        () async {
+          final e = await stuckScopedCreation();
+          server.onFetch = (_) => const FetchNotFound();
+
+          await e.dropStuckOperations();
+
+          expect(await db.select(db.scopedItems).get(), isEmpty);
+          expect(await db.takeOutbox(limit: 10), isEmpty);
+        },
+      );
+
+      test('restores the row from the server', () async {
+        final e = await stuckScopedCreation();
+        server.onFetch = (_) => FetchSuccess(data: _scopedRow(name: 'server'));
+
+        await e.dropStuckOperations();
+
+        expect(await db.takeOutbox(limit: 10), isEmpty);
+        expect((await db.select(db.scopedItems).getSingle()).name, 'server');
+      });
+
+      test('keeps a row it cannot pick out, drops the op as asked and says '
+          'which column the table is missing', () async {
+        final e = await stuckSlugCreation();
+        server.onFetch = (_) => const FetchNotFound();
+        final errors = <SyncErrorEvent>[];
+        final sub = e.events
+            .where((ev) => ev is SyncErrorEvent)
+            .cast<SyncErrorEvent>()
+            .listen(errors.add);
+        addTearDown(sub.cancel);
+
+        await e.dropStuckOperations();
+        await pumpEventQueue();
+
+        expect(await db.takeOutbox(limit: 10), isEmpty);
+        expect(
+          (await db.select(db.slugItems).getSingle()).name,
+          _discardedCreation,
+        );
+        expect(
+          errors.single.error,
+          isA<DatabaseException>().having(
+            (x) => x.message,
+            'message',
+            allOf(contains('slug_items'), contains('"id"')),
+          ),
+        );
+      });
     });
   });
 
