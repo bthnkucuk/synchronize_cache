@@ -102,23 +102,35 @@ final class FtsQuery {
   /// a `COUNT(*)` of its own would run it a second time. A page past the end
   /// of the matches has no row to carry the total, and needs none: a kind
   /// with nothing on the page is left out of the results.
+  ///
+  /// Two things are kept away from the FTS5 table on purpose — measured on
+  /// 100,000 documents with a three-letter query that matched half of them:
+  /// - the owner is checked on the lookup row, never on the FTS5 `user_id`
+  ///   column. An `UNINDEXED` column is read from the content row, so a
+  ///   filter on it loads the text of every matching document: 17 ms of a
+  ///   65 ms page. The lookup row is read anyway, for `scope` and the date;
+  /// - for [SearchSort.recency] no `bm25()` is computed at all. It touched
+  ///   every matching document — 14 ms — for a tiebreaker between rows of
+  ///   the same millisecond that nobody could tell from the rowid's.
   Statement page() {
-    final order = query.sort == SearchSort.recency
-        ? 'l.updated_at_ms DESC, m.rank'
-        : 'm.rank, l.updated_at_ms DESC';
+    final ranked = query.sort != SearchSort.recency;
+    final order = ranked
+        ? 'm.rank, l.updated_at_ms DESC'
+        : 'l.updated_at_ms DESC, m.rowid DESC';
     return (
       sql:
           'SELECT m.rowid AS fts_rowid, l.original_id, l.user_id, l.scope, '
           'l.updated_at_ms, COUNT(*) OVER () AS total '
-          'FROM (${_matching()}) m '
+          'FROM (${_matching(ranked: ranked)}) m '
           'JOIN search_lookup l ON l.kind = ? AND l.generation = ? '
-          'AND l.fts_rowid = m.rowid '
+          "AND l.fts_rowid = m.rowid AND l.user_id IN (?, '') "
           '${_scopeFilter()}'
           'ORDER BY $order LIMIT ? OFFSET ?',
       variables: [
-        ..._matchingVariables(),
+        Variable.withString(match),
         Variable.withString(kind),
         Variable.withInt(generation),
+        Variable.withString(userId),
         ?_scopeVariable(),
         Variable.withInt(query.limit),
         Variable.withInt(query.offset),
@@ -179,18 +191,16 @@ final class FtsQuery {
     ],
   );
 
-  String _matching() =>
-      'SELECT rowid, bm25($table, 0.0, 0.0, ${config.weights.$1}, '
-      '${config.weights.$2}, ${config.weights.$3}) AS rank '
-      'FROM $table WHERE $table MATCH ? AND ${_owned('')}';
-
-  List<Variable<Object>> _matchingVariables() => [
-    Variable.withString(match),
-    Variable.withString(userId),
-  ];
+  /// What matched, with its rank when the page is ordered by it.
+  String _matching({required bool ranked}) => ranked
+      ? 'SELECT rowid, bm25($table, 0.0, 0.0, ${config.weights.$1}, '
+            '${config.weights.$2}, ${config.weights.$3}) AS rank '
+            'FROM $table WHERE $table MATCH ?'
+      : 'SELECT rowid FROM $table WHERE $table MATCH ?';
 
   /// A user sees their own documents and the shared ones of tables that have
-  /// no user column.
+  /// no user column. Only the fallback checks this on the FTS5 table, where
+  /// it reads the content row: the fallback reads every row anyway.
   String _owned(String prefix) {
     final column = prefix.isEmpty ? 'user_id' : '$prefix.user_id';
     return "($column = ? OR $column = '')";

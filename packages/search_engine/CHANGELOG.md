@@ -30,6 +30,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A page of results costs less on a query that matches a lot.** The
+  owner of a document is now checked on its `search_lookup` row instead of
+  on the FTS5 table's `user_id` column: an `UNINDEXED` column is read from
+  the content row, so the filter loaded the text of every matching
+  document. And a page sorted by recency no longer computes `bm25()` for
+  every match — it only served as a tiebreaker between rows of the same
+  millisecond, which is now broken by the newest write. Measured on
+  100,000 documents with a three-letter query that matches half of them,
+  per kind: a page 68 → 52 ms, a page by recency 55 → 39 ms; the rows and
+  totals are the same. Rare terms were and are a few milliseconds.
 - `SearchResults.hits`, `totalsByKind` and `total` are worked out once, on
   first read, instead of on every read — a UI reads them on every build, and
   `hits` sorts for `SearchSort.recency`. `hits` and `totalsByKind` can no

@@ -1,3 +1,4 @@
+import 'package:search_engine/src/internal/fts_tables.dart';
 import 'package:search_engine/src/internal/sql_statement.dart';
 
 import 'test_database.dart';
@@ -66,3 +67,39 @@ Future<void> fillQueue(
   "SELECT ?, 'n' || i, ?, i, 0, 0, 0 FROM n",
   [rows, kind, userId],
 );
+
+/// Puts [rows] documents of [kind] into its FTS5 table and `search_lookup`
+/// with two statements — an index the size of a big app, without indexing.
+///
+/// Every second document holds the word `kişi`, whose trigrams a query for
+/// `ısı` matches once the Turkish folding has done its part: a query that
+/// matches half of everything is what a page statement is measured on.
+/// Timestamps are unique and grow with the rowid, so an order by date has
+/// no ties to break.
+Future<void> fillIndex(
+  TestDatabase db, {
+  required int rows,
+  String kind = 'notes',
+  String userId = 'u1',
+}) async {
+  final table = 'global_search__${kind}__g0';
+  await FtsTables(db).create(table);
+  await db.customStatement(
+    'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n '
+    'WHERE i < ?) '
+    'INSERT INTO $table (original_id, user_id, title, description, content) '
+    "SELECT 'd' || i, ?, "
+    "CASE WHEN i % 2 = 0 THEN 'kişi ' ELSE 'kalem ' END || (i % 97) || ' bulut', "
+    "'deniz orman ' || (i % 13) || ' rüzgar güneş yıldız', "
+    "'toprak ateş su hava ağaç çiçek kuş balık kedi köpek ' || (i % 5) "
+    'FROM n',
+    [rows, userId],
+  );
+  await db.customStatement(
+    'INSERT INTO search_lookup (original_id, kind, user_id, fts_rowid, '
+    'generation, scope, updated_at_ms) '
+    'SELECT original_id, ?, user_id, rowid, 0, NULL, 1700000000000 + rowid '
+    'FROM $table',
+    [kind],
+  );
+}
