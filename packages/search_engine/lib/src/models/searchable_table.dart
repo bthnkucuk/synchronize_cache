@@ -1,192 +1,140 @@
-import 'dart:async';
+import 'package:drift/drift.dart';
+import 'package:meta/meta.dart';
+import 'package:search_engine/src/models/search_dependency.dart';
+import 'package:search_engine/src/models/searchable.dart';
 
-import 'package:drift/drift.dart' show GeneratedDatabase;
-import 'package:search_engine/src/models/global_search.dart';
-import 'package:search_engine/src/models/pending_search_item.dart';
-
-/// Declarative description of a single Drift table that participates in the
-/// global search index — the search-side mirror of `SyncableTable` from
-/// `offline_first_sync_drift`.
+/// Registers a table that cannot say everything about itself in its table
+/// class — the search-side counterpart of `SyncableTable`.
 ///
-/// One concrete [SearchableTable] (or [searchableTable] factory call) lives
-/// per indexable kind. It bundles three concerns that previously sat in
-/// separate places:
+/// Use it when the table does not (or cannot) mix in [Searchable], or when
+/// part of what should be searchable is computed instead of stored:
 ///
-/// 1. **Where the data lives** — [watch] returns the live Drift stream.
-/// 2. **How to project a row to JSON** — [toJson] (cheap, sync; persisted
-///    verbatim into `pending_search_items.string_data`).
-/// 3. **How to enrich a queued item into a [GlobalSearch] row** —
-///    [toGlobalSearch] (heavy, async; URL fetch / decode).
+/// ```dart
+/// SearchEngine(
+///   db: db,
+///   tables: [
+///     db.projectNotes,                                   // columns only
+///     SearchableTable.of(
+///       db.generationTranscriptions,
+///       kind: 'transcription',
+///       title: (t) => t.fileName ?? 'Recording',
+///       include: (t) => t.status == 'ready',
+///     ),
+///   ],
+/// );
+/// ```
 ///
-/// Both `SearchEngine` (read side: enrichment) and `SearchIndexer` (write
-/// side: stream + projection) consume the same instance.
-abstract class SearchableTable<DB extends GeneratedDatabase, T> {
-  const SearchableTable();
-
-  /// Stable identifier used for the FTS5 `kind` column and the registry
-  /// key. Should match the backend entity name (e.g. `'project_notes'`).
-  String get kind;
-
-  /// Live Drift stream of all rows belonging to [userId]. Subscribed by
-  /// `SearchIndexer` and republished on every mutation.
+/// Anything left out falls back to what the table class declares: a wrapped
+/// [Searchable] table keeps its [SearchText] columns and its conventions, so
+/// overriding one field does not cost the others. [include] is combined with
+/// the soft-delete columns — a row is indexed while it is not deleted *and*
+/// [include] accepts it.
+final class SearchableTable<Tbl extends Table, Row> implements SearchSource {
+  /// Registers [table], overriding what the table class says (or does not
+  /// say) about it.
   ///
-  /// Implementations should include soft-deleted rows so the indexer can
-  /// mirror tombstones into the index.
-  Stream<List<T>> watch(DB db, String userId);
-
-  /// Stable id of [row] (the same value used as the FTS `original_id`).
-  String idOf(T row);
-
-  /// Whether [row] should be removed from the search index. Typically
-  /// driven by `deletedAt` / `deletedAtLocal` on `SyncColumns`.
-  bool isDeleted(T row);
-
-  /// Cheap, synchronous JSON projection — persisted into
-  /// `pending_search_items.string_data` so [toGlobalSearch] can run later,
-  /// off the write path.
-  Map<String, dynamic> toJson(T row);
-
-  /// Heavy enrichment + final projection. Runs inside
-  /// `SearchEngine.processPendingItems` behind a Lock. URL fetch, file
-  /// decode, JSON parse — anything that should not block writes — belongs
-  /// here.
+  /// [title], [description] and [scope] replace the matching column of
+  /// [SearchText]; returning `null` from one leaves that field of the
+  /// document empty. [include] filters rows out of the index without
+  /// deleting them.
   ///
-  /// Default: pulls `title` / `description` / `content` straight from the
-  /// JSON map produced by [toJson]. Override for kinds that need to fetch
-  /// remote text (e.g. transcription output URL).
-  FutureOr<GlobalSearch> toGlobalSearch(PendingSearchItem item) => GlobalSearch(
-    originalId: item.id,
-    userId: item.userId,
-    kind: item.kind,
-    title: (item.data['title'] as String?) ?? '',
-    description: (item.data['description'] as String?) ?? '',
-    content: (item.data['content'] as String?) ?? '',
-  );
-
-  /// `updatedAt` of [row] — used by cursor-based incremental indexing.
-  /// Default throws so misconfigured bindings fail fast at the indexer.
-  DateTime updatedAtOf(T row) => throw UnsupportedError(
-    'updatedAtOf not implemented for kind=$kind. Override it before '
-    'enabling cursor-based incremental indexing.',
-  );
-
-  /// Fetch the next batch of rows after the cursor `(since, lastId)`,
-  /// ordered by `(updatedAt asc, id asc)` and capped at [limit].
+  /// [content] is the searchable text that is not in the row: the text of
+  /// child rows, a file behind a URL, anything the app can produce. It runs
+  /// after the title and description are already searchable, it may take its
+  /// time, and it may throw — the engine wants to see the error, so do not
+  /// swallow it (see `SearchRetryLater` for errors worth retrying for free).
   ///
-  /// Pass `lastId == null` for "start from epoch" semantics. Implementations
-  /// should use the half-open condition
-  /// `updatedAt > since OR (updatedAt == since AND id > lastId)` so a single
-  /// cursor uniquely identifies progress even when many rows share the same
-  /// `updatedAt`.
-  ///
-  /// Default throws — required for cursor-based indexing.
-  Future<List<T>> readSince(
-    DB db,
-    String userId,
-    DateTime since,
-    String? lastId,
-    int limit,
-  ) => throw UnsupportedError(
-    'readSince not implemented for kind=$kind. Override it before '
-    'enabling cursor-based incremental indexing.',
-  );
+  /// [dependsOn] names the tables that [content] reads, so a change to one of
+  /// them re-indexes the row it belongs to.
+  SearchableTable.of(
+    this.table, {
+    this._kind,
+    String? Function(Row row)? title,
+    String? Function(Row row)? description,
+    String? Function(Row row)? scope,
+    bool Function(Row row)? include,
+    Future<String> Function(Row row)? content,
+    this.dependsOn = const [],
+  }) : titleOf = _erase(title),
+       descriptionOf = _erase(description),
+       scopeOf = _erase(scope),
+       includeRow = include == null
+           ? null
+           : ((Object? row) => include(row as Row)),
+       contentOf = content == null
+           ? null
+           : ((Object? row) => content(row as Row));
+
+  /// The generated drift table this registration is about.
+  final TableInfo<Tbl, Row> table;
+
+  /// Tables whose rows belong to a row of [table]: a change to one of them
+  /// re-indexes the parent.
+  final List<SearchDependency> dependsOn;
+
+  final String? _kind;
+
+  /// Callbacks of [SearchableTable.of] with the row type erased, so the
+  /// engine can run them without knowing the table's data class.
+  @internal
+  final String? Function(Object? row)? titleOf;
+
+  /// See [titleOf].
+  @internal
+  final String? Function(Object? row)? descriptionOf;
+
+  /// See [titleOf].
+  @internal
+  final String? Function(Object? row)? scopeOf;
+
+  /// See [titleOf].
+  @internal
+  final bool Function(Object? row)? includeRow;
+
+  /// See [titleOf].
+  @internal
+  final Future<String> Function(Object? row)? contentOf;
+
+  /// Whether the engine has to load whole rows for this table: it only does
+  /// so when one of the callbacks needs them.
+  @internal
+  bool get needsRows =>
+      titleOf != null ||
+      descriptionOf != null ||
+      scopeOf != null ||
+      includeRow != null ||
+      contentOf != null;
+
+  /// What the wrapped table declares about itself, when it is [Searchable].
+  SearchSource? get _declared => switch (table) {
+    final SearchSource declared => declared,
+    _ => null,
+  };
+
+  @override
+  String get searchKind =>
+      _kind ?? _declared?.searchKind ?? table.actualTableName;
+
+  @override
+  SearchText get searchText => _declared?.searchText ?? const SearchText();
+
+  @override
+  String get searchIdColumn => _declared?.searchIdColumn ?? SearchColumns.id;
+
+  @override
+  String? get searchUserColumn =>
+      _declared == null ? SearchColumns.userId : _declared!.searchUserColumn;
+
+  @override
+  List<String> get searchDeletedColumns =>
+      _declared?.searchDeletedColumns ?? SearchColumns.deleted;
+
+  @override
+  String? get searchUpdatedAtColumn => _declared == null
+      ? SearchColumns.updatedAt
+      : _declared!.searchUpdatedAtColumn;
+
+  static String? Function(Object? row)? _erase<R>(
+    String? Function(R row)? of,
+  ) => of == null ? null : ((Object? row) => of(row as R));
 }
-
-/// Lambda-based [SearchableTable] — no subclass required for the common
-/// case. Reach for a custom subclass only when the binding needs internal
-/// state, helper methods, or its own dependency injection seams.
-class _CallbackSearchableTable<DB extends GeneratedDatabase, T>
-    extends SearchableTable<DB, T> {
-  const _CallbackSearchableTable({
-    required this._kind,
-    required this._watch,
-    required this._idOf,
-    required this._toJson,
-    this._isDeleted,
-    this._toGlobalSearch,
-    this._updatedAtOf,
-    this._readSince,
-  });
-
-  final String _kind;
-  final Stream<List<T>> Function(DB, String) _watch;
-  final String Function(T) _idOf;
-  final Map<String, dynamic> Function(T) _toJson;
-  final bool Function(T)? _isDeleted;
-  final FutureOr<GlobalSearch> Function(PendingSearchItem)? _toGlobalSearch;
-  final DateTime Function(T)? _updatedAtOf;
-  final Future<List<T>> Function(DB, String, DateTime, String?, int)?
-  _readSince;
-
-  @override
-  String get kind => _kind;
-
-  @override
-  Stream<List<T>> watch(DB db, String userId) => _watch(db, userId);
-
-  @override
-  String idOf(T row) => _idOf(row);
-
-  @override
-  bool isDeleted(T row) => _isDeleted?.call(row) ?? false;
-
-  @override
-  Map<String, dynamic> toJson(T row) => _toJson(row);
-
-  @override
-  FutureOr<GlobalSearch> toGlobalSearch(PendingSearchItem item) =>
-      _toGlobalSearch?.call(item) ?? super.toGlobalSearch(item);
-
-  @override
-  DateTime updatedAtOf(T row) =>
-      _updatedAtOf?.call(row) ?? super.updatedAtOf(row);
-
-  @override
-  Future<List<T>> readSince(
-    DB db,
-    String userId,
-    DateTime since,
-    String? lastId,
-    int limit,
-  ) =>
-      _readSince?.call(db, userId, since, lastId, limit) ??
-      super.readSince(db, userId, since, lastId, limit);
-}
-
-/// Build a [SearchableTable] from inline callbacks — avoids one boilerplate
-/// subclass per kind.
-///
-/// [isDeleted] defaults to `(_) => false` — pass an explicit callback for
-/// tables with `deletedAt` / `deletedAtLocal` columns.
-///
-/// [toGlobalSearch] is optional; when omitted the default JSON projection
-/// from [SearchableTable] is used.
-///
-/// [updatedAtOf] is optional in Phase 1 (queue-based indexing); becomes
-/// required for Phase 2 cursor-based incremental indexing.
-SearchableTable<DB, T> searchableTable<DB extends GeneratedDatabase, T>({
-  required String kind,
-  required Stream<List<T>> Function(DB db, String userId) watch,
-  required String Function(T row) idOf,
-  required Map<String, dynamic> Function(T row) toJson,
-  bool Function(T row)? isDeleted,
-  FutureOr<GlobalSearch> Function(PendingSearchItem item)? toGlobalSearch,
-  DateTime Function(T row)? updatedAtOf,
-  Future<List<T>> Function(
-    DB db,
-    String userId,
-    DateTime since,
-    String? lastId,
-    int limit,
-  )?
-  readSince,
-}) => _CallbackSearchableTable<DB, T>(
-  kind: kind,
-  watch: watch,
-  idOf: idOf,
-  toJson: toJson,
-  isDeleted: isDeleted,
-  toGlobalSearch: toGlobalSearch,
-  updatedAtOf: updatedAtOf,
-  readSince: readSince,
-);

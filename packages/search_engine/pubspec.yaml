@@ -1,8 +1,9 @@
 name: search_engine
 description: >
-  Drift-backed full-text search engine with FTS5 indexing, pending queue,
-  cursor-based incremental indexing, and a swappable transport layer.
-version: 0.2.2
+  Drift-backed full-text search engine with FTS5 indexing: SQLite triggers
+  queue every change of the tables you register, a durable queue with a retry
+  budget turns them into documents, and the index backend is swappable.
+version: 0.3.0
 repository: https://github.com/cherrypick-agency/synchronize_cache
 issue_tracker: https://github.com/cherrypick-agency/synchronize_cache/issues
 resolution: workspace

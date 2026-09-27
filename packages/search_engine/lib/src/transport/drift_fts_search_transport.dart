@@ -1,66 +1,285 @@
+import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
-import 'package:search_engine/src/models/global_search.dart';
-import 'package:search_engine/src/models/search_highlight_config.dart';
+import 'package:rxdart/rxdart.dart';
+import 'package:search_engine/src/config.dart';
+import 'package:search_engine/src/internal/fts_index.dart';
+import 'package:search_engine/src/internal/fts_query.dart';
+import 'package:search_engine/src/internal/query_folding.dart';
+import 'package:search_engine/src/models/search_document.dart';
+import 'package:search_engine/src/internal/segments.dart';
+import 'package:search_engine/src/models/search_query.dart';
+import 'package:search_engine/src/models/search_results.dart';
 import 'package:search_engine/src/search_database.dart';
 import 'package:search_engine/src/transport/search_transport.dart';
 
-/// Default [SearchTransport] backed by SQLite FTS5 via drift. Wraps the
-/// existing [SearchDatabaseMixin] CRUD methods so the engine never has to
-/// know about FTS5 SQL directly.
+/// The default [SearchTransport]: SQLite FTS5 in the app's own database, one
+/// table per kind.
+///
+/// Diacritics are the tokenizer's business here
+/// (`trigram remove_diacritics 1`), so `sehir` finds `şehir` and the
+/// highlight still reads `şehir`. What the tokenizer does not fold — `ı`,
+/// `ß`, `ø`, `ά` — is handled on the query side; see [SearchFolding].
 @immutable
-final class const DriftFtsSearchTransport(
-  final SearchDatabaseMixin _db, {
+final class DriftFtsSearchTransport implements SearchTransport {
+  /// Indexes into, and searches, the FTS5 tables of [db].
+  ///
+  /// The engine builds one of these when no other transport is passed, so an
+  /// app only names it to index into a database that is not the engine's own.
+  DriftFtsSearchTransport(
+    SearchDatabaseMixin db, {
+    SearchConfig config = const SearchConfig(),
+  }) : _index = FtsIndex(db),
+       _db = db,
+       _config = config,
+       _folding = QueryFolding(
+         foldings: config.foldings,
+         extra: config.queryVariants,
+       );
 
-  /// Applied to every query before it reaches FTS5. Pass the same function
-  /// you give to `SearchEngine(normalizer: …)`: the engine normalizes what it
-  /// writes, and a query that is not normalized the same way cannot match it
-  /// (the trigram tokenizer does not fold Turkish `ı`/`İ`, for instance).
-  final String Function(String)? normalizer,
-}) implements SearchTransport {
+  final SearchDatabaseMixin _db;
+  final FtsIndex _index;
+  final QueryFolding _folding;
+  final SearchConfig _config;
+
   @override
-  Future<void> upsert(GlobalSearch item) => _db.upsertSearchItem(item);
+  Future<Set<String>> prepare(Set<String> kinds) => _index.reconcile(kinds);
+
+  @override
+  Future<void> upsert(SearchDocument document) =>
+      _db.writeSearch(() => _index.write(document, keepContent: false));
+
+  @override
+  Future<void> upsertText(SearchDocument document) =>
+      _db.writeSearch(() => _index.write(document, keepContent: true));
+
+  @override
+  Future<void> upsertContent({
+    required String originalId,
+    required String kind,
+    required String userId,
+    required String content,
+    int? ifQueuedSeq,
+  }) => _db.writeSearch(
+    () => _index.writeContent(
+      originalId: originalId,
+      kind: kind,
+      userId: userId,
+      content: content,
+      ifQueuedSeq: ifQueuedSeq,
+    ),
+  );
 
   @override
   Future<void> delete({
     required String originalId,
     required String kind,
     required String userId,
-  }) =>
-      _db.deleteSearchItem(originalId: originalId, kind: kind, userId: userId);
-
-  @override
-  Future<List<GlobalSearch>> search({
-    required String userId,
-    required String query,
-    Set<String> kinds = const {},
-    int offset = 0,
-    int limit = 50,
-    SearchHighlightConfig highlight = const SearchHighlightConfig(),
-  }) => _db.searchGlobal(
-    userId: userId,
-    query: query,
-    kinds: kinds,
-    offset: offset,
-    limit: limit,
-    highlight: highlight,
-    normalizer: normalizer,
+  }) => _db.writeSearch(
+    () => _index.remove(originalId: originalId, kind: kind, userId: userId),
   );
 
   @override
-  Stream<List<GlobalSearch>> watchSearch({
+  Future<void> deleteKind({required String userId, required String kind}) =>
+      _db.writeSearch(() => _index.removeKind(userId: userId, kind: kind));
+
+  @override
+  Future<void> deleteUser({required String userId}) =>
+      _db.writeSearch(() => _index.removeUser(userId: userId));
+
+  @override
+  Future<void> beginRebuild(String kind) => _index.beginRebuild(kind);
+
+  @override
+  Future<void> finishRebuild(String kind) => _index.finishRebuild(kind);
+
+  @override
+  bool isRebuilding(String kind) => _index.isRebuilding(kind);
+
+  @override
+  Future<void> writeBatch(Future<void> Function() writes) =>
+      _db.runSearchBatch(writes);
+
+  @override
+  Future<void> merge(Iterable<String> kinds) => _index.merge(kinds);
+
+  @override
+  Future<void> optimize(Iterable<String> kinds) => _index.optimize(kinds);
+
+  @override
+  Future<Set<String>> verify(Iterable<String> kinds) => _index.verify(kinds);
+
+  @override
+  Future<SearchResults> search(
+    SearchQuery query, {
     required String userId,
-    required String query,
-    Set<String> kinds = const {},
-    int offset = 0,
-    int limit = 50,
-    SearchHighlightConfig highlight = const SearchHighlightConfig(),
-  }) => _db.watchSearchGlobal(
-    userId: userId,
+    required List<String> kinds,
+  }) async {
+    final took = Stopwatch()..start();
+    // Nothing long enough to look up: the answer is "too short", and no
+    // statement is worth running for it.
+    if (isTooShort(query.text, _config.minQueryLength)) return _tooShort(query);
+    final groups = <SearchGroup>[];
+    var usedFallback = false;
+    for (final kind in kinds) {
+      // One transaction per kind, and the live generation resolved inside
+      // it: a rebuild's swap is a transaction too, so it is either entirely
+      // before this one or entirely after it. Without that, a search can
+      // resolve a generation and then run its statements against the table
+      // the swap has just dropped — `no such table: global_search__…__g0`,
+      // out of a search the app did nothing wrong to ask for.
+      final found = await _db.transaction(() async {
+        final plan = await _planFor(query, userId: userId, kind: kind);
+        if (plan == null) return null;
+        return (
+          fallback: plan.needsFallback,
+          group: plan.needsFallback
+              ? await _fallbackGroup(plan)
+              : await _group(plan),
+        );
+      });
+      if (found == null) continue;
+      usedFallback |= found.fallback;
+      if (found.group case final group?) groups.add(group);
+    }
+    return SearchResults(
+      query: query,
+      groups: groups,
+      took: took.elapsed,
+      usedFallback: usedFallback,
+    );
+  }
+
+  @override
+  Stream<SearchResults> watchSearch(
+    SearchQuery query, {
+    required String userId,
+    required List<String> kinds,
+  }) {
+    if (isTooShort(query.text, _config.minQueryLength)) {
+      return Stream.value(_tooShort(query));
+    }
+    // FTS5 tables cannot be watched, so every write says which kind it
+    // changed and a search listens to the kinds it asked about: a hundred
+    // thousand documents of another kind cost a notes search nothing, which
+    // is the whole point of one table per kind. The throttle says how often
+    // a change is worth acting on, and its trailing edge makes sure the
+    // state everything settles in is delivered.
+    final changes = _db
+        .tableUpdates(
+          TableUpdateQuery.allOf([
+            for (final kind in kinds)
+              TableUpdateQuery.onTableName(FtsIndex.channelOf(kind)),
+          ]),
+        )
+        .throttleTime(_config.watchThrottle, trailing: true, leading: false);
+    return Rx.merge([Stream<void>.value(null), changes])
+        .asyncMap((_) => search(query, userId: userId, kinds: kinds));
+  }
+
+  /// A query nobody typed enough of, answered without reading anything.
+  SearchResults _tooShort(SearchQuery query) => SearchResults(
     query: query,
-    kinds: kinds,
-    offset: offset,
-    limit: limit,
-    highlight: highlight,
-    normalizer: normalizer,
+    groups: const [],
+    took: Duration.zero,
+    tooShort: true,
   );
+
+  /// What to run for one kind, against the generation that is live right
+  /// now. Only ever called inside the searching transaction — see [search].
+  Future<FtsQuery?> _planFor(
+    SearchQuery query, {
+    required String userId,
+    required String kind,
+  }) async {
+    final live = await _index.liveOf(kind);
+    if (live == null) return null;
+    final plan = FtsQuery(
+      query: query,
+      userId: userId,
+      table: live.table,
+      kind: kind,
+      generation: live.generation,
+      folding: _folding,
+      config: _config,
+    );
+    return plan.terms.isEmpty ? null : plan;
+  }
+
+  Future<SearchGroup?> _group(FtsQuery plan) async {
+    final page = await _rows(plan.page());
+    if (page.isEmpty) return null;
+    final marked = {
+      for (final row in await _rows(
+        plan.highlights([for (final row in page) row.read<int>('fts_rowid')]),
+      ))
+        row.read<int>('fts_rowid'): row,
+    };
+    return SearchGroup(
+      kind: plan.kind,
+      total: (await _rows(plan.total())).single.read<int>('total'),
+      hits: [
+        for (final row in page)
+          _hit(plan.kind, row, marked[row.read<int>('fts_rowid')]),
+      ],
+    );
+  }
+
+  Future<SearchGroup?> _fallbackGroup(FtsQuery plan) async {
+    final page = await _rows(plan.fallbackPage());
+    if (page.isEmpty) return null;
+    final variants = [
+      for (final term in plan.terms)
+        for (final variant in term.variants) variant,
+    ];
+    return SearchGroup(
+      kind: plan.kind,
+      total: (await _rows(plan.fallbackTotal())).single.read<int>('total'),
+      hits: [
+        for (final row in page)
+          _hitOf(
+            plan.kind,
+            row,
+            title: markVariants(row.read<String>('title'), variants),
+            description: markVariants(
+              row.read<String>('description'),
+              variants,
+            ),
+            snippet: const [],
+          ),
+      ],
+    );
+  }
+
+  SearchHit _hit(String kind, QueryRow row, QueryRow? marked) => _hitOf(
+    kind,
+    row,
+    title: segmentsOf(marked?.read<String>('title')),
+    description: segmentsOf(marked?.read<String>('description')),
+    snippet: segmentsOf(marked?.read<String>('snippet')),
+  );
+
+  SearchHit _hitOf(
+    String kind,
+    QueryRow row, {
+    required List<SearchSegment> title,
+    required List<SearchSegment> description,
+    required List<SearchSegment> snippet,
+  }) => SearchHit(
+    kind: kind,
+    id: row.read<String>('original_id'),
+    userId: row.read<String>('user_id'),
+    scope: row.readNullable<String>('scope'),
+    updatedAt: switch (row.readNullable<int>('updated_at_ms')) {
+      final ms? => DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true),
+      null => null,
+    },
+    title: title,
+    description: description,
+    // A snippet of a document without a content match is the start of the
+    // content, which says nothing; FTS5 marks nothing in it.
+    snippet: snippet.any((segment) => segment.isMatch) ? snippet : const [],
+  );
+
+  Future<List<QueryRow>> _rows(Statement statement) =>
+      _db.customSelect(statement.sql, variables: statement.variables).get();
 }

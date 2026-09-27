@@ -1,0 +1,367 @@
+// The storage under the engine: one FTS5 table per kind, written and read
+// through the transport. A search of one kind must read that kind's table
+// and nothing else — the reason the tables were split up in the first place.
+import 'package:drift/drift.dart' hide isNull, isNotNull;
+import 'package:drift/native.dart';
+import 'package:search_engine/search_engine.dart';
+import 'package:test/test.dart';
+
+import 'support/harness.dart';
+import 'support/test_database.dart';
+
+/// Remembers the statements that reached SQLite.
+class _Statements extends QueryInterceptor {
+  final List<String> selects = [];
+
+  void reset() => selects.clear();
+
+  @override
+  Future<List<Map<String, Object?>>> runSelect(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) {
+    selects.add(statement);
+    return super.runSelect(executor, statement, args);
+  }
+}
+
+void main() {
+  late TestDatabase db;
+  late DriftFtsSearchTransport index;
+
+  SearchDocument document({
+    String id = 'r1',
+    String kind = 'notes',
+    String userId = 'u',
+    String title = 'Hello world',
+    String description = 'A friendly greeting',
+    String content = 'Lorem ipsum dolor sit amet',
+    String? scope,
+    DateTime? updatedAt,
+  }) => SearchDocument(
+    originalId: id,
+    userId: userId,
+    kind: kind,
+    title: title,
+    description: description,
+    content: content,
+    scope: scope,
+    updatedAt: updatedAt,
+  );
+
+  Future<List<String>> found(
+    String query, {
+    String userId = 'u',
+    List<String> kinds = const ['notes', 'article'],
+    int offset = 0,
+    int limit = 50,
+  }) async {
+    final results = await index.search(
+      SearchQuery(text: query, offset: offset, limit: limit),
+      userId: userId,
+      kinds: kinds,
+    );
+    return [for (final hit in results.hits) hit.id];
+  }
+
+  setUp(() async {
+    db = openDatabase();
+    index = DriftFtsSearchTransport(db);
+    await index.prepare({'notes', 'article'});
+  });
+
+  group('one table per kind', () {
+    test('every registered kind gets one, and nothing else does', () async {
+      final tables = await documentTables(db);
+
+      expect(
+        tables,
+        unorderedEquals(<String>[
+          'global_search__notes__g0',
+          'global_search__article__g0',
+        ]),
+      );
+    });
+
+    test('a search of one kind reads that kind and no other', () async {
+      final counter = _Statements();
+      final watched = TestDatabase(
+        NativeDatabase.memory().interceptWith(counter),
+      );
+      addTearDown(watched.close);
+      final scoped = DriftFtsSearchTransport(watched);
+      await scoped.prepare({'notes', 'article'});
+      await scoped.upsert(document(title: 'a note about foxes'));
+      await scoped.upsert(
+        document(id: 'a1', kind: 'article', title: 'an article about foxes'),
+      );
+      counter.reset();
+
+      final results = await scoped.search(
+        const SearchQuery(text: 'foxes'),
+        userId: 'u',
+        kinds: const ['notes'],
+      );
+
+      expect(results.hits.map((hit) => hit.id), equals(['r1']));
+      // The page, its highlights and the total — three statements, all of
+      // them about one table. (The fourth is the one read that says which
+      // generation of it is live.)
+      final documents = [
+        for (final statement in counter.selects)
+          if (statement.contains('global_search__')) statement,
+      ];
+      expect(documents, hasLength(3));
+      for (final statement in documents) {
+        expect(statement, contains('global_search__notes__g0'));
+        expect(statement, isNot(contains('global_search__article__g0')));
+      }
+      expect([
+        for (final statement in counter.selects)
+          if (statement.contains('search_index')) statement,
+      ], hasLength(1));
+    });
+
+    test('a search of every kind reads them all', () async {
+      await index.upsert(document(title: 'a note about foxes'));
+      await index.upsert(
+        document(id: 'a1', kind: 'article', title: 'an article about foxes'),
+      );
+
+      expect(await found('foxes'), unorderedEquals(['r1', 'a1']));
+      final results = await index.search(
+        const SearchQuery(text: 'foxes'),
+        userId: 'u',
+        kinds: const ['notes', 'article'],
+      );
+      expect(
+        results.groups.map((group) => group.kind),
+        equals(['notes', 'article']),
+      );
+    });
+
+    test('a kind that is no longer registered loses its table and its '
+        'lookup rows', () async {
+      await index.upsert(document(id: 'a1', kind: 'article', title: 'gone'));
+
+      await index.prepare({'notes'});
+
+      expect(await documentTables(db), equals(['global_search__notes__g0']));
+      expect(await db.select(db.searchLookup).get(), isEmpty);
+    });
+  });
+
+  group('writing documents', () {
+    test('an upsert is findable and replaces what was there', () async {
+      await index.upsert(document(title: 'Original title'));
+      expect(await found('Original'), equals(['r1']));
+
+      await index.upsert(document(title: 'Updated title'));
+
+      expect(await found('Original'), isEmpty);
+      expect(await found('Updated'), equals(['r1']));
+    });
+
+    test('upsertText keeps the content the content pass wrote', () async {
+      await index.upsert(
+        document(title: 'old title', content: 'the whole transcript'),
+      );
+
+      await index.upsertText(document(title: 'new title', content: ''));
+
+      expect(await found('new title'), equals(['r1']));
+      expect(await found('transcript'), equals(['r1']));
+    });
+
+    test('upsertContent replaces only the content', () async {
+      await index.upsertText(document(title: 'a meeting'));
+
+      await index.upsertContent(
+        originalId: 'r1',
+        kind: 'notes',
+        userId: 'u',
+        content: 'the minutes of the meeting',
+      );
+
+      expect(await found('minutes'), equals(['r1']));
+      expect(await found('a meeting'), equals(['r1']));
+    });
+
+    test('scope and updated_at are stored beside the document', () async {
+      final updatedAt = DateTime.utc(2026, 9, 21, 10, 30);
+      await index.upsert(document(scope: 'project-1', updatedAt: updatedAt));
+
+      final row = await db.select(db.searchLookup).getSingle();
+      expect(row.scope, equals('project-1'));
+      expect(row.updatedAtMs, equals(updatedAt.millisecondsSinceEpoch));
+      expect(row.generation, isZero);
+    });
+
+    test('delete removes a document, and an unknown one is a no-op', () async {
+      await index.upsert(document());
+      await index.delete(originalId: 'r1', kind: 'notes', userId: 'u');
+
+      expect(await found('Hello'), isEmpty);
+      await expectLater(
+        index.delete(originalId: 'nothing', kind: 'notes', userId: 'u'),
+        completes,
+      );
+    });
+
+    test('deleteKind and deleteUser take exactly what they say', () async {
+      await index.upsert(document(id: 'mine'));
+      await index.upsert(document(id: 'theirs', userId: 'other'));
+      await index.upsert(document(id: 'a1', kind: 'article'));
+
+      await index.deleteKind(userId: 'u', kind: 'notes');
+      expect(await found('Hello'), equals(['a1']));
+      expect(await found('Hello', userId: 'other'), equals(['theirs']));
+
+      await index.deleteUser(userId: 'other');
+      expect(await found('Hello', userId: 'other'), isEmpty);
+    });
+
+    test(
+      'ten concurrent upserts of one key leave exactly one document',
+      () async {
+        await Future.wait([
+          for (var i = 0; i < 10; i++)
+            index.upsert(document(title: 'version $i')),
+        ]);
+
+        expect(await found('version'), equals(['r1']));
+      },
+    );
+  });
+
+  group('reading', () {
+    setUp(() async {
+      for (var i = 0; i < 5; i++) {
+        await index.upsert(document(id: 'r$i', title: 'foxy match $i'));
+      }
+    });
+
+    test('results are paged', () async {
+      final first = await found('foxy', limit: 2);
+      final second = await found('foxy', limit: 2, offset: 2);
+
+      expect(first, hasLength(2));
+      expect(second, hasLength(2));
+      expect(first, isNot(equals(second)));
+    });
+
+    test('a blank query finds nothing', () async {
+      expect(await found(''), isEmpty);
+      expect(await found('   '), isEmpty);
+    });
+
+    test('documents of another user are not returned', () async {
+      await index.upsert(document(id: 'theirs', userId: 'other'));
+
+      expect(await found('Hello'), isEmpty);
+      expect(await found('Hello', userId: 'other'), equals(['theirs']));
+    });
+
+    test('documents without a user are shared', () async {
+      await index.upsert(document(id: 'shared', userId: '', title: 'shared'));
+
+      for (final user in ['u', 'other']) {
+        expect(await found('shared', userId: user), equals(['shared']));
+      }
+    });
+
+    test('quotes, parentheses and asterisks stay literal text', () async {
+      await index.upsert(document(id: 'q1', title: 'say "hello" world'));
+
+      expect(await found('"hello"'), equals(['q1']));
+      await expectLater(found('(parens)'), completion(isEmpty));
+      await expectLater(found('*star*'), completion(isEmpty));
+    });
+
+    test('every word of a query has to be somewhere in the document', () async {
+      await index.upsert(
+        document(id: 'both', title: 'mountain', description: 'meeting'),
+      );
+
+      expect(await found('mountain meeting'), equals(['both']));
+      expect(await found('mountain kitchen'), isEmpty);
+    });
+
+    test('watchSearch emits a fresh page on every write', () async {
+      final quick = DriftFtsSearchTransport(
+        db,
+        config: const SearchConfig(watchThrottle: Duration(milliseconds: 5)),
+      );
+      await quick.prepare({'notes', 'article'});
+      final pages = <int>[];
+      final subscription = quick
+          .watchSearch(
+            const SearchQuery(text: 'watched'),
+            userId: 'u',
+            kinds: const ['notes'],
+          )
+          .listen((page) => pages.add(page.hits.length));
+      addTearDown(subscription.cancel);
+      await _settle();
+
+      await quick.upsert(document(id: 'w1', title: 'watched one'));
+      await _settle();
+      await quick.delete(originalId: 'w1', kind: 'notes', userId: 'u');
+      await _settle();
+
+      expect(pages, containsAllInOrder(<int>[0, 1, 0]));
+    });
+  });
+
+  group('resetSearchSchema', () {
+    test('turns a database of the old layout into the new one', () async {
+      // What version 0.2 left behind: one shared FTS5 table with shadow
+      // columns, the pending queue and the cursors.
+      await db.customStatement('DROP TABLE search_lookup');
+      await db.customStatement(
+        'CREATE VIRTUAL TABLE global_search USING fts5(original_id, kind, '
+        'user_id, title, description, content, title_normalized, '
+        'description_normalized, content_normalized)',
+      );
+      await db.customStatement(
+        'CREATE TABLE search_lookup (original_id TEXT NOT NULL, kind TEXT '
+        'NOT NULL, user_id TEXT NOT NULL, fts_rowid INTEGER NOT NULL, '
+        'PRIMARY KEY (original_id, kind, user_id))',
+      );
+      await db.customStatement(
+        'CREATE TABLE pending_search_items (id TEXT NOT NULL PRIMARY KEY)',
+      );
+
+      await db.upgradeSearchSchema();
+
+      final tables = await _tableNames(db);
+      expect(tables, isNot(contains('global_search')));
+      expect(tables, isNot(contains('pending_search_items')));
+      expect(tables, containsAll(['search_lookup', 'search_index']));
+      expect(await documentTables(db), isEmpty);
+
+      // And the engine fills it again.
+      final search = engineFor(db, tables: [db.notes]);
+      await putNote(db, id: 'n1', title: 'after the migration');
+      await search.start(userId: 'u1');
+      await search.indexNow();
+      expect(await hits(search, 'after the migration'), equals(['n1']));
+    });
+  });
+}
+
+Future<Set<String>> _tableNames(TestDatabase db) async {
+  final rows = await db
+      .customSelect("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .get();
+  return {for (final row in rows) row.read<String>('name')};
+}
+
+/// Long enough for a throttled watch to have emitted.
+Future<void> _settle() async {
+  for (var i = 0; i < 6; i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    await pumpEventQueue();
+  }
+}

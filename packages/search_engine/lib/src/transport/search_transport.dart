@@ -1,46 +1,114 @@
 import 'dart:async';
 
-import 'package:search_engine/src/models/global_search.dart';
-import 'package:search_engine/src/models/search_highlight_config.dart';
+import 'package:search_engine/src/models/search_document.dart';
+import 'package:search_engine/src/models/search_query.dart';
+import 'package:search_engine/src/models/search_results.dart';
 
 /// Backend-agnostic contract for the search index. The mirror of
-/// `TransportAdapter` in `offline_first_sync_drift`: lets the engine talk
-/// to a swappable backend (FTS5 today, Algolia/Meilisearch/server-side
-/// tomorrow) without leaking implementation details.
+/// `TransportAdapter` in `offline_first_sync_drift`: lets the engine talk to
+/// a swappable backend (SQLite FTS5 today, a server-side index tomorrow)
+/// without leaking implementation details.
 ///
-/// Concrete implementations live in `transport/`:
-/// - [DriftFtsSearchTransport] — SQLite FTS5 + drift (default)
-abstract class SearchTransport {
-  /// Insert (or replace) [item] in the index.
-  Future<void> upsert(GlobalSearch item);
+/// The default implementation is `DriftFtsSearchTransport`, which the engine
+/// builds when no transport is passed.
+abstract interface class const SearchTransport() {
+  /// Makes the backend ready for exactly these [kinds] and returns the ones
+  /// whose documents have to be written again — a rebuild that was
+  /// interrupted, or an index the package wrote in an older layout.
+  ///
+  /// Called by `start()`, before anything is indexed.
+  Future<Set<String>> prepare(Set<String> kinds);
 
-  /// Remove the index row identified by `(originalId, kind, userId)`.
+  /// Insert (or replace) the whole [document], `content` included.
+  Future<void> upsert(SearchDocument document);
+
+  /// Insert (or replace) everything about [document] except its `content`,
+  /// which keeps the text that is already indexed for it.
+  ///
+  /// This is what the first indexing pass writes: titles and descriptions
+  /// are in the row itself and are searchable within milliseconds, while
+  /// content that has to be fetched or assembled arrives later without
+  /// overwriting what is already there.
+  Future<void> upsertText(SearchDocument document);
+
+  /// Replace only the `content` of a document that is already indexed, once
+  /// the `content` callback has answered.
+  ///
+  /// [ifQueuedSeq] is the `search_queue.seq` the content was resolved for. A
+  /// backend that can check it must not write when the row has changed
+  /// since; one that cannot may ignore it, because a row that changed is
+  /// queued again and passes here once more.
+  Future<void> upsertContent({
+    required String originalId,
+    required String kind,
+    required String userId,
+    required String content,
+    int? ifQueuedSeq,
+  });
+
+  /// Remove the document identified by `(originalId, kind, userId)`.
   Future<void> delete({
     required String originalId,
     required String kind,
     required String userId,
   });
 
-  /// One-shot keyword search. Returns up to [limit] items ordered by the
-  /// backend's relevance signal (BM25 for FTS5).
-  Future<List<GlobalSearch>> search({
+  /// Remove every document of [userId] that belongs to [kind].
+  Future<void> deleteKind({required String userId, required String kind});
+
+  /// Remove every document of [userId], whatever kind it is — a sign-out
+  /// that wipes the account, or the hand-off from an anonymous user to a
+  /// real one. Other users, and the shared documents stored without a user,
+  /// stay.
+  Future<void> deleteUser({required String userId});
+
+  /// Start writing [kind] somewhere new while the old documents keep
+  /// answering searches — all of them, until [finishRebuild] swaps the two.
+  ///
+  /// A backend that cannot do this should make [beginRebuild] throw
+  /// everything of that kind away instead — a hole in the results is the
+  /// price, and the engine fills it as fast as it can.
+  Future<void> beginRebuild(String kind);
+
+  /// See [beginRebuild]. Must be atomic: a search sees all of the old
+  /// documents or all of the new ones.
+  Future<void> finishRebuild(String kind);
+
+  /// Whether a rebuild of [kind] is under way.
+  bool isRebuilding(String kind);
+
+  /// Run [writes] — the writes of one whole batch — as a single unit of
+  /// work. A backend with transactions should use one: a first sync writes
+  /// tens of thousands of documents, and one transaction per document costs
+  /// more than the documents do.
+  Future<void> writeBatch(Future<void> Function() writes);
+
+  /// Keep the index in shape after a lot of writing, without blocking.
+  Future<void> merge(Iterable<String> kinds);
+
+  /// Make searches as fast as they get, at the price of blocking writes
+  /// while it runs.
+  Future<void> optimize(Iterable<String> kinds);
+
+  /// Check the index of [kinds] and return those that are damaged.
+  Future<Set<String>> verify(Iterable<String> kinds);
+
+  /// Runs [query] over [kinds], in that order, for [userId].
+  ///
+  /// The order is the one the tables were registered in: it decides the
+  /// order of the groups in the results.
+  Future<SearchResults> search(
+    SearchQuery query, {
     required String userId,
-    required String query,
-    Set<String> kinds = const {},
-    int offset = 0,
-    int limit = 50,
-    SearchHighlightConfig highlight = const SearchHighlightConfig(),
+    required List<String> kinds,
   });
 
-  /// Reactive variant of [search] — emits a new list whenever the
-  /// underlying index changes. Backends that cannot stream natively may
-  /// fall back to polling or `Stream.value(...)` for one-shot semantics.
-  Stream<List<GlobalSearch>> watchSearch({
+  /// Reactive variant of [search]: a fresh result whenever the index
+  /// changes, no more often than `SearchConfig.watchThrottle`, and always
+  /// ending on the state the index settles in.
+  Stream<SearchResults> watchSearch(
+    SearchQuery query, {
     required String userId,
-    required String query,
-    Set<String> kinds = const {},
-    int offset = 0,
-    int limit = 50,
-    SearchHighlightConfig highlight = const SearchHighlightConfig(),
+    required List<String> kinds,
   });
 }

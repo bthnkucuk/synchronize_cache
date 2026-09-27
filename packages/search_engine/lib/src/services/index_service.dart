@@ -1,0 +1,281 @@
+import 'dart:async';
+
+import 'package:drift/drift.dart';
+import 'package:meta/meta.dart';
+import 'package:search_engine/src/config.dart';
+import 'package:search_engine/src/internal/event_emitter.dart';
+import 'package:search_engine/src/internal/failure_reporter.dart';
+import 'package:search_engine/src/internal/source_binding.dart';
+import 'package:search_engine/src/models/search_document.dart';
+import 'package:search_engine/src/models/index_stats.dart';
+import 'package:search_engine/src/search_events.dart';
+import 'package:search_engine/src/services/content_service.dart';
+import 'package:search_engine/src/services/search_queue_service.dart';
+import 'package:search_engine/src/tables/search_queue.drift.dart';
+import 'package:search_engine/src/transport/search_transport.dart';
+
+/// Turns queued rows into documents.
+///
+/// Three rules decide how this reads:
+/// - one row must not be able to stop the others, so every document is built
+///   in its own try/catch — before anything is written, so an exception from
+///   the app's own code never reaches a half-written transaction;
+/// - nothing may be lost, so a queue row is removed in the same transaction
+///   that writes its document, and only while it still carries the `seq` that
+///   was read: a row that changed while it was being indexed stays queued;
+/// - a first sync is tens of thousands of documents, so the work is done per
+///   batch, not per row — one query per kind to load them, one transaction to
+///   write them, and the event loop gets a turn in between.
+@internal
+final class IndexService {
+  IndexService({
+    required this._db,
+    required this._events,
+    required this._queue,
+    required this._content,
+    required this._transport,
+    required this._config,
+    required this._bindings,
+    required this._clock,
+  });
+
+  final GeneratedDatabase _db;
+  final StreamController<SearchEvent> _events;
+  final SearchQueueService _queue;
+  final ContentService _content;
+  final SearchTransport _transport;
+  final SearchConfig _config;
+  final Map<String, SourceBinding> _bindings;
+  final DateTime Function() _clock;
+
+  /// Indexes everything that is due for [userId] and returns what it did.
+  ///
+  /// Keeps taking batches until none is left, or until [shouldContinue] says
+  /// to stop — a drain that is under way when the engine is disposed or the
+  /// user changes ends at the next batch boundary, with everything it has
+  /// written committed and everything else still queued.
+  ///
+  /// A document that fails keeps the `seq` it had, so this run walks past it:
+  /// it is due again after its backoff, with one more attempt spent.
+  Future<IndexStats> drain({
+    required String userId,
+    bool Function() shouldContinue = _always,
+  }) async {
+    final kinds = _bindings.keys.toSet();
+    final failures = FailureReporter(
+      events: _events,
+      cap: _config.maxFailureEventsPerDrain,
+    );
+    final took = Stopwatch()..start();
+    var stats = const IndexStats();
+    var afterSeq = 0;
+    var done = 0;
+    var started = false;
+
+    while (shouldContinue()) {
+      final due = await _queue.countDue(
+        userId: userId,
+        kinds: kinds,
+        afterSeq: afterSeq,
+        now: _clock(),
+        maxTryCount: _config.maxTryCount,
+      );
+      if (!started) {
+        // A pass with nothing to do says nothing at all: the engine wakes up
+        // after every write, and most of those wake-ups find their work
+        // already done by the one before.
+        if (due == 0) return stats;
+        _events.emit(IndexingStarted(due));
+        started = true;
+      }
+
+      final batch = await _queue.takeDue(
+        userId: userId,
+        kinds: kinds,
+        afterSeq: afterSeq,
+        now: _clock(),
+        maxTryCount: _config.maxTryCount,
+        limit: _config.batchSize,
+      );
+      if (batch.isEmpty) break;
+      afterSeq = batch.last.seq;
+      stats += await _indexBatch(batch, failures);
+      done += batch.length;
+      // `due` was counted before this batch and from the same cursor, so the
+      // total grows when writes arrive while the pass runs, and the last
+      // event of a pass always says `done == total`.
+      _events.emit(IndexingProgress(done, done + due - batch.length));
+      // A backfill can be hundreds of batches; give whatever else is running
+      // — a UI, the sync engine — its turn between them.
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    failures.finish();
+    if (started) _events.emit(IndexingCompleted(stats, took.elapsed));
+    return stats;
+  }
+
+  static bool _always() => true;
+
+  Future<IndexStats> _indexBatch(
+    List<SearchQueueRow> batch,
+    FailureReporter reporter,
+  ) async {
+    final sources = await _readSources(batch);
+    final failures = <({SearchQueueRow row, Object error, IndexStage stage})>[];
+
+    // 1. Build the documents. Nothing is written yet, so a callback that
+    //    throws costs its own row an attempt and nothing else.
+    final planned =
+        <
+          ({
+            SearchQueueRow row,
+            SearchDocument? document,
+            PendingContent? pending,
+          })
+        >[];
+    for (final queued in batch) {
+      try {
+        if (sources.failures[(queued.kind, queued.userId)] case final read?) {
+          // The whole table could not be read. Every row of it fails on its
+          // own, so the rows of other kinds in this batch still get indexed.
+          Error.throwWithStackTrace(read.error, read.stackTrace);
+        }
+        final binding = _bindings[queued.kind]!;
+        final row = sources.rows[(queued.kind, queued.entityId, queued.userId)];
+        final source = row == null ? null : binding.project(row);
+        // No row, soft-deleted or filtered out: the document goes, and its
+        // content callback is not run — there is nothing to run it for.
+        final gone = source == null || !source.indexable;
+        planned.add((
+          row: queued,
+          document: gone ? null : _document(queued, source),
+          pending: gone || !binding.hasContent
+              ? null
+              : (row: queued, binding: binding, source: row!),
+        ));
+      } catch (error) {
+        failures.add((row: queued, error: error, stage: IndexStage.build));
+      }
+    }
+
+    // 2. Write them, all in one transaction, each still on its own: a write
+    //    that fails is that row's failure, and the batch commits.
+    var indexed = 0;
+    var removed = 0;
+    final pendingContent = <PendingContent>[];
+    if (planned.isNotEmpty) {
+      await _transport.writeBatch(() async {
+        for (final item in planned) {
+          try {
+            final document = item.document;
+            if (document == null) {
+              await _transport.delete(
+                originalId: item.row.entityId,
+                kind: item.row.kind,
+                userId: item.row.userId,
+              );
+              removed++;
+              await _queue.ack(item.row);
+            } else {
+              await _transport.upsertText(document);
+              indexed++;
+              if (item.pending == null) {
+                await _queue.ack(item.row);
+              } else {
+                // The document is written and searchable; the row stays
+                // queued until its content has been resolved too.
+                await _queue.markContentPending(item.row);
+                pendingContent.add(item.pending!);
+              }
+            }
+          } catch (error) {
+            failures.add((
+              row: item.row,
+              error: error,
+              stage: IndexStage.write,
+            ));
+          }
+        }
+      });
+    }
+
+    // 3. Book the failures, outside the transaction that wrote the rest.
+    await _queue.failAll(
+      [for (final f in failures) (row: f.row, error: f.error)],
+      now: _clock(),
+      config: _config,
+    );
+    for (final failure in failures) {
+      reporter.report(
+        failure.row,
+        failure.error,
+        stage: failure.stage,
+        willRetry: failure.row.tryCount + 1 < _config.maxTryCount,
+        // Nothing here waits for the world outside: a document that cannot
+        // be built or written is about this row.
+        isEnvironmental: false,
+      );
+    }
+
+    // 4. Fetch what is not in the rows. Documents are already searchable by
+    //    title, so this can take as long as it takes.
+    final content = await _content.resolve(pendingContent, reporter);
+
+    return IndexStats(
+          indexed: indexed,
+          removed: removed,
+          failed: failures.length,
+        ) +
+        content;
+  }
+
+  /// Reads the source rows of a batch: one query per `(kind, user)` group
+  /// instead of one per document.
+  Future<_Sources> _readSources(List<SearchQueueRow> batch) async {
+    final groups = <(String, String), List<String>>{};
+    for (final queued in batch) {
+      groups
+          .putIfAbsent((queued.kind, queued.userId), () => <String>[])
+          .add(queued.entityId);
+    }
+
+    final rows = <(String, String, String), TypedResult>{};
+    final failures =
+        <(String, String), ({Object error, StackTrace stackTrace})>{};
+    for (final group in groups.entries) {
+      final (kind, userId) = group.key;
+      final binding = _bindings[kind];
+      if (binding == null) continue;
+      try {
+        final read = await binding.read(_db, ids: group.value, userId: userId);
+        for (final row in read.entries) {
+          rows[(kind, row.key, userId)] = row.value;
+        }
+      } catch (error, stackTrace) {
+        failures[group.key] = (error: error, stackTrace: stackTrace);
+      }
+    }
+
+    return (rows: rows, failures: failures);
+  }
+
+  SearchDocument _document(SearchQueueRow queued, SourceRow source) =>
+      SearchDocument(
+        originalId: queued.entityId,
+        userId: queued.userId,
+        kind: queued.kind,
+        title: source.title ?? '',
+        description: source.description ?? '',
+        // The content pass fills this in; `upsertText` keeps whatever is
+        // already indexed for the document.
+        content: '',
+        scope: source.scope,
+        updatedAt: source.updatedAt,
+      );
+}
+
+typedef _Sources = ({
+  Map<(String, String, String), TypedResult> rows,
+  Map<(String, String), ({Object error, StackTrace stackTrace})> failures,
+});

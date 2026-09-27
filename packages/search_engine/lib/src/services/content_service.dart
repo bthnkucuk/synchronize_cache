@@ -1,0 +1,159 @@
+import 'dart:async';
+
+import 'package:drift/drift.dart';
+import 'package:meta/meta.dart';
+import 'package:search_engine/src/config.dart';
+import 'package:search_engine/src/exceptions.dart';
+import 'package:search_engine/src/internal/concurrency.dart';
+import 'package:search_engine/src/internal/failure_reporter.dart';
+import 'package:search_engine/src/internal/source_binding.dart';
+import 'package:search_engine/src/models/index_stats.dart';
+import 'package:search_engine/src/search_events.dart';
+import 'package:search_engine/src/services/search_queue_service.dart';
+import 'package:search_engine/src/tables/search_queue.drift.dart';
+import 'package:search_engine/src/transport/search_transport.dart';
+
+/// A document whose text is written and whose `content` callback still has to
+/// run: the queue row that asked for it, its binding, and the row it was
+/// built from.
+@internal
+typedef PendingContent = ({
+  SearchQueueRow row,
+  SourceBinding binding,
+  TypedResult source,
+});
+
+/// The second pass: the text that is not in the row.
+///
+/// It runs after the documents of a batch are written, so a title is
+/// searchable within milliseconds of a write while the text of its child
+/// rows — or of a file on a server — is still on its way. A callback that
+/// fails never withholds the document it belongs to.
+@internal
+final class ContentService {
+  ContentService({
+    required this._queue,
+    required this._transport,
+    required this._config,
+    required this._clock,
+  });
+
+  final SearchQueueService _queue;
+  final SearchTransport _transport;
+  final SearchConfig _config;
+  final DateTime Function() _clock;
+
+  /// Resolves the content of [pending] and writes what came back.
+  ///
+  /// The documents are already searchable by their title, so nothing here
+  /// withholds one: what a failure costs is another attempt at its content.
+  Future<IndexStats> resolve(
+    List<PendingContent> pending,
+    FailureReporter reporter,
+  ) async {
+    if (pending.isEmpty) return const IndexStats();
+
+    // 1. Run the callbacks — outside any transaction, because they wait for
+    //    things the database knows nothing about.
+    final resolved = <({PendingContent item, String content})>[];
+    final failed = <({SearchQueueRow row, Object error})>[];
+    final postponed = <({SearchQueueRow row, Object error, bool givenUp})>[];
+
+    await forEachLimited(
+      pending,
+      limit: _config.contentConcurrency,
+      task: (item) async {
+        try {
+          final content = await item.binding.contentOf!(
+            item.binding.rowOf(item.source),
+          );
+          resolved.add((item: item, content: content));
+        } catch (error) {
+          // An error the row is not to blame for costs it no attempt — until
+          // it has been failing for so long that there is nothing to wait
+          // for any more. One it is to blame for brings it closer to stuck.
+          if (_isTransient(error)) {
+            postponed.add((
+              row: item.row,
+              error: error,
+              givenUp: _waitedTooLong(item.row),
+            ));
+          } else {
+            failed.add((row: item.row, error: error));
+          }
+        }
+      },
+    );
+
+    // 2. Write what came back, all of it in one transaction.
+    if (resolved.isNotEmpty) {
+      await _transport.writeBatch(() async {
+        for (final entry in resolved) {
+          final row = entry.item.row;
+          try {
+            // Both writes carry the `seq` that was read: a callback that
+            // comes back after its row changed again writes nothing, and the
+            // newer version stays queued for its own pass.
+            await _transport.upsertContent(
+              originalId: row.entityId,
+              kind: row.kind,
+              userId: row.userId,
+              content: entry.content,
+              ifQueuedSeq: row.seq,
+            );
+            await _queue.ack(row);
+          } catch (error) {
+            failed.add((row: row, error: error));
+          }
+        }
+      });
+    }
+
+    // 3. Book what did not work out, and say so.
+    final now = _clock();
+    await _queue.failAll(failed, now: now, config: _config);
+    await _queue.postponeAll(postponed, now: now, config: _config);
+    for (final failure in failed) {
+      reporter.report(
+        failure.row,
+        failure.error,
+        stage: IndexStage.content,
+        willRetry: failure.row.tryCount + 1 < _config.maxTryCount,
+        isEnvironmental: false,
+      );
+    }
+    for (final failure in postponed) {
+      reporter.report(
+        failure.row,
+        failure.error,
+        stage: IndexStage.content,
+        willRetry: !failure.givenUp,
+        isEnvironmental: true,
+      );
+    }
+
+    return IndexStats(
+      contentResolved: resolved.length,
+      contentPending: failed.length + postponed.length,
+      failed: failed.length + postponed.length,
+    );
+  }
+
+  /// Whether this document has been waiting for its content for longer than
+  /// [SearchConfig.contentGiveUpAfter].
+  bool _waitedTooLong(SearchQueueRow row) =>
+      _clock().toUtc().millisecondsSinceEpoch - row.enqueuedAtMs >
+      _config.contentGiveUpAfter.inMilliseconds;
+
+  /// Whether [error] says "try again later" rather than "this row is
+  /// broken".
+  ///
+  /// Matched by what the error *is*, never by the name of its type: type
+  /// names are minified on the web, and this package cannot import
+  /// `dart:io` to name the errors of a socket. Apps add their own through
+  /// [SearchConfig.isTransient] or by throwing [SearchRetryLater].
+  bool _isTransient(Object error) =>
+      error is TimeoutException ||
+      error is SearchRetryLater ||
+      (_config.isTransient?.call(error) ?? false);
+}
