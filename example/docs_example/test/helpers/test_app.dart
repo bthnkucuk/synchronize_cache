@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:bloc_signals_hydrate/bloc_signals_hydrate.dart';
 import 'package:docs_example/app.dart';
 import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/coordinator.dart';
@@ -8,9 +9,12 @@ import 'package:docs_example/config/theme/theme_mode_cubit.dart';
 import 'package:docs_example/core/device.dart';
 import 'package:docs_example/database/database.dart';
 import 'package:docs_example/database/device_database.dart';
+import 'package:docs_example/database/device_search.dart';
 import 'package:docs_example/features/docs/cubit/docs_index.dart';
 import 'package:docs_example/features/docs/data/docs_library.dart';
 import 'package:docs_example/features/docs/data/docs_source.dart';
+import 'package:docs_example/features/logs/data/log_store.dart';
+import 'package:docs_example/features/search/views/search_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/data/auth_client.dart';
 import 'package:docs_example/features/session/data/device_settings.dart';
@@ -42,8 +46,11 @@ enum TestScreen {
 /// A widget test runs in a fake-async zone, and a future of another zone
 /// never completes in it. So nothing here touches a database until [pump]:
 /// every database is opened, signed in and closed from the test's own zone,
-/// the fake clock driving it ([drive]). The docs index is not started: a
-/// test that searches starts it with `drive(tester, docsIndex.start())`.
+/// the fake clock driving it ([drive]). The device's search engine is not
+/// started: a test that searches starts it with
+/// `drive(tester, docsIndex.start())`, or `search.start()` for the log
+/// alone. The log is kept — in the app's own device database — from
+/// [pump] on.
 /// The devtools are off, as in a run without `ZENROUTER_DEVTOOLS`.
 final class TestApp {
   new({
@@ -65,7 +72,10 @@ final class TestApp {
       liveUpdates: false,
     );
     docs = DocsLibrary(docsSource ?? AssetDocsSource(bundle: bundle));
-    theme = ThemeModeCubit(initial: themeMode, save: (_) async {});
+    theme = ThemeModeCubit(
+      storage: MemoryHydratedStorage(),
+      initial: themeMode,
+    );
     session = SessionCubit(
       device: device,
       settings: settings,
@@ -73,7 +83,9 @@ final class TestApp {
       deleteDatabase: (_) async {},
       releaseScreens: () async {},
     );
-    docsIndex = DocsIndex(db: deviceDb, library: docs);
+    search = deviceSearch(deviceDb, docs);
+    logs = LogStore(db: deviceDb, search: search);
+    docsIndex = DocsIndex(db: deviceDb, library: docs, search: search);
   }
 
   final Device device;
@@ -87,6 +99,13 @@ final class TestApp {
   late final DocsLibrary docs;
   late final ThemeModeCubit theme;
   late final SessionCubit session;
+
+  /// The device's search engine: the docs and the log. Started by
+  /// `docsIndex.start()`, or by a test that searches the log.
+  late final DeviceSearch search;
+
+  /// The log's store: every line the app writes while it is pumped.
+  late final LogStore logs;
   late final DocsIndex docsIndex;
   late AppCoordinator coordinator;
 
@@ -108,6 +127,8 @@ final class TestApp {
     addTearDown(
       tester.binding.platformDispatcher.clearDefaultRouteNameTestValue,
     );
+    // Every app opens its first search palette empty.
+    SearchRoute.forgetLast();
     final query = Uri.parse(location).queryParameters;
     StickyQuery.configure({
       if (query.containsKey('device')) 'device': query['device']!,
@@ -127,6 +148,8 @@ final class TestApp {
       themeMode: theme,
       session: session,
       docs: docs,
+      search: search,
+      logs: logs,
       docsIndex: docsIndex,
     );
     coordinator = DI.coordinator;

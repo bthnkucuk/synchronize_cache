@@ -6,9 +6,10 @@ import 'package:search_engine/search_engine.dart';
 /// `ProjectFilter`): read from the search route's query parameters with
 /// [fromQueries], written back over them with [applyToQueries].
 ///
-/// The route's parameters are the one source of the search: the field and
-/// the sort write them through `DocsSearchRoute.setSearch`, the page's cubit
-/// and widgets read them — nothing writes a search anywhere else.
+/// The route's parameters are the one source of the search: the palette's
+/// field and its order chips write them through `SearchRoute.setSearch`,
+/// the palette's cubit and widgets read them — nothing writes a search
+/// anywhere else.
 final class DocsSearchQuery extends Equatable {
   const new({this.text = '', this.sort = SearchSort.relevance});
 
@@ -28,6 +29,9 @@ final class DocsSearchQuery extends Equatable {
 
   final String text;
   final SearchSort sort;
+
+  /// Whether nothing is searched for.
+  bool get isEmpty => text.trim().isEmpty;
 
   /// [base] with this search over it: its own keys set — the defaults left
   /// out, so a URL says only what is not obvious — and every other key (a

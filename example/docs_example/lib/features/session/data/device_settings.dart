@@ -1,9 +1,12 @@
+import 'dart:convert';
+
 import 'package:docs_example/database/device_database.dart';
 import 'package:docs_example/database/settings_store.dart';
-import 'package:flutter/material.dart' show ThemeMode;
 
-/// What a device remembers that belongs to no user: the theme it shows, and
-/// who its users are — not their data, which is in their own databases.
+/// What a device remembers that belongs to no user: who its users are —
+/// not their data, which is in their own databases — and the searches of
+/// the docs that led somewhere. (The theme is the `ThemeModeCubit`'s own,
+/// in its hydrated storage.)
 ///
 /// Kept in the device's own database ([DeviceDatabase]): it is read before
 /// anybody is signed in, and it outlives every user's session.
@@ -14,15 +17,44 @@ final class DeviceSettings {
 
   static const _lastUser = 'session.last_user';
   static const _knownUsers = 'session.known_users';
-  static const _themeMode = 'app.theme_mode';
+  static const _recentSearches = 'search.recent';
 
-  /// The theme this device chose; the system's until one was chosen.
-  Future<ThemeMode> themeMode() async =>
-      ThemeMode.values.asNameMap()[await _settings.read(_themeMode)] ??
-      ThemeMode.system;
+  /// How many searches [recentSearches] keeps.
+  static const recentSearchesKept = 8;
 
-  Future<void> setThemeMode(ThemeMode mode) =>
-      _settings.write(_themeMode, mode.name);
+  /// The searches of the docs that led somewhere on this device — a result
+  /// was opened — the last one first, at most [recentSearchesKept].
+  Future<List<String>> recentSearches() async {
+    final raw = await _settings.read(_recentSearches);
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      return [
+        for (final text in jsonDecode(raw) as List<Object?>)
+          if (text is String && text.trim().isNotEmpty) text,
+      ];
+    } on FormatException {
+      return const [];
+    }
+  }
+
+  /// [text] led somewhere: it goes first — once, whatever its case was
+  /// before — and the oldest beyond [recentSearchesKept] go. Returns the
+  /// list as it is now.
+  Future<List<String>> rememberSearch(String text) async {
+    final search = text.trim();
+    final before = await recentSearches();
+    if (search.isEmpty) return before;
+    final next = [
+      search,
+      for (final other in before)
+        if (other.toLowerCase() != search.toLowerCase()) other,
+    ].take(recentSearchesKept).toList();
+    await _settings.write(_recentSearches, jsonEncode(next));
+    return next;
+  }
+
+  /// Forgets every recent search.
+  Future<void> clearRecentSearches() => _settings.remove(_recentSearches);
 
   /// The user who was signed in when the app last ran, signed in again at
   /// startup; `null` after a sign-out.

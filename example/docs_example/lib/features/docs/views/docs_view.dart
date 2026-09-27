@@ -4,7 +4,6 @@ import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/docs/cubit/docs_cubits.dart';
-import 'package:docs_example/features/docs/cubit/docs_search_field_cubit.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
 import 'package:docs_example/features/docs/widgets/docs_sidebar.dart';
 import 'package:docs_example/features/docs/widgets/docs_toc.dart';
@@ -27,32 +26,22 @@ final class DocsLayout extends AppRoute with RouteLayout<AppRoute> {
 }
 
 /// The documentation's frame, laid out by `AppDocsLayout`: the list of
-/// pages with the search field on top, the page, and the page's headings —
-/// each where the window has room for it. Below that width the masthead
-/// opens the contents as a sheet and the search as its page.
+/// pages, the page, and the page's headings — each where the window has
+/// room for it. Below that width the masthead opens the contents as a
+/// sheet. The search is the site's, in the masthead at every width.
 ///
-/// The frame owns what its columns share: the list of pages, and the docs'
-/// one search field ([DocsSearchFieldCubit]) — on the search page it edits
-/// the page's query in place; anywhere else, typing opens the search page
-/// with what was typed.
+/// The frame owns what its columns share: the list of pages.
 final class DocsView extends StatelessWidget {
   const new({super.key, required this.body});
 
-  /// The docs' navigator: the page, or the search, on screen.
+  /// The docs' navigator: the page on screen.
   final Widget body;
 
   @override
   Widget build(BuildContext context) {
     final docsPath = DI.coordinator.module.docsPath;
-    return MultiBlocSignalProvider(
-      providers: [
-        BlocSignalProvider<DocsManifestCubit>(
-          create: (_) => DocsManifestCubit(DI.docs)..load(),
-        ),
-        BlocSignalProvider<DocsSearchFieldCubit>(
-          create: (_) => DocsSearchFieldCubit(docsPath),
-        ),
-      ],
+    return BlocSignalProvider<DocsManifestCubit>(
+      create: (_) => DocsManifestCubit(DI.docs)..load(),
       child: ListenableBuilder(
         listenable: docsPath,
         builder: (context, _) {

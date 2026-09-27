@@ -4,7 +4,7 @@ import 'package:bloc_signals/bloc_signals.dart';
 import 'package:docs_example/features/docs/cubit/docs_index.dart';
 import 'package:docs_example/features/docs/data/docs_library.dart';
 import 'package:docs_example/features/docs/model/doc_page.dart';
-import 'package:docs_example/features/docs/model/docs_search_query.dart';
+import 'package:docs_example/features/search/model/docs_search_query.dart';
 import 'package:flutter/foundation.dart';
 import 'package:search_engine/search_engine.dart';
 
@@ -36,7 +36,7 @@ final class DocsSearchHit {
   int get hashCode => Object.hash(identityHashCode(hit), anchor, section);
 }
 
-/// What the search page shows.
+/// What the search palette shows.
 @immutable
 final class DocsSearchState {
   const new({
@@ -83,10 +83,14 @@ final class DocsSearchState {
 /// The route's query parameters are the one source of the search — the
 /// cubit keeps no text or sort of its own, and never writes them back
 /// (ire's one-way query → cubit). It follows the route's [queries]: when
-/// they change (typing, a sort chip, back and forward), it waits for the
-/// typing to pause, then follows the engine's live answer to the new search,
+/// they change (typing, an order chip, back and forward), it waits
+/// [debounce], then follows the engine's live answer to the new search,
 /// dropping the old one; each hit gets the heading its snippet is under,
 /// from the parsed page.
+///
+/// The search palette debounces the typing itself before it writes the
+/// URL, and gives this cubit no wait of its own: a search then runs the
+/// moment the URL says what it is.
 final class DocsSearchCubit extends CubitSignal<DocsSearchState> {
   new({
     required ValueListenable<Map<String, String>> queries,

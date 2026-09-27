@@ -1,4 +1,5 @@
 import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/components/section_header.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
@@ -270,6 +271,9 @@ enum AppConnection {
 /// words, and how many changes wait to be sent. Tapping it opens the sync
 /// panel.
 ///
+/// [compact] — a phone's masthead, which also holds the search — keeps the
+/// lamp and the count; the words stay in what a screen reader hears.
+///
 /// While [AppConnection.syncing] the lamp is a small spinner — the only
 /// thing in the app that moves on its own, because it says work is
 /// happening — and a still icon when reduced motion is on.
@@ -280,6 +284,7 @@ class AppStatusPill extends StatefulWidget {
     this.pending = 0,
     this.label,
     this.onTap,
+    this.compact = false,
   });
 
   final AppConnection connection;
@@ -288,6 +293,9 @@ class AppStatusPill extends StatefulWidget {
   final int pending;
   final String? label;
   final VoidCallback? onTap;
+
+  /// The lamp and the count only.
+  final bool compact;
 
   @override
   State<AppStatusPill> createState() => _AppStatusPillState();
@@ -354,24 +362,33 @@ class _AppStatusPillState extends State<AppStatusPill> {
         mainAxisSize: .min,
         children: [
           lamp,
-          const SizedBox(width: AppTokens.spaceSm),
-          Flexible(
-            child: Text.rich(
-              TextSpan(
-                text: label,
-                children: [
-                  if (waiting != null)
-                    TextSpan(
-                      text: ' · $waiting',
-                      style: typo.data.copyWith(color: colors.inkMuted),
-                    ),
-                ],
+          if (!widget.compact) ...[
+            const SizedBox(width: AppTokens.spaceSm),
+            Flexible(
+              child: Text.rich(
+                TextSpan(
+                  text: label,
+                  children: [
+                    if (waiting != null)
+                      TextSpan(
+                        text: ' · $waiting',
+                        style: typo.data.copyWith(color: colors.inkMuted),
+                      ),
+                  ],
+                ),
+                maxLines: 1,
+                overflow: .ellipsis,
+                style: theme.textTheme.labelMedium?.copyWith(color: colors.ink),
               ),
-              maxLines: 1,
-              overflow: .ellipsis,
-              style: theme.textTheme.labelMedium?.copyWith(color: colors.ink),
             ),
-          ),
+          ] else if (widget.pending > 0) ...[
+            const SizedBox(width: AppTokens.spaceXs + AppTokens.space2xs),
+            Text(
+              groupDigits(widget.pending),
+              maxLines: 1,
+              style: typo.data.copyWith(color: colors.ink),
+            ),
+          ],
         ],
       ),
     );

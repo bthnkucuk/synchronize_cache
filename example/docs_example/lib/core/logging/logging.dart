@@ -2,8 +2,11 @@
 ///
 /// Every service writes here — the docs index, the search, the session, the
 /// sync engine and its live feed — and so does every route change and every
-/// failing cubit. `/logs` shows it with talker's own screen, so what the app
-/// did is one tap away on any device, a phone included.
+/// failing cubit. Talker prints it to the console, and hands every line to
+/// the log's store (`LogStoreObserver`): the `logs` table of the device's
+/// database, indexed by the device's search engine, which `/logs` searches
+/// and filters — so what the app did is one tap away on any device, a phone
+/// included.
 ///
 /// The log is the [Talker] registered in `DI` (`setupTalker` builds it in
 /// `bootstrap`). Like ire's `LoggerMixin`, [log] writes nothing when none is
@@ -11,13 +14,13 @@
 library;
 
 import 'package:get_it/get_it.dart';
-import 'package:talker_flutter/talker_flutter.dart';
+import 'package:talker/talker.dart';
 import 'package:zenrouter/zenrouter.dart';
 
-export 'package:talker_flutter/talker_flutter.dart' show LogLevel, Talker;
+export 'package:talker/talker.dart' show LogLevel, Talker, TalkerData;
 
-/// What a line of the log is about: its key, which `/logs` filters and
-/// colours by.
+/// What a line of the log is about: its key — the entry's type — which
+/// `/logs` filters by.
 enum LogTopic {
   /// A URL the app went to, and how the browser history took it.
   route(TalkerKey.route),

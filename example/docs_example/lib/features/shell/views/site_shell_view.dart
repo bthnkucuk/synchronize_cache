@@ -4,13 +4,13 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/branch_stack.dart';
 import 'package:docs_example/config/router/coordinator.dart';
-import 'package:docs_example/config/router/stacked_route.dart';
+import 'package:docs_example/config/router/rules/close_overlays_rule.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/widgets/demo_masthead_actions.dart';
 import 'package:docs_example/features/docs/views/docs_contents_sheet_view.dart';
 import 'package:docs_example/features/docs/views/docs_index_view.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
-import 'package:docs_example/features/docs/views/docs_search_view.dart';
+import 'package:docs_example/features/search/views/search_view.dart';
 import 'package:docs_example/features/shell/widgets/theme_mode_button.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -24,7 +24,17 @@ import 'package:zenrouter/zenrouter.dart';
 /// kept alive, one shown — with the tickers of the hidden ones muted
 /// ([BranchStack]): the landing page's animations do not run while the
 /// reader is in the docs.
+///
+/// It is the one layout on the root stack, where the search palette lies
+/// over it. Its own rule, [CloseOverlaysRule], closes the palette whenever
+/// a navigation brings the shell back to the top.
 final class SiteShellLayout extends AppRoute with RouteLayout<AppRoute> {
+  @override
+  List<RedirectRule> get redirectRules => [
+    ...super.redirectRules,
+    const CloseOverlaysRule(),
+  ];
+
   @override
   StackPath<RouteUnique> resolvePath(covariant AppCoordinator coordinator) =>
       coordinator.module.sections;
@@ -48,9 +58,11 @@ final class SiteShellLayout extends AppRoute with RouteLayout<AppRoute> {
 /// section through the coordinator. The landing page, the docs and the log
 /// lay out their own columns and get the whole width; the demo's column
 /// stops at the content width on a desktop. The masthead is the one app bar
-/// of every screen: its search slot holds the docs' search where the window
-/// has no room for their sidebar — the site's search, later — the docs
-/// bring their contents there too, the demo its sync status and its user.
+/// of every screen: its search slot always holds the site's search — a
+/// field-looking button with its ⌘K on a tablet or a desktop, the search
+/// icon on a phone — which opens the search palette over the page; the
+/// docs bring their contents there too where the window has no room for
+/// their sidebar, the demo its sync status and its user.
 ///
 /// One tree at every width: the frame's chrome — the rail or the bottom
 /// bar, the cap on the demo's width — changes around [body], which keeps
@@ -108,13 +120,13 @@ final class SiteShellView extends StatelessWidget {
         return Scaffold(
           appBar: AppMasthead(
             title: const AppLogo(),
-            search: docsActions
-                ? IconButton(
-                    tooltip: 'Search the docs',
-                    icon: const Icon(LucideIcons.search),
-                    onPressed: () => unawaited(_search(coordinator)),
-                  )
-                : null,
+            search: AppSearchTrigger(
+              compact: phone,
+              width: size == AppWindowSize.expanded ? 280 : 200,
+              shortcut: AppKeyHint.command('K'),
+              onPressed: () =>
+                  unawaited(coordinator.pushOrMoveToTop(SearchRoute.reopen())),
+            ),
             actions: [
               if (section == AppSection.demo) const DemoMastheadActions(),
               if (docsActions)
@@ -123,7 +135,7 @@ final class SiteShellView extends StatelessWidget {
                   icon: const Icon(LucideIcons.panelLeft),
                   onPressed: () => unawaited(_openContents(coordinator)),
                 ),
-              // A phone's masthead holds two actions at most.
+              // A phone's masthead holds the search and two actions at most.
               if (!phone ||
                   section == AppSection.home ||
                   section == AppSection.logs)
@@ -184,12 +196,4 @@ final class SiteShellView extends StatelessWidget {
         await coordinator.navigate(DocsIndexRoute());
     }
   }
-
-  /// The docs' search. Over the contents sheet it takes the sheet's place
-  /// (`pushReplacement`): the sheet was about the page being left, so back
-  /// returns to that page, not to the sheet.
-  static Future<void> _search(AppCoordinator coordinator) =>
-      coordinator.module.docsPath.activeRoute is RouteSheet
-      ? coordinator.pushReplacement(DocsSearchRoute())
-      : coordinator.navigate(DocsSearchRoute());
 }

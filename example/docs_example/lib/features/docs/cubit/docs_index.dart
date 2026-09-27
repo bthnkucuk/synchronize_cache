@@ -4,6 +4,7 @@ import 'package:bloc_signals/bloc_signals.dart';
 import 'package:diacritic/diacritic.dart';
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/database/device_database.dart';
+import 'package:docs_example/database/device_search.dart';
 import 'package:docs_example/features/docs/data/docs_library.dart';
 import 'package:docs_example/features/docs/data/docs_source.dart';
 import 'package:flutter/foundation.dart' show immutable;
@@ -80,41 +81,63 @@ final class DocsIndexState {
 }
 
 /// The documentation's full-text search: the `docs` table of the device's
-/// database, kept equal to the manifest, and a [SearchEngine] over it.
+/// database, kept equal to the manifest, and indexed by the device's
+/// [SearchEngine] ([DeviceSearch]), which indexes the app's log as well.
 ///
 /// A row is a page — slug, title, first paragraph, the manifest's hash. The
 /// page's body is not a column: the engine asks for it through the
-/// registration's `content` callback, which reads it from the [DocsLibrary]
-/// — the bundled assets, or wherever an `HttpDocsSource` points. So a page
-/// that changed is simply written again with its new hash: the triggers
-/// queue it, and the engine reads the new body.
+/// registration's `content` callback ([searchTable]), which reads it from
+/// the [DocsLibrary] — the bundled assets, or wherever an `HttpDocsSource`
+/// points. So a page that changed is simply written again with its new
+/// hash: the triggers queue it, and the engine reads the new body.
 final class DocsIndex extends CubitSignal<DocsIndexState> {
+  /// Given no [search], the index has an engine of its own, over the pages
+  /// alone — a test of the docs, which knows nothing of the log.
   new({
     required this._db,
     required this._library,
+    DeviceSearch? search,
     SearchConfig? config,
     DateTime Function()? clock,
-  }) : _config = config ?? docsSearchConfig,
+  }) : _ownsSearch = search == null,
        _now = clock ?? DateTime.now,
        super(initialState: const DocsIndexState()) {
+    _search =
+        search ??
+        DeviceSearch(
+          db: _db,
+          tables: [searchTable(_db, _library)],
+          config: config ?? docsSearchConfig,
+        );
     _started.future.ignore();
   }
 
   /// The kind the pages are indexed as.
   static const kind = 'docs';
 
+  /// How the pages are registered with the device's search engine: a row
+  /// of `docs` per page, its body read through the `content` callback from
+  /// [library].
+  static SearchSource searchTable(DeviceDatabase db, DocsLibrary library) =>
+      SearchableTable.of(
+        db.docs,
+        kind: kind,
+        content: (row) => _bodyOf(library, row),
+      );
+
   final DeviceDatabase _db;
   final DocsLibrary _library;
-  final SearchConfig _config;
   final DateTime Function() _now;
+  final bool _ownsSearch;
+  late final DeviceSearch _search;
   final _started = Completer<void>();
   StreamSubscription<SearchEvent>? _events;
 
-  late final SearchEngine<DeviceDatabase> _engine = SearchEngine(
-    db: _db,
-    config: _config,
-    tables: [SearchableTable.of(_db.docs, kind: kind, content: _bodyOf)],
-  );
+  /// The errors of the engine already in the log: one line each, not one
+  /// per pass that meets them again.
+  final _reportedErrors = <String>{};
+
+  SearchEngine<DeviceDatabase> get _engine => _search.engine;
 
   /// Completes once searches can run: the engine is attached, whether or
   /// not its first pass has finished.
@@ -132,8 +155,9 @@ final class DocsIndex extends CubitSignal<DocsIndexState> {
       final manifest = await _library.manifest();
       final written = await _writeRows(manifest);
       // The pages belong to nobody: they are indexed under the shared scope
-      // and found before anybody signs in.
-      await _engine.start();
+      // and found before anybody signs in. The engine is the device's; it
+      // may be started already.
+      await _search.start();
       if (!_started.isCompleted) _started.complete();
       final stats = await _engine.indexNow();
       _emitReady(
@@ -255,9 +279,9 @@ final class DocsIndex extends CubitSignal<DocsIndexState> {
   /// A page that could not be downloaded is the network's fault, not the
   /// page's, and is retried for free; a page the source does not have
   /// counts against it.
-  Future<String> _bodyOf(DocRow row) async {
+  static Future<String> _bodyOf(DocsLibrary library, DocRow row) async {
     try {
-      return (await _library.page(row.slug)).text;
+      return (await library.page(row.slug)).text;
     } on http.ClientException catch (error) {
       throw SearchRetryLater('the page ${row.slug}', cause: error);
     } on TimeoutException catch (error) {
@@ -265,20 +289,31 @@ final class DocsIndex extends CubitSignal<DocsIndexState> {
     }
   }
 
+  /// What the engine says about the pages, in the log.
+  ///
+  /// Not its passes: the engine indexes the log as well, and says nothing
+  /// of which kinds a pass was about. A line about a pass that indexed log
+  /// lines would be a log line, indexed by the next pass — which would say
+  /// so again. The docs' own pass is summed up by [start]. For the same
+  /// reason a failure of the engine is written once, however many passes
+  /// meet it, and a log line that cannot be indexed is not written at all.
   void _log(SearchEvent event) {
     switch (event) {
-      case IndexingStarted(:final queued):
-        log(LogTopic.search, 'Indexing $queued pages');
-      case IndexingCompleted(:final stats, :final took):
-        log(LogTopic.search, 'Indexed: $stats in ${took.inMilliseconds} ms');
-      case DocumentFailedEvent(:final id, :final stage, :final error):
+      case DocumentFailedEvent(
+            :final kind,
+            :final id,
+            :final stage,
+            :final error,
+          )
+          when kind == DocsIndex.kind:
         log(
           LogTopic.search,
           'The page $id could not be indexed (${stage.name})',
           level: LogLevel.warning,
           error: error,
         );
-      case IndexingErrorEvent(:final error, :final stackTrace):
+      case IndexingErrorEvent(:final error, :final stackTrace)
+          when _reportedErrors.add('$error'):
         log(
           LogTopic.search,
           'Indexing failed',
@@ -286,7 +321,8 @@ final class DocsIndex extends CubitSignal<DocsIndexState> {
           error: error,
           stackTrace: stackTrace,
         );
-      case RebuildStarted(:final reason):
+      case RebuildStarted(:final reason, :final kinds)
+          when kinds.contains(DocsIndex.kind):
         log(LogTopic.search, 'Rebuilding the docs index (${reason.name})');
       default:
         break;
@@ -310,7 +346,7 @@ final class DocsIndex extends CubitSignal<DocsIndexState> {
     // The subscription stops at once; what its future waits for is the
     // engine's stream cleaning up, and a broadcast stream has nothing to.
     unawaited(_events?.cancel());
-    _engine.dispose();
+    if (_ownsSearch) _search.dispose();
     await super.close();
   }
 }

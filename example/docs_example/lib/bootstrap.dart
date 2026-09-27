@@ -1,8 +1,11 @@
+import 'package:bloc_signals_hydrate/bloc_signals_hydrate.dart';
+import 'package:bloc_signals_hydrate/shared_preferences.dart';
 import 'package:docs_example/app.dart';
 import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/env/env.dart';
 import 'package:docs_example/config/router/sticky_query.dart';
 import 'package:docs_example/core/device.dart';
+import 'package:docs_example/core/logging/log_store_observer.dart';
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/core/logging/setup_talker.dart';
 import 'package:docs_example/design/design.dart';
@@ -11,11 +14,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:zentoast/zentoast.dart';
 
 /// Everything that runs before `runApp` — ire's `bootstrap()`: the URL
 /// strategy, the binding, the log, the error hooks, which device this tab
-/// is, and the services in `DI`. Then the app, then the background work.
+/// is, the storage of what is remembered at once (the theme), and the
+/// services in `DI`. Then the app, then the background work.
 ///
 /// URLs are paths (`/docs/sync-engine#users`), with the anchor of a docs
 /// heading kept through a refresh. A path URL asks the server to answer
@@ -39,9 +44,13 @@ Future<void> bootstrap() async {
   AppFonts.registerLicenses();
 
   // The log before anything that writes to it: the coordinator's route
-  // observer reads it when the first navigator mounts.
-  final talker = setupTalker();
-  DI.registerSingleton<Talker>(talker);
+  // observer reads it when the first navigator mounts. Its lines wait for
+  // the device's database, where the log's store keeps them.
+  final logStore = LogStoreObserver();
+  final talker = setupTalker(observer: logStore);
+  DI
+    ..registerSingleton<Talker>(talker)
+    ..registerSingleton<LogStoreObserver>(logStore);
   FlutterError.onError = (details) {
     talker.handle(details.exception, details.stack, 'Flutter error');
     FlutterError.presentError(details);
@@ -63,6 +72,15 @@ Future<void> bootstrap() async {
   if (initialRoute.queryParameters.containsKey('device')) {
     StickyQuery.configure({'device': device.id});
   }
+
+  // What a hydrated cubit reads while it is made — the theme — so the first
+  // frame is already right: SharedPreferences, the browser's localStorage
+  // on the web, read whole here. Each device the tab pretends to be keeps
+  // its own, as it keeps its own database.
+  HydratedStorage.storage = SharedPreferencesHydratedStorage(
+    await SharedPreferences.getInstance(),
+    prefix: 'docs_example.${device.id}.',
+  );
 
   final DocsSource docsSource = Env.docsBaseUrl.isEmpty
       ? AssetDocsSource()

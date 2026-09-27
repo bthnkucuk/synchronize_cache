@@ -4,9 +4,9 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/design/design.dart';
-import 'package:docs_example/features/docs/model/docs_search_query.dart';
-import 'package:docs_example/features/docs/views/docs_search_view.dart';
 import 'package:docs_example/features/home/views/landing_view.dart';
+import 'package:docs_example/features/search/model/docs_search_query.dart';
+import 'package:docs_example/features/search/views/search_view.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:zenrouter/zenrouter.dart';
@@ -56,10 +56,8 @@ final class NotFoundView extends StatelessWidget {
         ),
         OutlinedButton(
           onPressed: () => unawaited(
-            DI.coordinator.navigate(
-              DocsSearchRoute.withSearch(
-                DocsSearchQuery(text: _searchable(uri)),
-              ),
+            DI.coordinator.pushOrMoveToTop(
+              SearchRoute.withSearch(DocsSearchQuery(text: _searchable(uri))),
             ),
           ),
           child: const Text('Search the docs for it'),

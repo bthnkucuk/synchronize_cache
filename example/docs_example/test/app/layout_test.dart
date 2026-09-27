@@ -16,7 +16,7 @@ void main() {
     '/docs',
     '/docs/sync-engine',
     '/docs/quick-start/contents',
-    '/docs/search?q=cursor',
+    '/search?q=cursor',
     '/app/todos',
     '/app/todos/42',
     '/app/lab/sync',

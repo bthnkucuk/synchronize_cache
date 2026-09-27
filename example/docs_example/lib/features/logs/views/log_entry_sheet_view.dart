@@ -1,0 +1,147 @@
+import 'dart:async';
+
+import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
+import 'package:docs_example/config/di.dart';
+import 'package:docs_example/config/router/app_route.dart';
+import 'package:docs_example/config/router/coordinator.dart';
+import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/stacked_route.dart';
+import 'package:docs_example/core/loadable.dart';
+import 'package:docs_example/core/message/message_sink.dart';
+import 'package:docs_example/database/device_database.dart';
+import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/logs/data/log_store.dart';
+import 'package:docs_example/features/logs/model/logs_message.dart';
+import 'package:docs_example/features/logs/views/logs_view.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+
+/// `/logs/:id`: one line of the log, whole — its message, its error and its
+/// stack trace — as a sheet over the log. Pushed from the list, the list
+/// stays beneath it as it was; opened from its URL, it finds the log
+/// beneath it ([StackedRoute]).
+final class LogEntrySheetRoute extends AppRoute with StackedRoute, RouteSheet {
+  new({required this.id});
+
+  /// The line: its UUID.
+  final String id;
+
+  @override
+  String get sheetName => 'LogEntrySheet';
+
+  @override
+  List<Object?> get props => [id];
+
+  @override
+  AppRoute get parent => LogsRoute();
+
+  @override
+  Uri toUri() => appLocation(LogsRouteId.entry, pathParameters: {'id': id});
+
+  @override
+  Widget build(covariant AppCoordinator coordinator, BuildContext context) =>
+      LogEntrySheetView(id: id);
+}
+
+/// A line of the log in full, with a way to copy it.
+final class LogEntrySheetView extends StatelessWidget {
+  const new({super.key, required this.id});
+
+  final String id;
+
+  @override
+  Widget build(BuildContext context) =>
+      BlocSignalProvider<LoadCubit<LogEntry?>>(
+        create: (_) => LoadCubit<LogEntry?>(() => DI.logs.entry(id))..load(),
+        child: BlocSignalBuilder<LoadCubit<LogEntry?>, Loadable<LogEntry?>>(
+          builder: (context, entry) => switch (entry) {
+            Loaded(value: final entry?) => _Entry(entry: entry),
+            Loaded() => AppSheetLayout(
+              title: 'No such line',
+              body: Text(
+                'The log no longer has this line: it keeps the last '
+                '${groupDigits(LogStore.defaultKeep)}, and it may have been '
+                'cleared.',
+              ),
+            ),
+            LoadFailed(:final error) => AppSheetLayout(
+              title: 'The line could not be read',
+              body: Text('$error'),
+            ),
+            Loading() => const Padding(
+              padding: .all(AppTokens.spaceXl),
+              child: Center(child: CircularProgressIndicator()),
+            ),
+          },
+        ),
+      );
+}
+
+class _Entry extends StatelessWidget {
+  const new({required this.entry});
+
+  final LogEntry entry;
+
+  Future<void> _copy() async {
+    try {
+      await Clipboard.setData(ClipboardData(text: logsAsText([entry])));
+      LogsCopiedMessage(1).send();
+    } on Object catch (error) {
+      LogsFailedMessage('copy the line', error).send();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final data = AppTypography.of(context).data;
+    final theme = Theme.of(context);
+    return AppSheetLayout(
+      title: '${entry.level.toUpperCase()} · ${entry.type}',
+      subtitle: '${logTime(entry.time)} · ${entry.id}',
+      body: SelectionArea(
+        child: Column(
+          crossAxisAlignment: .stretch,
+          children: [
+            Wrap(
+              spacing: AppTokens.spaceSm,
+              runSpacing: AppTokens.spaceXs,
+              children: [
+                AppStamp(entry.level, tone: toneOfLevel(entry.level)),
+                AppStamp('#${entry.type}'),
+              ],
+            ),
+            const SizedBox(height: AppTokens.spaceMd),
+            Text(entry.message, style: theme.textTheme.bodyLarge),
+            if (entry.error case final error?) ...[
+              const SizedBox(height: AppTokens.spaceMd),
+              AppCallout(
+                tone: AppTone.negative,
+                title: 'Error',
+                child: Text(error),
+              ),
+            ],
+            if (entry.stackTrace case final stack?) ...[
+              const SizedBox(height: AppTokens.spaceMd),
+              AppCodeBlock(code: stack, title: 'Stack trace', copyable: true),
+            ],
+            const SizedBox(height: AppTokens.spaceSm),
+            Text(entry.scope, style: data.copyWith(color: colors.inkMuted)),
+          ],
+        ),
+      ),
+      actions: [
+        OutlinedButton.icon(
+          onPressed: () => unawaited(_copy()),
+          icon: const Icon(LucideIcons.copy),
+          label: const Text('Copy the line'),
+        ),
+        FilledButton(
+          onPressed: () => unawaited(DI.coordinator.pop()),
+          child: const Text('Done'),
+        ),
+      ],
+    );
+  }
+}

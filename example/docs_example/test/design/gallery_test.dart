@@ -22,6 +22,7 @@ const _sections = [
   'Window',
   'Tabs',
   'Sidebar and bottom bar',
+  'Search palette',
   'Hero',
 ];
 

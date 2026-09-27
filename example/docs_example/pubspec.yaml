@@ -41,10 +41,16 @@ dependencies:
   zenrouter: ^3.0.0-beta.1
   bloc_signals: ^1.5.0
   bloc_signals_flutter: ^1.3.2
+  # The theme is a HydratedCubitSignal: read from storage while the cubit is
+  # made, before the first frame. Its storage is SharedPreferences — the
+  # browser's localStorage on the web — set up in bootstrap.
+  bloc_signals_hydrate: ^1.0.2
+  shared_preferences: ^2.5.5
   stupid_simple_sheet: ^1.0.0-dev.4
   zentoast: ">=0.2.0 <0.2.1"
+  # The app's logger. Its lines are kept in the device's database and shown
+  # by /logs, on the app's own search engine — no log screen of talker's.
   talker: ^5.1.20
-  talker_flutter: ^5.1.20
   super_sliver_list: ^0.4.1
   lucide_icons_flutter: ^3.1.20
   markdown_widget: ^2.3.2+8
@@ -77,6 +83,9 @@ dependencies:
   get_it: ^9.3.0
   # Value equality for the query codecs (`DocsSearchQuery`), as in ire.
   equatable: ^2.1.0
+  # Already in the resolution: /logs hands a copy of the log to the
+  # browser as a download (a Blob), with no share plugin.
+  web: ^1.1.1
 dev_dependencies:
   flutter_test:
     sdk: flutter

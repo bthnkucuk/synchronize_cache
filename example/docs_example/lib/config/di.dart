@@ -3,16 +3,19 @@ import 'dart:async';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/theme/theme_mode_cubit.dart';
 import 'package:docs_example/core/device.dart';
+import 'package:docs_example/core/logging/log_store_observer.dart';
+import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/database/device_database.dart';
+import 'package:docs_example/database/device_search.dart';
 import 'package:docs_example/features/docs/cubit/docs_index.dart';
 import 'package:docs_example/features/docs/data/docs_library.dart';
 import 'package:docs_example/features/docs/data/docs_source.dart';
+import 'package:docs_example/features/logs/data/log_store.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/data/device_settings.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:flutter/widgets.dart';
 import 'package:get_it/get_it.dart';
-import 'package:talker_flutter/talker_flutter.dart';
 
 /// The app's service locator — ire's `DI`: what the app keeps for as long
 /// as it runs, registered once before `runApp` ([setupDependencies]).
@@ -24,13 +27,14 @@ import 'package:talker_flutter/talker_flutter.dart';
 // ignore: non_constant_identifier_names — ire's name for it.
 final GetIt DI = GetIt.instance;
 
-/// Opens the device's database, reads what the first frame needs — the
-/// theme — and registers the app's services. The session and the docs index
-/// start after the first frame ([startServices]): the landing page does not
-/// wait for either.
+/// Opens the device's database and registers the app's services — the
+/// theme among them, read from its storage as it is made. The session and the device's
+/// search engine, with the docs index, start after the first frame
+/// ([startServices]): the landing page does not wait for any of them.
 ///
 /// The [Talker] is registered before this, by `bootstrap`: the coordinator's
-/// route observer and every service write to it.
+/// route observer and every service write to it, and from here on its
+/// lines are kept in the device's database ([LogStore]).
 Future<void> setupDependencies({
   required Device device,
   required Uri backendUrl,
@@ -45,20 +49,35 @@ Future<void> setupDependencies({
     device: device,
   );
   final docs = DocsLibrary(docsSource);
+  final search = deviceSearch(deviceDb, docs);
+  final logs = LogStore(db: deviceDb, search: search);
+  // The log is kept from here on — the lines written since talker was set
+  // up come first.
+  if (DI.isRegistered<LogStoreObserver>()) DI<LogStoreObserver>().attach(logs);
   registerDependencies(
     device: device,
     deviceDb: deviceDb,
     settings: settings,
-    themeMode: await ThemeModeCubit.load(settings),
+    themeMode: ThemeModeCubit(),
     session: SessionCubit(
       device: device,
       settings: settings,
       openSession: (userId) => Session.open(environment, userId: userId),
     ),
     docs: docs,
-    docsIndex: DocsIndex(db: deviceDb, library: docs),
+    search: search,
+    logs: logs,
+    docsIndex: DocsIndex(db: deviceDb, library: docs, search: search),
   );
 }
+
+/// The device database's search engine, with every kind the device
+/// indexes: the docs' pages and the app's log.
+DeviceSearch deviceSearch(DeviceDatabase db, DocsLibrary docs) => DeviceSearch(
+  db: db,
+  tables: [DocsIndex.searchTable(db, docs), LogStore.searchTable(db)],
+  config: docsSearchConfig,
+);
 
 /// Registers the app's services — and, last, the coordinator, whose routes
 /// and rules read them. Tests call this with in-memory databases and a
@@ -70,8 +89,11 @@ void registerDependencies({
   required ThemeModeCubit themeMode,
   required SessionCubit session,
   required DocsLibrary docs,
+  required DeviceSearch search,
+  required LogStore logs,
   required DocsIndex docsIndex,
 }) {
+  if (DI.isRegistered<LogStoreObserver>()) DI<LogStoreObserver>().attach(logs);
   DI
     ..registerSingleton<Device>(device)
     ..registerSingleton<DeviceDatabase>(deviceDb)
@@ -79,32 +101,55 @@ void registerDependencies({
     ..registerSingleton<ThemeModeCubit>(themeMode)
     ..registerSingleton<SessionCubit>(session)
     ..registerSingleton<DocsLibrary>(docs)
+    ..registerSingleton<DeviceSearch>(search)
+    ..registerSingleton<LogStore>(logs)
     ..registerSingleton<DocsIndex>(docsIndex)
     ..registerSingleton<AppCoordinator>(AppCoordinator());
 }
 
 /// Starts the background work: signing in whoever was signed in when the
-/// app last ran, and bringing the docs index up to date with the pages.
+/// app last ran, the device's search engine — the log is indexed from here
+/// on — and bringing the docs index up to date with the pages.
 ///
-/// The index starts once the app's first frame is out: the first time the
-/// app runs on a device it reads and parses every page, and the landing
+/// The docs index starts once the app's first frame is out: the first time
+/// the app runs on a device it reads and parses every page, and the landing
 /// page does not wait for that. The pages are then parsed one per task
 /// ([DocsLibrary.page]), so frames go on between them.
 void startServices() {
   unawaited(DI.session.restore());
+  unawaited(
+    DI.search.start().then(
+      (_) {},
+      onError: (Object error, StackTrace stackTrace) => log(
+        LogTopic.search,
+        'The search engine could not start',
+        level: LogLevel.error,
+        error: error,
+        stackTrace: stackTrace,
+      ),
+    ),
+  );
   final docsIndex = DI.docsIndex;
   unawaited(WidgetsBinding.instance.endOfFrame.then((_) => docsIndex.start()));
 }
 
 /// Ends the session and closes the databases, the user's first — then
 /// forgets the services. The coordinator is the widget tree's to dispose.
+/// The log keeps what was written until here, and nothing after.
 Future<void> closeDependencies() async {
+  if (DI.isRegistered<LogStoreObserver>()) {
+    DI<LogStoreObserver>().detach(DI.logs);
+  }
+  await DI.logs.close();
   await DI.session.close();
   await DI.docsIndex.close();
+  DI.search.dispose();
   await DI.themeMode.close();
   await DI<DeviceDatabase>().close();
   await DI.unregister<AppCoordinator>();
   await DI.unregister<DocsIndex>();
+  await DI.unregister<LogStore>();
+  await DI.unregister<DeviceSearch>();
   await DI.unregister<DocsLibrary>();
   await DI.unregister<SessionCubit>();
   await DI.unregister<ThemeModeCubit>();
@@ -118,8 +163,11 @@ extension GetItX on GetIt {
   AppCoordinator get coordinator => get<AppCoordinator>();
   Talker get talker => get<Talker>();
   Device get device => get<Device>();
+  DeviceSettings get settings => get<DeviceSettings>();
   ThemeModeCubit get themeMode => get<ThemeModeCubit>();
   SessionCubit get session => get<SessionCubit>();
   DocsLibrary get docs => get<DocsLibrary>();
+  DeviceSearch get search => get<DeviceSearch>();
+  LogStore get logs => get<LogStore>();
   DocsIndex get docsIndex => get<DocsIndex>();
 }

@@ -1,11 +1,11 @@
 import 'package:docs_example/database/device_database.dart';
 import 'package:docs_example/features/docs/cubit/docs_index.dart';
-import 'package:docs_example/features/docs/cubit/docs_search_cubit.dart';
 import 'package:docs_example/features/docs/data/docs_library.dart';
 import 'package:docs_example/features/docs/data/docs_source.dart';
-import 'package:docs_example/features/docs/model/docs_search_query.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
-import 'package:docs_example/features/docs/views/docs_search_view.dart';
+import 'package:docs_example/features/search/cubit/docs_search_cubit.dart';
+import 'package:docs_example/features/search/model/docs_search_query.dart';
+import 'package:docs_example/features/search/views/search_view.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -95,14 +95,14 @@ void main() {
     expect(await db.select(db.docs).get(), hasLength(15));
   });
 
-  test('the search page answers the search in its URL, each hit with its '
+  test('the search palette answers the search in its URL, each hit with its '
       'section', () async {
     await started(AssetDocsSource(bundle: bundle));
     final library = DocsLibrary(AssetDocsSource(bundle: bundle));
     final index = DocsIndex(db: db, library: library);
     addTearDown(index.close);
     await index.start();
-    final route = DocsSearchRoute.withSearch(
+    final route = SearchRoute.withSearch(
       const DocsSearchQuery(text: 'indexeddb', sort: SearchSort.recency),
     );
     final cubit = DocsSearchCubit(

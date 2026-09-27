@@ -34,6 +34,9 @@ final class SyncStatusPill extends StatelessWidget {
             SyncHealth.error => AppConnection.error,
           },
           pending: status.queued,
+          // A phone's masthead also holds the search: the lamp and the
+          // count, the words in the tooltip.
+          compact: AppWindowSize.of(context) == AppWindowSize.compact,
           onTap: () => unawaited(context.read<SyncStatusCubit>().syncNow()),
         ),
       ),
