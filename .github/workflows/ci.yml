@@ -28,6 +28,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - package: drift_helpers
+            test_cmd: dart test
+            coverage: false
+            # The test database is committed, and regenerated here all the
+            # same: the build fails (fatal_warnings) when drift_dev stops
+            # accepting a converter on a column it maps.
+            codegen_dir: packages/drift_helpers
           - package: offline_first_sync_drift
             test_cmd: flutter test --coverage
             coverage: true

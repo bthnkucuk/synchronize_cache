@@ -1,6 +1,6 @@
 name: drift_helpers
 description: Small pure-Dart helpers (drift converters, etc.) reused across apps.
-version: 0.2.0
+version: 0.3.0
 publish_to: none
 resolution: workspace
 
@@ -12,10 +12,9 @@ dependencies:
   meta: ^1.19.0
 
 dev_dependencies:
+  # Generate test/support/test_database.drift.dart: the converters on real
+  # drift tables, through the code drift_dev writes for them.
+  build_runner: ^2.16.1
+  drift_dev: ^2.35.0
   lints: ^6.1.0
   test: ^1.31.1
-  # Pure-Dart sqlite bindings — used only by test/dao/converter_dao_smoke_test.dart
-  # to round-trip drift_helpers' TypeConverters through a real sqlite engine.
-  # sqlite3 3.x bundles the native library via build hooks, so no
-  # sqlite3_flutter_libs is required on Flutter platforms either.
-  sqlite3: ^3.6.0
