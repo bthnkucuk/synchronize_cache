@@ -14,6 +14,9 @@ const _kind = 'test_item';
 /// A kind whose table is keyed on `(user_id, id)`.
 const _scopedKind = 'scoped_item';
 
+/// A kind with two fields of its own.
+const _cardKind = 'card';
+
 DateTime? _baseOf(Op op) => switch (op) {
   UpsertOp(:final baseUpdatedAt) => baseUpdatedAt,
   DeleteOp(:final baseUpdatedAt) => baseUpdatedAt,
@@ -32,6 +35,9 @@ class _ExactMatchServer implements TransportAdapter {
   /// Ids whose (non-forced) push fails with a server error.
   final Set<String> failingIds = {};
 
+  /// Ids whose forced push fails with a server error.
+  final Set<String> forceFailingIds = {};
+
   /// When false the server answers a successful write without a body.
   bool returnsRow = true;
 
@@ -47,8 +53,12 @@ class _ExactMatchServer implements TransportAdapter {
       DateTime.parse(rows[id]!['updated_at']! as String);
 
   /// A write by another client: bumps the version behind our back.
-  DateTime writeAsAnotherClient(String id, String name) {
-    rows[id] = {'id': id, 'name': name, 'updated_at': _tick()};
+  DateTime writeAsAnotherClient(String id, String name) =>
+      writeRowAsAnotherClient(id, {'name': name});
+
+  /// The same, for a row with any fields.
+  DateTime writeRowAsAnotherClient(String id, Map<String, Object?> fields) {
+    rows[id] = {'id': id, ...fields, 'updated_at': _tick()};
     return versionOf(id);
   }
 
@@ -61,6 +71,9 @@ class _ExactMatchServer implements TransportAdapter {
     dispatched.add(op);
     if (!force && failingIds.contains(op.id)) {
       return PushError(StateError('server error for ${op.id}'));
+    }
+    if (force && forceFailingIds.contains(op.id)) {
+      return PushError(StateError('server error forcing ${op.id}'));
     }
 
     final current = rows[op.id];
@@ -125,6 +138,8 @@ void main() {
   late SyncEntityWriter<TestItem, TestDatabase> writer;
   late SyncableTable<ScopedItem> scopedTable;
   late SyncEntityWriter<ScopedItem, TestDatabase> scopedWriter;
+  late SyncableTable<Card> cardTable;
+  late SyncEntityWriter<Card, TestDatabase> cardWriter;
 
   setUp(() {
     db = TestDatabase();
@@ -149,6 +164,16 @@ void main() {
       getUpdatedAt: (item) => item.updatedAt,
     );
     scopedWriter = SyncWriter<TestDatabase>(db).forTable(scopedTable);
+    cardTable = SyncableTable<Card>(
+      kind: _cardKind,
+      table: db.cards,
+      fromJson: Card.fromJson,
+      toJson: (card) => card.toJson(),
+      toInsertable: (card) => card.toInsertable(),
+      getId: (card) => card.id,
+      getUpdatedAt: (card) => card.updatedAt,
+    );
+    cardWriter = SyncWriter<TestDatabase>(db).forTable(cardTable);
   });
 
   tearDown(() => db.close());
@@ -209,6 +234,43 @@ void main() {
       TestItem(id: id, name: name, updatedAt: DateTime.now().toUtc()),
       baseUpdatedAt: before.updatedAt,
       changedFields: {'name'},
+    );
+  }
+
+  /// An engine for the kind with two fields; its server is the same one.
+  SyncEngine<TestDatabase> cardEngine({
+    SyncConfig config = const SyncConfig(),
+  }) {
+    final engine = SyncEngine<TestDatabase>(
+      db: db,
+      transport: server,
+      tables: [cardTable],
+      config: config,
+    );
+    addTearDown(engine.dispose);
+    return engine;
+  }
+
+  Future<Card> localCard(String id) async =>
+      (await (db.select(db.cards)..where((t) => t.id.equals(id))).get()).single;
+
+  /// One field of a card edited the way an app does it: the whole row is
+  /// written, and `changedFields` says which field the edit is about.
+  Future<void> editCardLikeAnApp(
+    String id, {
+    String? title,
+    String? body,
+  }) async {
+    final before = await localCard(id);
+    await cardWriter.replaceAndEnqueue(
+      Card(
+        id: id,
+        title: title ?? before.title,
+        body: body ?? before.body,
+        updatedAt: DateTime.now().toUtc(),
+      ),
+      baseUpdatedAt: before.updatedAt,
+      changedFields: {if (title != null) 'title', if (body != null) 'body'},
     );
   }
 
@@ -401,6 +463,80 @@ void main() {
       );
       expect(server.rows['a']!['name'], 'second');
       expect(await db.takeOutbox(), isEmpty);
+    });
+
+    test('a resolution whose forced push fails is reported, and the op stays '
+        'queued for the next sync', () async {
+      final e = engine(
+        config: const SyncConfig(conflictStrategy: ConflictStrategy.clientWins),
+      );
+      await createSynced(e, 'a');
+      final events = <SyncEvent>[];
+      final subscription = e.events.listen(events.add);
+      addTearDown(subscription.cancel);
+
+      await editLikeAnApp('a', 'mine');
+      server.writeAsAnotherClient('a', 'theirs');
+      server.forceFailingIds.add('a');
+      final first = await e.sync(pullKinds: const {});
+
+      expect(first.conflicts, 1);
+      expect(first.conflictsResolved, 0);
+      final unresolved = events.whereType<ConflictUnresolvedEvent>().single;
+      expect(unresolved.conflict.entityId, 'a');
+      expect(unresolved.reason, contains('forced push'));
+      expect(server.rows['a']!['name'], 'theirs', reason: 'nothing forced');
+      expect((await db.takeOutbox()).map((op) => op.id), ['a']);
+
+      // The server takes the forced push next time: resolved then.
+      server.forceFailingIds.clear();
+      final second = await e.sync(pullKinds: const {});
+
+      expect(second.conflictsResolved, 1);
+      expect(server.rows['a']!['name'], 'mine');
+      expect(await db.takeOutbox(), isEmpty);
+    });
+
+    test('an op queued behind a resolved conflict carries the resolution, '
+        'not the row as it was before it', () async {
+      // Two edits of one card are queued: the title, then the body. Another
+      // client changed the title in the meantime, so the first edit
+      // conflicts and the server wins. The second edit was enqueued with the
+      // whole row as the app had it — the title of the first edit included —
+      // and pushed like that it put that title back on the server, as
+      // silently as a push can.
+      final e = cardEngine(
+        config: const SyncConfig(conflictStrategy: ConflictStrategy.serverWins),
+      );
+      await cardWriter.insertAndEnqueue(
+        Card(
+          id: 'c',
+          title: 'created',
+          body: 'created',
+          updatedAt: DateTime.now().toUtc(),
+        ),
+      );
+      await e.sync();
+
+      await editCardLikeAnApp('c', title: 'my title');
+      await editCardLikeAnApp('c', body: 'my body');
+      server.writeRowAsAnotherClient('c', {
+        'title': 'their title',
+        'body': 'created',
+      });
+      final stats = await e.sync(pullKinds: const {});
+
+      expect(stats.conflicts, 1, reason: 'the title edit conflicts');
+      expect(stats.conflictsResolved, 1);
+      expect(
+        server.rows['c']!['title'],
+        'their title',
+        reason: 'the resolution stands: the body edit carried it along',
+      );
+      expect(server.rows['c']!['body'], 'my body', reason: 'and its own field');
+      expect(await db.takeOutbox(), isEmpty);
+      final card = await localCard('c');
+      expect((card.title, card.body), ('their title', 'my body'));
     });
   });
 

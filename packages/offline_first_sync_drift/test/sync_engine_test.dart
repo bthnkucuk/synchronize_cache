@@ -2253,49 +2253,62 @@ void main() {
       await db.ackOutbox(['kind-filter-1', 'kind-filter-2']);
     });
 
-    test('outbox ordering by timestamp', () async {
-      final time1 = DateTime.now().subtract(const Duration(hours: 2)).toUtc();
-      final time2 = DateTime.now().subtract(const Duration(hours: 1)).toUtc();
-      final time3 = DateTime.now().toUtc();
+    test(
+      'outbox ordering follows the queue, never a clock that went back',
+      () async {
+        // Three edits queued in this order, stamped as if the device clock had
+        // been set back two hours between the first and the second: they are
+        // dispatched as they were queued, and their stamps say so.
+        final time1 = DateTime.now().subtract(const Duration(hours: 2)).toUtc();
+        final time2 = DateTime.now().subtract(const Duration(hours: 1)).toUtc();
+        final time3 = DateTime.now().toUtc();
 
-      await db.enqueue(
-        UpsertOp(
-          opId: 'order-op-3',
-          kind: 'test_item',
-          id: 'item-3',
-          localTimestamp: time3,
-          payloadJson: const {'id': 'item-3', 'name': 'Third'},
-        ),
-      );
+        await db.enqueue(
+          UpsertOp(
+            opId: 'order-op-3',
+            kind: 'test_item',
+            id: 'item-3',
+            localTimestamp: time3,
+            payloadJson: const {'id': 'item-3', 'name': 'Third'},
+          ),
+        );
 
-      await db.enqueue(
-        UpsertOp(
-          opId: 'order-op-1',
-          kind: 'test_item',
-          id: 'item-1',
-          localTimestamp: time1,
-          payloadJson: const {'id': 'item-1', 'name': 'First'},
-        ),
-      );
+        await db.enqueue(
+          UpsertOp(
+            opId: 'order-op-1',
+            kind: 'test_item',
+            id: 'item-1',
+            localTimestamp: time1,
+            payloadJson: const {'id': 'item-1', 'name': 'First'},
+          ),
+        );
 
-      await db.enqueue(
-        UpsertOp(
-          opId: 'order-op-2',
-          kind: 'test_item',
-          id: 'item-2',
-          localTimestamp: time2,
-          payloadJson: const {'id': 'item-2', 'name': 'Second'},
-        ),
-      );
+        await db.enqueue(
+          UpsertOp(
+            opId: 'order-op-2',
+            kind: 'test_item',
+            id: 'item-2',
+            localTimestamp: time2,
+            payloadJson: const {'id': 'item-2', 'name': 'Second'},
+          ),
+        );
 
-      final ops = await db.takeOutbox();
-      expect(ops.length, 3);
-      expect(ops[0].opId, 'order-op-1');
-      expect(ops[1].opId, 'order-op-2');
-      expect(ops[2].opId, 'order-op-3');
+        final ops = await db.takeOutbox();
+        expect(ops.length, 3);
+        expect(ops[0].opId, 'order-op-3');
+        expect(ops[1].opId, 'order-op-1');
+        expect(ops[2].opId, 'order-op-2');
+        expect(
+          ops[0].localTimestamp.millisecondsSinceEpoch,
+          time3.millisecondsSinceEpoch,
+          reason: 'its own stamp, at the millisecond the queue stores',
+        );
+        expect(ops[1].localTimestamp.isAfter(ops[0].localTimestamp), isTrue);
+        expect(ops[2].localTimestamp.isAfter(ops[1].localTimestamp), isTrue);
 
-      await db.ackOutbox(['order-op-1', 'order-op-2', 'order-op-3']);
-    });
+        await db.ackOutbox(['order-op-1', 'order-op-2', 'order-op-3']);
+      },
+    );
 
     test('cursor operations', () async {
       final cursor1 = Cursor(ts: DateTime.now().toUtc(), lastId: 'item-1');

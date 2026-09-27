@@ -158,6 +158,9 @@ final class PullService<DB extends GeneratedDatabase> {
         // It is skipped and reported; everything around it arrives.
         final rows = <Insertable<dynamic>>[];
         final tombstones = <bool>[];
+        // The JSON each row was read from, so that a row the database
+        // refuses is reported with its id.
+        final jsons = <Map<String, Object?>?>[];
         // Where the cursor goes after this page: the last row that names a
         // version and an id — readable by the app or not.
         (DateTime, String)? position;
@@ -181,18 +184,18 @@ final class PullService<DB extends GeneratedDatabase> {
           deletedAt != null ? deletes++ : upserts++;
           rows.add(row);
           tombstones.add(deletedAt != null);
+          jsons.add(json);
         }
 
+        // An upsert, never `INSERT OR REPLACE`: REPLACE deletes the row and
+        // writes a new one, and with `PRAGMA foreign_keys = ON` that delete
+        // cascades — every pulled update of a parent row took its local
+        // child rows with it. The push and conflict paths write the same
+        // way.
         try {
-          await _db.batch((batch) {
-            for (final row in rows) {
-              batch.insert(
-                tableConfig.table,
-                row,
-                mode: InsertMode.insertOrReplace,
-              );
-            }
-          });
+          await _db.batch(
+            (batch) => batch.insertAllOnConflictUpdate(tableConfig.table, rows),
+          );
         } on Object {
           if (!_config.skipInvalidPulledRows) rethrow;
           // The database refused one of them (a constraint, most likely) and
@@ -200,12 +203,10 @@ final class PullService<DB extends GeneratedDatabase> {
           // which, and keep the rest.
           for (var i = 0; i < rows.length; i++) {
             try {
-              await _db
-                  .into(tableConfig.table)
-                  .insert(rows[i], mode: InsertMode.insertOrReplace);
+              await _db.into(tableConfig.table).insertOnConflictUpdate(rows[i]);
             } on Object catch (e, st) {
               tombstones[i] ? deletes-- : upserts--;
-              _reportSkippedRow(kind, null, e, st);
+              _reportSkippedRow(kind, jsons[i], e, st);
             }
           }
         }

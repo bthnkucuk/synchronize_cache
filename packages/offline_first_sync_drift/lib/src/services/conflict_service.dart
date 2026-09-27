@@ -190,6 +190,10 @@ class ConflictService<DB extends GeneratedDatabase> {
               resultData: conflict.localData,
             ),
           );
+        } else {
+          _events.emit(
+            ConflictUnresolvedEvent(conflict: conflict, reason: _forceFailed),
+          );
         }
         return ConflictResolutionResult(
           resolved: success,
@@ -214,6 +218,10 @@ class ConflictService<DB extends GeneratedDatabase> {
               resultData: mergedData,
             ),
           );
+        } else {
+          _events.emit(
+            ConflictUnresolvedEvent(conflict: conflict, reason: _forceFailed),
+          );
         }
         return ConflictResolutionResult(
           resolved: success,
@@ -237,6 +245,14 @@ class ConflictService<DB extends GeneratedDatabase> {
         return const ConflictResolutionResult(resolved: true);
     }
   }
+
+  /// Why a resolution that had to be pushed did not happen. The operation
+  /// stays queued and the conflict is tried again at the next sync; without
+  /// this event the app heard nothing of it, and the run's counters said
+  /// only that there had been a conflict.
+  static const _forceFailed =
+      'The forced push of the resolution did not go through; the operation '
+      'stays queued and the conflict is resolved again at the next sync.';
 
   /// Writes a row the server returned into the local table, so the local
   /// entity carries the server's version of it. No-op without data or for an

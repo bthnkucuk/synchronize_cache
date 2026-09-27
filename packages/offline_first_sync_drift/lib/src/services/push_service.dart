@@ -102,6 +102,9 @@ final class PushService {
         final conflictOps = <Op, PushConflict>{};
         // Canonical rows the server returned, to mirror into the local tables.
         final serverRows = <(String, Map<String, Object?>)>[];
+        // The same rows per (kind, entity id), for the ops still queued
+        // behind the pushed one: they carry the row as it was before.
+        final serverRowsByEntity = <(String, String), Map<String, Object?>>{};
         // Versions the server reported in this pass, per (kind, entity id).
         final serverVersions = <(String, String), DateTime>{};
         final failed = <String, String>{};
@@ -153,6 +156,7 @@ final class PushService {
               // there is nothing to write back.
               if (serverData != null) {
                 serverRows.add((op.kind, serverData));
+                serverRowsByEntity[(op.kind, op.id)] = serverData;
                 _noteServerVersion(serverVersions, op, serverData);
               }
               doneOpIds.add(op.opId);
@@ -225,8 +229,13 @@ final class PushService {
             }
             // Ops still queued for these entities were enqueued against the
             // version we just replaced; without this they would be rejected
-            // as conflicts with our own write.
-            await _outbox.rebaseAll(serverVersions);
+            // as conflicts with our own write. They carry the row as the app
+            // had it then, too: the server's row with their own changed
+            // fields is what they push now.
+            await _outbox.rebaseAll(
+              serverVersions,
+              serverRows: serverRowsByEntity,
+            );
           });
         }
 
@@ -253,6 +262,7 @@ final class PushService {
         for (final MapEntry(key: op, value: conflict) in conflictOps.entries) {
           final settledConflictOpIds = <String>{};
           final resolvedVersions = <(String, String), DateTime>{};
+          final resolvedRows = <(String, String), Map<String, Object?>>{};
 
           final ConflictResolutionResult result;
           try {
@@ -286,6 +296,7 @@ final class PushService {
             settledConflictOpIds.add(op.opId);
             final serverData = result.serverData;
             if (serverData != null) {
+              resolvedRows[(op.kind, op.id)] = serverData;
               _noteServerVersion(resolvedVersions, op, serverData);
             }
           } else if (_config.skipConflictingOps) {
@@ -308,7 +319,12 @@ final class PushService {
           if (settledConflictOpIds.isNotEmpty) {
             await _db.transaction(() async {
               await _outbox.ack(settledConflictOpIds);
-              await _outbox.rebaseAll(resolvedVersions);
+              // A queued edit of the same row pushed as it was would put the
+              // row back the way it was before the resolution.
+              await _outbox.rebaseAll(
+                resolvedVersions,
+                serverRows: resolvedRows,
+              );
             });
           }
         }

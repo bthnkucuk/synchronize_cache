@@ -145,7 +145,14 @@ class ConflictResolvedEvent implements SyncEvent {
   @override
   String toString() =>
       'ConflictResolved(${conflict.kind}/${conflict.entityId}, '
-      '${resolution.runtimeType})';
+      // Named here rather than by runtimeType, which is minified on the web.
+      '${switch (resolution) {
+        AcceptServer() => 'AcceptServer',
+        AcceptClient() => 'AcceptClient',
+        AcceptMerged() => 'AcceptMerged',
+        DeferResolution() => 'DeferResolution',
+        DiscardOperation() => 'DiscardOperation',
+      }})';
 }
 
 /// Conflict could not be resolved automatically.

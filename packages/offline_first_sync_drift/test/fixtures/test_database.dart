@@ -194,9 +194,57 @@ class SlugItems extends Table with SyncColumns {
   Set<Column> get primaryKey => {userId, slug};
 }
 
+/// A row with two fields of its own, for what a queued edit of one field
+/// carries after an edit of the other was resolved against another client.
+class Card {
+  Card({
+    required this.id,
+    required this.updatedAt,
+    this.deletedAt,
+    this.deletedAtLocal,
+    required this.title,
+    required this.body,
+  });
+
+  final String id;
+  final DateTime updatedAt;
+  final DateTime? deletedAt;
+  final DateTime? deletedAtLocal;
+  final String title;
+  final String body;
+
+  factory Card.fromJson(Map<String, dynamic> json) => Card(
+    id: json['id'] as String,
+    updatedAt: DateTime.parse(json['updated_at'] as String),
+    deletedAt: json['deleted_at'] != null
+        ? DateTime.parse(json['deleted_at'] as String)
+        : null,
+    title: json['title'] as String,
+    body: json['body'] as String,
+  );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'updated_at': updatedAt.toIso8601String(),
+    'deleted_at': deletedAt?.toIso8601String(),
+    'title': title,
+    'body': body,
+  };
+}
+
+@UseRowClass(Card, generateInsertable: true)
+class Cards extends Table with SyncColumns {
+  TextColumn get id => text()();
+  TextColumn get title => text()();
+  TextColumn get body => text()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
 @DriftDatabase(
   include: {'package:offline_first_sync_drift/src/sync_tables.drift'},
-  tables: [TestItems, ScopedItems, SlugItems],
+  tables: [TestItems, ScopedItems, SlugItems, Cards],
 )
 class TestDatabase extends $TestDatabase with SyncDatabaseMixin {
   TestDatabase([QueryExecutor? executor])

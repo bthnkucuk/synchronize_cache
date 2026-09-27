@@ -106,45 +106,62 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
   }
 
   /// Add operation to the outbox queue.
+  ///
+  /// The queue is dispatched in `ts` order, and `ts` never goes backwards:
+  /// an op is stamped with its own [Op.localTimestamp] unless the queue
+  /// already holds a later one, in which case it takes one millisecond past
+  /// that. A device clock that steps back — an NTP correction, a time zone
+  /// fixed by hand — used to reorder two edits of one record: the later edit
+  /// was pushed first and the earlier one then overwrote it, on the server
+  /// and, written back, on the device. Insertion order is the truth; the
+  /// timestamp only has to agree with it.
   Future<void> enqueue(Op op) async {
-    final ts = op.localTimestamp.toUtc().millisecondsSinceEpoch;
-
-    if (op is UpsertOp) {
-      final base = op.baseUpdatedAt;
-      final baseTs = base == null ? null : encodeTimestamp(base);
-      final changedFieldsJson = op.changedFields != null
-          ? jsonEncode(op.changedFields!.toList())
-          : null;
-
-      await into(_outbox).insertOnConflictUpdate(
-        SyncOutboxCompanion.insert(
-          opId: op.opId,
-          kind: op.kind,
-          entityId: op.id,
-          op: OpType.upsert,
-          ts: ts,
-          payload: Value(jsonEncode(op.payloadJson)),
-          tryCount: const Value(0),
-          baseUpdatedAt: Value(baseTs),
-          changedFields: Value(changedFieldsJson),
+    final (payload, changedFields, base) = switch (op) {
+      UpsertOp(
+        :final payloadJson,
+        :final changedFields,
+        :final baseUpdatedAt,
+      ) =>
+        (
+          jsonEncode(payloadJson),
+          changedFields == null ? null : jsonEncode(changedFields.toList()),
+          baseUpdatedAt,
         ),
-      );
-    } else if (op is DeleteOp) {
-      final base = op.baseUpdatedAt;
-      final baseTs = base == null ? null : encodeTimestamp(base);
-
-      await into(_outbox).insertOnConflictUpdate(
-        SyncOutboxCompanion.insert(
-          opId: op.opId,
-          kind: op.kind,
-          entityId: op.id,
-          op: OpType.delete,
-          ts: ts,
-          tryCount: const Value(0),
-          baseUpdatedAt: Value(baseTs),
-        ),
-      );
-    }
+      DeleteOp(:final baseUpdatedAt) => (null, null, baseUpdatedAt),
+    };
+    const t = TableNames.syncOutbox;
+    // One statement, the stamp computed inside it: an enqueue that read the
+    // queue first would land a moment later than it used to, behind a push
+    // that was re-basing what it found queued.
+    await customInsert(
+      'INSERT INTO $t (${TableColumns.opId}, ${TableColumns.kind}, '
+      '${TableColumns.entityId}, ${TableColumns.op}, ${TableColumns.ts}, '
+      '${TableColumns.payload}, ${TableColumns.tryCount}, '
+      '${TableColumns.baseUpdatedAt}, ${TableColumns.changedFields}) '
+      'VALUES (?, ?, ?, ?, '
+      'MAX(?, IFNULL((SELECT MAX(${TableColumns.ts}) FROM $t), -1) + 1), '
+      '?, 0, ?, ?) '
+      'ON CONFLICT(${TableColumns.opId}) DO UPDATE SET '
+      '${TableColumns.kind} = excluded.${TableColumns.kind}, '
+      '${TableColumns.entityId} = excluded.${TableColumns.entityId}, '
+      '${TableColumns.op} = excluded.${TableColumns.op}, '
+      '${TableColumns.ts} = excluded.${TableColumns.ts}, '
+      '${TableColumns.payload} = excluded.${TableColumns.payload}, '
+      '${TableColumns.tryCount} = excluded.${TableColumns.tryCount}, '
+      '${TableColumns.baseUpdatedAt} = excluded.${TableColumns.baseUpdatedAt}, '
+      '${TableColumns.changedFields} = excluded.${TableColumns.changedFields}',
+      variables: [
+        Variable.withString(op.opId),
+        Variable.withString(op.kind),
+        Variable.withString(op.id),
+        Variable.withString(op is UpsertOp ? OpType.upsert : OpType.delete),
+        Variable.withInt(op.localTimestamp.toUtc().millisecondsSinceEpoch),
+        Variable<String>(payload),
+        Variable<int>(base == null ? null : encodeTimestamp(base)),
+        Variable<String>(changedFields),
+      ],
+      updates: {_outbox},
+    );
   }
 
   /// Get queued operations for sending.
@@ -531,9 +548,20 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
   /// queued. One lookup per kind finds the few that do, and only those are
   /// updated — instead of one `UPDATE` per pushed op. Returns the number of
   /// re-based ops.
+  ///
+  /// With [serverRows] — the rows the server answered with, by the same
+  /// key — a queued upsert of one of those entities is also rewritten to
+  /// carry them: its payload becomes the server's row with the op's own
+  /// `changedFields` laid over it. An op is enqueued with the whole row as
+  /// the app had it then; pushed as it was after a conflict of an earlier op
+  /// of the same row was resolved, it would put the row back the way it was
+  /// before the resolution — the other device's field, or the server's — as
+  /// silently as a push can. An op without `changedFields` said nothing
+  /// about which fields are its own and is left as it is.
   Future<int> rebaseQueuedOutboxOps(
-    Map<(String, String), DateTime> serverVersions,
-  ) async {
+    Map<(String, String), DateTime> serverVersions, {
+    Map<(String, String), Map<String, Object?>> serverRows = const {},
+  }) async {
     final idsByKind = <String, List<String>>{};
     for (final (kind, entityId) in serverVersions.keys) {
       (idsByKind[kind] ??= []).add(entityId);
@@ -564,10 +592,61 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
             entityId: entityId,
             serverVersion: serverVersions[(kind, entityId)]!,
           );
+          if (serverRows[(kind, entityId)] case final serverRow?) {
+            await _carryServerRow(kind, entityId, serverRow);
+          }
         }
       }
     }
     return rebased;
+  }
+
+  /// Rewrites the payload of every queued upsert of one entity that names
+  /// its `changedFields`: [serverRow], with those fields taken from the op.
+  Future<void> _carryServerRow(
+    String kind,
+    String entityId,
+    Map<String, Object?> serverRow,
+  ) async {
+    final queued = await customSelect(
+      'SELECT ${TableColumns.opId}, ${TableColumns.payload}, '
+      '${TableColumns.changedFields} '
+      'FROM ${TableNames.syncOutbox} '
+      'WHERE ${TableColumns.kind} = ? AND ${TableColumns.entityId} = ? '
+      'AND ${TableColumns.op} = ? '
+      'AND ${TableColumns.payload} IS NOT NULL '
+      'AND ${TableColumns.changedFields} IS NOT NULL',
+      variables: [
+        Variable.withString(kind),
+        Variable.withString(entityId),
+        Variable.withString(OpType.upsert),
+      ],
+      readsFrom: {_outbox},
+    ).get();
+
+    for (final row in queued) {
+      final payload = jsonDecode(
+        row.read<String>(TableColumns.payload),
+      ) as Map<String, Object?>;
+      final changed = (jsonDecode(
+        row.read<String>(TableColumns.changedFields),
+      ) as List<Object?>).cast<String>();
+      final carried = <String, Object?>{
+        ...serverRow,
+        for (final field in changed)
+          if (payload.containsKey(field)) field: payload[field],
+      };
+      await customUpdate(
+        'UPDATE ${TableNames.syncOutbox} SET ${TableColumns.payload} = ? '
+        'WHERE ${TableColumns.opId} = ?',
+        variables: [
+          Variable.withString(jsonEncode(carried)),
+          Variable.withString(row.read<String>(TableColumns.opId)),
+        ],
+        updates: {_outbox},
+        updateKind: UpdateKind.update,
+      );
+    }
   }
 
   /// Acknowledge sent operations (remove from queue).
@@ -630,7 +709,14 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     );
   }
 
-  /// Purge operations older than threshold.
+  /// Deletes every queued operation with `ts <= threshold` — sent or not.
+  ///
+  /// The outbox holds only what has not reached the server yet, so this
+  /// gives up on those edits: the local rows keep them and look synced,
+  /// with nothing left to say otherwise. It is not routine cleanup; a queue
+  /// that has been growing for a week holds a week of changes. To get rid
+  /// of operations that keep failing, use `dropStuckOperations`, which
+  /// puts the rows back the way the server has them.
   Future<int> purgeOutboxOlderThan(DateTime threshold) async {
     final th = threshold.toUtc().millisecondsSinceEpoch;
     return customUpdate(

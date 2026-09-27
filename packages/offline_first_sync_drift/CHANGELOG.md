@@ -20,8 +20,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every stuck operation (of the given kinds) a new retry budget in one
   statement and return how many there were.
 
+### Changed
+
+- **The outbox is dispatched in the order edits were queued, whatever the
+  device clock did in between.** The stored `ts` never goes backwards: an
+  operation stamped earlier than the latest queued one takes one millisecond
+  past it. A clock stepping back — an NTP correction, a time zone fixed by
+  hand — used to push the later edit first and let the earlier one overwrite
+  it, on the server and, written back, on the device. `Op.localTimestamp`
+  read back from the queue is the stored stamp.
+- Docs: `purgeOlderThan` gives up on unsent edits and is not routine cleanup
+  (`dropStuckOperations` is what gets rid of operations that keep failing);
+  `replaceAndEnqueueDiff` queues one operation per call and never collapsed
+  edits.
+
 ### Fixed
 
+- **A pulled update no longer deletes the row's local child rows.** The pull
+  wrote rows with `INSERT OR REPLACE`, which deletes the row and writes a new
+  one; with `PRAGMA foreign_keys = ON` that delete cascaded into every child
+  table declared `ON DELETE CASCADE`, on every pulled update of a parent row.
+  Pulled rows are upserted now, the way the push and conflict paths always
+  wrote them.
+- **An edit queued behind a resolved conflict no longer undoes the
+  resolution.** An operation is enqueued with the whole row as the app had
+  it. Pushed unchanged after an earlier operation of the same row was
+  resolved — the server's version kept, or a merge — it put the resolved
+  fields back the way they were: the other device's change, or the server's,
+  lost as silently as a push can lose it. Queued upserts that name their
+  `changedFields` are rewritten when a push or a resolution answers with the
+  server's row: that row, with their own changed fields laid over it. An
+  operation without `changedFields` says nothing about which fields are its
+  own and is left as it is — `replaceAndEnqueueDiff` names them for you.
+- `startAuto()` after `dispose()` throws a `StateError` instead of arming a
+  timer that fired into a closed engine for as long as the app lived;
+  `SyncEngine.isDisposed` says which state an engine is in.
+- A pulled row the database refuses is reported with its id; the batch
+  fallback used to report it without one.
+- Exception messages name their type explicitly. `runtimeType` is minified
+  on the web, where a message read `minified:Fk: …`.
+- A resolution whose forced push fails (`clientWins`, a merge) is reported
+  as a `ConflictUnresolvedEvent` that says so; the operation stays queued and
+  the conflict is resolved again at the next sync. The app used to hear
+  nothing, and the run's counters said only that there had been a conflict.
 - **Discarding a creation now removes its row on tables keyed on more than
   one column.** `dropStuckOperations()` removes the local row when the server
   answers "not found", but it only did so for tables with a single-column

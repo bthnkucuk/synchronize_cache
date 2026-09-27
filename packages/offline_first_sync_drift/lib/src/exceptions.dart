@@ -16,15 +16,23 @@ sealed class SyncException implements Exception {
   /// Stack trace of the original error.
   final StackTrace? stackTrace;
 
+  /// This exception's type as it reads in a message — written out rather
+  /// than taken from `runtimeType`, which is minified on the web, where a
+  /// message would say `minified:Fk`.
+  String get exceptionName;
+
   @override
   String toString() => cause == null
-      ? '$runtimeType: $message'
-      : '$runtimeType: $message\nCaused by: $cause';
+      ? '$exceptionName: $message'
+      : '$exceptionName: $message\nCaused by: $cause';
 }
 
 /// Network error (server unavailable, timeout, etc.).
 class const NetworkException(super.message, [super.cause, super.stackTrace])
     extends SyncException {
+  @override
+  String get exceptionName => 'NetworkException';
+
   /// Create from network error.
   factory fromError(Object error, [StackTrace? stackTrace]) =>
       NetworkException('Network request failed: $error', error, stackTrace);
@@ -32,6 +40,9 @@ class const NetworkException(super.message, [super.cause, super.stackTrace])
 
 /// Transport error (unexpected server response).
 class TransportException extends SyncException {
+  @override
+  String get exceptionName => 'TransportException';
+
   const TransportException(
     String message, {
     this.statusCode,
@@ -77,6 +88,9 @@ class TransportException extends SyncException {
 /// Database error.
 class const DatabaseException(super.message, [super.cause, super.stackTrace])
     extends SyncException {
+  @override
+  String get exceptionName => 'DatabaseException';
+
   /// Create from database error.
   factory fromError(Object error, [StackTrace? stackTrace]) =>
       DatabaseException('Database operation failed: $error', error, stackTrace);
@@ -84,6 +98,9 @@ class const DatabaseException(super.message, [super.cause, super.stackTrace])
 
 /// Unresolved data conflict.
 class ConflictException extends SyncException {
+  @override
+  String get exceptionName => 'ConflictException';
+
   const ConflictException(
     String message, {
     required this.kind,
@@ -112,6 +129,9 @@ class ConflictException extends SyncException {
 
 /// Sync operation error (general).
 class SyncOperationException extends SyncException {
+  @override
+  String get exceptionName => 'SyncOperationException';
+
   const SyncOperationException(
     String message, {
     this.phase,
@@ -135,6 +155,9 @@ class SyncOperationException extends SyncException {
 
 /// Maximum retry attempts exceeded.
 class MaxRetriesExceededException extends SyncException {
+  @override
+  String get exceptionName => 'MaxRetriesExceededException';
+
   const MaxRetriesExceededException(
     String message, {
     required this.attempts,
@@ -157,6 +180,9 @@ class MaxRetriesExceededException extends SyncException {
 /// Data parsing error.
 class const ParseException(super.message, [super.cause, super.stackTrace])
     extends SyncException {
+  @override
+  String get exceptionName => 'ParseException';
+
   /// Create from parsing error.
   factory fromError(Object error, [StackTrace? stackTrace]) =>
       ParseException('Failed to parse data: $error', error, stackTrace);

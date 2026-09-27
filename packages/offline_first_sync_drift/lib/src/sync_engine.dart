@@ -229,10 +229,19 @@ class SyncEngine<DB extends GeneratedDatabase>({
   /// callers share this Future and receive the same result.
   Future<SyncRunResult>? _fullResyncFuture;
 
+  /// Whether [dispose] has been called: nothing can be started on this
+  /// engine any more, and a handler that wakes up with one — an app that
+  /// resumes after signing out — has nothing to do.
+  bool get isDisposed => _disposed;
+
   /// Start automatic periodic synchronization.
   ///
   /// [interval] — time between sync attempts (default: 5 minutes).
+  ///
+  /// Throws a [StateError] after [dispose]: a timer armed then would fire
+  /// into a closed engine for as long as the app lives.
   void startAuto({Duration interval = const Duration(minutes: 5)}) {
+    _checkNotDisposed();
     stopAuto();
     _autoTimer = Timer.periodic(interval, (_) {
       // Fire-and-forget: a run that fails has reported itself on [events].
