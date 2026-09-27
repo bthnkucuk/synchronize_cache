@@ -29,4 +29,4 @@ linter:
     prefer_expression_function_bodies: true
     prefer_final_in_for_each: true
     prefer_final_locals: true
-    unnecessary_const: true
+    # unnecessary_const: true

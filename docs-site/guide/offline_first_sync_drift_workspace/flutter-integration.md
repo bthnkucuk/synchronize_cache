@@ -16,7 +16,9 @@ dependencies:
   offline_first_sync_drift: ^0.2.2
   offline_first_sync_drift_rest: ^0.2.2
   provider: ^6.1.5
-  connectivity_plus: ^6.1.4
+  connectivity_plus: ^7.3.1
+  # optional: live updates, lifecycle and network handlers (section 6)
+  # sync_socket_wake_listener: ^0.2.0
   # uuid: ^4.5.1 # optional (only if you generate ids on the client)
 ```
 
@@ -246,6 +248,11 @@ MaterialApp(
 )
 ```
 
+`AppLifecycleSyncHandler` from `sync_socket_wake_listener` (section 6) is this
+observer, packaged: it also treats `inactive` — a glance at Control Center,
+the app switcher — as still on screen, and leaves an engine that was disposed
+alone.
+
 ---
 
 ## 5. Sync on Network Connectivity
@@ -291,9 +298,73 @@ class _ConnectivitySyncObserverState extends State<ConnectivitySyncObserver> {
 
 Combining: `SyncLifecycleObserver > ConnectivitySyncObserver > SyncErrorListener > TodoListScreen`.
 
+`NetworkSyncHandler` from `sync_socket_wake_listener` (section 6) is this
+observer, packaged; it also asks `checkConnectivity()` on start, so an app
+that starts offline syncs on its first connection.
+
 ---
 
-## 6. Pull-to-Refresh
+## 6. Live Updates — Sync When the Server Says So
+
+Sync is a pull: a change made on another device arrives at this one's next
+sync. `sync_socket_wake_listener` keeps a connection to a server that says
+*which kind* changed, and answers with the engine's normal pull — within about
+a second, while the app is on screen. No data travels over the socket, so
+paging, tombstones and conflicts stay on the pull's code path.
+
+```dart
+// A plain WebSocket feed, such as the example backend's `GET /ws`:
+final live = SocketWakeListener<AppDatabase>.channel(
+  channel: WebSocketWakeChannel(
+    url: Uri.parse('wss://api.example.com/ws'),
+    parse: (message) {
+      final frame = jsonDecode(message! as String) as Map<String, Object?>;
+      final kind = frame['kind'];
+      return frame['type'] == 'changed' && kind is String
+          ? WakeMessage(kind)
+          : null;
+    },
+  ),
+  engine: engine,
+);
+
+// Or socket.io: `sync:wake` events carrying {"kind": "todos"}, emitted to a
+// room per user after the write is committed.
+final live = SocketWakeListener<AppDatabase>(
+  urlProvider: () async => 'https://api.example.com',
+  pathProvider: () async => '/realtime.io',
+  authProvider: () async => {'Authorization': 'Bearer ${await getAuthToken()}'},
+  authStateChanges: signedIn, // must emit the current state on listen
+  engine: engine,
+);
+
+await live.start();
+```
+
+- Connected while signed in and on screen; closed when the app is hidden, and
+  opened again — with a catch-up sync — when it is shown.
+- A burst of wakes is one pull per kind; wakes that arrive while that kind is
+  syncing cause one more pull after it.
+- Refused credentials and server kicks are retried with backoff and shown in
+  `live.status` (`connected`, `reconnecting`, `unauthorized`, …) with the
+  reason.
+
+The same package has the observers of sections 4 and 5:
+
+```dart
+AppLifecycleSyncHandler<AppDatabase>(
+  engine: engine,
+  autoSyncInterval: const Duration(minutes: 5), // stopped while hidden
+).start();
+NetworkSyncHandler<AppDatabase>(engine: engine).start();
+```
+
+The package README describes the server side of both connections and what can
+and cannot happen while the app is in the background.
+
+---
+
+## 7. Pull-to-Refresh
 
 ```dart
 Scaffold(
@@ -323,7 +394,7 @@ For an empty list, wrap the placeholder in a `ListView` — `RefreshIndicator` r
 
 ---
 
-## 7. Sync Status Indicator in AppBar
+## 8. Sync Status Indicator in AppBar
 
 ```dart
 class SyncStatusIndicator extends StatelessWidget {
@@ -378,7 +449,7 @@ class SyncStatusIndicator extends StatelessWidget {
 
 ---
 
-## 8. Error Handling and SnackBar Notifications
+## 9. Error Handling and SnackBar Notifications
 
 ```dart
 class SyncErrorListener extends StatefulWidget {
@@ -478,7 +549,7 @@ Future<void> _saveTodo(BuildContext context) async {
 
 ---
 
-## 9. Dispose — Cleanup Order
+## 10. Dispose — Cleanup Order
 
 ```
 1. StreamSubscription.cancel()  -- stop listening to events
@@ -501,6 +572,11 @@ final syncServiceProvider = ChangeNotifierProvider<SyncService>((ref) {
 ```
 
 **Account switching:** `stopAuto()` -> `dispose()` -> `db.close()` -> open new DB -> create new SyncService -> `sync()` -> `startAuto()`.
+
+A wake listener and the lifecycle and network handlers belong to one engine:
+dispose them with it and build new ones for the next user's engine. A
+listener that finds its engine disposed stops by itself, and a lifecycle
+handler leaves it alone.
 
 ---
 

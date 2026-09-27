@@ -338,14 +338,17 @@ MigrationStrategy get migration => MigrationStrategy(
   onCreate: (m) async => await m.createAll(),
   onUpgrade: (m, from, to) async {
     // Version 2: adding sync to an existing app.
-    // sync_outbox and sync_cursors don't exist yet, because the include
-    // was added along with this migration.
-    // For NEW installs they will be created via m.createAll() in onCreate.
+    // The three sync tables don't exist yet, because the include was added
+    // along with this migration. For NEW installs they are created by
+    // m.createAll() in onCreate. Leaving sync_outbox_meta out is the mistake
+    // to avoid: the first sync that records a failure then fails itself.
     if (from < 2) {
-      await m.createTable(
-        allTables.firstWhere((t) => t.actualTableName == 'sync_outbox'));
-      await m.createTable(
-        allTables.firstWhere((t) => t.actualTableName == 'sync_cursors'));
+      for (final name in ['sync_outbox', 'sync_outbox_meta', 'sync_cursors']) {
+        await m.createTable(
+          allTables.firstWhere((t) => t.actualTableName == name));
+      }
+      // The outbox indexes; harmless on a database that has them.
+      await ensureSyncIndexes();
     }
     if (from < 3) {
       await m.createTable(

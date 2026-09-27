@@ -23,11 +23,13 @@ Fetches a list of entities from the server with pagination and incremental sync 
 
 | Parameter | Type | Required | Description |
 |-----------|------|:---:|-------------|
-| `updatedSince` | `string` (ISO 8601) | yes | Return records where `updated_at >= value` |
+| `updatedSince` | `string` (ISO 8601) | yes | Return records where `updated_at >= value`. With `afterId`: the records after `(updatedSince, afterId)` in `(updated_at, id)` order |
 | `limit` | `int` | yes | Maximum number of records per page |
-| `pageToken` | `string` | no | Next page token (from previous response) |
-| `afterId` | `string` | no | ID of the last element for cursor-based pagination |
+| `pageToken` | `string` | no | The previous page's `nextPageToken`. Sent together with `updatedSince` and `afterId`, which have already moved to that page's last record |
+| `afterId` | `string` | no | `id` of the last record the client has: with `updatedSince`, the position to continue after |
 | `includeDeleted` | `bool` | no | Include soft-deleted records (defaults to `true`) |
+
+How the client moves from page to page is described in [Pagination](#pagination-cursor-based).
 
 **Request Headers:**
 
@@ -61,7 +63,7 @@ Authorization: Bearer eyJhbGciOi...
 ```
 
 - `items` — array of JSON objects. Each object must contain `id` and `updated_at` (or `updatedAt`).
-- `nextPageToken` — string for requesting the next page. `null` if this is the last page.
+- `nextPageToken` — string for requesting the next page. `null` if this is the last page. Optional: after a full page without one, the client asks for the next page by `updatedSince` and `afterId` alone.
 - Sorting: `ORDER BY updated_at ASC, id ASC` — required for stable pagination.
 
 **Response Codes:**
@@ -89,7 +91,7 @@ Creates or updates an entity (upsert). The client generates the `id` (UUID) itse
 |--------|-------------|
 | `Authorization` | Authorization token |
 | `Content-Type` | `application/json` |
-| `X-Idempotency-Key` | Operation UUID (`opId`) for duplicate protection |
+| `X-Idempotency-Key` | Names this request: the operation's `opId`, or `{opId}:force:{fingerprint}` for a force push (see [Idempotency](#idempotency)) |
 | `X-Force-Update` | `true` — skip conflict checks (after client-side merge) |
 
 **Request Body:**
@@ -104,7 +106,7 @@ Creates or updates an entity (upsert). The client generates the `id` (UUID) itse
 
 - `_baseUpdatedAt` — timestamp of the version the client based its changes on. The server compares it with the current `updated_at` of the record to detect conflicts. Absent for new records.
 
-> **Version precision.** The comparison is an equality check, so `updated_at` must survive a round trip through every client unchanged. Dart VM clients keep microseconds (the outbox stores them since 0.2.0), but browsers — JavaScript `Date`, and therefore Dart on the web — only keep **milliseconds**. If web clients talk to your API, generate `updated_at` with millisecond precision (or compare at millisecond precision); otherwise no web client can ever echo a version back and each of its edits is a conflict. Always return the saved record from a successful write: the client re-bases its queued edits of that record onto the returned `updated_at`.
+> **Version precision.** The comparison is an equality check, so `updated_at` must survive a round trip through every client unchanged. Compare the two values as points in time, not as strings (see [Comparing Versions](#comparing-versions)). Dart VM clients keep microseconds (the outbox stores them since 0.2.0), but browsers — JavaScript `Date`, and therefore Dart on the web — only keep **milliseconds**. If web clients talk to your API, generate `updated_at` with millisecond precision (or compare at millisecond precision); otherwise no web client can ever echo a version back and each of its edits is a conflict. Always return the saved record from a successful write: the client re-bases its queued edits of that record onto the returned `updated_at`.
 
 **Response Format (200 OK / 201 Created):**
 
@@ -116,6 +118,8 @@ Creates or updates an entity (upsert). The client generates the `id` (UUID) itse
   "updated_at": "2025-01-15T12:00:00Z"
 }
 ```
+
+The body must be the record itself. A body that is not a record — `{"ok": true}`, a `{"data": {…}}` envelope, an empty body — is taken as a success without a version: the client acknowledges the operation, leaves the local row as it is and gets the record with the next pull.
 
 Optional `ETag` header with record version:
 
@@ -131,10 +135,12 @@ Content-Type: application/json
 |------|-------------|
 | 200 | Updated |
 | 201 | Created (upsert of a new record) |
-| 404 | Not found (if id is empty, POST is used) |
+| 404 | The record does not exist and was not created: an error that uses up one of the operation's attempts |
 | 409 | Version conflict (see "Conflicts" section) |
 | 429 | Rate limit |
 | 5xx | Server error |
+
+Every status the client can get is summarized in [Status Codes](#status-codes).
 
 ---
 
@@ -144,7 +150,7 @@ Content-Type: application/json
 POST /{kind}
 ```
 
-Rarely used—only when the client does not generate an `id`. In most cases the client uses `PUT` with a pre-generated UUID.
+`RestTransport` sends an upsert whose `id` is empty as a `POST` to the collection. **`SyncEngine` cannot use it:** the engine keys the local row, the queued operations and the record's version on the id, and nothing replaces the empty id with the one the server assigns. After a sync the placeholder row and the server's record both exist locally; every later upsert of the placeholder row is another `POST`, and another record on the server; and a table holds only one row with an empty id at a time. With `SyncEngine`, generate the `id` on the client (a UUID) and use `PUT`.
 
 **Request Body:**
 
@@ -180,7 +186,7 @@ Same endpoint as regular push, but with the `X-Force-Update: true` header (for u
 PUT /tasks/550e8400-e29b-41d4-a716-446655440000
 Authorization: Bearer eyJhbGciOi...
 Content-Type: application/json
-X-Idempotency-Key: op-789
+X-Idempotency-Key: op-789:force:755baad7
 X-Force-Update: true
 
 {
@@ -190,6 +196,8 @@ X-Force-Update: true
 ```
 
 When the server sees `X-Force-Update: true`, it **skips** the `_baseUpdatedAt` check and saves the data unconditionally. The client sends a force push after merging conflicting data on its side.
+
+A force push is a request of its own, with its own `X-Idempotency-Key` — not the key of the request that was answered with the `409` (see [Idempotency](#idempotency)). It goes to this endpoint in batch mode as well.
 
 ---
 
@@ -227,8 +235,10 @@ X-Idempotency-Key: op-456
 |------|-------------|
 | 200 | Deleted (with response body) |
 | 204 | Deleted (no body) |
-| 404 | Not found |
+| 404 | Not found (the client takes it as done) |
 | 409 | Version conflict |
+
+Answer a delete with `200` or `204`: any other status, `202` included, is an error.
 
 ---
 
@@ -238,7 +248,7 @@ X-Idempotency-Key: op-456
 GET /{kind}/{id}
 ```
 
-Retrieves the current state of a single entity. Used by the client during conflict resolution (`serverWins` and `merge` strategies).
+Retrieves the current state of a single entity. `SyncEngine` only calls it from `dropStuckOperations()`, to make the local row what the server holds: `200` replaces the local row with the record, `404` removes the local row, and any other answer leaves both the row and the operations as they are. Conflict resolution does not fetch: it works with the record the `409` carries.
 
 **Example Request:**
 
@@ -300,7 +310,30 @@ Any `2xx` status means the server is available. The response body is irrelevant.
 }
 ```
 
-The client calls `health()` before starting synchronization to verify server availability.
+`SyncEngine` never calls `health()`; it is there for your app, for example to show whether the server can be reached.
+
+---
+
+### Status Codes
+
+How the client handles each answer to a push. *Counted* means the failure uses up one of the operation's attempts (`SyncConfig.maxOutboxTryCount`, 5 by default); once they are used up the operation is *stuck*: it stays queued, is no longer sent, and your app decides what becomes of it (`getStuckOperations()`, `retryStuckOperations()`, `dropStuckOperations()`). A failure that is not counted says nothing about the operation — no network, an expired token, a server that is down — and every sync tries again.
+
+| Answer | Upsert (`PUT` / `POST`) | `DELETE` | Retried at once by the transport | Rest of the push | Counted |
+|--------|-------------------------|----------|:---:|---|:---:|
+| `2xx` | Success; a body that is the record is written to the local row | Success for `200` / `204`; any other `2xx` is an error | — | Continues | `DELETE`'s other `2xx`: yes |
+| `404` | Error | Success: already gone | No | Continues | Upsert: yes |
+| `409` with the record | Conflict, resolved by the `ConflictStrategy` | Conflict | No | Continues | No |
+| `409` without the record, `400`, `410`, `412`, `413`, `422` and other `4xx` | Error | Error | No | Continues | Yes |
+| `401` | Error | Error | No | **Stops** | No |
+| `403` | Error | Error | No | Continues | No |
+| `408`, `425` | Error | Error | No | Continues | No |
+| `429`, `5xx` | Error, once the retries are used up | Error, once the retries are used up | Yes, honouring `Retry-After` | Continues | No |
+| No answer (network error, `requestTimeout`) | Error, once the retries are used up | Error, once the retries are used up | Yes | **Stops** | No |
+
+- A `403` is not counted. To reject one record for good, answer `404` or `422`.
+- **Batch:** each result of a `POST /batch` answer is read like the answer to a single request with its `statusCode`, except that nothing is retried at once and nothing stops the rest. A result without an integer `statusCode`, or no result for an operation, is an error of that operation (counted). An answer to `POST /batch` itself that is not `2xx` fails the whole push once the transport's retries are used up; no operation is counted.
+- **Pull:** any answer but `2xx` fails the pull of that kind (after the retries for `429` / `5xx`); the next sync asks again from the same position.
+- **Fetch** (`dropStuckOperations()` only): see [Fetch](#fetch-retrieving-a-single-entity).
 
 ---
 
@@ -322,6 +355,7 @@ RestTransport({
   bool enableBatch = false,
   int batchSize = 100,
   String batchPath = 'batch',
+  Duration? requestTimeout = const Duration(seconds: 30),
 })
 ```
 
@@ -335,8 +369,11 @@ RestTransport({
 | `maxRetries` | `int` | 5 | Maximum number of retry attempts |
 | `pushConcurrency` | `int` | 1 | Number of parallel push requests. 1 = sequential |
 | `enableBatch` | `bool` | `false` | Enable batch API (multiple operations in one request) |
-| `batchSize` | `int` | 100 | Maximum number of operations per batch request |
+| `batchSize` | `int` | 100 | Maximum number of operations per batch request (at least 1) |
 | `batchPath` | `String` | `'batch'` | Batch endpoint path (relative to `base`) |
+| `requestTimeout` | `Duration?` | 30 seconds | Bound on one attempt: connecting, sending and reading the whole body. A timed-out attempt is aborted, which closes its connection, and retried like a network error. `null` disables it |
+
+`close()` closes the HTTP client the transport created; a `client` you pass in stays yours to close. `SyncEngine.dispose()` does not call it. `createRestSyncEngine(...)` takes the same parameters, but does not hand out the transport it creates: pass your own `client` when you need to close it.
 
 ### Minimal Configuration
 
@@ -420,10 +457,23 @@ A conflict occurs when a client attempts to update a record that has already bee
 ```
 if (X-Force-Update != true)
   AND (_baseUpdatedAt exists)
-  AND (existing.updated_at != _baseUpdatedAt)
+  AND (instant(existing.updated_at) != instant(_baseUpdatedAt))
 then
   return 409 Conflict
 ```
+
+### Comparing Versions
+
+`_baseUpdatedAt` is the `updated_at` the client last received, but not in the form you sent it: the client parses every timestamp and writes it back the way Dart writes a UTC time — `2025-01-15T12:00:00.000Z`, milliseconds always, microseconds (`.123456Z`) only when they are not zero. Compare the two as points in time. As strings they only match when your server happens to write that exact form: JavaScript's `toISOString()` does; Go's `time.RFC3339` (`…12:00:00Z`), PostgreSQL's `to_json` (`…12:00:00.123456+00:00`) and zone-less SQL (`2025-01-15 12:00:00.5`) do not, and with them every conditional write would be a conflict.
+
+| Server | Comparison |
+|--------|------------|
+| Node.js | `new Date(base).getTime() === row.updated_at.getTime()` |
+| Go | `t, err := time.Parse(time.RFC3339Nano, base)`, then `t.Equal(row.UpdatedAt)` |
+| PostgreSQL | `… WHERE id = $1 AND updated_at = $2::timestamptz` — the database parses the value |
+| Zone-less SQL types | Store UTC; convert `_baseUpdatedAt` to UTC before comparing |
+
+Compare at the precision you store: a column that keeps milliseconds is compared with the value cut to milliseconds.
 
 ### 409 Conflict Response Format
 
@@ -444,7 +494,9 @@ The client supports multiple response formats. Recommended:
 The client looks for server data in the following priority order:
 1. `body["current"]` — recommended format
 2. `body["serverData"]` — alternative format
-3. `body` as a whole — fallback
+3. `body` as a whole — fallback, when it is a record itself (it has an `id` or an `updated_at` / `updatedAt` field)
+
+A `409` without the record is not a conflict the client can resolve: it is an error of the operation, like a `422` (see [Status Codes](#status-codes)).
 
 Server timestamp is extracted from:
 1. `body["serverTimestamp"]`
@@ -474,7 +526,14 @@ Depending on the configured `ConflictStrategy`:
 
 ### X-Idempotency-Key Header
 
-The client sends a unique `opId` (UUID) in the `X-Idempotency-Key` header with every push and delete operation. This ensures that resending the same operation (e.g., after a network loss) does not create duplicates.
+Every `PUT`, `POST` and `DELETE` carries an `X-Idempotency-Key` that names the request:
+
+| Request | `X-Idempotency-Key` |
+|---------|---------------------|
+| Push of an operation | The operation's `opId` (a UUID) |
+| Force push of that operation after a conflict (`X-Force-Update` / `X-Force-Delete`) | `{opId}:force:{fingerprint}`, the fingerprint taken from the request body |
+
+A retry carries the key of the request it repeats — the transport's own retries after a network error or a `5xx`, and a later sync's attempt when no answer arrived. A force push is a different request: it has no `_baseUpdatedAt`, and after a merge a different body. It has a key of its own, and a merge with another result has another key. Treat keys as opaque strings.
 
 ```http
 PUT /tasks/abc-123
@@ -483,6 +542,8 @@ Content-Type: application/json
 
 {"title": "Task", "done": false}
 ```
+
+In batch mode `POST /batch` carries no key: every operation carries its `opId` in the body instead. Force pushes still go to `PUT` / `DELETE /{kind}/{id}`, with their own key.
 
 ### Why Idempotency Matters for Offline Sync
 
@@ -496,20 +557,21 @@ Content-Type: application/json
 
 ```javascript
 async function handlePut(req, res) {
-  const idempotencyKey = req.header('x-idempotency-key');
+  const key = req.header('x-idempotency-key');
+  const cacheKey = key && `idempotency:${req.user.id}:${key}`;
 
-  // 1. Check idempotency cache
-  if (idempotencyKey) {
-    const cached = await cache.get(`idempotency:${idempotencyKey}`);
+  // 1. A request seen before gets the answer it got then
+  if (cacheKey) {
+    const cached = await cache.get(cacheKey);
     if (cached) return res.status(cached.statusCode).json(cached.body);
   }
 
   // 2. Process the request...
   const result = await processRequest(req);
 
-  // 3. Cache the response for 24 hours
-  if (idempotencyKey) {
-    await cache.set(`idempotency:${idempotencyKey}`, {
+  // 3. Remember the answer of a write that was applied, for 24 hours
+  if (cacheKey && result.status < 300) {
+    await cache.set(cacheKey, {
       statusCode: result.status,
       body: result.data,
     }, 86400); // 24 hours
@@ -520,9 +582,10 @@ async function handlePut(req, res) {
 ```
 
 Recommendations:
-- Store the cache for 24 hours (sufficient to cover extended offline periods)
-- Cache key — `idempotency:{opId}`
-- Cache the full response (status + body)
+- Keep the answers for 24 hours (sufficient to cover extended offline periods)
+- Scope the key to the user: `idempotency:{userId}:{key}`
+- Store the answer of every write you applied: status and body
+- A `409` — or any other answer that changed nothing — need not be stored. Evaluated again, a repeated operation meets the record you hold now, which is the one the client should resolve against. Storing every answer, as the IETF Idempotency-Key draft and Stripe do, works as well, because the force push that resolves the conflict has its own key; a replayed `409` carries the record as it was, though, not as it is
 - For DELETE it is sufficient to store the execution flag
 
 ---
@@ -877,26 +940,29 @@ class Cursor {
 }
 ```
 
-The Cursor stores the last synchronization position for each `kind`. On the next pull, the client passes `updatedSince = cursor.ts` and `afterId = cursor.lastId`.
+The Cursor stores the sync position of each `kind`: the `updated_at` and `id` of the last record the client stored. The client saves it after **every** page, so an interrupted pull continues where it stopped.
 
-### How Cursor-Based Pagination Works
+### How the Client Pages Through a Kind
 
-1. **First pull:** `updatedSince=1970-01-01T00:00:00Z`, `pageToken=null`, `afterId=null`
-2. The server returns the first N records sorted by `(updated_at, id)`
-3. If more records exist — it returns `nextPageToken`
-4. The client requests the next page with `pageToken`
-5. When `nextPageToken == null` — all data has been fetched
-6. The client saves the cursor: `ts` and `lastId` from the last element
-7. **Next pull:** `updatedSince = saved cursor.ts`, `afterId = cursor.lastId`
+1. **First pull:** `updatedSince=1970-01-01T00:00:00.000Z`, no `afterId`, no `pageToken`
+2. The server returns up to `limit` records sorted by `(updated_at, id)`, and a `nextPageToken` when there are more
+3. The client stores the page and moves its cursor to the page's last record
+4. **Next page:** `updatedSince` = that record's `updated_at`, `afterId` = its `id`, and the `nextPageToken` it got — all three together
+5. It stops after a page with fewer than `limit` records and no `nextPageToken`. A full page without a token does not stop it: it asks again from the new position
+6. **Next sync:** the same request as in step 4, from the saved cursor, without a `pageToken`
+
+From the second page on, `pageToken` never comes alone: `updatedSince` and `afterId` have already moved to the last record of the previous page. Serve every page from `(updatedSince, afterId)` — the records after that position — and treat `pageToken` as optional. A token that counts records from the first request, an offset, skips records: the filter it was counted in has moved on.
+
+One case needs the token: a page with **no** records but more behind it (a server that filters records after its `LIMIT`). The client has no new position then. It sends `updatedSince` and `afterId` unchanged with the new token, and that token has to say where the next page starts.
 
 ### Pagination Parameters
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `updatedSince` | `DateTime` (ISO 8601) | Get records updated since this moment |
+| `updatedSince` | `DateTime` (ISO 8601) | `updated_at` of the last record the client stored (the epoch on the first pull) |
 | `limit` | `int` | Page size (defaults to 500 in `SyncConfig.pageSize`) |
-| `pageToken` | `String?` | Next page token |
-| `afterId` | `String?` | ID of the last element (for cursor) |
+| `pageToken` | `String?` | The previous page's `nextPageToken`, when it had one |
+| `afterId` | `String?` | `id` of the last record the client stored |
 
 ### Why Cursor Is Better Than Offset for Sync
 
@@ -913,51 +979,47 @@ The Cursor stores the last synchronization position for each `kind`. On the next
 ### Server-Side Implementation
 
 ```sql
--- Cursor-based pagination (recommended)
+-- The records after (updatedSince, afterId)
 SELECT * FROM tasks
-WHERE updated_at >= :updatedSince
-  AND (updated_at > :cursorTs OR (updated_at = :cursorTs AND id > :cursorId))
+WHERE updated_at > :updatedSince
+   OR (updated_at = :updatedSince AND id > :afterId)
 ORDER BY updated_at ASC, id ASC
-LIMIT :pageSize;
+LIMIT :limit;
+
+-- Without afterId (the first pull): WHERE updated_at >= :updatedSince
 ```
 
 ```javascript
 async function handleList(req, res) {
   const { kind } = req.params;
-  const { updatedSince, pageToken, afterId } = req.query;
+  const { afterId } = req.query;
+  const since = new Date(req.query.updatedSince);
   const limit = parseInt(req.query.limit || '500', 10);
 
   let query = db(kind)
-    .where('updated_at', '>=', updatedSince)
     .orderBy('updated_at', 'asc')
     .orderBy('id', 'asc');
 
-  // Cursor-based pagination via afterId
-  if (afterId && updatedSince) {
-    query = query.where(function() {
-      this.where('updated_at', '>', updatedSince)
-        .orWhere(function() {
-          this.where('updated_at', '=', updatedSince)
-            .andWhere('id', '>', afterId);
-        });
+  // The position is (updatedSince, afterId); pageToken is not needed.
+  if (afterId) {
+    query = query.where(function () {
+      this.where('updated_at', '>', since).orWhere(function () {
+        this.where('updated_at', '=', since).andWhere('id', '>', afterId);
+      });
     });
-  }
-
-  // Or simple offset-based pagination via pageToken
-  if (pageToken && !afterId) {
-    const offset = parseInt(pageToken, 10);
-    query = query.offset(offset);
+  } else {
+    query = query.where('updated_at', '>=', since);
   }
 
   const items = await query.limit(limit + 1); // +1 to check for next page
   const hasMore = items.length > limit;
   if (hasMore) items.pop();
 
+  // Tells the client there is more. It comes back with the next request,
+  // next to updatedSince and afterId, which already say where that page starts.
+  const last = items[items.length - 1];
   const nextPageToken = hasMore
-    ? JSON.stringify({
-        ts: items[items.length - 1].updated_at,
-        lastId: items[items.length - 1].id,
-      })
+    ? `${last.updated_at.toISOString()}|${last.id}`
     : null;
 
   return res.json({ items, nextPageToken });
@@ -1040,6 +1102,12 @@ anything that syncs to more than one device.
 ## Batch Push
 
 The Batch API allows sending multiple operations in a single HTTP request, reducing the number of round-trips and speeding up synchronization.
+
+Batch mode covers the push only. Everything else still goes to the single-entity endpoints, so a server that offers `POST /batch` alone cannot resolve a conflict:
+
+- force pushes after a conflict: `PUT` / `DELETE /{kind}/{id}` with `X-Force-Update` / `X-Force-Delete` and their own `X-Idempotency-Key`;
+- fetch: `GET /{kind}/{id}`;
+- pull: `GET /{kind}`.
 
 ### Client Configuration
 
@@ -1153,16 +1221,17 @@ Content-Type: application/json
 | Field | Type | Description |
 |-------|------|-------------|
 | `opId` | `string` | Operation UUID (for matching with the request) |
-| `statusCode` | `int` | HTTP status of the operation (200, 201, 404, 409, 500) |
+| `statusCode` | `int` | HTTP status of the operation (200, 201, 404, 409, 500). Required: a result without an integer `statusCode` is an error of that operation |
 | `data` | `object?` | Data on success |
 | `version` | `string?` | Version/ETag on success |
 | `error` | `object?` | Error object on 409 (same format as a single 409) |
 
 The client parses each result by `statusCode`:
-- `200-299` -> `PushSuccess`
+- `200-299` -> `PushSuccess` (with `data` as the record, when it is one)
 - `404` -> `PushNotFound`
 - `409` -> `PushConflict` (parses `error` as a conflict)
 - Other -> `PushError`
+- No integer `statusCode` -> `PushError` (a parse error)
 
 ### Performance Considerations
 
@@ -1179,14 +1248,24 @@ app.post('/batch', async (req, res) => {
   const results = [];
 
   for (const op of ops) {
+    // The opId is the operation's idempotency key, as the header is for a
+    // single request: an operation seen before gets the answer it got then.
+    const cacheKey = `idempotency:${req.user.id}:${op.opId}`;
+    const cached = await cache.get(cacheKey);
+    if (cached) {
+      results.push({ opId: op.opId, ...cached });
+      continue;
+    }
+
     try {
-      if (op.type === 'upsert') {
-        const result = await handleUpsertOp(op);
-        results.push({ opId: op.opId, ...result });
-      } else if (op.type === 'delete') {
-        const result = await handleDeleteOp(op);
-        results.push({ opId: op.opId, ...result });
+      const handle = { upsert: handleUpsertOp, delete: handleDeleteOp }[op.type];
+      const result = handle
+        ? await handle(op)
+        : { statusCode: 400, error: { message: `Unknown type ${op.type}` } };
+      if (result.statusCode < 300) {
+        await cache.set(cacheKey, result, 86400); // 24 hours
       }
+      results.push({ opId: op.opId, ...result });
     } catch (err) {
       results.push({
         opId: op.opId,
@@ -1199,9 +1278,12 @@ app.post('/batch', async (req, res) => {
   return res.json({ results });
 });
 
+// Versions are compared as points in time (see "Comparing Versions").
+const sameInstant = (a, b) => new Date(a).getTime() === new Date(b).getTime();
+
 async function handleUpsertOp(op) {
   const existing = await db(op.kind).where({ id: op.id }).first();
-  const now = new Date().toISOString();
+  const now = new Date();
 
   if (!existing) {
     await db(op.kind).insert({ ...op.payload, id: op.id, updated_at: now });
@@ -1209,7 +1291,7 @@ async function handleUpsertOp(op) {
     return { statusCode: 201, data: created };
   }
 
-  if (op.baseUpdatedAt && existing.updated_at !== op.baseUpdatedAt) {
+  if (op.baseUpdatedAt && !sameInstant(existing.updated_at, op.baseUpdatedAt)) {
     return {
       statusCode: 409,
       error: { error: 'conflict', current: existing },
@@ -1229,14 +1311,19 @@ async function handleDeleteOp(op) {
 
   if (!existing) return { statusCode: 404 };
 
-  if (op.baseUpdatedAt && existing.updated_at !== op.baseUpdatedAt) {
+  if (op.baseUpdatedAt && !sameInstant(existing.updated_at, op.baseUpdatedAt)) {
     return {
       statusCode: 409,
       error: { error: 'conflict', current: existing },
     };
   }
 
-  await db(op.kind).where({ id: op.id }).delete();
+  // A soft delete: the tombstone is how the user's other devices learn of it.
+  const now = new Date();
+  await db(op.kind).where({ id: op.id }).update({
+    deleted_at: now,
+    updated_at: now,
+  });
   return { statusCode: 204 };
 }
 ```
@@ -1251,6 +1338,7 @@ async function handleDeleteOp(op) {
 
 - `429 Too Many Requests` — respecting the `Retry-After` header
 - `500-599` — server errors
+- No answer: a network error, or an attempt that ran out of `requestTimeout` (it is aborted first)
 
 ### Exponential Backoff
 
@@ -1265,7 +1353,7 @@ Attempt 5: 16 sec
 ... up to backoffMax (2 min by default)
 ```
 
-If the server returns `Retry-After` (in seconds), the client uses that value instead of backoff.
+If the server returns `Retry-After`, the client waits that long instead of the backoff. It reads both forms RFC 9110 allows: seconds (`Retry-After: 30`) and a date in the IMF-fixdate form (`Retry-After: Wed, 15 Jan 2025 12:00:30 GMT`), measured from the response's own `Date` header when there is one. The two obsolete date forms are not read; such a value falls back to the backoff.
 
 ### Server Recommendations
 
@@ -1274,4 +1362,6 @@ HTTP/1.1 429 Too Many Requests
 Retry-After: 30
 ```
 
-The `Retry-After` value is clamped to the `[backoffMin, backoffMax]` range on the client.
+The `Retry-After` value is clamped to the `[backoffMin, backoffMax]` range on the client: a longer wait is cut to `backoffMax`.
+
+In a browser the client can read `Retry-After`, `Date` and `ETag` only when your server lists them in `Access-Control-Expose-Headers`. The requests carry `Authorization`, `Content-Type`, `X-Idempotency-Key`, `X-Force-Update` and `X-Force-Delete`, which `Access-Control-Allow-Headers` has to allow.

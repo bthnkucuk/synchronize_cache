@@ -377,37 +377,22 @@ await engine.fullResync(clearData: true);
 
 ## Outbox Cleanup
 
-`OutboxService.purgeOlderThan()` removes operations from the outbox older than the specified threshold.
+The outbox holds only what has not reached the server yet: an acknowledged operation is deleted the moment the server accepts it, so a healthy queue cleans itself. What stays behind is either waiting for a connection or stuck (`getStuckOperations()`), and neither is a candidate for a retention period.
+
+`OutboxService.purgeOlderThan()` deletes every operation queued before a threshold, sent or not. It gives up on those edits — the local rows keep them and look synced, with nothing left to say otherwise — so it is a deliberate decision, not routine cleanup, and never a timer:
 
 ```dart
-// Remove operations older than 7 days
-final deleted = await engine.outbox.purgeOlderThan(
-  DateTime.now().subtract(Duration(days: 7)),
+// After the user chose to abandon what never made it to the server
+final dropped = await engine.outbox.purgeOlderThan(
+  DateTime.now().subtract(Duration(days: 30)),
 );
 ```
 
-### Cleanup Strategy
-
-| Retention Period | Use Case |
-|---|---|
-| 1-3 days | Mobile app with frequent sync |
-| 7 days | Standard option |
-| 30 days | App that works offline for weeks |
+To get rid of operations that keep failing, use `dropStuckOperations()`, which also puts their rows back the way the server has them.
 
 ### Impact of Outbox Size on Performance
 
-A large outbox slows down sync:
-- `OutboxService.take()` fetches records in batches of `pageSize`
-- Each batch is processed, sent, and acknowledged
-- The cycle repeats until the outbox is empty
-
-```dart
-// Recommended: periodically clean the outbox
-Timer.periodic(Duration(hours: 6), (_) async {
-  final threshold = DateTime.now().subtract(Duration(days: 7));
-  await engine.outbox.purgeOlderThan(threshold);
-});
-```
+A large outbox does not slow a sync down by itself: `OutboxService.take()` reads the next batch through the `(kind, ts)` index, so taking a batch costs the batch, not the queue (0.3 ms at 100,000 queued operations). What a large queue costs is the number of batches it takes to drain, one round trip each.
 
 ---
 

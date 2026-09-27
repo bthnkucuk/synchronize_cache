@@ -426,14 +426,16 @@ If an empty list is passed, the method returns immediately without accessing the
 Future<int> purgeOlderThan(DateTime threshold)
 ```
 
-Deletes all operations from the outbox with `ts <= threshold`. Returns the number of deleted rows.
+Deletes all operations from the outbox with `ts <= threshold`, sent or not. Returns the number of deleted rows.
+
+The outbox holds only what has not reached the server yet, so this gives up on those edits: the local rows keep them and look synced, with nothing left to say otherwise. It is not routine cleanup — a queue that has been growing for a week holds a week of changes. To get rid of operations that keep failing, use `dropStuckOperations()`, which puts the rows back the way the server has them.
 
 ```dart
-// Delete operations older than 30 days
+// Give up on everything queued more than 30 days ago
 final deleted = await engine.outbox.purgeOlderThan(
   DateTime.now().subtract(Duration(days: 30)),
 );
-print('Deleted $deleted old operations');
+print('Dropped $deleted unsent operations');
 ```
 
 ### `hasOperations()` — Check for Pending Operations

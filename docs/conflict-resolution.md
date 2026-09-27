@@ -583,7 +583,7 @@ While offline, the user may edit a record multiple times. The outbox stores each
 3. After resolution, subsequent pushes for the same record may also conflict
 4. Each conflict goes through the strategy independently
 
-Optimization: Use `replaceAndEnqueueDiff` which replaces the previous outbox entry for the same record, effectively collapsing multiple edits into one operation with the combined `changedFields`.
+Each `replaceAndEnqueueDiff` call queues one operation; edits are not collapsed. The queue is dispatched one operation per record per batch, oldest first, and an operation queued behind a resolved conflict is re-based onto the resolution: its base becomes the resolved version, and its payload becomes the server's row with its own `changedFields` laid over it — so the fields the resolution decided (the other device's, or the server's) are not put back the way they were.
 
 ## What's Next
 
