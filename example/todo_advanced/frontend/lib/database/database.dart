@@ -7,10 +7,6 @@ import 'database.drift.dart';
 import 'tables/app_settings.dart';
 import 'tables/notes.dart';
 import 'tables/search_lab.dart';
-// The three indexes the lab tables declare. Modular generation keeps them in
-// the generated file next to the table, and `onUpgrade` has to create them by
-// hand for databases that predate v4.
-import 'tables/search_lab.drift.dart';
 import 'tables/todos.dart';
 
 export '../models/note.dart';
@@ -55,21 +51,24 @@ class AppDatabase extends $AppDatabase
   AppDatabase([QueryExecutor? executor]) : super(executor ?? _openConnection());
 
   /// Locations of the SQLite WebAssembly module and the drift worker, both
-  /// served from `web/`. Only used when running in a browser.
-  static final _webOptions = DriftWebOptions(
+  /// served from `web/`. Only used when running in a browser — by every
+  /// database of the app, and by the deletion of one.
+  static final webOptions = DriftWebOptions(
     sqlite3Wasm: Uri.parse('sqlite3.wasm'),
     driftWorker: Uri.parse('drift_worker.js'),
   );
 
   /// Opens a persistent database for Flutter.
   static QueryExecutor _openConnection() {
-    return driftDatabase(name: 'todo_advanced', web: _webOptions);
+    return driftDatabase(name: 'todo_advanced', web: webOptions);
   }
 
   /// Opens a persistent database with custom name.
   ///
-  /// The name is what makes two browser tabs two *devices*: `?device=B` opens
-  /// `todo_advanced_b`, which shares nothing with device A except the server.
+  /// The name is what keeps users and devices apart: each signed-in user has
+  /// a database of their own on each device, `todo_advanced_<device>_<user>`
+  /// (see `Device.databaseNameFor`), which shares nothing with any other
+  /// except the server.
   ///
   /// [interceptor] sees every statement sent to it; the sync scenarios use
   /// one to count transactions and to read query plans.
@@ -77,14 +76,21 @@ class AppDatabase extends $AppDatabase
     String name = 'todo_advanced',
     QueryInterceptor? interceptor,
   }) {
-    final connection = driftDatabase(name: name, web: _webOptions);
+    final connection = driftDatabase(name: name, web: webOptions);
     return AppDatabase(
       interceptor == null ? connection : connection.interceptWith(interceptor),
     );
   }
 
+  /// Five, without a history: nothing of this example is published, so the
+  /// migration steps and dumps of the versions before this one were weight
+  /// without a reader and are gone. The number stays, because databases of
+  /// this version already exist; a database of an earlier one is built again
+  /// from nothing (see `migration`). `drift_schemas/` holds the dump of this
+  /// version, so that the first real migration has a base to be verified
+  /// against; `test/database/migration_test.dart` says how.
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 5;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -92,51 +98,18 @@ class AppDatabase extends $AppDatabase
       await m.createAll();
     },
     onUpgrade: (m, from, to) async {
-      if (from < 2) {
-        // v2 stores DateTime as ISO-8601 text (see build.yaml). Convert the
-        // unix-second integers written by v1; their sub-second part is
-        // already lost, the next pull restores the exact server versions.
-        for (final column in const [
-          'updated_at',
-          'deleted_at',
-          'deleted_at_local',
-          'due_date',
-        ]) {
-          await customStatement(
-            "UPDATE todos SET $column = "
-            "strftime('%Y-%m-%dT%H:%M:%fZ', $column, 'unixepoch') "
-            "WHERE typeof($column) = 'integer'",
-          );
-        }
+      // A database of a build from before this version — the user-less
+      // `todo_advanced` of the first builds, the scratch database of the
+      // scenarios — is built again from nothing: nothing of this example is
+      // published, so there is no migration to write, and what such a
+      // database held is a demo's rows. The search engine's tables and its
+      // FTS5 tables and triggers go through `resetSearchSchema`, which knows
+      // them; everything else is dropped and created in today's shape.
+      for (final table in allTables) {
+        await m.deleteTable(table.actualTableName);
       }
-      if (from < 3) {
-        // Every browser that already ran this app holds a v2 database, so the
-        // notes and the settings have to be created in place. `createAll()`
-        // would be wrong here: it also tries to recreate what is already
-        // there. The search tables are not created here — v4 below throws
-        // whatever v3 built away and creates today's schema instead.
-        await m.createTable(notes);
-        await m.createTable(appSettings);
-      } else if (from < 4) {
-        // A v3 database already has `notes`; only the new column is missing.
-        // (A v2 database got the column with the table above.)
-        await m.addColumn(notes, notes.attachmentUrl);
-      }
-      if (from < 4) {
-        // v4 moves to search_engine's own schema: the pending queue and the
-        // indexing cursors are gone, `search_queue` and `search_state` take
-        // their place. One call drops whatever an older version of the
-        // package left behind and creates the current tables — the index is
-        // derived data, and the next `SearchEngine.start()` fills it again.
-        await resetSearchSchema(m);
-        await m.createTable(articles);
-        await m.createTable(articleSections);
-        await m.createTable(quotes);
-        await m.createTable(messages);
-        await m.createIndex(idxArticlesUpdatedAt);
-        await m.createIndex(idxArticleSectionsArticle);
-        await m.createIndex(idxMessagesChannel);
-      }
+      await resetSearchSchema(m);
+      await m.createAll();
     },
   );
 }
