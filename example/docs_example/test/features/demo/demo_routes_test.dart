@@ -11,7 +11,7 @@ import 'package:docs_example/features/lab/views/sync_lab_view.dart';
 import 'package:docs_example/features/lab/views/users_lab_view.dart';
 import 'package:docs_example/features/notes/views/note_detail_view.dart';
 import 'package:docs_example/features/notes/views/notes_view.dart';
-import 'package:docs_example/features/search/views/search_view.dart';
+import 'package:docs_example/features/search/views/search_tab_view.dart';
 import 'package:docs_example/features/session/views/another_user_sheet_view.dart';
 import 'package:docs_example/features/session/views/forget_user_dialog_view.dart';
 import 'package:docs_example/features/sync_log/views/sync_log_view.dart';

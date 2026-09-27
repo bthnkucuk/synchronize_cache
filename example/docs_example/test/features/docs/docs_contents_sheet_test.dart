@@ -1,7 +1,7 @@
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/docs/views/docs_contents_sheet_view.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
-import 'package:docs_example/features/docs/views/docs_search_view.dart';
+import 'package:docs_example/features/search/views/search_view.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zenrouter/zenrouter.dart';
 
@@ -103,8 +103,10 @@ void main() {
     await app.close(tester);
   });
 
-  testWidgets('going elsewhere in the docs with the sheet open puts the '
-      "new place in the sheet's", (tester) async {
+  testWidgets('the masthead\'s search opens the palette over the sheet, '
+      'which stays under it for the palette\'s answer to replace', (
+    tester,
+  ) async {
     final app = TestApp(bundle: bundle);
     await app.pump(
       tester,
@@ -115,15 +117,12 @@ void main() {
     await tester.tap(find.byTooltip('Search the docs'));
     await app.settle(tester);
 
-    expect(app.location.path, '/docs/search');
-    expect(app.coordinator.module.docsPath.stack, [
-      page,
-      isA<DocsSearchRoute>(),
-    ]);
-    // The sheet's history entry is replaced: back returns to the page.
+    expect(app.location.path, '/search');
+    expect(app.coordinator.root.activeRoute, isA<SearchRoute>());
+    expect(app.coordinator.module.docsPath.stack, [page, sheet]);
     expect(
       app.coordinator.lastNavigationCommit!.historyIntent,
-      NavigationHistoryIntent.replace,
+      NavigationHistoryIntent.push,
     );
 
     await app.close(tester);
@@ -140,10 +139,7 @@ void main() {
       location: '/docs/sync-engine',
       screen: TestScreen.narrow,
     );
-    for (final location in [
-      '/docs/quick-start/contents',
-      '/docs/search?q=cursor',
-    ]) {
+    for (final location in ['/docs/quick-start/contents', '/search?q=cursor']) {
       await TestApp.drive(
         tester,
         app.coordinator.routerDelegate.setNewRoutePath(Uri.parse(location)),
@@ -152,15 +148,14 @@ void main() {
       expect(app.location.toString(), location);
       expect(tester.takeException(), isNull, reason: location);
     }
-    // A URL goes over what is on screen — zenrouter's navigate: the sheet
-    // stays under the search, and back returns to it. Only the app's own
-    // ways out of a sheet put the next place in its stead (above).
+    // A URL goes over what is on screen: the search palette lies over the
+    // whole site, the sheet under it, and back returns to the sheet.
     expect(app.coordinator.module.docsPath.stack, [
       DocsPageRoute(slug: 'sync-engine'),
       page,
       sheet,
-      isA<DocsSearchRoute>(),
     ]);
+    expect(app.coordinator.root.activeRoute, isA<SearchRoute>());
 
     await app.close(tester);
   });

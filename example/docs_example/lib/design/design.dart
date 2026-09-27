@@ -21,9 +21,10 @@
 /// - screens never pick a color, a font size, a radius or a spacing
 ///   themselves: they use [AppTokens], the theme, [AppColors] and
 ///   [AppTypography];
-/// - toasts go through [AppToast]; sheets and dialogs are routes, presented
-///   with [AppSheet.page] and [AppDialog.page]; the frame of a screen is its
-///   layout route's, from [AppMasthead], [AppNavRail] and [AppBottomBar];
+/// - toasts go through [AppToast]; sheets, dialogs and palettes are routes,
+///   presented with [AppSheet.page], [AppDialog.page] and [AppPalettePage];
+///   the frame of a screen is its layout route's, from [AppMasthead],
+///   [AppNavRail] and [AppBottomBar];
 /// - icons are `lucide_icons_flutter`'s, nowhere `Icons.*`.
 library;
 
@@ -38,6 +39,14 @@ export 'src/components/empty_state.dart' show AppEmptyState;
 export 'src/components/list_row.dart' show AppListRow;
 export 'src/components/logo.dart' show AppLogo;
 export 'src/components/markdown.dart' show AppMarkdownStyle, AppTableFrame;
+export 'src/components/palette.dart'
+    show
+        AppKeyHint,
+        AppPalette,
+        AppPaletteInput,
+        AppPalettePage,
+        AppPaletteRoute,
+        AppSearchTrigger;
 export 'src/components/result_row.dart' show AppResultRow, AppResultState;
 export 'src/components/search_mark.dart' show AppSearchMark;
 export 'src/components/section_header.dart' show AppSectionHeader, groupDigits;

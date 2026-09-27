@@ -130,6 +130,11 @@ class _DesignGalleryState extends State<DesignGallery> {
                       'AppSidebar open and as a rail, AppWindowBottomBar',
                       _Navigation(),
                     ),
+                    const _Section(
+                      'Search palette',
+                      'A route over every page',
+                      _SearchPaletteDemo(),
+                    ),
                     const _Section('Hero', 'AppSyncDiagram', _Hero()),
                   ],
                 ),
@@ -1271,6 +1276,159 @@ class _Overlays extends StatelessWidget {
               label: const Text('Open a dialog route'),
             ),
           ],
+        ),
+      ],
+    );
+  }
+}
+
+class _SearchPaletteDemo extends StatefulWidget {
+  const new();
+
+  @override
+  State<_SearchPaletteDemo> createState() => _SearchPaletteDemoState();
+}
+
+class _SearchPaletteDemoState extends State<_SearchPaletteDemo> {
+  final _field = TextEditingController(text: 'outbox');
+  int _active = 0;
+
+  @override
+  void dispose() {
+    _field.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final theme = Theme.of(context);
+    final data = AppTypography.of(context).data
+        .copyWith(color: colors.inkMuted);
+    void noop() {}
+    const hits = [
+      ('Outbox', 'Sync engine', '… every write waits in the outbox until …'),
+      ('Outbox indexes', 'Migration', '… the outbox gained two indexes in …'),
+      ('Pull cursors', 'Sync engine', '… the outbox is sent before a pull …'),
+    ];
+    return Column(
+      crossAxisAlignment: .stretch,
+      children: [
+        const _Label('The trigger, in the masthead of every page'),
+        Wrap(
+          spacing: AppTokens.spaceMd,
+          runSpacing: AppTokens.spaceSm,
+          crossAxisAlignment: .center,
+          children: [
+            AppSearchTrigger(
+              onPressed: noop,
+              shortcut: AppKeyHint.command('K'),
+            ),
+            AppSearchTrigger(onPressed: noop, compact: true),
+          ],
+        ),
+        const _Label('Keys'),
+        Wrap(
+          spacing: AppTokens.spaceSm,
+          runSpacing: AppTokens.spaceSm,
+          children: [
+            AppKeyHint(AppKeyHint.command('K')),
+            const AppKeyHint('/'),
+            const AppKeyHint('↑'),
+            const AppKeyHint('↓'),
+            const AppKeyHint('↵'),
+            const AppKeyHint('esc'),
+          ],
+        ),
+        const _Label('The palette: a route over the page, on a flat scrim'),
+        SizedBox(
+          height: 380,
+          child: ColoredBox(
+            color: colors.scrim,
+            child: Padding(
+              padding: const .all(AppTokens.spaceMd),
+              child: Align(
+                alignment: .topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    maxWidth: AppTokens.sheetMaxWidth,
+                  ),
+                  child: AppPalette(
+                    field: AppPaletteInput(
+                      controller: _field,
+                      hintText: 'Search the docs…',
+                      autofocus: false,
+                      onClose: noop,
+                    ),
+                    filters: Wrap(
+                      spacing: AppTokens.spaceSm,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('Best match'),
+                          selected: true,
+                          showCheckmark: false,
+                          onSelected: (_) {},
+                        ),
+                        ChoiceChip(
+                          label: const Text('Newest first'),
+                          selected: false,
+                          showCheckmark: false,
+                          onSelected: (_) {},
+                        ),
+                      ],
+                    ),
+                    body: ListView(
+                      shrinkWrap: true,
+                      padding: const .symmetric(vertical: AppTokens.spaceXs),
+                      children: [
+                        for (final (index, (page, section, snippet))
+                            in hits.indexed)
+                          MouseRegion(
+                            onHover: (_) => setState(() => _active = index),
+                            child: AppListRow(
+                              showDivider: false,
+                              selected: index == _active,
+                              leading: const Icon(
+                                LucideIcons.fileSearch,
+                                size: AppTokens.iconMd,
+                              ),
+                              title: Text.rich(
+                                TextSpan(
+                                  children: [
+                                    AppSearchMark.span(
+                                      context,
+                                      _segments(page, 'outbox'),
+                                      style: theme.textTheme.titleMedium,
+                                    ),
+                                    TextSpan(
+                                      text: ' › $section',
+                                      style: TextStyle(color: colors.inkMuted),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              subtitle: AppSearchMark(
+                                segments: _segments(snippet, 'outbox'),
+                                maxLines: 2,
+                              ),
+                              trailing: index == _active
+                                  ? const AppKeyHint('↵')
+                                  : null,
+                              onTap: () => setState(() => _active = index),
+                            ),
+                          ),
+                      ],
+                    ),
+                    footer: Text(
+                      '2 pages · 1.4 ms',
+                      textAlign: .end,
+                      style: data,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
       ],
     );

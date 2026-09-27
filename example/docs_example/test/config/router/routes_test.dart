@@ -10,16 +10,18 @@ import 'package:docs_example/features/design/views/design_view.dart';
 import 'package:docs_example/features/docs/views/docs_contents_sheet_view.dart';
 import 'package:docs_example/features/docs/views/docs_index_view.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
-import 'package:docs_example/features/docs/views/docs_search_view.dart';
 import 'package:docs_example/features/home/views/landing_view.dart';
 import 'package:docs_example/features/home/views/not_found_view.dart';
 import 'package:docs_example/features/lab/views/lab_view.dart';
 import 'package:docs_example/features/lab/views/search_lab_view.dart';
 import 'package:docs_example/features/lab/views/sync_lab_view.dart';
 import 'package:docs_example/features/lab/views/users_lab_view.dart';
+import 'package:docs_example/features/logs/views/clear_logs_dialog_view.dart';
+import 'package:docs_example/features/logs/views/log_entry_sheet_view.dart';
 import 'package:docs_example/features/logs/views/logs_view.dart';
 import 'package:docs_example/features/notes/views/note_detail_view.dart';
 import 'package:docs_example/features/notes/views/notes_view.dart';
+import 'package:docs_example/features/search/views/search_tab_view.dart';
 import 'package:docs_example/features/search/views/search_view.dart';
 import 'package:docs_example/features/session/views/sign_in_view.dart';
 import 'package:docs_example/features/sync_log/views/sync_log_view.dart';
@@ -42,7 +44,7 @@ void main() {
   group('the manifest', () {
     test('is composed of one fragment per feature, and validates', () {
       final manifest = AppRouteModule.manifest;
-      expect(manifest.routes, hasLength(24));
+      expect(manifest.routes, hasLength(27));
       expect(manifest.layouts, hasLength(6));
       // The composed codec scopes each id by its fragment: the graph goes
       // through JSON and comes back the same.
@@ -100,7 +102,7 @@ void main() {
         'slug',
         'quick-start',
       ),
-      '/docs/search?q=cursor&sort=recency': isA<DocsSearchRoute>()
+      '/search?q=cursor&sort=recency': isA<SearchRoute>()
           .having((r) => r.search.text, 'text', 'cursor')
           .having((r) => r.search.sort, 'sort', SearchSort.recency),
       '/app': isA<DemoIndexRoute>(),
@@ -120,6 +122,14 @@ void main() {
       '/app/lab/users': isA<UsersLabRoute>(),
       '/app/sync-log': isA<SyncLogTab>(),
       '/logs': isA<LogsRoute>(),
+      '/logs?q=cursor&levels=error+warning&types=sync&since=1h&order=oldest&page=2':
+          isA<LogsRoute>()
+              .having((r) => r.logs.text, 'text', 'cursor')
+              .having((r) => r.logs.levels, 'levels', {'error', 'warning'})
+              .having((r) => r.logs.page, 'page', 2),
+      '/logs/0192f0c4-7b1e-7cc3-9a52-1c2d3e4f5a6b': isA<LogEntrySheetRoute>()
+          .having((r) => r.id, 'id', '0192f0c4-7b1e-7cc3-9a52-1c2d3e4f5a6b'),
+      '/logs/clear': isA<ClearLogsDialogRoute>(),
       '/no/such/page': isA<NotFoundRoute>(),
     };
     for (final MapEntry(key: url, value: matcher) in cases.entries) {
@@ -129,6 +139,18 @@ void main() {
         expect(route!.toUri(), Uri.parse(url));
       });
     }
+
+    test('the old address of the docs search builds the search palette, '
+        'which writes its own address back', () async {
+      final route = await coordinator.parseRouteFromUri(
+        Uri.parse('/docs/search?q=cursor&sort=recency'),
+      );
+      expect(
+        route,
+        isA<SearchRoute>().having((r) => r.search.text, 'text', 'cursor'),
+      );
+      expect(route!.toUri(), Uri.parse('/search?q=cursor&sort=recency'));
+    });
 
     test('a sticky ?device= is carried by every route it builds', () async {
       StickyQuery.configure({'device': 'B'});
@@ -163,7 +185,8 @@ void main() {
         '/docs/testing/contents',
         DocsContentsSheetRoute,
       ),
-      '/docs/search?q=cursor': ('/docs/search?q=cursor', DocsSearchRoute),
+      '/search?q=cursor': ('/search?q=cursor', SearchRoute),
+      '/docs/search?q=cursor': ('/search?q=cursor', SearchRoute),
       '/app/todos': ('/app/todos', TodosTab),
       '/app/lab/users': ('/app/lab/users', UsersLabRoute),
       '/logs': ('/logs', LogsRoute),
@@ -189,7 +212,7 @@ void main() {
         location: '/docs/search?q=cursor&sort=recency&device=B',
       );
 
-      final search = app.coordinator.activePath.activeRoute! as DocsSearchRoute;
+      final search = app.coordinator.activePath.activeRoute! as SearchRoute;
       expect(search.search.text, 'cursor');
       expect(search.search.sort, SearchSort.recency);
       expect(app.location.queryParameters, {

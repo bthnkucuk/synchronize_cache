@@ -5,18 +5,16 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/core/loadable.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/docs/cubit/docs_cubits.dart';
-import 'package:docs_example/features/docs/cubit/docs_search_field_cubit.dart';
 import 'package:docs_example/features/docs/data/docs_source.dart';
 import 'package:docs_example/features/docs/model/doc_page.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
 import 'package:docs_example/features/docs/widgets/doc_outline.dart';
 import 'package:flutter/material.dart';
-import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
-/// The docs' sidebar: the search field on top, then the pages in their
-/// groups, the current one marked — and, while the window has no room for
-/// a column of headings, the current page's headings under it.
+/// The docs' sidebar: the pages in their groups, the current one marked —
+/// and, while the window has no room for a column of headings, the current
+/// page's headings under it. The search is the masthead's.
 final class DocsSidebar extends StatelessWidget {
   const new({super.key, required this.current, required this.showOutline});
 
@@ -27,27 +25,20 @@ final class DocsSidebar extends StatelessWidget {
   final bool showOutline;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: .stretch,
-    children: [
-      const Padding(padding: .all(AppTokens.spaceMd), child: DocsSearchField()),
-      Expanded(
-        child: BlocSignalBuilder<DocsManifestCubit, Loadable<DocsManifest>>(
-          builder: (context, manifest) => switch (manifest) {
-            Loaded(value: final manifest) => _list(context, manifest),
-            LoadFailed() => AppEmptyState.error(
-              title: 'The pages could not be read',
-              action: TextButton(
-                onPressed: () => context.read<DocsManifestCubit>().load(),
-                child: const Text('Try again'),
-              ),
+  Widget build(BuildContext context) =>
+      BlocSignalBuilder<DocsManifestCubit, Loadable<DocsManifest>>(
+        builder: (context, manifest) => switch (manifest) {
+          Loaded(value: final manifest) => _list(context, manifest),
+          LoadFailed() => AppEmptyState.error(
+            title: 'The pages could not be read',
+            action: TextButton(
+              onPressed: () => context.read<DocsManifestCubit>().load(),
+              child: const Text('Try again'),
             ),
-            Loading() => const SizedBox.shrink(),
-          },
-        ),
-      ),
-    ],
-  );
+          ),
+          Loading() => const SizedBox.shrink(),
+        },
+      );
 
   Widget _list(BuildContext context, DocsManifest manifest) {
     final current = this.current;
@@ -64,36 +55,12 @@ final class DocsSidebar extends StatelessWidget {
     return SuperListView.builder(
       padding: const .fromLTRB(
         AppTokens.spaceSm,
-        0,
+        AppTokens.spaceSm,
         AppTokens.spaceSm,
         AppTokens.spaceLg,
       ),
       itemCount: rows.length,
       itemBuilder: (context, index) => rows[index],
-    );
-  }
-}
-
-/// The docs' search field: what the sidebar has on top, and the search page
-/// where there is no sidebar — one field, whose text and typing are the
-/// docs' [DocsSearchFieldCubit]'s.
-final class DocsSearchField extends StatelessWidget {
-  const new({super.key, this.autofocus = false});
-
-  final bool autofocus;
-
-  @override
-  Widget build(BuildContext context) {
-    final field = context.read<DocsSearchFieldCubit>();
-    return TextField(
-      controller: field.controller,
-      onChanged: (text) => field.typed(DI.coordinator, text),
-      autofocus: autofocus,
-      textInputAction: TextInputAction.search,
-      decoration: const InputDecoration(
-        hintText: 'Search the docs',
-        prefixIcon: Icon(LucideIcons.search),
-      ),
     );
   }
 }

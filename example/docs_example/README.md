@@ -6,10 +6,11 @@ documentation with a full-text search that runs on `search_engine` in the
 browser, and — being ported in phase 2 — the demo app that replaces
 `example/todo_advanced/frontend`.
 
-Every screen is a URL — every sheet and every dialog too. A link from
-outside, a refresh, the browser's back and forward all land where they
-should: `/docs/sync-engine#users`, `/docs/search?q=cursor&sort=recency`,
-`/app/todos/42?device=B`, `/docs/quick-start/contents`, `/design/sort`.
+Every screen is a URL — every sheet, every dialog and the search palette
+too. A link from outside, a refresh, the browser's back and forward all land
+where they should: `/docs/sync-engine#users`, `/search?q=cursor&sort=recency`,
+`/app/todos/42?device=B`, `/docs/quick-start/contents`, `/design/sort`,
+`/logs?q=quokka&levels=error`.
 
 ## Run it
 
@@ -79,8 +80,17 @@ the sync refuses it.
 On the first start the manifest is written into the `docs` table of the
 device's database and `search_engine` indexes every page's whole text through
 the registration's `content` callback; a page whose hash changed is written
-and indexed again. The search's state is its URL:
-`/docs/search?q=…&sort=recency`.
+and indexed again. The search is a palette over any page, opened from the
+masthead, with ⌘K / Ctrl+K, or with `/`; its state is its URL:
+`/search?q=…&sort=recency` (the old `/docs/search?q=…` opens it too).
+
+The app's log is kept the same way: every line talker writes goes into the
+`logs` table of the device's database — the last 5,000 — and the device's
+search engine indexes it next to the docs. `/logs` lists it live, filters it
+by level, type and time (the engine's scopes), searches it with highlights,
+and copies or downloads what it shows; a line opens as a sheet
+(`/logs/:id`). The theme — light or dark — is a hydrated cubit, kept in
+SharedPreferences (localStorage on the web).
 
 ## Tests
 
@@ -126,12 +136,13 @@ manifest fragment per section, bound to the routes), `coordinator.dart` the
 | The site's frame (Home, Docs, App, Logs) — a layout route | `lib/features/shell/` |
 | State: `bloc_signals` cubits | `lib/features/<feature>/cubit/`, the theme in `lib/config/theme/` |
 | Messages and toasts: `Message`, `MessageSink`, `ToastChrome` | `lib/core/message/` |
-| Logging: one `Talker`, shown at `/logs` | `lib/core/logging/`, `lib/features/logs/` |
+| Logging: one `Talker`, its lines kept in the device's database and searched at `/logs` | `lib/core/logging/`, `lib/features/logs/` |
+| The site's search: the `/search` palette, ⌘K / Ctrl+K / `/` | `lib/features/search/` |
 | The design system ("Hard Copy") | `lib/design/`, `DESIGN.md` |
 | The gallery at `/design`, its sheets and dialog as routes | `lib/features/design/` |
 | Landing page, not found | `lib/features/home/` |
 | Docs: source, parsing, links, index, screens | `lib/features/docs/` |
-| The device's database (settings, docs index) and a user's | `lib/database/` |
+| The device's database (settings, the docs, the log, their search engine) and a user's | `lib/database/` |
 | Users, sign-in, one database per device and user | `lib/features/session/` |
 | Sync status: the core's events, the wake channel, the outbox | `lib/features/sync/` |
 | The demo's layout, tabs and screens | `lib/features/demo/`, `todos/`, `notes/`, `search/`, `lab/`, `sync_log/` |

@@ -183,11 +183,7 @@ void main() {
           DocsRouteId.layout,
           ShellRouteId.shell,
         },
-        '/docs/search?q=cursor': {
-          DocsRouteId.search,
-          DocsRouteId.layout,
-          ShellRouteId.shell,
-        },
+        '/search?q=cursor': {SearchRouteId.search},
         '/app/todos': {
           DemoRouteId.todos,
           DemoRouteId.tabs,

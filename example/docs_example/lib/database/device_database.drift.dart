@@ -7,6 +7,7 @@ import 'package:search_engine/src/tables/search_lookup.drift.dart' as i3;
 import 'package:search_engine/src/tables/search_index.drift.dart' as i4;
 import 'package:docs_example/database/tables/app_settings.drift.dart' as i5;
 import 'package:docs_example/database/tables/docs.drift.dart' as i6;
+import 'package:docs_example/database/tables/logs.drift.dart' as i7;
 
 abstract class $DeviceDatabase extends i0.GeneratedDatabase {
   $DeviceDatabase(i0.QueryExecutor e) : super(e);
@@ -17,6 +18,7 @@ abstract class $DeviceDatabase extends i0.GeneratedDatabase {
   late final i4.$SearchIndexTable searchIndex = i4.$SearchIndexTable(this);
   late final i5.$AppSettingsTable appSettings = i5.$AppSettingsTable(this);
   late final i6.$DocsTable docs = i6.$DocsTable(this);
+  late final i7.$LogsTable logs = i7.$LogsTable(this);
   @override
   Iterable<i0.TableInfo<i0.Table, Object?>> get allTables =>
       allSchemaEntities.whereType<i0.TableInfo<i0.Table, Object?>>();
@@ -31,6 +33,8 @@ abstract class $DeviceDatabase extends i0.GeneratedDatabase {
     searchIndex,
     appSettings,
     docs,
+    logs,
+    i7.idxLogsTime,
   ];
   @override
   i0.DriftDatabaseOptions get options =>
@@ -52,4 +56,6 @@ class $DeviceDatabaseManager {
       i5.$$AppSettingsTableTableManager(_db, _db.appSettings);
   i6.$$DocsTableTableManager get docs =>
       i6.$$DocsTableTableManager(_db, _db.docs);
+  i7.$$LogsTableTableManager get logs =>
+      i7.$$LogsTableTableManager(_db, _db.logs);
 }

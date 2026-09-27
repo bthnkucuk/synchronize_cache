@@ -197,15 +197,21 @@ these pieces.
 
 - **Phone**: the masthead (app bar on the paper, 2 px ink rule under it), the
   body at full width, a bottom bar (`AppBottomBar`: 2 px rule on top; the
-  selected destination on a yellow sticker). At most 5 destinations, at most 2
-  actions in the masthead — put the rest in a menu.
+  selected destination on a yellow sticker). At most 5 destinations; the
+  masthead holds the search icon and at most 2 actions — put the rest in a
+  menu (the demo's status pill shows its lamp and count only).
 - **Tablet**: the masthead over a rail (`AppNavRail`: icons with labels,
   yellow sticker for the selected one, 2 px ink rule at its edge); the body at
   full width.
 - **Desktop**: the same; a section that is not laid out in columns of its own
   (the demo) is centered and capped at `contentMaxWidth` (880).
-- The masthead's `search` slot, first of its actions, holds the search
-  trigger.
+- The masthead's `search` slot, first of its actions, holds the site's
+  search on every page: `AppSearchTrigger`, a button that looks like the
+  field it opens — search icon, "Search the docs…", the ⌘K / Ctrl K keycap —
+  280 wide on a desktop, 200 on a tablet, the search icon on a phone. It
+  opens the search palette (below); so do ⌘K, Ctrl+K and `/` anywhere
+  outside a text field (a page with a search field of its own — the log —
+  takes `/` for that field).
 - One tree at every width: only the chrome around the body changes — the
   rail, the bottom bar, the cap — so a resize keeps the navigators, the
   routes pushed on them and what was typed.
@@ -220,7 +226,9 @@ Full width inside the shell (or without it), content capped at 1200 with
 
 1. **Masthead**: `AppLogo()` (stacked) on the left; on the right `TextButton`s
    Docs / Demo / GitHub (desktop), a menu `IconButton` on a phone, and the
-   theme switch (`LucideIcons.sun` / `moon`).
+   theme switch (`LucideIcons.sun` / `moon`): light or dark — the paper, the
+   default, or its negative — one tap to the other, never the system's,
+   remembered on the device.
 2. **Hero** — desktop: two columns (7 : 5). Left: an eyebrow ("OFFLINE-FIRST
    SYNC FOR DART & FLUTTER"), `displayLarge` "Read locally. Sync when ready.",
    the lead paragraph (`AppTypography.lead`, ≤ 560 wide), `FilledButton`
@@ -252,11 +260,10 @@ around it come and go with the window's width.
 
 - **≥ 1280**: sidebar (272) | 2 px ink rule | text | hairline | on-page TOC
   (224). **1024–1279**: sidebar | text. **< 1024**: the text alone.
-- **Sidebar** (scrolls on its own): the docs search field on top (a
-  `TextField` with `LucideIcons.search`, hint "Search the docs"), then the
-  pages in groups — group titles in `eyebrow` style (Getting started, Guides,
-  Deep dive, Reference) — each page an `AppListRow(dense: true)`; the current
-  page is `selected` (highlighter wash and a 4 px ink bar).
+- **Sidebar** (scrolls on its own): the pages in groups — group titles in
+  `eyebrow` style (Getting started, Guides, Deep dive, Reference) — each page
+  an `AppListRow(dense: true)`; the current page is `selected` (highlighter
+  wash and a 4 px ink bar). The search is the masthead's, at every width.
 - **Text column**: centered, prose ≤ 720 with 32 px gutters; an eyebrow with
   the group, the page through `MarkdownWidget(config: AppMarkdownStyle.of(…),
   markdownGenerator: AppMarkdownStyle.generator())`, then previous / next as
@@ -267,10 +274,41 @@ around it come and go with the window's width.
 - **Below 1024**: a "Contents" `IconButton` (`LucideIcons.panelLeft`) in the
   masthead pushes the page's contents as a sheet route
   (`/docs/:slug/contents`); the TOC folds into
-  an "On this page" `ExpansionTile` over the text; the search field moves to a
-  search `IconButton` in the masthead that opens the search route.
-- **Search results**: `AppListRow`s, the page and section as the title, the
-  snippet as the subtitle, both through `AppSearchMark`.
+  an "On this page" `ExpansionTile` over the text.
+- **Search results** are the search palette's: an `AppListRow` per page,
+  the page and the section its snippet is in as the title (`Page › Section`),
+  the snippet as the subtitle, both through `AppSearchMark`; the active
+  answer is the `selected` row with a `↵` keycap.
+
+### The log (`/logs`)
+
+The app's own log, on the app's own packages: a `CustomScrollView` at the
+section's whole width, 32 px gutters (16 on a phone).
+
+- **Head**: an `AppSectionHeader` (eyebrow "Log"), then the page's own
+  masthead — how many lines of each level the log keeps, as `AppStamp`s in
+  the level's tone (critical and error negative, warning caution, info info,
+  the rest neutral).
+- **Toolbar**: the search `TextField` (≤ 420 wide; `/` focuses it while the
+  page is on screen, Esc clears it; `#error #sync` name a level and a type),
+  then `IconButton`s — pause / follow (`pause` / `play`), the order
+  (`arrowDownWideNarrow` / `arrowUpNarrowWide`), copy, download (a menu:
+  text or JSON), clear (`trash2`, a dialog route that asks first).
+- **Chips**, a row each, scrolling sideways on a narrow window: the levels
+  and the types as `FilterChip`s with their counts in `data` style, how far
+  back as `ChoiceChip`s (Last 5 min, Last hour, This session, All). A picked
+  chip stays while it is picked, whether or not the log has its lines.
+- **The summary** in `data` style — "12 matches of 1,234 kept · showing 12 ·
+  live" — a live region.
+- **Lines**: `AppListRow(dense: true)` in a `SuperSliverList`, the level as a
+  stamp in an 84 px column, the head of the message as the title (the
+  search's words marked with `AppSearchMark`), the time to the millisecond
+  and the type as the subtitle in `data` style, and the snippet of the error
+  or the stack trace where the search found it there. A line opens as a
+  sheet route with its message, its error in a negative `AppCallout`, its
+  stack trace in an `AppCodeBlock`, and Copy.
+- Under the lines, "Show 100 older lines" (`OutlinedButton`); an empty or a
+  failed read is an `AppEmptyState`.
 
 ### The demo's window (`AppWindow`)
 
@@ -411,7 +449,9 @@ Every component is in `DesignGallery`; states are listed as they appear.
 - **Status pill** (`AppStatusPill`) — the masthead's sync summary: a small lamp
   (lime online, sky syncing — a spinner while it syncs —, putty offline, tomato
   "Sync failed"), the state, and "· N waiting". A sheet with an outline and a
-  2 px shadow; tapping opens the sync panel.
+  2 px shadow; tapping opens the sync panel. `compact` (a phone's masthead,
+  which also holds the search) keeps the lamp and the count; the words stay
+  in what a screen reader hears and in the tooltip.
 - **Stamps** (`AppStamp`) — verdicts and labels in mono capitals on a
   sticker: PASS, FAIL, ARMED, CHANGED, DART, `#channel`, "P1", "Due today".
 - **Chips** — `ChoiceChip` / `FilterChip`: a sheet with an ink outline;
@@ -451,6 +491,31 @@ Every component is in `DesignGallery`; states are listed as they appear.
   radius 6, ≤ 560 wide; title in `headlineSmall`; actions `TextButton` (way
   back) then the main button. Keep dialogs for confirmations; anything with
   fields is a sheet route.
+- **Search palette** (`AppPalette`, `AppPalettePage`, `AppPaletteInput`) —
+  the site's search, and anything else typed into and picked from: a ROUTE
+  with a path (`/search?q=`), like a sheet, pushed over whatever page is on
+  screen — which stays mounted and painted under a flat ink scrim
+  (`scrim`; never a blur, which costs a pass over the window on every frame
+  of the web build). Back, Esc and a tap on the scrim close it. The panel is
+  a sheet with a 2 px ink outline: floating at the top on a tablet or a
+  desktop (a tenth of the way down, ≤ 640 wide, radius 10, 6 px shadow),
+  edge to edge under the status bar on a phone (bottom corners rounded); it
+  never goes under the keyboard, and its list scrolls in what is left. Inside:
+  `AppPaletteInput` (search icon, borderless field in `titleMedium`, the `esc`
+  keycap — a close button on a phone), the filter chips, a 2 px ink rule,
+  the answers as `AppListRow`s (the active one `selected`, with a `↵`
+  keycap), and a wash footer with the keys and the count (a live region).
+  It fades in over 160 ms (120 out) while its last 2 % drops into place;
+  nothing moves with reduced motion.
+- **Search trigger** (`AppSearchTrigger`) — the masthead's way into the
+  palette: a sheet with a 2 px ink outline and radius 4, like an input, 40
+  tall — search icon, placeholder in muted ink, the shortcut as a keycap.
+  Hover washes it, the focus ring is the input's. `compact` is the search
+  `IconButton`. A screen reader hears "Search the docs, ⌘K".
+- **Key hints** (`AppKeyHint`) — a key printed like a keycap: mono on the
+  wash, a hairline of muted ink, radius 4 — `⌘K` (`AppKeyHint.command('K')`
+  writes `Ctrl K` off Apple's systems), `/`, `↑`, `↓`, `↵`, `esc`. It says
+  which key does something; it is never the thing to press.
 - **Empty and error states** (`AppEmptyState`, `AppEmptyState.error`) — an
   icon on a 64 px raised square (tomato sticker for errors), a `titleLarge`
   title, one sentence that says what to do, at most one action. Centered, ≤ 440
@@ -574,9 +639,10 @@ MaterialApp.router(
   `ScrollConfiguration` inside a sheet.
 - Sheet routes: `StackTransition.custom(builder: …, pageBuilder: (context,
   key, child) => AppSheet.page(key: key, child: child))` on a route that mixes
-  in `RouteTransition`; dialog routes the same with `AppDialog.page`. A sheet
-  page that is there when the navigator is built (after a refresh) opens
-  without animation, fully open.
+  in `RouteTransition`; dialog routes the same with `AppDialog.page`, palette
+  routes with `AppPalettePage(key: key, child: child)`. A sheet page that is
+  there when the navigator is built (after a refresh) opens without
+  animation, fully open.
 - The `assets:` list in `pubspec.yaml` already holds the fonts' license texts;
   add other assets to the same list.
 
@@ -596,8 +662,9 @@ MaterialApp.router(
 - [ ] Item sync state is an `AppStatusChip`, connection state the
       `AppStatusPill`, verdicts `AppStamp`s.
 - [ ] A form, a pick list or a decision is a route — a sheet
-      (`AppSheet.page`) or a dialog (`AppDialog.page`) — pushed over the page
-      on screen; every sheet has a way out.
+      (`AppSheet.page`), a dialog (`AppDialog.page`) or a palette
+      (`AppPalettePage`) — pushed over the page on screen; every sheet has a
+      way out.
 - [ ] Toasts only for results nobody must act on; destructive actions are
       confirmed with `AppButtonStyles.danger`.
 - [ ] Lists keep room for shadows (padding ≥ `shadowMd` right and below, gaps

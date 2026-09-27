@@ -1,49 +1,41 @@
-import 'package:bloc_signals/bloc_signals.dart';
-import 'package:docs_example/core/logging/logging.dart';
-import 'package:docs_example/features/session/data/device_settings.dart';
+import 'package:bloc_signals_hydrate/bloc_signals_hydrate.dart';
 import 'package:flutter/material.dart' show ThemeMode;
 
-/// Light, dark, or whatever the system says — remembered on this device.
-final class ThemeModeCubit extends CubitSignal<ThemeMode> {
-  new({required ThemeMode initial, required this._save})
-    : super(initialState: initial);
+/// Light or dark — the paper, or the print as a negative — remembered on
+/// this device. Nothing follows the system: the reader picks, and one tap
+/// takes the other.
+///
+/// A `HydratedCubitSignal`: the mode is read from its storage while the
+/// cubit is made — synchronously, so the first frame is already in the
+/// chosen theme — and written back with every change. The storage is the
+/// app's (`HydratedStorage.storage`, SharedPreferences — the browser's
+/// localStorage on the web — set up by `bootstrap` before `runApp`), or the
+/// one a test gives it.
+final class ThemeModeCubit extends HydratedCubitSignal<ThemeMode> {
+  /// Light unless the storage remembers dark — or [initial] where nothing
+  /// is remembered. There is no system mode: [initial] is light or dark.
+  new({super.storage, ThemeMode initial = ThemeMode.light})
+    : assert(initial != ThemeMode.system, 'Light or dark, not the system'),
+      super(initialState: initial);
 
-  /// The mode this device chose last, read before the first frame so the
-  /// app never flashes the other theme; the system's when nothing was
-  /// chosen or the device's database cannot be read.
-  static Future<ThemeModeCubit> load(DeviceSettings settings) async {
-    var initial = ThemeMode.system;
-    try {
-      initial = await settings.themeMode();
-    } on Object catch (error, stackTrace) {
-      log(
-        LogTopic.state,
-        'The theme could not be read; following the system',
-        level: LogLevel.warning,
-        error: error,
-        stackTrace: stackTrace,
-      );
-    }
-    return ThemeModeCubit(initial: initial, save: settings.setThemeMode);
-  }
+  /// Where the mode is kept. Not the class's name, which a release build
+  /// for the web minifies — a new build would forget every choice.
+  static const storageKey = 'theme_mode';
 
-  final Future<void> Function(ThemeMode mode) _save;
+  @override
+  String get storagePrefix => storageKey;
 
-  /// System, then light, then dark, then the system again: the one button
-  /// in the app bar.
-  Future<void> cycle() => select(switch (value) {
-    ThemeMode.system => ThemeMode.light,
-    ThemeMode.light => ThemeMode.dark,
-    ThemeMode.dark => ThemeMode.system,
-  });
+  /// The other mode.
+  void toggle() =>
+      emit(value == ThemeMode.dark ? ThemeMode.light : ThemeMode.dark);
 
-  /// Switches to [mode] at once and remembers it.
-  Future<void> select(ThemeMode mode) async {
-    emit(mode);
-    try {
-      await _save(mode);
-    } on Object catch (error, stackTrace) {
-      emitError(error, stackTrace);
-    }
-  }
+  @override
+  ThemeMode? fromJson(dynamic json) => switch (json) {
+    'light' => ThemeMode.light,
+    'dark' => ThemeMode.dark,
+    _ => null,
+  };
+
+  @override
+  dynamic toJson(ThemeMode state) => state.name;
 }

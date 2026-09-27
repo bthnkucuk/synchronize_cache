@@ -10,16 +10,18 @@ import 'package:docs_example/features/design/views/design_view.dart';
 import 'package:docs_example/features/docs/views/docs_contents_sheet_view.dart';
 import 'package:docs_example/features/docs/views/docs_index_view.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
-import 'package:docs_example/features/docs/views/docs_search_view.dart';
 import 'package:docs_example/features/docs/views/docs_view.dart';
 import 'package:docs_example/features/home/views/landing_view.dart';
 import 'package:docs_example/features/lab/views/lab_view.dart';
 import 'package:docs_example/features/lab/views/search_lab_view.dart';
 import 'package:docs_example/features/lab/views/sync_lab_view.dart';
 import 'package:docs_example/features/lab/views/users_lab_view.dart';
+import 'package:docs_example/features/logs/views/clear_logs_dialog_view.dart';
+import 'package:docs_example/features/logs/views/log_entry_sheet_view.dart';
 import 'package:docs_example/features/logs/views/logs_view.dart';
 import 'package:docs_example/features/notes/views/note_detail_view.dart';
 import 'package:docs_example/features/notes/views/notes_view.dart';
+import 'package:docs_example/features/search/views/search_tab_view.dart';
 import 'package:docs_example/features/search/views/search_view.dart';
 import 'package:docs_example/features/session/views/another_user_sheet_view.dart';
 import 'package:docs_example/features/session/views/forget_user_dialog_view.dart';
@@ -55,8 +57,13 @@ enum HomeRouteId implements RouteId { layout, landing }
 /// `/design`, and the sheets and the dialog it opens over itself.
 enum DesignRouteId implements RouteId { gallery, sheet, sort, discard }
 
-/// `/docs`, `/docs/:slug`, `/docs/:slug/contents` and `/docs/search`.
-enum DocsRouteId implements RouteId { layout, overview, page, contents, search }
+/// `/docs`, `/docs/:slug` and `/docs/:slug/contents`.
+enum DocsRouteId implements RouteId { layout, overview, page, contents }
+
+/// `/search`, the site's search palette over any page, and `/docs/search`,
+/// where the search used to be a page of the docs: a link to it opens the
+/// palette.
+enum SearchRouteId implements RouteId { search, docsSearch }
 
 /// Everything under `/app`.
 enum DemoRouteId implements RouteId {
@@ -84,8 +91,9 @@ enum DemoRouteId implements RouteId {
   syncLog,
 }
 
-/// `/logs`.
-enum LogsRouteId implements RouteId { layout, logs }
+/// `/logs`, a line of it as a sheet (`/logs/:id`), and the confirm that
+/// empties it (`/logs/clear`).
+enum LogsRouteId implements RouteId { layout, logs, entry, clear }
 
 /// The demo's tabs, in the order the strip of tabs shows them.
 const demoTabIds = [
@@ -115,7 +123,7 @@ final class AppRouteModule extends RouteModule<AppRoute>
   /// instead of on the first unlucky URL.
   static final manifest = RouteManifest<RouteId>.fromFragments(
     name: 'docs_example',
-    fragments: [_shell, _home, _design, _docs, _demo, _logs],
+    fragments: [_shell, _home, _design, _docs, _search, _demo, _logs],
   );
 
   /// The shell: one branch per section.
@@ -175,9 +183,6 @@ final class AppRouteModule extends RouteModule<AppRoute>
     ],
   );
 
-  /// `/docs/search` is more specific than `/docs/:slug` — two literal
-  /// segments against one — so the manifest matches it first; no page is
-  /// called `search`.
   static final _docs = RouteManifestFragment<RouteId>(
     name: 'docs',
     idCodec: routeIdCodec(DocsRouteId.values),
@@ -204,10 +209,23 @@ final class AppRouteModule extends RouteModule<AppRoute>
         path: '/docs/:slug/contents',
         parentId: DocsRouteId.layout,
       ),
+    ],
+  );
+
+  /// The search palette lies on the root stack, over the shell — no parent
+  /// layout. `/docs/search` is the old address of the docs' search page,
+  /// kept so that no link to it goes dead: it builds the palette, whose own
+  /// URL is `/search`. It is more specific than `/docs/:slug` — two literal
+  /// segments against one — so the manifest matches it first; no page is
+  /// called `search`.
+  static final _search = RouteManifestFragment<RouteId>(
+    name: 'search',
+    idCodec: routeIdCodec(SearchRouteId.values),
+    routes: [
+      RouteManifestRoute<RouteId>(id: SearchRouteId.search, path: '/search'),
       RouteManifestRoute<RouteId>(
-        id: DocsRouteId.search,
+        id: SearchRouteId.docsSearch,
         path: '/docs/search',
-        parentId: DocsRouteId.layout,
       ),
     ],
   );
@@ -265,12 +283,19 @@ final class AppRouteModule extends RouteModule<AppRoute>
         parentId: ShellRouteId.shell,
       ),
     ],
+    // `/logs/clear` is more specific than `/logs/:id` — two literal
+    // segments against one — and no line's id is `clear`: they are UUIDs.
     routes: [
-      RouteManifestRoute<RouteId>(
-        id: LogsRouteId.logs,
-        path: '/logs',
-        parentId: LogsRouteId.layout,
-      ),
+      for (final (id, path) in const [
+        (LogsRouteId.logs, '/logs'),
+        (LogsRouteId.entry, '/logs/:id'),
+        (LogsRouteId.clear, '/logs/clear'),
+      ])
+        RouteManifestRoute<RouteId>(
+          id: id,
+          path: path,
+          parentId: LogsRouteId.layout,
+        ),
     ],
   );
 
@@ -304,10 +329,11 @@ final class AppRouteModule extends RouteModule<AppRoute>
         create: (match) =>
             DocsContentsSheetRoute(slug: match.pathParameters['slug']!),
       ),
-      RouteBinding(
-        id: DocsRouteId.search,
-        create: (match) => DocsSearchRoute(queries: match.uri.queryParameters),
-      ),
+      for (final id in SearchRouteId.values)
+        RouteBinding(
+          id: id,
+          create: (match) => SearchRoute(queries: match.uri.queryParameters),
+        ),
       RouteBinding(id: DemoRouteId.root, create: (_) => DemoIndexRoute()),
       RouteBinding(
         id: DemoRouteId.signIn,
@@ -339,7 +365,18 @@ final class AppRouteModule extends RouteModule<AppRoute>
       RouteBinding(id: DemoRouteId.searchLab, create: (_) => SearchLabRoute()),
       RouteBinding(id: DemoRouteId.usersLab, create: (_) => UsersLabRoute()),
       RouteBinding(id: DemoRouteId.syncLog, create: (_) => SyncLogTab()),
-      RouteBinding(id: LogsRouteId.logs, create: (_) => LogsRoute()),
+      RouteBinding(
+        id: LogsRouteId.logs,
+        create: (match) => LogsRoute(queries: match.uri.queryParameters),
+      ),
+      RouteBinding(
+        id: LogsRouteId.entry,
+        create: (match) => LogEntrySheetRoute(id: match.pathParameters['id']!),
+      ),
+      RouteBinding(
+        id: LogsRouteId.clear,
+        create: (_) => ClearLogsDialogRoute(),
+      ),
     ],
   );
 
@@ -353,8 +390,7 @@ final class AppRouteModule extends RouteModule<AppRoute>
     label: 'home',
   )..bindLayout(HomeLayout.new);
 
-  /// The documentation: its index, its pages, their contents sheets and the
-  /// search.
+  /// The documentation: its index, its pages and their contents sheets.
   late final docsPath = NavigationPath<AppRoute>.createWith(
     coordinator: coordinator,
     label: 'docs',
@@ -375,7 +411,7 @@ final class AppRouteModule extends RouteModule<AppRoute>
     label: 'demo-tabs',
   )..bindLayout(DemoTabsLayout.new);
 
-  /// The log.
+  /// The log, a line of it as a sheet, and the confirm that empties it.
   late final logsPath = NavigationPath<AppRoute>.createWith(
     coordinator: coordinator,
     label: 'logs',
@@ -443,8 +479,11 @@ final class AppLocations {
   Uri docsContents(String slug) =>
       appLocation(DocsRouteId.contents, pathParameters: {'slug': slug});
 
-  Uri docsSearch(String text) =>
-      appLocation(DocsRouteId.search, query: {if (text.isNotEmpty) 'q': text});
+  /// The site's search palette, searching for [text].
+  Uri siteSearch({String text = ''}) => appLocation(
+    SearchRouteId.search,
+    query: {if (text.isNotEmpty) 'q': text},
+  );
 
   Uri get demo => appLocation(DemoRouteId.root);
 
@@ -479,4 +518,9 @@ final class AppLocations {
   Uri get syncLog => appLocation(DemoRouteId.syncLog);
 
   Uri get logs => appLocation(LogsRouteId.logs);
+
+  Uri logEntry(String id) =>
+      appLocation(LogsRouteId.entry, pathParameters: {'id': id});
+
+  Uri get clearLogs => appLocation(LogsRouteId.clear);
 }

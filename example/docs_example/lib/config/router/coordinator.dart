@@ -10,17 +10,17 @@ import 'package:docs_example/core/logging/talker_route_observer.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/design/views/design_sort_sheet_view.dart';
 import 'package:docs_example/features/design/views/design_view.dart';
-import 'package:docs_example/features/docs/model/docs_search_query.dart';
 import 'package:docs_example/features/docs/views/docs_contents_sheet_view.dart';
 import 'package:docs_example/features/docs/views/docs_index_view.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
-import 'package:docs_example/features/docs/views/docs_search_view.dart';
 import 'package:docs_example/features/home/views/landing_view.dart';
 import 'package:docs_example/features/home/views/not_found_view.dart';
 import 'package:docs_example/features/lab/views/lab_view.dart';
 import 'package:docs_example/features/lab/views/sync_lab_view.dart';
 import 'package:docs_example/features/logs/views/logs_view.dart';
 import 'package:docs_example/features/notes/views/notes_view.dart';
+import 'package:docs_example/features/search/model/docs_search_query.dart';
+import 'package:docs_example/features/search/views/search_view.dart';
 import 'package:docs_example/features/session/views/sign_in_view.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
@@ -178,8 +178,8 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
   }
 
   /// One route per section and per kind of route: a tab, a page pushed over
-  /// a tab, a sheet over a page, a picker, a search with its query in the
-  /// URL.
+  /// a tab, a sheet over a page, a picker, the search palette with its query
+  /// in the URL.
   ///
   /// Fresh routes on every read, where ire caches the list: the devtools
   /// push the instance they are given, and a route with query parameters
@@ -193,7 +193,7 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
     DocsIndexRoute(),
     DocsPageRoute(slug: 'sync-engine', anchor: 'users'),
     DocsContentsSheetRoute(slug: 'quick-start'),
-    DocsSearchRoute.withSearch(const DocsSearchQuery(text: 'cursor')),
+    SearchRoute.withSearch(const DocsSearchQuery(text: 'cursor')),
     TodosTab(),
     TodoDetailRoute(id: '1'),
     NotesTab(),
@@ -211,11 +211,20 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
 
   /// Logs each navigation once — the coordinator also notifies for what
   /// is not one, like the devtools opening.
+  ///
+  /// A URL that changes in place — the same path, the entry replaced — is
+  /// typing in a search field or reading down a page, not a navigation: a
+  /// line per keystroke would bury the log, and the log's own search would
+  /// find the URL of every search typed into it.
   void _logNavigation() {
     final commit = lastNavigationCommit;
     if (commit == null || commit.revision == _loggedRevision) return;
     _loggedRevision = commit.revision;
-    if (commit.uriChanged) logNavigation(commit);
+    if (!commit.uriChanged) return;
+    final inPlace =
+        commit.historyIntent == NavigationHistoryIntent.replace &&
+        commit.previousUri.path == commit.currentUri.path;
+    if (!inPlace) logNavigation(commit);
   }
 
   @override

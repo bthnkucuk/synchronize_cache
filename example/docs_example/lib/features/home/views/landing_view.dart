@@ -12,8 +12,8 @@ import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/docs/model/doc_link.dart';
 import 'package:docs_example/features/docs/views/docs_index_view.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
-import 'package:docs_example/features/docs/views/docs_search_view.dart';
 import 'package:docs_example/features/home/model/landing_content.dart';
+import 'package:docs_example/features/search/views/search_view.dart';
 import 'package:docs_example/features/shell/views/site_shell_view.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -86,7 +86,8 @@ final class const LandingView({super.key}) extends StatelessWidget {
         size: size,
         onQuickStart: () => _openDoc('quick-start'),
         onDemo: () => unawaited(DI.coordinator.openLink(DemoIndexRoute())),
-        onSearch: () => unawaited(DI.coordinator.navigate(DocsSearchRoute())),
+        onSearch: () =>
+            unawaited(DI.coordinator.pushOrMoveToTop(SearchRoute.reopen())),
       ),
       _Section(
         eyebrow: 'What it does',
