@@ -125,6 +125,43 @@ void main() {
     });
   });
 
+  group('attachments', () {
+    /// A note that arrived from another device with a document behind it.
+    Future<Note> withAttachment() async {
+      final note = Note(
+        id: 'n1',
+        title: 'Marble hearing',
+        attachmentUrl: 'http://localhost:8080/attachments/n1',
+        updatedAt: DateTime.utc(2026, 4),
+      );
+      await db.into(db.notes).insert(note.toInsertable());
+      return note;
+    }
+
+    test('an edit made here keeps the attachment', () async {
+      final note = await withAttachment();
+
+      final updated = await repo.update(note, title: 'Marble minutes');
+
+      expect(updated.attachmentUrl, note.attachmentUrl);
+      expect((await repo.getById('n1'))!.attachmentUrl, note.attachmentUrl);
+    });
+
+    test('the payload sent to the server still names the attachment', () async {
+      final note = await withAttachment();
+      await db.customStatement('DELETE FROM sync_outbox');
+
+      await repo.update(note, title: 'Marble minutes');
+
+      final payload = await db
+          .customSelect('SELECT payload FROM sync_outbox')
+          .getSingle();
+      // The server keeps the attachment of a write that does not mention
+      // `attachment_url` — and drops it for one that mentions it as null.
+      expect(payload.read<String>('payload'), contains(note.attachmentUrl!));
+    });
+  });
+
   group('watchAll', () {
     test('pinned notes come first', () async {
       final plain = await repo.create(title: 'Plain');

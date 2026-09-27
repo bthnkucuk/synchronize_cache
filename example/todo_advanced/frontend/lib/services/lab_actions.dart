@@ -38,6 +38,37 @@ class LabActions {
   Future<void> delayNextRequest({int milliseconds = 6000}) =>
       _post('/simulate/delay', {'milliseconds': milliseconds, 'requests': 1});
 
+  /// Another device attaches a document to a note.
+  ///
+  /// The text is stored on the server; the note only learns the *address* of
+  /// it, at the next pull. Downloading it is the search engine's `content`
+  /// callback — which is the whole reason this button exists.
+  Future<void> attachToNote(String id, {required String text}) =>
+      _post('/simulate/attach', {'id': id, 'text': text});
+
+  /// Makes the next [requests] attachment downloads fail with [status].
+  ///
+  /// Nothing else consumes these: an armed `failWrites` is untouched by a
+  /// download, so "the sync is broken" and "the document behind this note is
+  /// broken" stay separate experiments.
+  Future<void> failAttachments({int status = 503, int requests = 2}) => _post(
+    '/simulate/fail_attachments',
+    {'status': status, 'requests': requests},
+  );
+
+  /// Disarms [failAttachments].
+  Future<void> stopFailingAttachments() =>
+      _post('/simulate/fail_attachments', {'status': 503, 'requests': 0});
+
+  /// Makes the next [requests] attachment downloads answer only after
+  /// [milliseconds]. The sync API is not slowed down by this.
+  Future<void> delayAttachments({int milliseconds = 6000, int requests = 1}) =>
+      _post('/simulate/delay', {
+        'milliseconds': milliseconds,
+        'requests': requests,
+        'target': 'attachments',
+      });
+
   /// Another device changes a todo's priority.
   Future<void> editTodoElsewhere(String id, {int priority = 1}) =>
       _post('/simulate/prioritize', {'id': id, 'priority': priority});

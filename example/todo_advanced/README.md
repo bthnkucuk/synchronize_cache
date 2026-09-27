@@ -76,11 +76,16 @@ paging or conflicts would not demonstrate anything.
   version"
 - **Automatic resolution for notes**: field-preserving merge, with the sync
   log naming which field came from where
-- **Global search**: FTS5 over todos and notes, results while you type,
-  highlighted, Turkish-insensitive (`isik` finds `ışık`)
+- **Global search**: FTS5 over every kind, results while you type, grouped
+  per kind with the number of matches of each, highlighted, and insensitive
+  to the letters the tokenizer cannot fold (`isik` finds `ışık`, `igdir`
+  finds `Iğdır`)
+- **Search lab**: 1,000 / 10,000 / 100,000 generated rows, from the search
+  screen itself, with insert and indexing rates, stuck documents, a rebuild
+  that keeps answering searches, and a note whose text has to be downloaded
 - **Sync lab**: nine experiments you arm and drive yourself
-- **Automated sync scenarios**: 21 checks that run against the real engine
-  and the real backend and report pass or fail
+- **Automated scenarios**: 21 sync checks and 7 search checks that run
+  against the real engine and the real backend and report pass or fail
 - **Sync Log**: history of sync operations
 
 ## Project Structure
@@ -91,11 +96,17 @@ todo_advanced/
 │   ├── lib/
 │   │   ├── main.dart
 │   │   ├── app/device.dart             # ?device=B → its own database
-│   │   ├── database/                   # schemaVersion 3, two kinds + search
+│   │   ├── database/                   # schemaVersion 4, two synced kinds,
+│   │   │                               #   three lab kinds, search tables
 │   │   ├── models/                     # Todo, Note
 │   │   ├── repositories/               # todos, notes, settings
-│   │   ├── search/app_search.dart      # FTS5 wiring + Turkish folding
-│   │   ├── scenarios/                  # the 21 automated checks
+│   │   ├── search/
+│   │   │   ├── app_search.dart         # the one SearchEngine, and what it
+│   │   │   │                           #   indexes
+│   │   │   ├── attachment_text.dart    # the content callback of `notes`
+│   │   │   ├── search_lab_data.dart    # the seeded generator
+│   │   │   └── search_lab_runner.dart  # one owner of a generator run
+│   │   ├── scenarios/                  # the 21 sync + 7 search checks
 │   │   ├── services/
 │   │   │   ├── sync_service.dart       # owns the engine and the panel state
 │   │   │   ├── item_sync_state.dart    # the chip on every card
@@ -247,19 +258,97 @@ of check: 21 scenarios that run by themselves against a scratch database and
 the real backend, and report pass or fail with the evidence. Use the lab to
 *watch* the behaviour, the scenarios to *prove* it.
 
+The Search lab has the same button for the seven search scenarios, S1 to S7:
+a row pulled with an older timestamp is still indexed, one row the app cannot
+read does not stop the others, an attachment arrives after two failed
+downloads, a changed child row re-indexes its parent, a delete made on
+another device removes the hit, a thousand generated rows return exactly the
+promised number of marker hits, and searching keeps answering while the index
+is rebuilt.
+
 ### Search
 
-The *Search* tab queries todos and notes at once through an FTS5 index in the
-same SQLite file. Results update while you type, matched text is highlighted,
-and a chip filters by kind. The index is derived: rows that arrive through a
-pull from another device become searchable without a restart, and deleted
-rows drop out.
+The *Search* tab queries every kind at once through FTS5 indexes in the same
+SQLite file. Results update while you type, the parts that matched are in
+bold, and a chip narrows the search to one kind — which is a search of that
+kind's own index, not a filter over everything, because each kind has its
+own table.
 
-Search folds Turkish letters, because SQLite's trigram tokenizer does not:
-`isik`, `ışık`, `IŞIK` and `Isik` all find *Işık Raporu*. The same folding
-function goes to both `SearchEngine` and `DriftFtsSearchTransport` — they
-must agree, and the library asserts it. Queries shorter than three characters
-match nothing: trigram has no shorter tokens.
+The index is derived, and nothing in the app maintains it. SQLite triggers
+put every write into the engine's queue, whoever made it: a row that arrives
+through a pull from another device becomes searchable without a restart, a
+deleted row drops out, and a row written by raw SQL is picked up too. The app
+never calls "reindex" — `lib/services/sync_service.dart` used to do so after
+every sync and no longer does.
+
+What the app has to say about searching is in
+`lib/search/app_search.dart`, and it is short:
+
+```dart
+final appSearchConfig = SearchConfig(
+  foldings: const {SearchFolding.turkish},          // dotless ı
+  queryVariants: (term) => [removeDiacritics(term)],
+  isTransient: isTransientAttachmentFailure,
+);
+
+SearchEngine<AppDatabase>(
+  db: db,
+  config: appSearchConfig,
+  tables: [
+    db.todos,                                        // columns say it all
+    SearchableTable.of(db.notes, content: …),        // the attachment text
+    SearchableTable.of(db.articles, content: …, dependsOn: […]),
+    db.quotes,
+    db.messages,
+  ],
+);
+```
+
+Accents are folded by the index itself (`sehir` finds `şehir`) and the stored
+text keeps its glyphs, so a hit still reads the way it was written. Dotless
+`ı` is not an accent — Unicode does not call it a variant of anything — so
+`SearchFolding.turkish` adds it, and `queryVariants` hands the long tail to
+the `diacritic` package. All of that is applied to the query, never to what
+is stored.
+
+A query whose words are all shorter than three characters is answered from
+the titles and descriptions with a `LIKE` instead of the trigram index; the
+result line says so.
+
+### Search lab
+
+The buttons above the results add **1,000 / 10,000 / 100,000** generated
+rows — about one article in nine (with one or two sections of its own), the
+rest short quotes and messages — and wipe them again. Every 250th item
+contains the word `zanzibar`, so the number of hits is known in advance.
+
+The rows are written in batches inside transactions, with the frame handed
+back between them: the app stays usable, the progress moves, and **Stop**
+ends a run after the batch it is writing. A hundred thousand takes minutes in
+a browser, where SQLite is a WebAssembly build next to the UI.
+
+A switch decides whether the engine indexes while the rows go in or waits
+until they are all there (`withoutIndexing`). Both are real ways to do a bulk
+import and they feel different — with indexing on the search box keeps up as
+the rows arrive; with it off the whole lot is indexed once at the end, which
+is faster and finds nothing until it is done.
+
+The *Search lab* screen (the flask next to the search box) adds the rest:
+
+- **add one item by hand** and see how long it takes to become searchable —
+  measured from the insert to the first hit, `SearchConfig.debounce`
+  included, with nothing asking the engine to index;
+- **stuck documents**, with Retry and Give up. Two ways to get one: an
+  attachment the server answers `403` to, or any failure repeated past
+  `SearchConfig.maxTryCount`;
+- **rebuild, optimize and verify**. A rebuild builds the new documents
+  beside the live ones and swaps them, so searching keeps answering while it
+  runs — fill the index with ten thousand items, start a rebuild and type;
+- **a note with a document behind it**: `POST /simulate/attach` stores a text
+  on the server and points the note's `attachment_url` at it. Only the
+  address syncs; the engine downloads the text itself. Arm a failure or a
+  delay and watch the note stay searchable by its title the whole time, with
+  a `503` costing it none of its retry budget.
 
 ## API Endpoints
 
@@ -276,7 +365,8 @@ match nothing: trigram has no shorter tokens.
 | POST | `/{kind}` | Create with a server-chosen id |
 | PUT | `/{kind}/:id` | Upsert with the version check — what the client uses |
 | DELETE | `/{kind}/:id` | Soft delete (sets `deleted_at`) |
-| POST | `/reset` | Clear **every** kind (development only) |
+| GET | `/attachments/:id` | The text behind a note's `attachment_url` — `200 text/plain; charset=utf-8`, or `404` when nothing was attached |
+| POST | `/reset` | Clear **every** kind (development only), and the attachments with them |
 | GET | `/ws` | Live change feed (WebSocket) |
 
 ### Records
@@ -293,8 +383,14 @@ to **milliseconds** so browsers can echo a version back unchanged.
 
 // notes
 { "id": "…", "title": "Groceries", "body": "Milk, bread", "pinned": true,
+  "attachment_url": null,
   "updated_at": "2026-09-19T20:59:44.071Z", "deleted_at": null }
 ```
+
+A note's `attachment_url` is the address of a longer text that is **not** part
+of the row — `GET /attachments/{id}`, plain text. `POST /simulate/attach` puts
+one there; a write that does not mention `attachment_url` keeps the one the
+server holds, so editing a title cannot orphan the document.
 
 `title` is required and must be 1–500 characters; anything else is answered
 with `400 {"error": "title is required and must be 1-500 characters"}`.
@@ -395,6 +491,9 @@ websocat ws://localhost:8080/ws
 All of them are armed for a number of requests and then consumed, so you can
 set one up and watch exactly one sync run hit it. They only affect `/todos`
 and `/notes` (plus `/health` for `delay`); `/ws` is never delayed.
+`GET /attachments/{id}` is a scope of its own: only `fail_attachments` and a
+`delay` armed with `"target": "attachments"` reach a download, and a download
+consumes nothing that was armed for the sync API.
 
 | Method | Endpoint | Body | Description |
 |--------|----------|------|-------------|
@@ -402,7 +501,9 @@ and `/notes` (plus `/health` for `delay`); `/ws` is never delayed.
 | POST | `/simulate/complete` | — | A cron job auto-completed every overdue todo |
 | POST | `/simulate/prioritize` | `{"id": "…", "priority": 1}` | Another device changed a todo's priority |
 | POST | `/simulate/edit_note` | `{"id": "…", "title"?: "…", "body"?: "…"}` | Another device edited a note; only the fields you send change |
-| POST | `/simulate/delay` | `{"milliseconds": 6000, "requests": 1}` | A stalled connection |
+| POST | `/simulate/attach` | `{"id": "…", "text": "…"}` | Another device attached a document to a note: the text goes behind `GET /attachments/{id}`, the note's `attachment_url` points at it and its `updated_at` is bumped |
+| POST | `/simulate/fail_attachments` | `{"requests": 2, "status": 503}` | The next attachment downloads fail with that status while the notes keep syncing; `requests: 0` disarms it |
+| POST | `/simulate/delay` | `{"milliseconds": 6000, "requests": 1, "target"?: "attachments"}` | A stalled connection. Without `target` (or with `"api"`) the sync API and `/health` stall; with `"attachments"` only the downloads do — and one never uses up the other's slots |
 | POST | `/simulate/fail_writes` | `{"status": 422, "requests": 5, "id"?: "…"}` | Writes fail with that status. With `id`, only that record fails — and only it uses up a slot |
 | POST | `/simulate/bare_conflict` | `{"requests": 1}` | A `409` **without** `current`, as a proxy would send |
 | POST | `/simulate/empty_page` | `{"pages": 1, "kind"?: "notes"}` | An empty page that still names a next page |
@@ -545,8 +646,13 @@ Tests include:
 - The automatic-sync countdown
 - Settings persistence
 - The live-update client, against a fake channel
-- The search wiring: index → query → delete, and Turkish folding
-- The v1 → v3 and v2 → v3 migrations
+- The search wiring: what reaches the index and what takes it back out, the
+  attachment download and its retry budget, the stuck list, folding, the
+  scope and recency queries, and the short-query fallback
+- The generator: same seed, same rows, and exactly the promised number of
+  marker hits
+- The v1 → v4, v2 → v4 and v3 → v4 migrations, the last of which ends with an
+  index that finds the rows the old version had
 - Conflict handler resolution
 - Widget tests for the list, the chip, the panel and the conflict dialog
 - End-to-end tests that start a real `dart_frog` backend on a free port
@@ -698,15 +804,19 @@ B are only different because they open different local databases.
 
 ### Search finds nothing
 
-- Queries shorter than three characters never match: FTS5's trigram tokenizer
-  has no shorter tokens.
-- The *Search* tab shows how many documents are indexed. If it says 0, the
-  indexer did not start — it is started once in `main`.
+- A query whose words are all shorter than three characters is answered from
+  the titles alone — the result line says so. The trigram index has no
+  shorter tokens.
+- The line above the results says how many documents are indexed, how many
+  are queued and how many are stuck. If it says 0 indexed, the engine did not
+  start — it is started once in `main`.
+- If it says something is stuck, the *Search lab* lists what and why.
 
 ### The app does not start after an upgrade
 
-Schema version 3 adds notes, settings and the search tables to databases that
-were created at v2. If `onUpgrade` throws, the database will not open at all.
+Schema version 4 replaces the search tables of v3, adds `attachment_url` to
+notes and creates the Search lab's tables; version 3 added notes and the
+settings. If `onUpgrade` throws, the database will not open at all.
 `test/database/migration_test.dart` builds a real v2 replica and upgrades it;
 run it before shipping a schema change.
 

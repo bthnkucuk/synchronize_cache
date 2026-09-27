@@ -24,6 +24,9 @@ dependencies:
   uuid: ^4.6.0
   provider: ^6.1.5+1
   http: ^1.6.0
+  # The long tail of Latin letters the index does not fold on its own, fed
+  # to SearchConfig.queryVariants — see lib/search/app_search.dart.
+  diacritic: ^0.1.6
   # The live change feed: one implementation for the browser and the VM.
   web_socket_channel: ^3.0.3
 

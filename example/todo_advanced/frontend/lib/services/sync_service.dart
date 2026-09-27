@@ -8,7 +8,6 @@ import 'package:offline_first_sync_drift_rest/offline_first_sync_drift_rest.dart
 
 import '../database/database.dart';
 import '../repositories/settings_repository.dart';
-import '../search/app_search.dart';
 import '../sync/note_sync.dart';
 import 'auto_sync.dart';
 import 'conflict_handler.dart';
@@ -77,7 +76,6 @@ class SyncService extends ChangeNotifier {
     SyncableTable<Note>? noteSync,
     this.settings,
     NetworkSwitch? networkSwitch,
-    this.search,
     int maxRetries = 1,
     int maxPushRetries = 5,
   }) : _db = db,
@@ -128,9 +126,6 @@ class SyncService extends ChangeNotifier {
 
   /// Where this device's panel settings live; `null` in tests.
   final SettingsRepository? settings;
-
-  /// The search index, re-armed after a sync brought new rows in.
-  final AppSearch? search;
 
   /// The client-side "airplane mode" the Sync lab flips.
   final NetworkSwitch networkSwitch;
@@ -378,12 +373,15 @@ class SyncService extends ChangeNotifier {
   Future<SyncStats> getChanges() => _run('Get changes', pushKinds: const {});
 
   /// Forgets the cursors and reads everything again.
+  ///
+  /// Nothing tells the search index about any of this: the rows a pull writes
+  /// go through SQLite triggers into the engine's queue, which is why there
+  /// is no `search.refresh()` here any more.
   Future<SyncStats> fullResync({bool clearData = false}) async {
     _begin();
     try {
       final stats = await _engine.fullResync(clearData: clearData);
       _finish('Full resync', stats, null, 0);
-      await search?.refresh();
       return stats;
     } on Object catch (e) {
       _fail(e);
@@ -403,7 +401,6 @@ class SyncService extends ChangeNotifier {
         pullKinds: pullKinds,
       );
       _finish(what, result.stats, result.firstError, result.stuckOpsCount);
-      await search?.refresh();
       return result.stats;
     } on Object catch (e) {
       _fail(e);

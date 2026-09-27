@@ -9,6 +9,8 @@ import 'repositories/note_repository.dart';
 import 'repositories/settings_repository.dart';
 import 'repositories/todo_repository.dart';
 import 'search/app_search.dart';
+import 'search/search_lab_data.dart';
+import 'search/search_lab_runner.dart';
 import 'services/conflict_handler.dart';
 import 'services/lab_actions.dart';
 import 'services/sync_service.dart';
@@ -59,12 +61,13 @@ void main() async {
     todoSync: todoSync,
     noteSync: noteSync,
     settings: settings,
-    search: search,
   );
 
   // Start indexing and restore this device's sync preferences. Both are
   // awaited so the first frame already shows the real state instead of
-  // flipping a switch under the user a moment later.
+  // flipping a switch under the user a moment later. `start()` does not wait
+  // for the index to be complete — on a device with thousands of rows that
+  // would hold the first frame back for as long as the backfill takes.
   await search.start();
   await syncService.start();
 
@@ -77,6 +80,13 @@ void main() async {
         Provider<NoteRepository>.value(value: noteRepo),
         Provider<SettingsRepository>.value(value: settings),
         Provider<AppSearch>.value(value: search),
+        // Above the app's screens, not inside one: a hundred thousand rows
+        // take minutes, and leaving the Search tab must not stop them.
+        ChangeNotifierProvider<SearchLabRunner>(
+          create: (_) =>
+              SearchLabRunner(data: SearchLabData(db), search: search)
+                ..refresh(),
+        ),
         Provider<LabActions>(
           create: (_) => LabActions(backendUrl: kBackendUrl),
           dispose: (_, actions) => actions.dispose(),

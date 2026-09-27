@@ -2,20 +2,15 @@ import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:search_engine/search_engine.dart';
-// The two indexes the search tables declare. Modular generation keeps them in
-// the package's own generated files, which its barrel does not re-export, and
-// `onUpgrade` has to create them by hand for databases that predate v3. The
-// `include:` below already names the same `src/` path for the same reason.
-// ignore: implementation_imports
-import 'package:search_engine/src/tables/pending_search_items.drift.dart'
-    show idxPendingSearchItemsUserId;
-// ignore: implementation_imports
-import 'package:search_engine/src/tables/search_lookup.drift.dart'
-    show idxSearchLookupUserKind;
 
 import 'database.drift.dart';
 import 'tables/app_settings.dart';
 import 'tables/notes.dart';
+import 'tables/search_lab.dart';
+// The three indexes the lab tables declare. Modular generation keeps them in
+// the generated file next to the table, and `onUpgrade` has to create them by
+// hand for databases that predate v4.
+import 'tables/search_lab.drift.dart';
 import 'tables/todos.dart';
 
 export '../models/note.dart';
@@ -25,17 +20,21 @@ export '../models/todo.dart';
 // one import the rest of the app needs.
 export 'tables/app_settings.drift.dart';
 export 'tables/notes.drift.dart';
+export 'tables/search_lab.drift.dart';
 export 'tables/todos.drift.dart';
 
 /// Application database with offline-first sync and full-text search.
 ///
 /// Two mixins, two jobs:
 /// - [SyncDatabaseMixin] brings the outbox and the pull cursors.
-/// - [SearchDatabaseMixin] brings the FTS5 index, its lookup table and the
-///   indexing cursors.
+/// - [SearchDatabaseMixin] brings the FTS5 index, the lookup table beside it
+///   and the engine's own queue and state tables. All four arrive with the
+///   `include:` below; none of them is listed in `tables:`.
 ///
-/// Everything else is the app's own: two synced kinds ([Todos], [Notes]) and
-/// a key/value table for this device's sync preferences.
+/// Everything else is the app's own: two synced kinds ([Todos], [Notes]), a
+/// key/value table for this device's sync preferences, and the Search lab's
+/// local-only kinds ([Articles] with their [ArticleSections], [Quotes],
+/// [Messages]).
 @DriftDatabase(
   include: {
     'package:offline_first_sync_drift/src/sync_tables.drift',
@@ -45,9 +44,10 @@ export 'tables/todos.drift.dart';
     Todos,
     Notes,
     AppSettings,
-    PendingSearchItems,
-    SearchLookup,
-    SearchIndexCursors,
+    Articles,
+    ArticleSections,
+    Quotes,
+    Messages,
   ],
 )
 class AppDatabase extends $AppDatabase
@@ -84,7 +84,7 @@ class AppDatabase extends $AppDatabase
   }
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -111,18 +111,31 @@ class AppDatabase extends $AppDatabase
       }
       if (from < 3) {
         // Every browser that already ran this app holds a v2 database, so the
-        // notes, the settings and the whole search index have to be created
-        // in place. `createAll()` would be wrong here: it also tries to
-        // recreate what is already there.
+        // notes and the settings have to be created in place. `createAll()`
+        // would be wrong here: it also tries to recreate what is already
+        // there. The search tables are not created here — v4 below throws
+        // whatever v3 built away and creates today's schema instead.
         await m.createTable(notes);
         await m.createTable(appSettings);
-        await m.createTable(pendingSearchItems);
-        await m.createTable(searchLookup);
-        await m.createTable(searchIndexCursors);
-        // The FTS5 virtual table, which `createTable` cannot make.
-        await m.create(globalSearch);
-        await m.createIndex(idxPendingSearchItemsUserId);
-        await m.createIndex(idxSearchLookupUserKind);
+      } else if (from < 4) {
+        // A v3 database already has `notes`; only the new column is missing.
+        // (A v2 database got the column with the table above.)
+        await m.addColumn(notes, notes.attachmentUrl);
+      }
+      if (from < 4) {
+        // v4 moves to search_engine's own schema: the pending queue and the
+        // indexing cursors are gone, `search_queue` and `search_state` take
+        // their place. One call drops whatever an older version of the
+        // package left behind and creates the current tables — the index is
+        // derived data, and the next `SearchEngine.start()` fills it again.
+        await resetSearchSchema(m);
+        await m.createTable(articles);
+        await m.createTable(articleSections);
+        await m.createTable(quotes);
+        await m.createTable(messages);
+        await m.createIndex(idxArticlesUpdatedAt);
+        await m.createIndex(idxArticleSectionsArticle);
+        await m.createIndex(idxMessagesChannel);
       }
     },
   );

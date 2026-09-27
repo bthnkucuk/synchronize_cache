@@ -16,6 +16,7 @@ class Note {
     required this.title,
     this.body,
     this.pinned = false,
+    this.attachmentUrl,
     required this.updatedAt,
     this.deletedAt,
     this.deletedAtLocal,
@@ -34,6 +35,20 @@ class Note {
 
   /// Whether the note is pinned to the top of the list.
   final bool pinned;
+
+  /// Where the note's attachment can be downloaded (`GET /attachments/<id>`),
+  /// or null when the note has none.
+  ///
+  /// Only the address syncs, never the text behind it. Everything that makes
+  /// the search index interesting hangs off that: the document arrives after
+  /// the note, the download can fail, and the note has to stay usable
+  /// meanwhile. Set on the server by `POST /simulate/attach`.
+  ///
+  /// The app sends the value back untouched on every edit. The server keeps
+  /// the attachment of a write that does not mention `attachment_url`, but a
+  /// write that mentions it as null clears it — and `toJson` always mentions
+  /// every field.
+  final String? attachmentUrl;
 
   /// Last update timestamp (set by server).
   final DateTime updatedAt;
@@ -55,6 +70,7 @@ class Note {
     String? title,
     String? body,
     bool? pinned,
+    String? attachmentUrl,
     DateTime? updatedAt,
     DateTime? deletedAt,
     DateTime? deletedAtLocal,
@@ -64,6 +80,7 @@ class Note {
       title: title ?? this.title,
       body: body ?? this.body,
       pinned: pinned ?? this.pinned,
+      attachmentUrl: attachmentUrl ?? this.attachmentUrl,
       updatedAt: updatedAt ?? this.updatedAt,
       deletedAt: deletedAt ?? this.deletedAt,
       deletedAtLocal: deletedAtLocal ?? this.deletedAtLocal,
@@ -82,6 +99,7 @@ class Note {
           title == other.title &&
           body == other.body &&
           pinned == other.pinned &&
+          attachmentUrl == other.attachmentUrl &&
           updatedAt == other.updatedAt &&
           deletedAt == other.deletedAt &&
           deletedAtLocal == other.deletedAtLocal;
@@ -92,6 +110,7 @@ class Note {
     title,
     body,
     pinned,
+    attachmentUrl,
     updatedAt,
     deletedAt,
     deletedAtLocal,

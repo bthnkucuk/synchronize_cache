@@ -85,6 +85,10 @@ class NoteRepository {
       // `body` is passed through as given so clearing it really clears it.
       body: body,
       pinned: pinned ?? note.pinned,
+      // Carried through untouched: this app never attaches anything itself,
+      // and `toJson` sends every field, so dropping it here would tell the
+      // server to forget an attachment another device uploaded.
+      attachmentUrl: note.attachmentUrl,
       updatedAt: now,
       deletedAt: note.deletedAt,
       deletedAtLocal: note.deletedAtLocal,

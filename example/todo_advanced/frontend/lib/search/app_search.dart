@@ -1,233 +1,176 @@
-import 'package:drift/drift.dart';
+import 'package:diacritic/diacritic.dart';
+import 'package:http/http.dart' as http;
 import 'package:search_engine/search_engine.dart';
 
 import '../database/database.dart';
+import 'attachment_text.dart';
+import 'search_lab_data.dart';
 
-/// Everything indexed belongs to one "user" — this app has no accounts, and
-/// each device already has its own database, so one constant is enough.
-const _userId = 'local';
-
-/// The shortest query FTS5's trigram tokenizer can match.
-const minimumQueryLength = 3;
-
-/// Folds the letters SQLite's trigram tokenizer cannot, then lowercases.
+/// How this app indexes and what a query is allowed to look like.
 ///
-/// The tokenizer is byte-oriented: it does not know that `ı` and `I` are the
-/// same letter in Turkish, so `isik` would never find `ışık`. The engine
-/// stores a folded copy of every field next to the original and folds the
-/// query the same way — which is why the identical function has to go to
-/// both `SearchEngine` and `DriftFtsSearchTransport`.
-String foldTurkish(String input) => input
-    .replaceAll('İ', 'i')
-    .replaceAll('I', 'i')
-    .replaceAll('ı', 'i')
-    .replaceAll(RegExp('[şŞ]'), 's')
-    .replaceAll(RegExp('[ğĞ]'), 'g')
-    .replaceAll(RegExp('[üÜ]'), 'u')
-    .replaceAll(RegExp('[öÖ]'), 'o')
-    .replaceAll(RegExp('[çÇ]'), 'c')
-    .toLowerCase();
-
-/// Markers FTS5 wraps around the matched text.
+/// The index folds accents by itself, so `sehir` already finds `şehir` and
+/// the stored text keeps its glyphs — which is what makes the highlights
+/// read like the row. Two things are left for the app:
 ///
-/// The library's defaults are HTML spans, which Flutter cannot render. These
-/// two control characters cannot occur in user text, so [highlightSpans] can
-/// split on them and produce real `TextSpan`s.
-const highlightStart = '␟';
-const highlightEnd = '␞';
-
-const _highlight = SearchHighlightConfig(
-  titleOpen: highlightStart,
-  titleClose: highlightEnd,
-  descOpen: highlightStart,
-  descClose: highlightEnd,
-  contentOpen: highlightStart,
-  contentClose: highlightEnd,
+/// - [SearchFolding.turkish] for dotless `ı`, which Unicode does not call a
+///   variant of anything. Without it `isik` would never find `ışık`.
+/// - [SearchConfig.queryVariants] for the long tail of Latin letters this
+///   package carries no table for, through the `diacritic` package. It is
+///   only ever applied to what the user typed, never to what is stored.
+///
+/// [SearchConfig.isTransient] is the other half of the bargain: it says
+/// which failures of the attachment download are the conditions' fault
+/// rather than the note's, and must not cost it a retry.
+final appSearchConfig = SearchConfig(
+  foldings: const {SearchFolding.turkish},
+  queryVariants: (term) => [removeDiacritics(term)],
+  isTransient: isTransientAttachmentFailure,
 );
 
-/// Splits a highlighted field into plain runs and matched runs.
+/// The app's search index: one [SearchEngine], started and stopped with the
+/// app.
 ///
-/// Returns `(text, isMatch)` pairs in order.
-List<(String, bool)> highlightSpans(String value) {
-  final spans = <(String, bool)>[];
-  var rest = value;
-  while (true) {
-    final start = rest.indexOf(highlightStart);
-    if (start == -1) break;
-    final end = rest.indexOf(highlightEnd, start + 1);
-    if (end == -1) break;
-    if (start > 0) spans.add((rest.substring(0, start), false));
-    spans.add((rest.substring(start + 1, end), true));
-    rest = rest.substring(end + 1);
-  }
-  if (rest.isNotEmpty) spans.add((rest, false));
-  return spans;
-}
-
-/// The global search index over every kind in this app.
+/// Everything that used to be here — watching tables, paging through rows by
+/// `updated_at`, a pending queue, turning rows into documents — is the
+/// engine's job now. What is left is the registration below, which is the
+/// interesting part: what the app puts into the index, and where the text
+/// comes from.
 ///
-/// Todos and notes end up in one FTS5 table, so one query answers "where did
-/// I write this?" across the whole app. The index is *derived*: the indexer
-/// watches the drift tables, so rows that arrive through a pull from another
-/// device become searchable on their own, with no restart and nothing for
-/// the repositories to remember.
+/// - `todos` is the bare table. Everything it needs is declared next to its
+///   columns by the `Searchable` mixin.
+/// - `notes` is wrapped, because part of what should be searchable is not in
+///   the row: the text behind `attachment_url` has to be downloaded. The
+///   engine writes the title first and the attachment text when it arrives,
+///   so a note is searchable long before its document is.
+/// - the Search lab's kinds show the same two shapes without any sync:
+///   `articles` keep their text in child rows, `quotes` and `messages` are
+///   plain columns.
+///
+/// Nothing in this app calls "reindex": SQLite triggers put every write into
+/// the engine's queue, whoever made it — this device, a pull from another
+/// one, or a conflict resolution. And nothing here builds a query: the whole
+/// query side is the engine's too, down to the debounce of the search box.
 class AppSearch {
-  AppSearch(this._db)
-    : _engine = SearchEngine(
-        transport: DriftFtsSearchTransport(_db, normalizer: foldTurkish),
-        database: _db,
-        normalizer: foldTurkish,
-        tables: _tables(_db),
-      ) {
-    _indexer = SearchIndexer<AppDatabase>(
-      db: _db,
-      searchEngine: _engine,
-      tables: _tables(_db),
-    );
-  }
+  AppSearch(this._db, {http.Client? client, SearchConfig? config})
+    : _client = client ?? http.Client(),
+      _ownsClient = client == null,
+      _config = config ?? appSearchConfig;
+
+  /// Everything indexed belongs to one "user": this app has no accounts, and
+  /// each device already has its own database.
+  ///
+  /// None of its tables has a `user_id` column either, so the engine stores
+  /// the documents as shared ones. The name still matters — it is what
+  /// `start()` attaches to and what a query is made on behalf of.
+  static const userId = 'local';
 
   final AppDatabase _db;
-  final SearchEngine _engine;
-  late final SearchIndexer<AppDatabase> _indexer;
+  final http.Client _client;
+  final bool _ownsClient;
+  final SearchConfig _config;
 
-  /// Starts watching the tables and indexes what is already there.
-  Future<void> start() => _indexer.start(userId: _userId);
+  late final SearchEngine<AppDatabase> _engine = SearchEngine<AppDatabase>(
+    db: _db,
+    config: _config,
+    tables: [
+      _db.todos,
+      SearchableTable.of(
+        _db.notes,
+        content: (Note note) => attachmentText(note, client: _client),
+      ),
+      SearchableTable.of(
+        _db.articles,
+        content: (Article article) => articleText(_db, article),
+        dependsOn: [
+          SearchDependency(
+            _db.articleSections,
+            parentId: _db.articleSections.articleId,
+          ),
+        ],
+      ),
+      _db.quotes,
+      _db.messages,
+    ],
+  );
 
-  /// Re-arms every indexing loop; called after a sync brought new rows in
-  /// case a table-update notification was missed.
-  Future<void> refresh() => _indexer.refreshAll();
+  /// One search, grouped per kind with the number of matches of each.
+  Future<SearchResults> search(SearchQuery query) => _engine.search(query);
 
-  Future<void> stop() => _indexer.stop();
+  /// Search as the user types: the debounce, dropping the answers of queries
+  /// the user has typed past, and the empty field are all in here.
+  Stream<SearchResults> results(
+    Stream<String> input, {
+    Set<String>? kinds,
+    String? scope,
+    SearchSort sort = SearchSort.relevance,
+  }) => _engine.results(input, kinds: kinds, scope: scope, sort: sort);
 
-  /// Results for [query], updated while the user types.
+  /// The row behind a hit, so tapping one can open it.
+  Future<Row?> rowOf<Row>(SearchHit hit) => _engine.rowOf<Row>(hit);
+
+  /// What the engine is doing: a progress bar, "documents per second", and
+  /// the reason a document could not be indexed.
+  Stream<SearchEvent> get events => _engine.events;
+
+  /// The last rebuild the engine decided on, or null when it has decided on
+  /// none.
   ///
-  /// A query shorter than [minimumQueryLength] yields nothing: the trigram
-  /// tokenizer has no 1- or 2-character tokens to match.
-  Stream<List<GlobalSearch>> watch(
-    String query, {
-    Set<String> kinds = const {},
-  }) {
-    if (query.trim().length < minimumQueryLength) {
-      return Stream.value(const []);
-    }
-    return _engine.transport.watchSearch(
-      userId: _userId,
-      query: query,
-      kinds: kinds,
-      highlight: _highlight,
-    );
-  }
+  /// This is the only way to see the one that matters most: when a new
+  /// version of the package changes how it stores documents, `start()`
+  /// repairs the index before the first frame, long before any screen can
+  /// listen to [events].
+  RebuildStarted? get lastRebuild => _engine.lastRebuild;
 
-  /// How many documents the index holds right now.
-  Stream<int> watchIndexedCount() => _db
-      .customSelect(
-        'SELECT count(*) AS c FROM search_lookup WHERE user_id = ?',
-        variables: const [Variable<String>(_userId)],
-        readsFrom: {_db.searchLookup},
-      )
-      .watchSingle()
-      .map((row) => row.read<int>('c'));
+  /// How far the index is — what the status line under the search box and
+  /// the Search lab both show.
+  Stream<IndexState> watchIndexState() => _engine.watchIndexState();
 
-  /// How many documents are queued but not indexed yet.
-  Stream<int> watchPendingCount() => _db
-      .customSelect(
-        'SELECT count(*) AS c FROM pending_search_items WHERE user_id = ?',
-        variables: const [Variable<String>(_userId)],
-        readsFrom: {_db.pendingSearchItems},
-      )
-      .watchSingle()
-      .map((row) => row.read<int>('c'));
+  /// How long the engine waits after a write before indexing, so a burst of
+  /// writes becomes one pass. The Search lab shows it next to the time it
+  /// measures from a write to the first hit.
+  Duration get debounce => _config.debounce;
 
-  /// One binding per kind.
-  ///
-  /// `kind` must be the real SQL table name: the indexer subscribes to drift
-  /// table updates by that name, and it is also the sync kind, so a search
-  /// hit maps straight back to a row.
-  static List<SearchableTable<AppDatabase, dynamic>> _tables(AppDatabase db) =>
-      [_todos(db), _notes(db)];
+  /// Installs the triggers, queues whatever was never indexed, and starts
+  /// indexing in the background. It does not wait for the index to be
+  /// complete — [indexNow] does.
+  Future<void> start() => _engine.start(userId: userId);
 
-  static SearchableTable<AppDatabase, Todo> _todos(AppDatabase db) =>
-      searchableTable<AppDatabase, Todo>(
-        kind: 'todos',
-        watch: (db, _) => db.select(db.todos).watch(),
-        idOf: (todo) => todo.id,
-        // Deleted rows must still be *seen* so their tombstone can remove
-        // them from the index; that is why this is a flag, not a filter.
-        isDeleted: (todo) =>
-            todo.deletedAt != null || todo.deletedAtLocal != null,
-        toJson: (todo) => todo.toJson(),
-        updatedAtOf: (todo) => todo.updatedAt,
-        readSince: (db, _, since, lastId, limit) => _pageSince(
-          db.select(db.todos),
-          updatedAt: db.todos.updatedAt,
-          id: db.todos.id,
-          since: since,
-          lastId: lastId,
-          limit: limit,
-        ),
-        toGlobalSearch: (item) async => GlobalSearch(
-          originalId: item.id,
-          userId: item.userId,
-          kind: item.kind,
-          title: (item.data['title'] as String?) ?? '',
-          description: (item.data['description'] as String?) ?? '',
-          content: '',
-        ),
-      );
+  Future<void> stop() => _engine.stop();
 
-  static SearchableTable<AppDatabase, Note> _notes(AppDatabase db) =>
-      searchableTable<AppDatabase, Note>(
-        kind: 'notes',
-        watch: (db, _) => db.select(db.notes).watch(),
-        idOf: (note) => note.id,
-        isDeleted: (note) =>
-            note.deletedAt != null || note.deletedAtLocal != null,
-        toJson: (note) => note.toJson(),
-        updatedAtOf: (note) => note.updatedAt,
-        readSince: (db, _, since, lastId, limit) => _pageSince(
-          db.select(db.notes),
-          updatedAt: db.notes.updatedAt,
-          id: db.notes.id,
-          since: since,
-          lastId: lastId,
-          limit: limit,
-        ),
-        toGlobalSearch: (item) async => GlobalSearch(
-          originalId: item.id,
-          userId: item.userId,
-          kind: item.kind,
-          title: (item.data['title'] as String?) ?? '',
-          description: (item.data['body'] as String?) ?? '',
-          content: '',
-        ),
-      );
+  /// Indexes everything that is due and reports what it did. This is what
+  /// tests and the Search lab call when they need the index to be current.
+  Future<IndexStats> indexNow() => _engine.indexNow();
 
-  /// One page of rows after `(since, lastId)`, in `(updated_at, id)` order.
-  ///
-  /// The same keyset paging the sync pull uses, for the same reason: rows
-  /// that share a timestamp must not be skipped or indexed twice.
-  static Future<List<T>> _pageSince<Tbl extends HasResultSet, T>(
-    SimpleSelectStatement<Tbl, T> select, {
-    required GeneratedColumn<DateTime> updatedAt,
-    required GeneratedColumn<String> id,
-    required DateTime since,
-    required String? lastId,
-    required int limit,
-  }) {
-    return (select
-          ..where(
-            (_) =>
-                updatedAt.isBiggerThanValue(since) |
-                (updatedAt.equals(since) &
-                    (lastId == null
-                        ? const Constant(true)
-                        : id.isBiggerThanValue(lastId))),
-          )
-          ..orderBy([
-            (_) => OrderingTerm(expression: updatedAt),
-            (_) => OrderingTerm(expression: id),
-          ])
-          ..limit(limit))
-        .get();
+  /// Runs [body] with indexing paused — what a bulk insert does when it
+  /// would rather index once at the end than after every batch.
+  Future<T> withoutIndexing<T>(Future<T> Function() body) =>
+      _engine.withoutIndexing(body);
+
+  /// Throws the documents away and builds them again from the rows, beside
+  /// the live index: a search keeps answering while this runs.
+  Future<IndexStats> rebuild({Set<String>? kinds}) =>
+      _engine.rebuild(kinds: kinds);
+
+  /// Merges each kind's index into one b-tree — the fastest searches, at the
+  /// price of blocking writes while it runs.
+  Future<void> optimize({Set<String>? kinds}) => _engine.optimize(kinds: kinds);
+
+  /// Checks the index tables and rebuilds the kinds SQLite reports as
+  /// damaged, returning them.
+  Future<Set<String>> verify({Set<String>? kinds}) =>
+      _engine.verify(kinds: kinds);
+
+  /// The documents the engine has given up on, with what went wrong.
+  Future<List<StuckDocument>> stuckDocuments() => _engine.getStuckDocuments();
+
+  /// Gives every stuck document a fresh budget and indexes them now.
+  Future<void> retryStuck() => _engine.retryStuckDocuments();
+
+  /// Forgets the stuck documents. What is already indexed stays findable.
+  Future<void> dropStuck() => _engine.dropStuckDocuments();
+
+  void dispose() {
+    _engine.dispose();
+    if (_ownsClient) _client.close();
   }
 }

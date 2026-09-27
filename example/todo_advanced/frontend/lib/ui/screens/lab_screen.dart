@@ -5,6 +5,7 @@ import '../../models/note.dart';
 import '../../models/todo.dart';
 import '../../repositories/note_repository.dart';
 import '../../repositories/todo_repository.dart';
+import '../../scenarios/sync_scenarios.dart';
 import '../../services/lab_actions.dart';
 import '../../services/sync_service.dart';
 import '../widgets/experiment_card.dart';
@@ -46,7 +47,13 @@ class _LabScreenState extends State<LabScreen> {
           OutlinedButton.icon(
             onPressed: () => Navigator.push(
               context,
-              MaterialPageRoute<void>(builder: (_) => const ScenariosScreen()),
+              MaterialPageRoute<void>(
+                builder: (_) => ScenariosScreen(
+                  title: 'Sync scenarios',
+                  scenarios: syncScenarios,
+                  wipe: wipeScenarioDatabase,
+                ),
+              ),
             ),
             icon: const Icon(Icons.playlist_add_check),
             label: const Text('Automated sync scenarios'),

@@ -3,15 +3,24 @@ import 'package:flutter/material.dart';
 import '../../database/database.dart';
 import '../../main.dart' show kBackendUrl;
 import '../../scenarios/scenario.dart';
-import '../../scenarios/sync_scenarios.dart';
 
-/// Runs the sync behaviour checks in [syncScenarios] against the demo backend
-/// and shows the evidence for each one.
+/// Runs a list of behaviour checks against the demo backend and shows the
+/// evidence for each one.
 ///
 /// Scenarios use their own scratch database, so the todos in the main app are
-/// never touched.
+/// never touched. [wipe] empties it before every run: which tables that is
+/// depends on the list, so it comes with it.
 class ScenariosScreen extends StatefulWidget {
-  const ScenariosScreen({super.key});
+  const ScenariosScreen({
+    required this.title,
+    required this.scenarios,
+    required this.wipe,
+    super.key,
+  });
+
+  final String title;
+  final List<Scenario> scenarios;
+  final Future<void> Function(AppDatabase db) wipe;
 
   @override
   State<ScenariosScreen> createState() => _ScenariosScreenState();
@@ -38,7 +47,7 @@ class _ScenariosScreenState extends State<ScenariosScreen> {
 
     ScenarioOutcome outcome;
     try {
-      await wipeScenarioDatabase(_db);
+      await widget.wipe(_db);
       outcome = await scenario.run(
         ScenarioContext(db: _db, backendUrl: kBackendUrl),
       );
@@ -54,7 +63,7 @@ class _ScenariosScreenState extends State<ScenariosScreen> {
   }
 
   Future<void> _runAll() async {
-    for (final scenario in syncScenarios) {
+    for (final scenario in widget.scenarios) {
       if (!mounted) return;
       await _run(scenario);
     }
@@ -67,14 +76,13 @@ class _ScenariosScreenState extends State<ScenariosScreen> {
     final busy = _running != null;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Sync scenarios')),
+      appBar: AppBar(title: Text(widget.title)),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           Text(
-            'Each scenario states a behaviour the sync stack must guarantee '
-            'and checks it against the real engine and backend '
-            '($kBackendUrl).',
+            'Each scenario states a behaviour the library must guarantee and '
+            'checks it against the real engine and backend ($kBackendUrl).',
             style: Theme.of(context).textTheme.bodyMedium,
           ),
           const SizedBox(height: 12),
@@ -89,14 +97,14 @@ class _ScenariosScreenState extends State<ScenariosScreen> {
               Expanded(
                 child: Text(
                   'Summary: $passed passed, $failed failed, '
-                  '${syncScenarios.length - _outcomes.length} not run',
+                  '${widget.scenarios.length - _outcomes.length} not run',
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
               ),
             ],
           ),
           const SizedBox(height: 12),
-          for (final scenario in syncScenarios)
+          for (final scenario in widget.scenarios)
             _ScenarioCard(
               scenario: scenario,
               outcome: _outcomes[scenario.id],
