@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:docs_example/design/design.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -112,6 +114,21 @@ class _DesignGalleryState extends State<DesignGallery> {
                         onOpenPicker: widget.onOpenPicker,
                         onOpenDialog: widget.onOpenDialog,
                       ),
+                    ),
+                    const _Section(
+                      'Window',
+                      'AppWindow: the demo as an app of its own',
+                      _Window(),
+                    ),
+                    const _Section(
+                      'Tabs',
+                      'AppTabStrip: pinned, closable, unsaved, overflowing',
+                      _Tabs(),
+                    ),
+                    const _Section(
+                      'Sidebar and bottom bar',
+                      'AppSidebar open and as a rail, AppWindowBottomBar',
+                      _Navigation(),
                     ),
                     const _Section('Hero', 'AppSyncDiagram', _Hero()),
                   ],
@@ -1271,6 +1288,526 @@ class _Hero extends StatelessWidget {
         AppSyncDiagram(),
         SizedBox(height: AppTokens.spaceLg),
         AppSyncDiagram(scene: AppSyncScene.multi),
+      ],
+    );
+  }
+}
+
+// The demo's window, its tabs and its navigation.
+
+const _demoSections = [
+  AppSidebarSection(
+    title: 'Demo',
+    items: [
+      AppSidebarItem(
+        id: 'todos',
+        label: 'Todos',
+        icon: LucideIcons.listTodo,
+        selectedIcon: LucideIcons.listChecks,
+        badges: [AppSidebarBadge.pending(3), AppSidebarBadge.conflicts(1)],
+      ),
+      AppSidebarItem(
+        id: 'notes',
+        label: 'Notes',
+        icon: LucideIcons.stickyNote,
+        selectedIcon: LucideIcons.notebookPen,
+        badges: [AppSidebarBadge.pending(1)],
+      ),
+      AppSidebarItem(id: 'search', label: 'Search', icon: LucideIcons.search),
+    ],
+  ),
+  AppSidebarSection(
+    title: 'Look inside',
+    items: [
+      AppSidebarItem(id: 'lab', label: 'Lab', icon: LucideIcons.flaskConical),
+      AppSidebarItem(
+        id: 'log',
+        label: 'Sync log',
+        icon: LucideIcons.history,
+        badges: [AppSidebarBadge(kind: AppStatusKind.retrying, count: 2)],
+      ),
+    ],
+  ),
+];
+
+final _demoItems = [for (final section in _demoSections) ...section.items];
+
+/// The tabs of the gallery's demos: the five sections pinned, seven items
+/// open — twelve, more than a strip shows at once.
+class _DemoTabs {
+  _DemoTabs()
+    : tabs = [
+        for (final item in _demoItems)
+          AppTab(id: item.id, label: item.label, icon: item.icon, pinned: true),
+        const AppTab(
+          id: 'todo:1',
+          label: 'Buy oat milk before the shop closes',
+          icon: LucideIcons.squareCheck,
+          dirty: true,
+        ),
+        const AppTab(
+          id: 'todo:2',
+          label: 'Call the plumber',
+          icon: LucideIcons.squareCheck,
+        ),
+        const AppTab(
+          id: 'note:3',
+          label: 'Quarterly report draft',
+          icon: LucideIcons.notebookPen,
+        ),
+        const AppTab(
+          id: 'todo:4',
+          label: 'Settle the conflict on todo 42',
+          icon: LucideIcons.squareCheck,
+        ),
+        const AppTab(
+          id: 'todo:5',
+          label: 'Renew the passport',
+          icon: LucideIcons.squareCheck,
+        ),
+        const AppTab(
+          id: 'note:6',
+          label: 'Meeting notes — Monday',
+          icon: LucideIcons.notebookPen,
+          dirty: true,
+        ),
+        const AppTab(
+          id: 'note:7',
+          label: 'Grocery list',
+          icon: LucideIcons.notebookPen,
+        ),
+      ],
+      activeId = 'note:7';
+
+  List<AppTab> tabs;
+  String activeId;
+  int _next = 8;
+
+  AppTab get active => tabs.firstWhere((tab) => tab.id == activeId);
+
+  /// The section the active tab belongs to, for the navigation.
+  String get section {
+    if (active.pinned) return activeId;
+    return activeId.startsWith('note') ? 'notes' : 'todos';
+  }
+
+  void select(String id) => activeId = id;
+
+  /// Closing the active tab activates its neighbour to the right, or to
+  /// the left when it was the last.
+  void close(String id) {
+    final index = tabs.indexWhere((tab) => tab.id == id);
+    if (index < 0) return;
+    tabs = [...tabs]..removeAt(index);
+    if (activeId == id) {
+      activeId = tabs[math.min(index, tabs.length - 1)].id;
+    }
+  }
+
+  void add() {
+    final id = 'todo:${_next++}';
+    tabs = [
+      ...tabs,
+      AppTab(
+        id: id,
+        label: 'New todo',
+        icon: LucideIcons.squareCheck,
+        dirty: true,
+      ),
+    ];
+    activeId = id;
+  }
+}
+
+class _Window extends StatelessWidget {
+  const _Window();
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Text(
+        'The demo opens in a window inside the site: the site\'s masthead '
+        'stays above it, the demo\'s pills, tabs and navigation live in it. '
+        'Each preview below is a browser window of that width, scaled to '
+        'the column; try the tabs, the sidebar and the window buttons.',
+        style: Theme.of(context).textTheme.bodyMedium,
+      ),
+      const _Viewport(
+        label: 'Desktop · 1440: the window stops at 1280, centered',
+        size: Size(1440, 820),
+        child: _WindowDemo(),
+      ),
+      const _Viewport(
+        label: 'Tablet · 900: the sidebar as a rail',
+        size: Size(900, 640),
+        child: _WindowDemo(),
+      ),
+      const _Viewport(
+        label: 'Phone · 390: a bottom bar, the pills on a second line',
+        size: Size(390, 760),
+        child: _WindowDemo(),
+      ),
+      const _Viewport(
+        label: 'Maximized · 1024: the whole viewport, no masthead',
+        size: Size(1024, 640),
+        child: _WindowDemo(maximized: true),
+      ),
+    ],
+  );
+}
+
+/// A browser window of [size] — the page at that width — scaled down to
+/// fit the column.
+class _Viewport extends StatelessWidget {
+  const _Viewport({
+    required this.label,
+    required this.size,
+    required this.child,
+  });
+
+  final String label;
+  final Size size;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _Label(label),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final scale = math.min(
+              1.0,
+              (constraints.maxWidth - 2 * AppTokens.borderWidth) / size.width,
+            );
+            return Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border.all(
+                    color: colors.ink,
+                    width: AppTokens.borderWidth,
+                  ),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(AppTokens.borderWidth),
+                  child: SizedBox(
+                    width: size.width * scale,
+                    height: size.height * scale,
+                    child: ClipRect(
+                      child: FittedBox(
+                        alignment: Alignment.topLeft,
+                        child: SizedBox.fromSize(
+                          size: size,
+                          child: MediaQuery(
+                            data: MediaQuery.of(context).copyWith(
+                              size: size,
+                              padding: EdgeInsets.zero,
+                              viewPadding: EdgeInsets.zero,
+                              viewInsets: EdgeInsets.zero,
+                            ),
+                            child: child,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
+}
+
+/// A page of the site with the demo's window on it: the site's masthead
+/// over the window, gone while the window is maximized.
+class _WindowDemo extends StatefulWidget {
+  const _WindowDemo({this.maximized = false});
+
+  final bool maximized;
+
+  @override
+  State<_WindowDemo> createState() => _WindowDemoState();
+}
+
+class _WindowDemoState extends State<_WindowDemo> {
+  final _tabs = _DemoTabs();
+  late bool _maximized = widget.maximized;
+  bool? _collapsed;
+
+  @override
+  Widget build(BuildContext context) {
+    final window = AppWindow(
+      title: 'Todo sync',
+      logo: const AppLogo.mark(size: 24),
+      leading: [
+        const AppStamp('Pixel 8', icon: LucideIcons.smartphone),
+        ActionChip(
+          avatar: const Icon(LucideIcons.userRound),
+          label: const Text('ayse'),
+          tooltip: 'Signed in as ayse',
+          onPressed: () => AppToast.show(context, 'Signed in as ayse'),
+        ),
+      ],
+      trailing: const [
+        AppStamp('Online', tone: AppTone.positive, icon: LucideIcons.wifi),
+      ],
+      maximized: _maximized,
+      onMaximizedChanged: (value) => setState(() => _maximized = value),
+      onClose: () => AppToast.show(
+        context,
+        'Back to the site',
+        detail:
+            'Closing the window leaves the demo for the page it came '
+            'from.',
+      ),
+      closeTooltip: 'Back to the site',
+      tabStrip: AppTabStrip(
+        tabs: _tabs.tabs,
+        activeId: _tabs.activeId,
+        onSelect: (id) => setState(() => _tabs.select(id)),
+        onClose: (id) => setState(() => _tabs.close(id)),
+        shortcutHint: '⌘W',
+        actions: [
+          IconButton(
+            tooltip: 'New todo',
+            onPressed: () => setState(_tabs.add),
+            icon: const Icon(LucideIcons.plus),
+          ),
+        ],
+      ),
+      sidebar: AppSidebar(
+        sections: _demoSections,
+        selectedId: _tabs.section,
+        onSelected: (id) => setState(() => _tabs.select(id)),
+        collapsed: _collapsed,
+        onCollapsedChanged: (value) => setState(() => _collapsed = value),
+      ),
+      bottomBar: AppWindowBottomBar(
+        items: _demoItems,
+        selectedId: _tabs.section,
+        onSelected: (id) => setState(() => _tabs.select(id)),
+      ),
+      body: _DemoBody(tab: _tabs.active),
+    );
+    return Scaffold(
+      appBar: _maximized
+          ? null
+          : AppMasthead(
+              title: const AppLogo(),
+              search: IconButton(
+                tooltip: 'Search the docs',
+                onPressed: () {},
+                icon: const Icon(LucideIcons.search),
+              ),
+            ),
+      body: window,
+    );
+  }
+}
+
+/// What the gallery's window shows: the active tab's name and a few rows.
+class _DemoBody extends StatelessWidget {
+  const _DemoBody({required this.tab});
+
+  final AppTab tab;
+
+  @override
+  Widget build(BuildContext context) => ListView(
+    primary: false,
+    padding: const EdgeInsets.fromLTRB(
+      AppTokens.spaceMd,
+      AppTokens.spaceMd,
+      AppTokens.spaceMd,
+      AppTokens.spaceLg,
+    ),
+    children: [
+      AppSectionHeader(
+        eyebrow: tab.pinned ? 'Section' : 'Tab',
+        title: tab.label,
+      ),
+      const SizedBox(height: AppTokens.spaceSm),
+      const AppListRow(
+        leading: Icon(LucideIcons.square),
+        title: Text('Buy oat milk'),
+        meta: AppStatusChip(
+          kind: AppStatusKind.queued,
+          label: 'Changes not sent yet',
+          dense: true,
+        ),
+      ),
+      const AppListRow(
+        leading: Icon(LucideIcons.squareCheck),
+        title: Text('Call the plumber'),
+        meta: AppStatusChip(kind: AppStatusKind.synced, dense: true),
+      ),
+      const AppListRow(
+        leading: Icon(LucideIcons.square),
+        title: Text('Settle the conflict on todo 42'),
+        meta: AppStatusChip(
+          kind: AppStatusKind.conflict,
+          label: 'Conflict — needs your decision',
+          dense: true,
+        ),
+      ),
+      const SizedBox(height: AppTokens.spaceMd),
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: OutlinedButton.icon(
+          onPressed: () => AppToast.show(
+            context,
+            'Synced',
+            kind: AppToastKind.success,
+            detail: 'A toast of the demo shows inside its window.',
+          ),
+          icon: const Icon(LucideIcons.refreshCw),
+          label: const Text('Sync now'),
+        ),
+      ),
+    ],
+  );
+}
+
+class _Tabs extends StatefulWidget {
+  const _Tabs();
+
+  @override
+  State<_Tabs> createState() => _TabsState();
+}
+
+class _TabsState extends State<_Tabs> {
+  final _tabs = _DemoTabs();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        DecoratedBox(
+          decoration: BoxDecoration(
+            border: Border.all(color: colors.ink, width: AppTokens.borderWidth),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(AppTokens.borderWidth),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                AppTabStrip(
+                  tabs: _tabs.tabs,
+                  activeId: _tabs.activeId,
+                  onSelect: (id) => setState(() => _tabs.select(id)),
+                  onClose: (id) => setState(() => _tabs.close(id)),
+                  shortcutHint: '⌘W',
+                  actions: [
+                    IconButton(
+                      tooltip: 'New todo',
+                      onPressed: () => setState(_tabs.add),
+                      icon: const Icon(LucideIcons.plus),
+                    ),
+                  ],
+                ),
+                ColoredBox(
+                  color: colors.paper,
+                  child: Padding(
+                    padding: const EdgeInsets.all(AppTokens.spaceMd),
+                    child: Text(
+                      'On screen: ${_tabs.active.label}',
+                      style: theme.textTheme.titleMedium,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: AppTokens.spaceSm),
+        Text(
+          'Twelve tabs: the five sections pinned, seven items open, two of '
+          'them with unsaved changes. The strip scrolls, the active tab '
+          'scrolls into view; ×, a middle click or Delete closes a tab, '
+          '"+" opens one more.',
+          style: theme.textTheme.bodySmall,
+        ),
+      ],
+    );
+  }
+}
+
+class _Navigation extends StatefulWidget {
+  const _Navigation();
+
+  @override
+  State<_Navigation> createState() => _NavigationState();
+}
+
+class _NavigationState extends State<_Navigation> {
+  String _selected = 'todos';
+  bool _firstCollapsed = false;
+  bool _secondCollapsed = true;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    Widget framed(Widget child, {double? height}) => DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border.all(color: colors.ink, width: AppTokens.borderWidth),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppTokens.borderWidth),
+        child: SizedBox(height: height, child: child),
+      ),
+    );
+    void select(String id) => setState(() => _selected = id);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: AppTokens.spaceMd,
+          runSpacing: AppTokens.spaceMd,
+          children: [
+            framed(
+              AppSidebar(
+                sections: _demoSections,
+                selectedId: _selected,
+                onSelected: select,
+                collapsed: _firstCollapsed,
+                onCollapsedChanged: (value) =>
+                    setState(() => _firstCollapsed = value),
+              ),
+              height: 420,
+            ),
+            framed(
+              AppSidebar(
+                sections: _demoSections,
+                selectedId: _selected,
+                onSelected: select,
+                collapsed: _secondCollapsed,
+                onCollapsedChanged: (value) =>
+                    setState(() => _secondCollapsed = value),
+              ),
+              height: 420,
+            ),
+          ],
+        ),
+        const _Label('On a phone: the same items at the window\'s foot'),
+        SizedBox(
+          width: double.infinity,
+          child: framed(
+            AppWindowBottomBar(
+              items: _demoItems,
+              selectedId: _selected,
+              onSelected: select,
+            ),
+          ),
+        ),
       ],
     );
   }

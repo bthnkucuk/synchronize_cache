@@ -97,6 +97,30 @@ abstract final class AppTokens {
   static const double sheetMaxWidth = 640;
   static const double dialogMaxWidth = 560;
   static const double toastWidth = 380;
+
+  // The demo's window (`AppWindow`) and its chrome.
+
+  /// The window's title bar: the app's name, its pills, the window buttons.
+  /// It grows with the text size.
+  static const double windowTitleBarHeight = 52;
+
+  /// The window stops growing here and sits centered on a wider page.
+  static const double windowMaxWidth = 1280;
+
+  /// The window's sidebar (`AppSidebar`) open, with labels and badges.
+  static const double windowSidebarWidth = 240;
+
+  /// The window's sidebar collapsed to its icons: a rail.
+  static const double windowRailWidth = 72;
+
+  /// The window's bottom bar on a phone (`AppWindowBottomBar`), at least.
+  static const double windowBottomBarHeight = 64;
+
+  /// The tab strip (`AppTabStrip`); a tab in it is [minTarget] tall.
+  static const double tabStripHeight = 48;
+
+  /// The widest a tab grows; a longer label ends in an ellipsis.
+  static const double tabMaxWidth = 240;
 }
 
 /// The three widths the app is designed for, from the window's width.

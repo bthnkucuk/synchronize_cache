@@ -19,6 +19,9 @@ const _sections = [
   'Code',
   'Docs page',
   'Toasts, sheets, dialogs',
+  'Window',
+  'Tabs',
+  'Sidebar and bottom bar',
   'Hero',
 ];
 
@@ -113,5 +116,38 @@ void main() {
       );
       expect(tester.widget<ButtonStyleButton>(button).enabled, isFalse);
     }
+  });
+
+  testWidgets('the window previews are live: maximize drops the site\'s '
+      'masthead, a tab closes, the sidebar collapses', (tester) async {
+    await pumpDesign(
+      tester,
+      const DesignGallery(),
+      size: _tall(desktop),
+      scaffold: false,
+    );
+    await tester.pumpAndSettle();
+    // Four previews; the fourth is maximized, without the masthead.
+    expect(find.byType(AppWindow), findsNWidgets(4));
+    expect(find.byType(AppMasthead), findsNWidgets(3));
+    await tester.tap(find.byTooltip('Maximize').first);
+    await tester.pumpAndSettle();
+    expect(find.byType(AppMasthead), findsNWidgets(2));
+    expect(find.byTooltip('Restore'), findsNWidgets(2));
+
+    final tabs = find.byType(AppTabStrip);
+    final before = tester.widget<AppTabStrip>(tabs.last).tabs.length;
+    await tester.tap(
+      find.descendant(
+        of: tabs.last,
+        matching: find.byTooltip('Close tab (⌘W)'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<AppTabStrip>(tabs.last).tabs, hasLength(before - 1));
+
+    await tester.tap(find.byTooltip('Collapse the sidebar').first);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
   });
 }

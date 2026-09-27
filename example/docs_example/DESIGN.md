@@ -141,7 +141,12 @@ buttons.
   Material clips — clip the child instead); `AppDecorations.raised` /
   `.sticker` for everything else.
 - **Sizes**: `minTarget` 44, icons 16 / 20 / 24 (`iconSm/Md/Lg`, 20 is the
-  default), app bar 64.
+  default), app bar 64. The demo's window: title bar 52
+  (`windowTitleBarHeight`; it grows with the text), tab strip 48
+  (`tabStripHeight`; a tab is 44 tall and at most 240 wide, `tabMaxWidth`),
+  sidebar 240 open and 72 as a rail (`windowSidebarWidth`, `windowRailWidth`),
+  bottom bar at least 64 (`windowBottomBarHeight`), the window at most 1280
+  wide (`windowMaxWidth`).
 
 ### Motion
 
@@ -159,8 +164,10 @@ or loops for decoration.
 
 What animates: a press sinks the face onto its shadow (buttons do it at once,
 cards over `fast`); hover lifts a chip's shadow; the navigation indicator;
-pages fade in and rise 2 %; sheets and toasts slide; the syncing spinner in the
-status pill and on a running scenario; the hero diagram.
+pages fade in and rise 2 %; sheets and toasts slide; the tab strip scrolling
+the active tab into view (`base`, `move`; a jump with reduced motion); the
+syncing spinner in the status pill and on a running scenario; the hero
+diagram.
 
 What never animates: list rows reordering or appearing during a sync, a chip
 changing state (it swaps), counts (no counting up), text size or color in
@@ -264,6 +271,105 @@ around it come and go with the window's width.
   search `IconButton` in the masthead that opens the search route.
 - **Search results**: `AppListRow`s, the page and section as the title, the
   snippet as the subtitle, both through `AppSearchMark`.
+
+### The demo's window (`AppWindow`)
+
+The demo is an app of its own inside the site, the way a desktop app sits in
+a window: the `/app` layout route draws **one** `AppWindow` around everything
+the demo shows. It is the frame of the demo, not of a screen — no screen wraps
+itself in a window — and the landing page and the docs never use one.
+
+- **Outside the window**: the site's masthead (the logo, Docs / Demo /
+  GitHub, the search trigger, the theme switch) and the page's paper. Nothing
+  of the demo: its device, user and sync status are pills in the window's
+  title bar, its navigation is the window's sidebar or bottom bar, its toasts
+  appear over the window's body, a floating action button sits in the body.
+  Sheets and dialogs stay routes over the page, as everywhere.
+- **Title bar** (the wash, a 2 px ink rule under it): the mark and the app's
+  name (`logo`, `title` in `titleMedium`); `leading` after them — the device
+  stamp and the user pill; `trailing` before the window buttons — the
+  online/offline stamp or the status pill. Pills that do not fit scroll
+  sideways behind a fade; the name ends in an ellipsis but keeps at least
+  128 px. On a phone the bar has two lines: the name and the buttons, then
+  every pill (`leading` at the start, `trailing` at the end) — keep them short
+  there (the user as an icon, as the masthead does).
+- **Window buttons**: only the two a web page can honor, each drawn only when
+  its callback is given — maximize/restore (`maximize2` / `minimize2`, yellow
+  on hover; `onMaximizedChanged`) and close (`x`, tomato on hover; `onClose`,
+  with a `closeTooltip` such as "Back to the site": the page the demo was
+  opened from). Small raised squares, 44 to hit, a tooltip each. No minimize,
+  no traffic lights, no dragging or resizing: a page has nowhere to minimize
+  a window to. A double click on the title bar's empty part maximizes and
+  restores.
+- **Maximized** is the caller's state (`maximized`), not the window's: the
+  window fills the whole viewport — the layout drops the site's masthead —
+  with no margin, outline, radius or shadow, and keeps the safe areas inside
+  (the title bar under the status bar, the bottom bar over the home
+  indicator).
+- **Widths** — the window's own width decides, from the space it is given:
+  below 640, 8 px of page around it, the bottom bar, the title bar on two
+  lines; 640–1023, 16 px around and the sidebar as a rail of icons; from 1024,
+  24 px around and the sidebar open; the window stops at 1280 and is centered
+  (80 px of page on each side at 1440). Radius 10, a 2 px ink outline, a 6 px
+  hard shadow.
+- **Inside**: the tab strip over the body; the sidebar at the start behind a
+  2 px ink rule, or the bottom bar under the body. The body is the demo's
+  world: its `MediaQuery.sizeOf` is the body's own size and the safe-area
+  padding is gone, so a screen adapts to the window, not to the browser;
+  `AppWindow.sizeOf(context)` is the window's size class. With `scopeToasts`
+  (on by default) a toast shown from anywhere in the window — a screen, a
+  pill, a tab — appears over its body: bottom-right, or at the top on a
+  phone.
+- **One tree**: a resize across the breakpoints and a maximize change only
+  the chrome around the body; the body — the demo's navigator, the routes on
+  it, what was typed — keeps its state.
+
+### Tabs (`AppTabStrip`)
+
+- **Pinned tabs** are the fixed sections: first in the strip, drawn as their
+  icon (the name in the tooltip), never closed.
+- **A closable tab** is one opened item — a todo, a note: its icon and its
+  title, at most 240 wide and then an ellipsis. Opening an item that already
+  has a tab activates that tab; there is never a second one.
+- **The active tab is the URL.** It is a sheet of the page below — outlined
+  on three sides, open at the bottom, so the body runs into it — while the
+  others lie on the strip's wash. Selecting a tab moves nothing.
+- **Closing**: the × shows on hover and on the active tab with a pointer, on
+  every closable tab on a touch screen; a middle click and Delete close too,
+  and a screen reader gets a "Close tab" action. Closing the active tab
+  activates its right-hand neighbour, or the left one when it was the last.
+  A tab with unsaved changes (`dirty`: a small orange square after its title)
+  asks before it closes, with a dialog route.
+- **Overflow**: the strip scrolls sideways — drag, mouse wheel, keyboard —
+  with a fade on each side that has more, and scrolls the active tab into
+  view, clear of the fade, whenever it changes. The actions at its end (`+`,
+  "New todo") never scroll.
+- **Keyboard**: the strip is one stop in the tab order, the active tab;
+  ←/→, Home and End move between the tabs, Enter or Space selects, Delete
+  closes. `shortcutHint` puts the chord that closes the active tab in its ×
+  tooltip ("Close tab (⌘W)"). The strip does not bind it — the window's
+  layout does — and on the web it cannot be ⌘W or Ctrl+W: browsers keep
+  those (and Ctrl+T, Ctrl+Tab) for their own tabs and never hand them to the
+  page, so the web build shows the chord it really binds.
+
+### The window's navigation (`AppSidebar`, `AppWindowBottomBar`)
+
+- **`AppSidebar`**: sections, an eyebrow title each, of dense `AppListRow`s —
+  the icon, the name and the section's counts as dense `AppStatusChip`s:
+  changes waiting to be sent (`AppSidebarBadge.pending`, sky) and conflicts
+  (`AppSidebarBadge.conflicts`, pink), the most urgent first. The selected
+  one has the highlighter and the ink bar.
+- **As a rail** (72): the icons, the selected one on the yellow sticker, the
+  most urgent count as a small sticker on its corner, the name and every
+  count in the tooltip. `collapsed: null` follows the window — a rail below
+  1024, open from there; the reader's choice, from the button at its foot
+  (`onCollapsedChanged`), wins. The width changes at once: column widths
+  never animate.
+- **`AppWindowBottomBar`**: the same items on a phone, in a row under the
+  body over a 2 px ink rule — at most five; the selected icon on the yellow
+  sticker, the most urgent count on its corner, the name under it.
+- A screen reader hears an item once: its name, its counts in words ("Todos,
+  1 conflict, 3 waiting to be sent"), and whether it is selected.
 
 ## Components
 
@@ -399,11 +505,16 @@ Every component is in `DesignGallery`; states are listed as they appear.
 - **Section headers** (`AppSectionHeader`) — like a newspaper's: a 2 px ink
   rule, an optional eyebrow, the title in `headlineSmall`, a muted subtitle.
   `dense` is a list group's head: `titleSmall`, the count in mono, a hairline.
+- **The demo's window** (`AppWindow`, `AppTabStrip`, `AppSidebar`,
+  `AppWindowBottomBar`) — see "The demo's window" under Layout. In the gallery
+  at 1440, 900 and 390 wide and maximized, with twelve tabs: try the tabs, the
+  sidebar's foot and the window buttons.
 
 ### todo_advanced's screens in these parts
 
 | Screen part | Build it with |
 |---|---|
+| The demo's frame | One `AppWindow` from the `/app` layout route: `leading` = the device stamp and the user menu, `trailing` = the status pill, `AppTabStrip` (the sections pinned, opened todos and notes closable, `dirty` while a form holds unsaved edits), `AppSidebar` / `AppWindowBottomBar` with each section's pending and conflict counts. |
 | Item sync chip | `AppStatusChip`: synced → `synced`; only on this device / changes not sent / delete not sent → `queued` with those words; waiting to retry → `retrying`; stuck → `error`, "Stuck"; conflict → `conflict`, "Conflict — needs your decision". `tooltip`: the state's explanation; `onTap`: the item's sync sheet route. |
 | App bar sync summary | `AppStatusPill` (idle + connected → `online`, syncing → `syncing`, error → `error`, connection switched off → `offline`; `pending`) and an `IconButton` for the log. Conflicts waiting: an `AppStamp('2 conflicts', tone: AppTone.conflict)`. |
 | Todo / note rows | `AppListRow` in a sliver list: checkbox leading, title (struck through and muted when done), description subtitle, `meta` = the sync chip, the due date as an `AppStamp` with `LucideIcons.calendar` (tomato overdue, orange today, putty later) and the priority as a stamp ("P1" tomato … "P5" putty), trailing delete `IconButton`. |
@@ -492,3 +603,6 @@ MaterialApp.router(
 - [ ] Lists keep room for shadows (padding ≥ `shadowMd` right and below, gaps
       ≥ `spaceSm`), rows are `AppListRow` or cards.
 - [ ] No animation of your own; checked with reduced motion.
+- [ ] A demo screen lives in the window's body: no masthead, rail, bottom bar
+      or toast layer of its own, and it lays out for `MediaQuery.sizeOf` — the
+      window's body — not for the browser.

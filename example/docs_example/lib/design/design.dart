@@ -10,7 +10,9 @@
 ///
 /// The frame of a screen is not a widget of this file: the router's layout
 /// routes build it — a `Scaffold` with an [AppMasthead], an [AppNavRail] or
-/// an [AppBottomBar], and the section's navigator as the body.
+/// an [AppBottomBar], and the section's navigator as the body. The demo is
+/// an app inside the site: its layout route draws it in one [AppWindow],
+/// with an [AppTabStrip], an [AppSidebar] or an [AppWindowBottomBar].
 ///
 /// The direction is "Hard Copy": ink on paper, flat sticker colors, a solid
 /// offset shadow under everything that can be picked up.
@@ -39,9 +41,18 @@ export 'src/components/markdown.dart' show AppMarkdownStyle, AppTableFrame;
 export 'src/components/result_row.dart' show AppResultRow, AppResultState;
 export 'src/components/search_mark.dart' show AppSearchMark;
 export 'src/components/section_header.dart' show AppSectionHeader, groupDigits;
+export 'src/components/sidebar.dart'
+    show
+        AppSidebar,
+        AppSidebarBadge,
+        AppSidebarItem,
+        AppSidebarSection,
+        AppWindowBottomBar;
 export 'src/components/status.dart'
     show AppConnection, AppStamp, AppStatusChip, AppStatusKind, AppStatusPill;
 export 'src/components/sync_diagram.dart' show AppSyncDiagram, AppSyncScene;
+export 'src/components/tab_strip.dart' show AppTab, AppTabStrip;
+export 'src/components/window.dart' show AppWindow;
 export 'src/dialog.dart' show AppDialog, AppDialogPage;
 export 'src/hard_shadow.dart'
     show AppDecorations, AppHardShadowBorder, AppHardShadowInputBorder;
