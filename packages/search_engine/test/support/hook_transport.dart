@@ -97,7 +97,11 @@ final class HookTransport implements SearchTransport {
       _inner.isRebuilding(kind, userId: userId);
 
   @override
-  Future<void> merge(Iterable<String> kinds) => _inner.merge(kinds);
+  Future<void> merge(Iterable<String> kinds, {required String userId}) =>
+      _inner.merge(kinds, userId: userId);
+
+  @override
+  Stream<void> changes(List<String> kinds) => _inner.changes(kinds);
 
   @override
   Future<void> optimize(Iterable<String> kinds) => _inner.optimize(kinds);

@@ -88,8 +88,15 @@ abstract interface class const SearchTransport() {
   /// more than the documents do.
   Future<void> writeBatch(Future<void> Function() writes);
 
-  /// Keep the index in shape after a lot of writing, without blocking.
-  Future<void> merge(Iterable<String> kinds);
+  /// Keep the index [userId] searches in shape, without blocking: called
+  /// after every pass, so a backend merges what a pass left in pieces and
+  /// does nothing for a table that is fine.
+  Future<void> merge(Iterable<String> kinds, {required String userId});
+
+  /// Says when the index of any of [kinds] changed — what a `watch` re-runs
+  /// on. A backend that cannot tell may return an empty stream; the engine
+  /// still re-runs a watched search once every pass is over.
+  Stream<void> changes(List<String> kinds);
 
   /// Make searches as fast as they get, at the price of blocking writes
   /// while it runs.

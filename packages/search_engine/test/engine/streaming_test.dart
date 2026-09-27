@@ -371,4 +371,55 @@ void main() {
       expect(seen.last, equals(100), reason: 'and it ends on the truth');
     });
   });
+
+  group('watch while a pass is running', () {
+    test('re-runs at most once per watchThrottleWhileIndexing during the '
+        'pass, and once more when it is over', () async {
+      var searches = 0;
+      final transport = HookTransport(
+        DriftFtsSearchTransport(db, config: quiet),
+        onSearch: (_) async => searches++,
+      );
+      final search = engineFor(
+        db,
+        tables: [db.notes],
+        transport: transport,
+        config: quiet.copyWith(
+          batchSize: 10,
+          watchThrottle: const Duration(milliseconds: 5),
+          // Longer than the pass: during it, no re-run at all.
+          watchThrottleWhileIndexing: const Duration(seconds: 30),
+        ),
+      );
+      await search.start(userId: 'u1');
+      await db.batch((b) {
+        b.insertAll(db.notes, [
+          for (var i = 0; i < 100; i++)
+            NotesCompanion.insert(
+              id: 'n$i',
+              userId: 'u1',
+              title: Value('note number $i about foxes'),
+              updatedAt: DateTime.utc(2026, 1, 1),
+            ),
+        ]);
+      });
+      final seen = <int>[];
+      final subscription = search
+          .watch(const SearchQuery(text: 'foxes', limit: 200))
+          .listen((results) => seen.add(results.total));
+      addTearDown(subscription.cancel);
+      await settle();
+      expect(searches, equals(1), reason: 'the first answer, before the pass');
+
+      await search.indexNow();
+      await settle(12);
+
+      expect(
+        searches,
+        equals(2),
+        reason: 'ten batches during the pass ran no search; its end ran one',
+      );
+      expect(seen.last, equals(100), reason: 'and it ends on the truth');
+    });
+  });
 }

@@ -55,19 +55,44 @@ final class FtsTables {
     }
   }
 
-  /// Runs bounded merge steps on [kinds] — never the blocking `optimize`,
-  /// which can take minutes on a big index and holds the write lock while it
-  /// does. [steps] small merges leave the index measurably tidier and give
-  /// the event loop a turn in between.
-  Future<void> merge(Iterable<String> tables, {int steps = 4}) async {
-    for (final table in tables) {
-      for (var step = 0; step < steps; step++) {
-        await _db.customStatement(
-          "INSERT INTO $table($table, rank) VALUES('merge', 16)",
-        );
-        await Future<void>.delayed(Duration.zero);
-      }
+  /// How many segments [table] is made of — one row per segment and page
+  /// in FTS5's `_idx` shadow table, so this is a small read.
+  ///
+  /// A freshly loaded table has a handful; every one of them costs a query
+  /// one more b-tree lookup per term, and a table that was written without
+  /// merging in between can end up with hundreds.
+  Future<int> segmentsOf(String table) async {
+    final row = await _db
+        .customSelect('SELECT COUNT(DISTINCT segid) AS n FROM ${table}_idx')
+        .getSingle();
+    return row.read<int>('n');
+  }
+
+  /// Merges [table] in bounded steps until a step changes nothing, at most
+  /// [maxSteps] of them, with the event loop given a turn in between — never
+  /// the blocking `optimize`, which holds the write lock for as long as it
+  /// takes. A negative `merge` argument tells FTS5 to merge whatever there is
+  /// to merge (a positive one waits for `usermerge` segments on one level,
+  /// which with the default `automerge` never come); `total_changes()` says
+  /// whether a step did anything.
+  Future<void> tidy(String table, {int maxSteps = 64}) async {
+    var before = await _totalChanges();
+    for (var step = 0; step < maxSteps; step++) {
+      await _db.customStatement(
+        "INSERT INTO $table($table, rank) VALUES('merge', -500)",
+      );
+      final after = await _totalChanges();
+      if (after == before) return;
+      before = after;
+      await Future<void>.delayed(Duration.zero);
     }
+  }
+
+  Future<int> _totalChanges() async {
+    final row = await _db
+        .customSelect('SELECT total_changes() AS n')
+        .getSingle();
+    return row.read<int>('n');
   }
 
   /// Merges everything of [kinds] into one b-tree. Fast searches afterwards,

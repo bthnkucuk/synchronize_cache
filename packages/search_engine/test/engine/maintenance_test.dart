@@ -49,14 +49,16 @@ void main() {
       addTearDown(watched.close);
     });
 
-    test('a large pass ends in bounded merge steps', () async {
+    test('a table a pass left in pieces is merged afterwards, in bounded '
+        'steps', () async {
       final search = engineFor(
         watched,
         tables: [watched.notes],
-        config: quiet.copyWith(mergeAfterDocuments: 5, batchSize: 4),
+        // Any table in more than one piece counts as fragmented here.
+        config: quiet.copyWith(maxSegments: 1, batchSize: 4),
       );
       await search.start(userId: 'u1');
-      for (var i = 0; i < 6; i++) {
+      for (var i = 0; i < 12; i++) {
         await putNote(watched, id: 'n$i', title: 'note number $i');
       }
 
@@ -65,22 +67,18 @@ void main() {
       expect(
         commands.of('merge'),
         isNotEmpty,
-        reason: 'the tables that were written are tidied afterwards',
+        reason: 'the table the pass wrote in three batches is tidied',
       );
       expect(
         commands.of('merge'),
-        hasLength(lessThanOrEqualTo(8)),
-        reason: 'bounded: a few steps, never a full optimize',
+        hasLength(lessThanOrEqualTo(64)),
+        reason: 'bounded: steps until one changes nothing, never optimize',
       );
       expect(commands.of('optimize'), isEmpty);
     });
 
-    test('a small pass leaves the index alone', () async {
-      final search = engineFor(
-        watched,
-        tables: [watched.notes],
-        config: quiet.copyWith(mergeAfterDocuments: 1000),
-      );
+    test('a table in shape is left alone', () async {
+      final search = engineFor(watched, tables: [watched.notes]);
       await search.start(userId: 'u1');
       await putNote(watched, id: 'n1', title: 'one note');
 

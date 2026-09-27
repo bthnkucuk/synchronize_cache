@@ -67,7 +67,7 @@ final class EngineDrain {
             _state.userId == userId,
       );
       await _services.afterPass.swapRebuiltKinds(userId);
-      await _services.afterPass.maintain(stats);
+      await _services.afterPass.maintain(userId);
       await _armRetry(userId);
       return stats;
     } catch (error, stackTrace) {

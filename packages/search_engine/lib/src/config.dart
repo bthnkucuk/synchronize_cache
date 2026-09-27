@@ -135,9 +135,24 @@ final class const SearchConfig({
   /// state is always delivered.
   final Duration watchThrottle = const Duration(milliseconds: 300),
 
-  /// Documents one pass may index before the engine tidies the tables it
-  /// wrote to. Bounded merge steps, never a blocking `optimize`.
-  final int mergeAfterDocuments = 2000,
+  /// How often a `watch` may re-run while an indexing pass is running.
+  ///
+  /// A pass that writes a hundred thousand documents changes the index for a
+  /// minute; a result list that re-ran every [watchThrottle] all that time
+  /// would run a slow query — slow, because the pass has the database — a
+  /// few times a second, and the pass would crawl for it. So while a pass
+  /// runs a watch re-runs this often at most, and once more the moment the
+  /// pass is over, which is the state that stays.
+  final Duration watchThrottleWhileIndexing = const Duration(seconds: 2),
+
+  /// Most pieces a table may be in before the engine merges it, after the
+  /// pass that wrote it. FTS5 leaves a table written in a hurry — a first
+  /// index, a repair, a rebuild — in many segments, and every one of them
+  /// costs a query a lookup per term: a search over a table in hundreds of
+  /// pieces took four times as long as over the same table in a few. A table
+  /// under this is left alone. Bounded merge steps, never a blocking
+  /// `optimize`.
+  final int maxSegments = 32,
 
   /// Most `DocumentFailedEvent`s one pass reports. A first sync of a broken
   /// table would otherwise drown every other event; after this many, one
@@ -173,7 +188,8 @@ final class const SearchConfig({
     int? contentWriteChunk,
     int? maxContentLength,
     bool Function(Object error)? isTransient,
-    int? mergeAfterDocuments,
+    Duration? watchThrottleWhileIndexing,
+    int? maxSegments,
     int? maxFailureEventsPerDrain,
     int? snippetTokens,
     int? minQueryLength,
@@ -194,7 +210,9 @@ final class const SearchConfig({
     contentWriteChunk: contentWriteChunk ?? this.contentWriteChunk,
     maxContentLength: maxContentLength ?? this.maxContentLength,
     isTransient: isTransient ?? this.isTransient,
-    mergeAfterDocuments: mergeAfterDocuments ?? this.mergeAfterDocuments,
+    watchThrottleWhileIndexing:
+        watchThrottleWhileIndexing ?? this.watchThrottleWhileIndexing,
+    maxSegments: maxSegments ?? this.maxSegments,
     maxFailureEventsPerDrain:
         maxFailureEventsPerDrain ?? this.maxFailureEventsPerDrain,
     snippetTokens: snippetTokens ?? this.snippetTokens,

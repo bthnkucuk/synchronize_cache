@@ -261,7 +261,12 @@ for (final group in results.groups) {
 - **`rowsOf(hits)`** reads the rows behind a page with one query per kind;
   `rowOf(hit)` is the single-hit version.
 - **`watch(query)`** re-runs when the index changes for the queried kinds,
-  throttled by `watchThrottle`, always ending on the final state.
+  throttled by `watchThrottle`, always ending on the final state. While an
+  indexing pass is writing it re-runs no more than once per
+  `watchThrottleWhileIndexing` and once more the moment the pass is over: a
+  search during a pass is slow, the pass has the database, and a list that
+  re-ran a few times a second for a minute would slow the pass down for
+  nobody.
 - **A search is never caught by a rebuild.** Each kind resolves which
   generation is live and reads it inside one transaction, and the swap is a
   transaction too, so a search runs entirely before it or entirely after it —
@@ -330,7 +335,8 @@ after the last write; a pass starting or ending, and a pause, show at once.
 | `minQueryLength` | 3 | The shortest word worth searching for; below it a query is not run (`tooShort`). Lower it for CJK, which turns the `LIKE` fallback on |
 | `weights` | `(10, 4, 1)` | What a match is worth in title, description, content |
 | `watchThrottle` | 300 ms | How often a `watch` or `watchIndexState()` may re-run while the index is written |
-| `mergeAfterDocuments` | 2000 | Documents per pass before the tables are tidied |
+| `watchThrottleWhileIndexing` | 2 s | How often a `watch` may re-run while a pass is writing; once more when the pass is over |
+| `maxSegments` | 32 | Pieces a table may be in before the engine merges it after a pass — a table in many pieces answers slowly |
 | `maxFailureEventsPerDrain` | 100 | Failures reported one by one before a summary |
 
 ---

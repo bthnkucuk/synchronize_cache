@@ -45,6 +45,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A table a pass left in pieces is merged afterwards.** FTS5 leaves a
+  table written in a hurry — a first index, a repair, a rebuild — in many
+  segments, and a query pays a lookup per segment and term: a search over a
+  table in hundreds of pieces took four times as long as over the same
+  table in a few. After every pass the engine now counts the pieces of the
+  tables the user searches and merges, in bounded steps, those above
+  `SearchConfig.maxSegments` (32); a table in shape costs one small read.
+  `mergeAfterDocuments` and its `4 × merge(16)` — which never merged
+  anything, since with the default `automerge` no level holds enough
+  segments — are gone.
+- **A watched search stays calm while a pass is writing.** It re-runs no
+  more than once per `SearchConfig.watchThrottleWhileIndexing` (2 s) during
+  a pass and once more the moment the pass is over, instead of every
+  `watchThrottle` (300 ms) for as long as the pass takes: each of those runs
+  was slow, the pass had the database, and the pass was slower for every
+  one of them. `SearchTransport` gained `changes(kinds)`, the stream a watch
+  is built on, and `merge(kinds, userId:)`.
+- **One segment per batch on the FTS5 writes.** A `DELETE … WHERE rowid IN
+  (…)` on a virtual table opens a statement savepoint, and FTS5 answers a
+  savepoint by flushing a segment: a batch of 200 documents left 200 behind
+  and a first index of 100,000 spent a third of its time on it. The writes
+  use `rowid = (…)` now — 8.6 → 5.7 s natively, 20.0 → 12.4 s with content
+  callbacks.
 - **Hits are marked in Dart, not by FTS5.** `highlight()` and `snippet()`
   are auxiliary functions of a `MATCH`: asked about the twenty rows of a
   page, FTS5 walked the whole match again for each of them — on a

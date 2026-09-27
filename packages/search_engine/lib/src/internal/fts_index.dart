@@ -382,10 +382,31 @@ final class FtsIndex {
     await (_db.delete(_index)..where((t) => t.userId.equals(userId))).go();
   }
 
-  /// Bounded merge steps on the tables of [kinds], everybody's — never the
-  /// blocking `optimize`, which holds the write lock while it runs.
-  Future<void> merge(Iterable<String> kinds) =>
-      _tables.merge(_writeTables(kinds));
+  /// Tidies the tables [userId] searches of [kinds] — their own and the
+  /// shared ones — when they are in more than [maxSegments] pieces; the
+  /// others are left alone. Called after every pass, so a table that was
+  /// written in a hurry (a first index, a repair, a rebuild) is put back
+  /// into shape as soon as the pass is over, and a table in shape costs
+  /// one small read.
+  Future<void> merge(
+    Iterable<String> kinds, {
+    required String userId,
+    required int maxSegments,
+  }) async {
+    final wanted = kinds.toSet();
+    for (final MapEntry(key: slot, value: state) in _generations.entries) {
+      if (!wanted.contains(slot.kind)) continue;
+      if (slot.scope != userId && slot.scope.isNotEmpty) continue;
+      final table = tableOf(
+        slot.kind,
+        slot.scope,
+        state.building ?? state.live,
+      );
+      if (await _tables.segmentsOf(table) > maxSegments) {
+        await _tables.tidy(table);
+      }
+    }
+  }
 
   /// Merges everything of [kinds] into one b-tree: the fastest searches, at
   /// the price of blocking writes while it runs.

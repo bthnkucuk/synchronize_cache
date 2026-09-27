@@ -105,7 +105,16 @@ final class DriftFtsSearchTransport implements SearchTransport {
       _db.runSearchBatch(writes);
 
   @override
-  Future<void> merge(Iterable<String> kinds) => _index.merge(kinds);
+  Future<void> merge(Iterable<String> kinds, {required String userId}) =>
+      _index.merge(kinds, userId: userId, maxSegments: _config.maxSegments);
+
+  @override
+  Stream<void> changes(List<String> kinds) => _db.tableUpdates(
+    TableUpdateQuery.allOf([
+      for (final kind in kinds)
+        TableUpdateQuery.onTableName(FtsIndex.channelOf(kind)),
+    ]),
+  );
 
   @override
   Future<void> optimize(Iterable<String> kinds) => _index.optimize(kinds);
@@ -187,15 +196,9 @@ final class DriftFtsSearchTransport implements SearchTransport {
     // is the whole point of one table per kind. The throttle says how often
     // a change is worth acting on, and its trailing edge makes sure the
     // state everything settles in is delivered.
-    final changes = _db
-        .tableUpdates(
-          TableUpdateQuery.allOf([
-            for (final kind in kinds)
-              TableUpdateQuery.onTableName(FtsIndex.channelOf(kind)),
-          ]),
-        )
+    final changed = changes(kinds)
         .throttleTime(_config.watchThrottle, trailing: true, leading: false);
-    return Rx.merge([Stream<void>.value(null), changes])
+    return Rx.merge([Stream<void>.value(null), changed])
         .asyncMap((_) => search(query, userId: userId, kinds: kinds));
   }
 
