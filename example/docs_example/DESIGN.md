@@ -1,0 +1,480 @@
+# DESIGN — Hard Copy
+
+The design system of `docs_example`: the landing page, the docs and the demo
+app share it. The code is in `lib/design/` (import
+`package:docs_example/design/design.dart`, nothing under `src/`), every piece
+is on show in `DesignGallery` at `/design`, and the rules are below.
+
+## The direction
+
+**Hard Copy** is ink on paper. Pages are warm newsprint, text and outlines are
+near-black ink, and everything you can pick up — a card, a button, a toast, a
+sheet — is a sheet of paper with a 2 px ink outline and a solid, unblurred
+shadow offset to the bottom right. State is printed on flat stickers
+(highlighter yellow, lime, sky, orange, pink, tomato, putty) that always carry
+their own black ink. It is a neo-brutalist print style, chosen over a quiet
+editorial one because the library is about *copies*: a local copy, a server
+copy, an outbox of copies waiting to be sent. The hard shadow is that idea
+drawn — the logo is two sheets, the second one drifted — and it makes "is this
+raised, is this pressed, is this mine" readable at a glance. Reading stays
+calm: long text is Inter on a 720 px column, shadows and stickers are kept for
+things that act. The old VitePress site's purple (`#7c3aed` family),
+gradients, radial glows and glass navbar are **not** carried over — they
+contradict flat ink on paper. Its hero animation is: redrawn as
+`AppSyncDiagram` (below).
+
+## Tokens
+
+Screens take every number from `AppTokens`, every color from `AppColors.of`
+(or the theme's `ColorScheme`), every text style from the text theme or
+`AppTypography.of`. Nothing else.
+
+### Colors
+
+Three rules decide every color:
+
+1. **Page surfaces** — `paper` (the page), `sheet` (raised things), `wash` (a
+   quiet fill: hovered rows, table heads, inline code, tracks) — carry page ink
+   (`ink`, `inkMuted`) and are outlined in `ink`.
+2. **Stickers** — the tone fills, `AppColors.fill(tone)` — carry `stickerInk`
+   (`#151515`) for their text, icons and outline **in both themes**. A sticker
+   is printed once and looks the same on any page.
+3. **Hard shadows** are `shadow`. A pastel fill never stands on the page
+   without an ink outline: it is too close to the paper to be seen alone
+   (lime on paper is 1.2:1).
+
+Page roles, contrast measured with the WCAG 2 formula (the same numbers are
+asserted in `test/design/contrast_test.dart`):
+
+| Role | Light | on paper / sheet / wash | Dark | on paper / sheet / wash |
+|---|---|---|---|---|
+| `paper` | `#F4EFE6` | — | `#141414` | — |
+| `sheet` | `#FFFDF8` | — | `#1D1D1D` | — |
+| `wash` | `#EAE3D6` | — | `#262626` | — |
+| `ink` | `#151515` | 15.9 / 18.0 / 14.3 | `#F1EBDF` | 15.5 / 14.2 / 12.7 |
+| `inkMuted` | `#58534A` | 6.7 / 7.5 / 6.0 | `#B3AB9C` | 8.1 / 7.4 / 6.6 |
+| `link` | `#1F45E6` | 6.0 / 6.8 / 5.4 | `#9DB1FF` | 8.9 / 8.2 / 7.3 |
+| `focus` (ring) | `#1F45E6` | 6.0 on paper | `#9DB1FF` | 8.9 on paper |
+| `shadow` | `#151515` | 15.9 on paper | `#7C766C` | 4.1 on paper |
+| `rule` (hairlines) | `#D3CBBC` | decorative | `#34312C` | decorative |
+| `selection` | yellow, 55 % | ink on it: 14.3 | yellow, 35 % | ink on it: 5.9 |
+| `scrim` | ink, 40 % | — | black, 60 % | — |
+
+The dark theme is the same print as a negative: paper and ink swap, the
+stickers do not change, and the shadow is a dimmed ink (`#7C766C`) so it reads
+as shade rather than glare.
+
+Tones — `AppTone` — are what a colored thing *means*. Toasts, chips, callouts,
+stamps and scenario results all pick a tone, never a color:
+
+| Tone | Means | Fill (both themes) | sticker ink on fill | text on the page, light | text on the page, dark |
+|---|---|---|---|---|---|
+| `accent` | the one highlight: primary action, search hit, selected destination | `#FFD93D` | 13.3 | `#7A5A00` 5.6 / 6.3 | `#FFD93D` 13.4 / 12.2 |
+| `positive` | synced, passed, saved | `#B4EC84` | 13.3 | `#2C6B12` 5.7 / 6.4 | `#B4EC84` 13.4 / 12.3 |
+| `info` | queued, running, worth knowing | `#A6D4FF` | 11.7 | `#0A5AA6` 6.1 / 6.8 | `#A6D4FF` 11.8 / 10.8 |
+| `caution` | waiting to retry, warning | `#FFB25B` | 10.2 | `#8A4600` 6.2 / 7.0 | `#FFB25B` 10.3 / 9.4 |
+| `conflict` | needs a decision | `#FFA8DC` | 10.3 | `#9A1C69` 6.7 / 7.5 | `#FFA8DC` 10.4 / 9.5 |
+| `negative` | error, stuck, failed | `#FF7A6A` | 7.2 | `#B8261B` 5.5 / 6.2 | `#FF7A6A` 7.2 / 6.6 |
+| `neutral` | offline, not run, a note | `#D7D1C5` | 12.0 | `#58534A` 6.7 / 7.5 | `#B3AB9C` 8.1 / 7.4 |
+
+(`text` columns: on paper / on sheet.) `AppColors.fill(tone)` is the sticker,
+`AppColors.text(tone)` the tone as text or an icon directly on the page.
+
+The Material `ColorScheme` is mapped so Material's own defaults land right:
+`primary` is ink (switches, checkboxes, progress, the cursor), `primaryContainer`
+and `secondaryContainer` are the yellow (selected chips, navigation
+indicators), `secondary` is the link blue, `error` is the negative text color,
+`outline` is ink, `outlineVariant` the rule, every `surfaceContainer*` is the
+sheet (the highest one the wash).
+
+### Type
+
+Three families, bundled under `assets/design/fonts/` and declared in the
+`fonts:` list of `pubspec.yaml`; nothing is downloaded at run time. All are SIL
+OFL 1.1 (license text next to each family, registered on the license page by
+`AppFonts.registerLicenses()`). The files are subsets made with fontTools —
+Latin, Latin Extended (Turkish included), Cyrillic where the family has it,
+punctuation, arrows, symbols; hinting removed — 744 KB for all eight files.
+
+| Family | Name in code | Files | Used for |
+|---|---|---|---|
+| Space Grotesk | `AppFonts.display` | 500, 600, 700 | headings, titles, buttons, labels, chips |
+| Inter | `AppFonts.text` | 400, 400 italic, 600 | everything that is read |
+| JetBrains Mono | `AppFonts.mono` | 400, 700 | code, ids, times, counts, stamps (no ligatures: what is shown is what is typed) |
+
+The Material scale (`Theme.of(context).textTheme`):
+
+| Role | Font | Size / line height | Weight | Tracking |
+|---|---|---|---|---|
+| displayLarge / Medium / Small | Space Grotesk | 56 / 1.05 · 44 / 1.08 · 36 / 1.1 | 700 | −1.6 · −1.1 · −0.7 |
+| headlineLarge / Medium / Small | Space Grotesk | 32 · 28 · 24 | 700 | −0.5 · −0.4 · −0.2 |
+| titleLarge | Space Grotesk | 20 / 1.3 | 700 | −0.1 |
+| titleMedium / Small | Space Grotesk | 16 · 14 | 600 | 0 · 0.1 |
+| bodyLarge / Medium / Small | Inter | 16 / 1.5 · 15 / 1.5 · 13 / 1.45 | 400 | bodySmall is muted ink |
+| labelLarge / Medium / Small | Space Grotesk | 15 · 13 · 11.5 | 600 | 0.1 · 0.2 · 0.4 |
+
+The extra roles (`AppTypography.of(context)`): `prose` Inter 17/1.65 (docs
+paragraphs), `lead` Inter 19/1.55 (the landing paragraph), `code` JetBrains
+Mono 13.5/1.6, `codeInline` Mono 15, `data` Mono 12.5 (ids, timestamps,
+counts), `stamp` Mono Bold 11.5 tracked 1.1, upper case (PASS, FAIL, DART),
+`eyebrow` Space Grotesk 600 12 tracked 1.4, upper case, `chip` Space Grotesk
+600 12.5. Every style uses even leading so text sits centered in chips and
+buttons.
+
+### Space, radii, lines, shadows
+
+- **Spacing** (`AppTokens.space*`): 2 · 4 · 8 · 12 (`spaceSmPlus`) · 16 · 24 ·
+  32 · 48 · 64 · 96. Everything sits on the 4 px grid.
+- **Radii**: `radiusSm` 4 (chips, stamps, inputs, tables, tooltips),
+  `radiusMd` 6 (buttons, cards, code, dialogs), `radiusLg` 10 (sheets,
+  toasts). Small on purpose: this is paper, not glass. **No pill shapes
+  anywhere.**
+- **Lines**: `borderWidth` 2 (every outline), `hairline` 1 (rules between rows,
+  inside tables), `focusWidth` 3 (the focus ring).
+- **Elevation is a hard shadow, never a blur.** `shadowSm` 2 (selected chips,
+  the status pill, the rail and bar indicator), `shadowMd` 4 (buttons, cards,
+  code blocks), `shadowLg` 6 (toasts, dialogs, menus, floating sheets). Every
+  Material elevation in the theme is 0. The shadow is painted outside the
+  widget's box, like a CSS box-shadow: keep at least the shadow's depth of room
+  to the right and below (the gaps below are all ≥ 8).
+  `AppHardShadowBorder` draws it for Material widgets (it disappears when that
+  Material clips — clip the child instead); `AppDecorations.raised` /
+  `.sticker` for everything else.
+- **Sizes**: `minTarget` 44, icons 16 / 20 / 24 (`iconSm/Md/Lg`, 20 is the
+  default), app bar 64.
+
+### Motion
+
+Short and mechanical: things press, slide and settle; nothing bounces, pulses
+or loops for decoration.
+
+| Token | Value | What |
+|---|---|---|
+| `AppMotion.fast` | 90 ms | press and hover feedback (cards, chips, the pill) |
+| `AppMotion.base` | 160 ms | a state that changes in place |
+| `AppMotion.slow` | 240 ms | page transitions in (200 ms out) |
+| curves | `enter` easeOutCubic, `exit` easeInCubic, `move` easeInOutCubic | |
+| sheets | Cupertino smooth spring, 400 ms | `AppSheetPage.defaultMotion` |
+| toasts | zentoast's springs, then 5 s on screen | `AppToastLayer.duration` |
+
+What animates: a press sinks the face onto its shadow (buttons do it at once,
+cards over `fast`); hover lifts a chip's shadow; the navigation indicator;
+pages fade in and rise 2 %; sheets and toasts slide; the syncing spinner in the
+status pill and on a running scenario; the hero diagram.
+
+What never animates: list rows reordering or appearing during a sync, a chip
+changing state (it swaps), counts (no counting up), text size or color in
+running text, column widths, the page background, anything on its own in a
+loop other than the two spinners and the hero.
+
+Reduced motion (`MediaQuery.disableAnimations`, `AppMotion.reduced`): page
+transitions stop (iOS keeps its slide, which carries the swipe back), cards
+and chips change without a tween, sheets use a 120 ms plain slide, the spinners
+become still icons, the hero diagram stands still with its packets parked
+halfway. zentoast's own entrance is the one thing it cannot switch off.
+
+## Layout
+
+Breakpoints (window width): **compact** < 640 ≤ **medium** < 1024 ≤
+**expanded**; docs get a third column from 1280 (`AppTokens.wideBreakpoint`).
+`AppWindowSize.of(context)` tells which. Columns: content ≤ 880
+(`contentMaxWidth`), prose ≤ 720 (`readingMaxWidth`), full pages ≤ 1200
+(`pageMaxWidth`), docs sidebar 272, on-page TOC 224, sheets ≤ 640, dialogs ≤
+560, toasts 380.
+
+### The app shell (`AppShell`)
+
+- **Phone**: the masthead (app bar on the paper, 2 px ink rule under it), the
+  body at full width, a bottom bar (2 px rule on top; the selected
+  destination on a yellow sticker). At most 5 destinations, at most 2 actions
+  in the masthead — put the rest in a menu.
+- **Tablet**: the masthead over a rail (icons with labels, yellow sticker for
+  the selected one, 2 px ink rule at its edge); the body at full width.
+- **Desktop**: the same, and the body is centered and capped at
+  `maxContentWidth` (880). A page that lays out its own columns (docs, landing)
+  passes `maxContentWidth: double.infinity`.
+- A `selectedIndex` outside the destinations selects nothing (a page that is
+  none of them). The rail scrolls on a short window instead of overflowing.
+- The floating action button sits bottom-right of the scaffold at every width.
+
+### The landing page
+
+Full width inside the shell (or without it), content capped at 1200 with
+24 px (phone 16 px) gutters.
+
+1. **Masthead**: `AppLogo()` (stacked) on the left; on the right `TextButton`s
+   Docs / Demo / GitHub (desktop), a menu `IconButton` on a phone, and the
+   theme switch (`LucideIcons.sun` / `moon`).
+2. **Hero** — desktop: two columns (7 : 5). Left: an eyebrow ("OFFLINE-FIRST
+   SYNC FOR DART & FLUTTER"), `displayLarge` "Read locally. Sync when ready.",
+   the lead paragraph (`AppTypography.lead`, ≤ 560 wide), `FilledButton`
+   "Quick start" and `OutlinedButton` "Try the demo", and the install line as
+   an `AppCodeBlock` (`bash`). Right: `AppSyncDiagram()` and, under it,
+   `AppSyncDiagram(scene: AppSyncScene.multi)`. Tablet: one column, the
+   diagrams under the buttons. **Phone**: `displaySmall` headline, the lead,
+   the two buttons stacked at full width, then the single-client diagram at
+   full width (it works from 280 px); the multi-client one comes further down.
+3. **Features**: an `AppSectionHeader` (eyebrow + title), then `AppCard`s in
+   3 / 2 / 1 columns (≥ 1024 / ≥ 640 / below) with 24 px gaps. A card: a
+   32 px sticker with the icon, the title on the same line, the text below.
+   Icons (the old site's emoji, in lucide): `send`, `gitMerge`, `database`,
+   `plug`, `puzzle`, `radioTower`, `scale`, `activity`.
+4. **How it works**: four steps, each an `AppStamp` ("01"…"04"), a title and a
+   sentence — in a row on a desktop, stacked on a phone — then the quick-start
+   code (`AppCodeBlock` with a `title`).
+5. **The family**: one flat card (`AppCard(raised: false)`) per package — the
+   name in `data` style, the version as a stamp, a sentence, links.
+6. **Footer**: a 2 px ink rule, the mark, the license line in `bodySmall`,
+   links as `TextButton`s.
+
+### The docs page
+
+Inside `AppShell(maxContentWidth: double.infinity)`, laid out by
+`AppDocsLayout(sidebar:, content:, toc:)`; `AppDocsColumns.of(context)` says
+which columns are showing.
+
+- **≥ 1280**: sidebar (272) | 2 px ink rule | text | hairline | on-page TOC
+  (224). **1024–1279**: sidebar | text. **< 1024**: the text alone.
+- **Sidebar** (scrolls on its own): the docs search field on top (a
+  `TextField` with `LucideIcons.search`, hint "Search the docs"), then the
+  pages in groups — group titles in `eyebrow` style (Getting started, Guides,
+  Deep dive, Reference) — each page an `AppListRow(dense: true)`; the current
+  page is `selected` (highlighter wash and a 4 px ink bar).
+- **Text column**: centered, prose ≤ 720 with 32 px gutters; an eyebrow with
+  the group, the page through `MarkdownWidget(config: AppMarkdownStyle.of(…),
+  markdownGenerator: AppMarkdownStyle.generator())`, then previous / next as
+  two `AppCard`s. Front matter is stripped before rendering.
+- **On-page TOC** (≥ 1280, scrolls on its own): "ON THIS PAGE" as an eyebrow,
+  the h2 and h3 headings as text links (h3 indented 12), the current section in
+  `titleSmall` with a 2 px ink bar at its start.
+- **Below 1024**: a "Contents" `IconButton` (`LucideIcons.panelLeft`) in the
+  masthead opens the sidebar as a sheet (`AppSheet.show`); the TOC folds into
+  an "On this page" `ExpansionTile` over the text; the search field moves to a
+  search `IconButton` in the masthead that opens the search route.
+- **Search results**: `AppListRow`s, the page and section as the title, the
+  snippet as the subtitle, both through `AppSearchMark`.
+
+## Components
+
+Every component is in `DesignGallery`; states are listed as they appear.
+
+- **Buttons** (Material, themed) — three weights and a danger:
+  `FilledButton` — the one main action: a yellow sticker, ink outline, 4 px
+  shadow. `OutlinedButton` — secondary: a sheet with an outline and the same
+  shadow (`ElevatedButton` looks the same). `TextButton` — tertiary and
+  "Cancel": flat ink, a wash on hover. `FilledButton(style:
+  AppButtonStyles.danger(context))` — only for the one destructive confirm,
+  inside the dialog or sheet that asks. `FilledButton.tonal` is not used (it
+  looks like `FilledButton`). States: hover (a light ink overlay), **pressed**
+  (the face moves 4 px onto its shadow, at once), focused (3 px focus-blue
+  outline), disabled (wash fill, faded ink, no shadow). Height 44, hit area
+  48. `IconButton`: 44 square, flat ink, always with a `tooltip`;
+  `IconButton.filled` is an ink square, `filledTonal` a yellow one.
+  `AppButtonStyles.compact` for dense rows (a code block's header).
+- **Cards** (`AppCard`) — a sheet with an outline and a 4 px shadow. States:
+  plain; interactive (`onTap`: sinks onto its shadow while pressed, focus
+  ring, a button to a screen reader); toned (`tone:` — a sticker, e.g. an
+  armed experiment in `accent`); flat (`raised: false` — outline only, for
+  cards inside cards and dense lists). Material `Card` looks the same through
+  the theme.
+- **List rows** (`AppListRow`) — rows lie on the page: no outline, no shadow,
+  hairline rules between. Leading (checkbox / icon) aligned with the title's
+  first line; title Space Grotesk 16 (2 lines), subtitle muted Inter 15 (2
+  lines), `meta` for chips and stamps, trailing actions. States: hover (wash),
+  pressed (ink 8 %), selected (highlighter wash + 4 px ink bar), focused (focus
+  ring), disabled (faded ink), `dense`. At least 44 tall. They work as
+  `SuperSliverList` items as they are (no intrinsic sizing anywhere).
+- **Sync-state chips** (`AppStatusChip`) — a sticker with icon and words:
+  `synced` (lime, cloud-check), `queued` (sky, cloud-upload), `retrying`
+  (orange, refresh), `conflict` (pink, git-merge), `error` (tomato,
+  octagon-alert), `offline` (putty, cloud-off). A screen maps its states and
+  may use its own words (below). With `onTap` it is 44 tall to hit, lifts a
+  2 px shadow on hover, shows the focus ring; with `tooltip` it explains
+  itself; `dense` for crowded rows; long labels ellipsize.
+- **Status pill** (`AppStatusPill`) — the masthead's sync summary: a small lamp
+  (lime online, sky syncing — a spinner while it syncs —, putty offline, tomato
+  "Sync failed"), the state, and "· N waiting". A sheet with an outline and a
+  2 px shadow; tapping opens the sync panel.
+- **Stamps** (`AppStamp`) — verdicts and labels in mono capitals on a
+  sticker: PASS, FAIL, ARMED, CHANGED, DART, `#channel`, "P1", "Due today".
+- **Chips** — `ChoiceChip` / `FilterChip`: a sheet with an ink outline;
+  selected is the yellow sticker with a 2 px shadow (no checkmark). Focus ring,
+  disabled faded.
+- **Inputs** — `TextField`: a sheet, 2 px ink outline, radius 4, floating
+  label. Focused: focus-blue outline and a 3 px focus-blue hard shadow. Error:
+  tomato-text outline, the message in bold `bodySmall`, and a tomato shadow
+  when focused. Disabled: faded outline. Checkbox: square, 2 px ink, filled
+  ink with a paper check. Switch: yellow track with an ink outline when on.
+  `SegmentedButton`: outlined, the selected segment yellow. Progress: ink on a
+  wash track, 6 px.
+- **Toasts** (`AppToast.show`) — a sticker in the kind's tone, 2 px sticker-ink
+  outline, 6 px hard shadow, radius 10: an icon in a small white box, the
+  message in Space Grotesk 15 bold, the detail in Inter 13.5 (3 lines), a close
+  button (44 px). Kinds: `success` (lime, check), `info` (sky, info),
+  `warning` (orange, triangle), `error` (tomato, octagon). Phone: at the top,
+  full width, swipe up to dismiss. Wider: the bottom-right corner, 380 wide,
+  stacked. Each stays 5 s; hover or touch holds the stack. Toasts are for
+  results nobody has to act on; a problem that needs action is a callout or a
+  sheet.
+- **Sheets** (`AppSheet`) — a sheet of paper that slides up: 2 px ink outline,
+  radius 10 on top, a drag handle, never under the status bar and always with a
+  strip of the page above it. Phone: edge to edge, clear of the home
+  indicator, above the keyboard. Wider: floating, centered, at most 640 wide,
+  24 above the bottom edge, all corners rounded and a 6 px shadow. The content
+  scrolls inside the sheet. **A sheet with content of its own is a route**
+  (`AppSheet.page` from the router — the back button closes it, a refresh
+  brings it back, a link opens it); `AppSheet.show` only for a pick list or a
+  one-line confirmation. `dismissible: false` ignores the barrier and back
+  and springs back when dragged; its content must offer the way out.
+  `AppSheetLayout(title:, body:, actions:)` gives a sheet a header with a
+  close button, a scrolling body and actions pinned under a 2 px rule.
+- **Dialogs** (`showDialog` + `AlertDialog`, themed) — a sheet, 2 px outline,
+  6 px shadow, radius 6, ≤ 560 wide; title in `headlineSmall`; actions
+  `TextButton` (way back) then the main button. Keep dialogs for confirmations;
+  anything with fields is a sheet route.
+- **Empty and error states** (`AppEmptyState`, `AppEmptyState.error`) — an
+  icon on a 64 px raised square (tomato sticker for errors), a `titleLarge`
+  title, one sentence that says what to do, at most one action. Centered, ≤ 440
+  wide, scrolls if the space is short; in a sliver list put it in
+  `SliverFillRemaining(hasScrollBody: false)`.
+- **Code blocks** (`AppCodeBlock`) — a raised sheet: a wash header with the
+  language as a yellow stamp, the file name in `data` style and Copy (it turns
+  into "Copied" with a check for 2 s; an icon button when the header is
+  narrow); the code in JetBrains Mono 13.5 with syntax colors from the tone
+  inks (keywords info blue and bold, strings positive green, numbers conflict
+  pink, types caution, comments muted, meta negative), all ≥ 4.5:1; long lines
+  scroll sideways with a scrollbar, nothing wraps; selectable. Unknown
+  languages (mermaid, text) show as plain text.
+- **Docs Markdown** (`AppMarkdownStyle`) — `prose` paragraphs; h1
+  `headlineLarge` with an ink rule under it, h2 `headlineSmall` with a hairline
+  rule and 24 of space above, h3 `titleLarge`, h4–h6 titles; inline code in
+  mono on the wash; links in the link blue, underlined; bullets are small ink
+  squares (hollow at the second level, a dash at the third), numbers in mono;
+  fenced code as `AppCodeBlock`; tables in an `AppTableFrame` (2 px outline,
+  wash header row, hairline rules, cells wrap at 320, the table scrolls
+  sideways when wider than the column); every blockquote is an `AppCallout`
+  toned by its first word (Important / Warning / Caution → caution, Note /
+  Info → info, Tip → positive, Danger → negative, anything else a plain note);
+  `---` is a 2 px ink rule. Pass `onLinkTap` to route the docs' own
+  `./page.md#anchor` links.
+- **Callouts** (`AppCallout`) — a calm box (sheet, 2 px outline, no shadow)
+  with a small tone sticker for the icon, so a long note stays readable in
+  both themes.
+- **The search mark** (`AppSearchMark`) — a matched `SearchSegment` is drawn
+  with the highlighter: yellow behind sticker ink, one weight bolder; the rest
+  plain. `AppSearchMark.span` for a `Text.rich` of your own.
+- **Scenario results** (`AppResultRow`) — a card per scenario: the id in mono,
+  the title, a stamp with the verdict (NOT RUN putty, RUNNING sky with a
+  spinner, PASS lime, FAIL tomato), "Expected: …", the evidence in mono on a
+  wash with a 4 px bar (tomato for a fail), and "Run S3" (disabled while it
+  runs). A screen reader, and a test, hear "S3 result: PASS".
+- **Choices** (`AppChoiceCard`) — one of a few options with what it holds:
+  "LOCAL" / "SERVER" in the merge editor, a user on the sign-in screen.
+  Selected is the yellow sticker with a checked square and a 2 px shadow.
+- **Logo** (`AppLogo`) — the mark (two sheets, the yellow copy drifted) and the
+  package name in JetBrains Mono Bold, "sync_drift" under the highlighter.
+  `AppLogo()` stacks the name for the masthead, `AppLogo.hero()` prints it on
+  one line, `AppLogo.mark()` is the mark alone. The same mark as a file, for
+  a favicon or the web manifest, is `assets/design/logo/mark.svg` (not a
+  Flutter asset, so it costs the bundle nothing).
+- **Hero diagram** (`AppSyncDiagram`) — the old site's animation in this print:
+  a device and a server (or a phone, a tablet and a laptop) as raised boxes,
+  joined by ink lines with arrowheads; square packets travel on them —
+  yellow up (push), lime down (pull) — with the old timings (3 s cycles, 1 s
+  apart; 3–4 s per device in the multi scene); a legend under it. One ticker;
+  still with reduced motion.
+- **Section headers** (`AppSectionHeader`) — like a newspaper's: a 2 px ink
+  rule, an optional eyebrow, the title in `headlineSmall`, a muted subtitle.
+  `dense` is a list group's head: `titleSmall`, the count in mono, a hairline.
+
+### todo_advanced's screens in these parts
+
+| Screen part | Build it with |
+|---|---|
+| Item sync chip | `AppStatusChip`: synced → `synced`; only on this device / changes not sent / delete not sent → `queued` with those words; waiting to retry → `retrying`; stuck → `error`, "Stuck"; conflict → `conflict`, "Conflict — needs your decision". `tooltip`: the state's explanation; `onTap`: the item's sync sheet route. |
+| App bar sync summary | `AppStatusPill` (idle + connected → `online`, syncing → `syncing`, error → `error`, connection switched off → `offline`; `pending`) and an `IconButton` for the log. Conflicts waiting: an `AppStamp('2 conflicts', tone: AppTone.conflict)`. |
+| Todo / note rows | `AppListRow` in a sliver list: checkbox leading, title (struck through and muted when done), description subtitle, `meta` = the sync chip, the due date as an `AppStamp` with `LucideIcons.calendar` (tomato overdue, orange today, putty later) and the priority as a stamp ("P1" tomato … "P5" putty), trailing delete `IconButton`. |
+| Todo / note form | A sheet route with `AppSheetLayout`: `TextField`s, the priority as a `SegmentedButton`, the due date through the themed date picker, Save as the `FilledButton`. |
+| Conflict | A sheet route, `dismissible: false`, `AppSheetLayout`: the fields side by side with an `AppStamp('Changed', tone: AppTone.caution)` on each that differs; the merge editor as pairs of `AppChoiceCard` (LOCAL / SERVER) per field; actions "Use server" (`OutlinedButton`), "Apply merge" or "Use local" (`FilledButton`). A deleted-here conflict asks one question with "Keep their version" / "Delete anyway" (`AppButtonStyles.danger`). |
+| Sync panel, item sheet | Sheet routes with `AppSheetLayout`: switches as `SwitchListTile`, intervals as `ChoiceChip`s, reasons as `AppCallout`, queued operations as flat `AppCard`s with times in `data` style. |
+| Lab experiments | `AppCard` per experiment (armed: `tone: AppTone.accent` and an "Armed" stamp); "Do this" / "You should see" / "What must not happen" as icon lines, the last in the negative text color. |
+| Scenario runners | A summary line, a "Run all" `FilledButton`, then `AppResultRow`s. |
+| Search | The search `TextField`, kinds as `ChoiceChip`s, sort as a `SegmentedButton`, channels as `FilterChip`s, the result line in `data` style, hits as `AppListRow` with `AppSearchMark`, groups under dense `AppSectionHeader`s with their counts. |
+| Sign-in | `AppLogo`, a `headlineSmall` question, the users as `AppChoiceCard`s ("data on this device" as the value), "Another name" `TextField`, "Sign in" `FilledButton`; a failure as a negative `AppCallout`. |
+| Sync log | `AppListRow(dense: true)` per entry, the level as a leading icon in its tone's text color (info / caution / negative), the time in `data` style; `AppEmptyState` when empty. |
+
+## Accessibility
+
+- **Contrast**: every text role ≥ 4.5:1 on every surface it is used on, in both
+  themes; outlines, the focus ring and the shadow ≥ 3:1 against the page (the
+  tables above; asserted in `test/design/contrast_test.dart`). Color is never
+  the only signal: every state also has an icon and words.
+- **Focus**: every control shows a 3 px focus-blue ring (`AppColors.focus`) —
+  buttons, chips, cards, rows, the pill. Nothing removes it.
+- **Targets**: 44 px minimum for everything tappable (`AppTokens.minTarget`;
+  Material's padded tap target makes buttons 48). Small visuals like chips keep
+  their size and take a 44 px hit area.
+- **Text size**: nothing has a fixed text height; every component is tested at
+  320 px wide with text at 1.5×. Long words ellipsize in chips and stamps,
+  wrap elsewhere.
+- **Reduced motion**: see Motion.
+- **Semantics**: toasts are live regions; chips, the pill and result stamps
+  read as one sentence ("S3 result: PASS", "Syncing, 3 waiting"); section
+  headers are headers; the logo reads as the package name.
+
+## What the app root needs
+
+```dart
+void main() {
+  AppFonts.registerLicenses();
+  runApp(ToastProvider.create(child: const App())); // zentoast
+}
+
+MaterialApp.router(
+  theme: AppTheme.light(),
+  darkTheme: AppTheme.dark(),
+  themeMode: …,
+  scrollBehavior: const AppScrollBehavior(),              // scrollbars everywhere
+  builder: (context, child) => AppToastLayer(child: child!), // where toasts appear
+  routerConfig: …,
+);
+```
+
+- `ToastProvider.create` around the app is zentoast's provider;
+  `AppToastLayer` uses it, or makes one when there is none. The layer must be
+  in `MaterialApp.builder` (under the theme, over the navigator) — without it
+  `AppToast.show` falls back to a snack bar.
+- `AppScrollBehavior` shows scrollbars on every platform and in both
+  directions (always visible on desktops, while scrolling on phones) and keeps
+  Material's physics, which stupid_simple_sheet relies on. Do not put another
+  `ScrollConfiguration` inside a sheet.
+- Sheet routes: `StackTransition.custom(builder: …, pageBuilder: (context,
+  key, child) => AppSheet.page(key: key, child: child))` on a route that mixes
+  in `RouteTransition`. A sheet page that is there when the navigator is
+  built (after a refresh) opens without animation, fully open.
+- The `assets:` list in `pubspec.yaml` already holds the fonts' license texts;
+  add other assets to the same list.
+
+## Before a screen is done
+
+- [ ] No `Color(…)`, `Colors.*` (but `transparent`), font size, font family,
+      or literal number for padding, gap or radius in the screen: only
+      `AppTokens`, `AppColors.of`, the text theme, `AppTypography.of`.
+- [ ] Icons are `LucideIcons.*` (default weight), sized from `AppTokens.icon*`;
+      every `IconButton` has a tooltip.
+- [ ] Looked at 320, 390, 900 and 1440 wide, light and dark, and at 1.5× text:
+      nothing overflows, nothing is cut without an ellipsis.
+- [ ] Every tappable thing is ≥ 44 px and shows the focus ring from the
+      keyboard.
+- [ ] Loading, empty and error states exist (`AppEmptyState`,
+      `AppEmptyState.error`).
+- [ ] Item sync state is an `AppStatusChip`, connection state the
+      `AppStatusPill`, verdicts `AppStamp`s.
+- [ ] A form or a decision is a sheet route (`AppSheet.page`); `AppSheet.show`
+      only for pick lists and one-line confirmations; every sheet has a way
+      out.
+- [ ] Toasts only for results nobody must act on; destructive actions are
+      confirmed with `AppButtonStyles.danger`.
+- [ ] Lists keep room for shadows (padding ≥ `shadowMd` right and below, gaps
+      ≥ `spaceSm`), rows are `AppListRow` or cards.
+- [ ] No animation of your own; checked with reduced motion.

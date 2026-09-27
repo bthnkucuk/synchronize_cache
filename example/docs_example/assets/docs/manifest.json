@@ -1,0 +1,133 @@
+{
+  "generatedFrom": "docs/",
+  "pages": [
+    {
+      "slug": "quick-start",
+      "title": "Quick Start",
+      "label": "Quick Start",
+      "group": "Getting Started",
+      "order": 0,
+      "hash": "0a34b1455d8afab4"
+    },
+    {
+      "slug": "database-tables",
+      "title": "Database and Tables",
+      "label": "Database & Tables",
+      "group": "Getting Started",
+      "order": 1,
+      "hash": "900102314178f5eb"
+    },
+    {
+      "slug": "simple-cache",
+      "title": "Simple Cache",
+      "label": "Simple Cache",
+      "group": "Guides",
+      "order": 2,
+      "hash": "769c15e6640ff2b9"
+    },
+    {
+      "slug": "advanced-cache",
+      "title": "Advanced Cache",
+      "label": "Advanced Cache",
+      "group": "Guides",
+      "order": 3,
+      "hash": "522bea31756bce55"
+    },
+    {
+      "slug": "conflict-resolution",
+      "title": "Conflict Resolution",
+      "label": "Conflict Resolution",
+      "group": "Guides",
+      "order": 4,
+      "hash": "78dce93656dbd6a8"
+    },
+    {
+      "slug": "backend-transport",
+      "title": "Backend and Transport",
+      "label": "Backend & Transport",
+      "group": "Guides",
+      "order": 5,
+      "hash": "39e21cfdbb3e0f9e"
+    },
+    {
+      "slug": "flutter-integration",
+      "title": "Flutter Integration",
+      "label": "Flutter Integration",
+      "group": "Guides",
+      "order": 6,
+      "hash": "92f82e3665a2b33e"
+    },
+    {
+      "slug": "testing",
+      "title": "Testing",
+      "label": "Testing",
+      "group": "Guides",
+      "order": 7,
+      "hash": "f409ee86b93c8605"
+    },
+    {
+      "slug": "search-engine",
+      "title": "SearchEngine: Indexing and Querying",
+      "label": "Search",
+      "group": "Guides",
+      "order": 8,
+      "hash": "e2861ab910e5c9b7"
+    },
+    {
+      "slug": "sync-engine",
+      "title": "SyncEngine: Lifecycle and Services",
+      "label": "SyncEngine Lifecycle",
+      "group": "Deep Dive",
+      "order": 9,
+      "hash": "2852752308de2adf"
+    },
+    {
+      "slug": "events-exceptions",
+      "title": "Events and exceptions: complete reference",
+      "label": "Events & Exceptions",
+      "group": "Deep Dive",
+      "order": 10,
+      "hash": "7eced2438373588a"
+    },
+    {
+      "slug": "performance",
+      "title": "Performance and Optimization",
+      "label": "Performance & Optimization",
+      "group": "Deep Dive",
+      "order": 11,
+      "hash": "27b652cc985f249e"
+    },
+    {
+      "slug": "migration",
+      "title": "Migrations and Schema Evolution",
+      "label": "Migration & Schema",
+      "group": "Deep Dive",
+      "order": 12,
+      "hash": "55825e71d7e3be06"
+    },
+    {
+      "slug": "architecture",
+      "title": "Architecture and Internals",
+      "label": "Architecture & Internals",
+      "group": "Deep Dive",
+      "order": 13,
+      "hash": "092f81d37385a0bc"
+    },
+    {
+      "slug": "troubleshooting",
+      "title": "Troubleshooting & FAQ",
+      "label": "Troubleshooting & FAQ",
+      "group": "Reference",
+      "order": 14,
+      "hash": "1f2a214460a2c22c"
+    },
+    {
+      "slug": "comparison",
+      "title": "vs Alternatives",
+      "label": "vs Alternatives",
+      "group": "Reference",
+      "order": 15,
+      "hash": "6089bf16b321e4cc"
+    }
+  ]
+}

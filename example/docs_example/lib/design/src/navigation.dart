@@ -1,0 +1,173 @@
+import 'package:flutter/material.dart';
+
+import 'colors.dart';
+import 'tokens.dart';
+
+/// One destination of the app's navigation: what [AppNavRail] and
+/// [AppBottomBar] show for it.
+class AppDestination {
+  const AppDestination({
+    required this.label,
+    required this.icon,
+    required this.selectedIcon,
+  });
+
+  final String label;
+  final Widget icon;
+  final Widget selectedIcon;
+}
+
+/// The masthead: the app bar on the paper, closed by a 2 px ink rule (the
+/// theme's), its actions kept off the window's edge.
+///
+/// A piece, not a frame: the layout route that owns the screen puts it in
+/// its `Scaffold` as the `appBar`, next to an [AppNavRail] or an
+/// [AppBottomBar] and the content.
+class AppMasthead extends StatelessWidget implements PreferredSizeWidget {
+  const AppMasthead({
+    super.key,
+    this.title,
+    this.leading,
+    this.search,
+    this.actions = const [],
+  });
+
+  final Widget? title;
+
+  /// The leading widget; a back button is implied when the route can pop
+  /// and this is null.
+  final Widget? leading;
+
+  /// The search trigger — an icon button, or a field — first of the
+  /// actions, where a reader looks for it.
+  final Widget? search;
+
+  /// The rest of the actions, after [search].
+  final List<Widget> actions;
+
+  @override
+  Size get preferredSize => const Size.fromHeight(AppTokens.appBarHeight);
+
+  @override
+  Widget build(BuildContext context) => AppBar(
+    title: title,
+    leading: leading,
+    actions: [
+      ?search,
+      ...actions,
+      const SizedBox(width: AppTokens.spaceSm),
+    ],
+  );
+}
+
+/// The navigation of a tablet or a desktop: the destinations with their
+/// labels, the selected one on a yellow sticker, and a 2 px ink rule at the
+/// rail's edge. It scrolls on a short window instead of overflowing.
+///
+/// Which destination is selected and what a tap does belong to the router.
+/// A [selectedIndex] outside [destinations] — a page that is none of them —
+/// selects nothing.
+class AppNavRail extends StatelessWidget {
+  const AppNavRail({
+    super.key,
+    required this.destinations,
+    required this.selectedIndex,
+    required this.onDestinationSelected,
+  });
+
+  final List<AppDestination> destinations;
+  final int selectedIndex;
+  final ValueChanged<int> onDestinationSelected;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      NavigationRail(
+        selectedIndex: _selectedIn(destinations, selectedIndex),
+        onDestinationSelected: onDestinationSelected,
+        scrollable: true,
+        destinations: [
+          for (final destination in destinations)
+            NavigationRailDestination(
+              icon: destination.icon,
+              selectedIcon: destination.selectedIcon,
+              label: Text(destination.label),
+            ),
+        ],
+      ),
+      VerticalDivider(
+        width: AppTokens.borderWidth,
+        thickness: AppTokens.borderWidth,
+        color: AppColors.of(context).ink,
+      ),
+    ],
+  );
+}
+
+/// The navigation of a phone: a bottom bar under a 2 px ink rule, the
+/// selected destination on a yellow sticker.
+///
+/// A [selectedIndex] outside [destinations] selects nothing.
+class AppBottomBar extends StatelessWidget {
+  const AppBottomBar({
+    super.key,
+    required this.destinations,
+    required this.selectedIndex,
+    required this.onDestinationSelected,
+  });
+
+  final List<AppDestination> destinations;
+  final int selectedIndex;
+  final ValueChanged<int> onDestinationSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final selected = _selectedIn(destinations, selectedIndex);
+    final none = selected == null;
+    Widget bar = NavigationBar(
+      selectedIndex: selected ?? 0,
+      onDestinationSelected: onDestinationSelected,
+      destinations: [
+        for (final destination in destinations)
+          NavigationDestination(
+            icon: destination.icon,
+            selectedIcon: none ? destination.icon : destination.selectedIcon,
+            label: destination.label,
+          ),
+      ],
+    );
+    if (none) {
+      // NavigationBar always selects something; on a page that is none of
+      // its destinations, draw the first one as unselected.
+      final theme = NavigationBarTheme.of(context);
+      final label = Theme.of(context).textTheme.labelMedium!
+          .copyWith(color: colors.inkMuted);
+      bar = NavigationBarTheme(
+        data: theme.copyWith(
+          indicatorColor: Colors.transparent,
+          indicatorShape: const RoundedRectangleBorder(),
+          iconTheme: WidgetStatePropertyAll(
+            IconThemeData(color: colors.ink, size: 22),
+          ),
+          labelTextStyle: WidgetStatePropertyAll(label),
+        ),
+        child: bar,
+      );
+    }
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(
+          top: BorderSide(color: colors.ink, width: AppTokens.borderWidth),
+        ),
+      ),
+      child: bar,
+    );
+  }
+}
+
+/// [index] when it is one of [destinations], `null` when it is none.
+int? _selectedIn(List<AppDestination> destinations, int index) =>
+    index >= 0 && index < destinations.length ? index : null;

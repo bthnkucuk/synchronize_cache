@@ -17,5 +17,6 @@ workspace:
   - example/todo_simple_new/frontend
   - example/todo_advanced/backend
   - example/todo_advanced/frontend
+  - example/docs_example
 dev_dependencies:
   lints: ^6.1.0

@@ -1,0 +1,67 @@
+import 'package:flutter/material.dart';
+
+import 'colors.dart';
+
+/// Dialogs: a decision — "Discard this change?", "Forget alice on this
+/// device?" — over the page that asked.
+///
+/// A dialog is a place, as a sheet is: a ROUTE with a path
+/// (`/app/users/:id/forget`), which the router presents through [page] —
+/// with zenrouter, `StackTransition.custom(builder: …, pageBuilder:
+/// (context, key, child) => AppDialog.page(key: key, child: child))` on a
+/// route that mixes in `RouteTransition`. Back closes it, a refresh brings it
+/// back over its page, a link opens it; nothing opens one imperatively.
+///
+/// Its content is an `AlertDialog`, which the theme draws as the design's
+/// dialog: a sheet of paper, 2 px ink outline, 6 px shadow, radius 6, at most
+/// 560 wide — the title, one or two sentences, the way back and then the main
+/// action. Keep dialogs for confirmations; anything with fields is a sheet.
+abstract final class AppDialog {
+  /// The page of a dialog route. [key] is the route's key; [child] the
+  /// dialog, an `AlertDialog`. A dialog that is not [dismissible] ignores
+  /// the barrier and the back gesture: its content has to offer the way out.
+  static Page<T> page<T>({
+    required LocalKey key,
+    required Widget child,
+    bool dismissible = true,
+    String? name,
+    String? restorationId,
+  }) => AppDialogPage<T>(
+    key: key,
+    dismissible: dismissible,
+    name: name,
+    restorationId: restorationId,
+    child: child,
+  );
+}
+
+/// A dialog route as a [Page], for a navigator driven by a router: Flutter's
+/// [DialogRoute] over the design's scrim. Build it with [AppDialog.page] —
+/// ire's `DialogPageX`.
+class AppDialogPage<T> extends Page<T> {
+  const AppDialogPage({
+    required this.child,
+    super.key,
+    this.dismissible = true,
+    super.name,
+    super.arguments,
+    super.restorationId,
+  });
+
+  /// The dialog.
+  final Widget child;
+
+  /// Whether a tap on the barrier or the back gesture closes it.
+  final bool dismissible;
+
+  @override
+  Route<T> createRoute(BuildContext context) => DialogRoute<T>(
+    context: context,
+    settings: this,
+    barrierDismissible: dismissible,
+    barrierColor: AppColors.of(context).scrim,
+    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+    builder: (_) =>
+        dismissible ? child : PopScope<T>(canPop: false, child: child),
+  );
+}

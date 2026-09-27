@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28" width="28" height="28">
+  <!-- The mark of offline_first_sync_drift (AppLogo): the original sheet,
+       and its copy in highlighter yellow, drifted down and to the right.
+       Same geometry as the Flutter painter in lib/design. -->
+  <rect x="9" y="9" width="17" height="17" rx="1" fill="#FFD93D" stroke="#151515" stroke-width="2"/>
+  <rect x="2" y="2" width="17" height="17" rx="1" fill="#FFFDF8" stroke="#151515" stroke-width="2"/>
+  <path d="M6 8H15M6 13H12" stroke="#151515" stroke-width="2" stroke-linecap="square"/>
+</svg>

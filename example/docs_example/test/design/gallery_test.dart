@@ -1,0 +1,117 @@
+import 'package:docs_example/design/design.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'harness.dart';
+
+const _sections = [
+  'Palette',
+  'Type',
+  'Space, radii, lines, shadows',
+  'Buttons',
+  'Inputs and controls',
+  'Chips, sync states, stamps',
+  'Cards',
+  'Lists',
+  'Callouts and choices',
+  'Scenario results',
+  'Empty and error states',
+  'Code',
+  'Docs page',
+  'Toasts, sheets, dialogs',
+  'Hero',
+];
+
+/// Tall enough that every section of the gallery is built at once.
+Size _tall(Size window) => Size(window.width, 24000);
+
+void main() {
+  for (final brightness in Brightness.values) {
+    for (final window in [narrowPhone, desktop]) {
+      testWidgets('the gallery shows every section in ${brightness.name} at '
+          '${window.width.toInt()} wide', (tester) async {
+        await pumpDesign(
+          tester,
+          const DesignGallery(),
+          brightness: brightness,
+          size: _tall(window),
+          scaffold: false,
+        );
+        await tester.pumpAndSettle();
+        for (final section in _sections) {
+          expect(
+            find.widgetWithText(AppSectionHeader, section),
+            findsOneWidget,
+            reason: section,
+          );
+        }
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
+  testWidgets('the gallery switches between light and dark', (tester) async {
+    await pumpDesign(
+      tester,
+      const DesignGallery(),
+      size: _tall(phone),
+      scaffold: false,
+    );
+    Brightness brightness() =>
+        Theme.of(tester.element(find.text('Palette'))).brightness;
+    expect(brightness(), Brightness.light);
+    await tester.tap(find.text('Dark'));
+    await tester.pumpAndSettle();
+    expect(brightness(), Brightness.dark);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the gallery asks for its sheets and its dialog — they are '
+      "the app's routes — and without anyone to ask, the buttons are off", (
+    tester,
+  ) async {
+    final asked = <String>[];
+    await pumpDesign(
+      tester,
+      DesignGallery(
+        onOpenSheet: () => asked.add('sheet'),
+        onOpenPicker: () => asked.add('picker'),
+        onOpenDialog: () => asked.add('dialog'),
+      ),
+      size: _tall(phone),
+      scaffold: false,
+    );
+    for (final label in [
+      'Open a sheet route',
+      'Open a picker route',
+      'Open a dialog route',
+    ]) {
+      await tester.tap(find.text(label));
+      await tester.pump();
+    }
+    expect(asked, ['sheet', 'picker', 'dialog']);
+    // Nothing opened in the gallery's own navigator.
+    expect(find.byType(AppSheetSurface), findsNothing);
+    expect(find.byType(AlertDialog), findsNothing);
+
+    await pumpDesign(
+      tester,
+      const DesignGallery(),
+      size: _tall(phone),
+      scaffold: false,
+    );
+    for (final label in [
+      'Open a sheet route',
+      'Open a picker route',
+      'Open a dialog route',
+    ]) {
+      final button = find.ancestor(
+        of: find.text(label),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is ButtonStyleButton,
+        ),
+      );
+      expect(tester.widget<ButtonStyleButton>(button).enabled, isFalse);
+    }
+  });
+}

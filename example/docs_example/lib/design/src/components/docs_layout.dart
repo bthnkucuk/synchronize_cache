@@ -1,0 +1,94 @@
+import 'package:flutter/material.dart';
+
+import '../colors.dart';
+import '../tokens.dart';
+
+/// Which columns a docs page shows at the window's width.
+enum AppDocsColumns {
+  /// Below [AppTokens.expandedBreakpoint]: the text alone. The page list
+  /// opens from a "Contents" button as a sheet, the table of contents sits
+  /// folded over the text.
+  single,
+
+  /// From [AppTokens.expandedBreakpoint]: the page list at the start.
+  withSidebar,
+
+  /// From [AppTokens.wideBreakpoint]: the page list, the text, and the
+  /// on-page table of contents at the end.
+  full;
+
+  static AppDocsColumns of(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    if (width >= AppTokens.wideBreakpoint) return AppDocsColumns.full;
+    if (width >= AppTokens.expandedBreakpoint) {
+      return AppDocsColumns.withSidebar;
+    }
+    return AppDocsColumns.single;
+  }
+
+  bool get showsSidebar => this != AppDocsColumns.single;
+  bool get showsToc => this == AppDocsColumns.full;
+}
+
+/// The frame of a docs page: the page list ([sidebar]), the text
+/// ([content]) and the on-page table of contents ([toc]), each shown when
+/// the window is wide enough for it (see [AppDocsColumns]).
+///
+/// The sidebar is [AppTokens.sidebarWidth] wide with the search field on
+/// top; the text column is centered and at most [AppTokens.readingMaxWidth]
+/// wide; the table of contents is [AppTokens.tocWidth] wide. Each column
+/// scrolls on its own, so [sidebar], [content] and [toc] are scroll views
+/// (or contain one). It takes the whole width it is given: the docs'
+/// layout route puts it under the masthead, uncapped.
+class AppDocsLayout extends StatelessWidget {
+  const AppDocsLayout({
+    super.key,
+    required this.content,
+    this.sidebar,
+    this.toc,
+  });
+
+  final Widget content;
+  final Widget? sidebar;
+  final Widget? toc;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final columns = AppDocsColumns.of(context);
+    final text = Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(
+          maxWidth: AppTokens.readingMaxWidth + 2 * AppTokens.spaceXl,
+        ),
+        child: content,
+      ),
+    );
+    final rule = VerticalDivider(
+      width: AppTokens.borderWidth,
+      thickness: AppTokens.borderWidth,
+      color: colors.ink,
+    );
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (columns.showsSidebar && sidebar != null) ...[
+          SizedBox(width: AppTokens.sidebarWidth, child: sidebar),
+          rule,
+        ],
+        // Keyed: the page keeps its state while the columns around it come
+        // and go with the window's width.
+        Expanded(key: const ValueKey('content'), child: text),
+        if (columns.showsToc && toc != null) ...[
+          VerticalDivider(
+            width: AppTokens.hairline,
+            thickness: AppTokens.hairline,
+            color: colors.rule,
+          ),
+          SizedBox(width: AppTokens.tocWidth, child: toc),
+        ],
+      ],
+    );
+  }
+}

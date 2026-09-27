@@ -1,0 +1,178 @@
+import 'dart:async';
+
+import 'package:docs_example/app.dart';
+import 'package:docs_example/config/di.dart';
+import 'package:docs_example/config/router/coordinator.dart';
+import 'package:docs_example/config/router/sticky_query.dart';
+import 'package:docs_example/config/theme/theme_mode_cubit.dart';
+import 'package:docs_example/core/device.dart';
+import 'package:docs_example/database/database.dart';
+import 'package:docs_example/database/device_database.dart';
+import 'package:docs_example/features/docs/cubit/docs_index.dart';
+import 'package:docs_example/features/docs/data/docs_library.dart';
+import 'package:docs_example/features/docs/data/docs_source.dart';
+import 'package:docs_example/features/session/cubit/session_cubit.dart';
+import 'package:docs_example/features/session/data/auth_client.dart';
+import 'package:docs_example/features/session/data/device_settings.dart';
+import 'package:docs_example/features/session/data/session.dart';
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:zentoast/zentoast.dart';
+
+import 'docs_bundle.dart';
+import 'fake_backend.dart';
+
+/// Widths the tests look at the app in.
+enum TestScreen {
+  narrow(Size(320, 640)),
+  phone(Size(390, 844)),
+  tablet(Size(900, 1000)),
+  desktop(Size(1440, 900));
+
+  const new(this.size);
+
+  final Size size;
+}
+
+/// The app as `bootstrap` builds it — the same services in `DI`, the same
+/// `App` — with in-memory databases, the pages from [DocsTestBundle], a
+/// backend that lives in memory, and no live feed.
+///
+/// A widget test runs in a fake-async zone, and a future of another zone
+/// never completes in it. So nothing here touches a database until [pump]:
+/// every database is opened, signed in and closed from the test's own zone,
+/// the fake clock driving it ([drive]). The docs index is not started: a
+/// test that searches starts it with `drive(tester, docsIndex.start())`.
+/// The devtools are off, as in a run without `ZENROUTER_DEVTOOLS`.
+final class TestApp {
+  new({
+    required DocsTestBundle bundle,
+    this.device = const Device('A'),
+    this.signedIn,
+    ThemeMode themeMode = ThemeMode.light,
+  }) {
+    deviceDb = DeviceDatabase(NativeDatabase.memory());
+    settings = DeviceSettings(deviceDb);
+    final backendUrl = Uri.parse('http://backend.test');
+    final environment = SessionEnvironment(
+      backendUrl: backendUrl,
+      device: device,
+      auth: AuthClient(backendUrl: backendUrl, client: backend.client),
+      openDatabase: (_) => AppDatabase(NativeDatabase.memory()),
+      client: backend.client,
+      liveUpdates: false,
+    );
+    docs = DocsLibrary(AssetDocsSource(bundle: bundle));
+    theme = ThemeModeCubit(initial: themeMode, save: (_) async {});
+    session = SessionCubit(
+      device: device,
+      settings: settings,
+      openSession: (userId) => Session.open(environment, userId: userId),
+      deleteDatabase: (_) async {},
+      releaseScreens: () async {},
+    );
+    docsIndex = DocsIndex(db: deviceDb, library: docs);
+  }
+
+  final Device device;
+
+  /// Who was signed in when the app last ran — signed in again at startup.
+  final String? signedIn;
+
+  final backend = FakeBackend();
+  late final DeviceDatabase deviceDb;
+  late final DeviceSettings settings;
+  late final DocsLibrary docs;
+  late final ThemeModeCubit theme;
+  late final SessionCubit session;
+  late final DocsIndex docsIndex;
+  late AppCoordinator coordinator;
+
+  /// Pumps the app opened at [location] — the URL a browser would load, or
+  /// reload — on [screen].
+  Future<void> pump(
+    WidgetTester tester, {
+    String location = '/',
+    TestScreen screen = TestScreen.desktop,
+  }) async {
+    tester.view
+      ..physicalSize = screen.size
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    tester.binding.platformDispatcher.defaultRouteNameTestValue = location;
+    addTearDown(
+      tester.binding.platformDispatcher.clearDefaultRouteNameTestValue,
+    );
+    final query = Uri.parse(location).queryParameters;
+    StickyQuery.configure({
+      if (query.containsKey('device')) 'device': query['device']!,
+    });
+    addTearDown(() => StickyQuery.configure(const {}));
+
+    final signedIn = this.signedIn;
+    if (signedIn != null) {
+      await drive(tester, settings.rememberSignIn(signedIn));
+    }
+    await drive(tester, session.restore());
+
+    registerDependencies(
+      device: device,
+      deviceDb: deviceDb,
+      settings: settings,
+      themeMode: theme,
+      session: session,
+      docs: docs,
+      docsIndex: docsIndex,
+    );
+    coordinator = DI.coordinator;
+    await tester.pumpWidget(ToastProvider.create(child: const App()));
+    await settle(tester);
+  }
+
+  /// Lets the router, the rules and the pages finish what they started.
+  Future<void> settle(WidgetTester tester) async {
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+  }
+
+  /// Waits for [future] — work of the app's databases — while the fake
+  /// clock moves on, so its timers and microtasks run.
+  static Future<T> drive<T>(WidgetTester tester, Future<T> future) async {
+    var done = false;
+    T? value;
+    Object? error;
+    StackTrace? stackTrace;
+    future.then(
+      (result) {
+        value = result;
+        done = true;
+      },
+      onError: (Object e, StackTrace s) {
+        error = e;
+        stackTrace = s;
+        done = true;
+      },
+    );
+    for (var i = 0; i < 500 && !done; i++) {
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    if (!done) throw TimeoutException('$future did not complete');
+    if (error != null) Error.throwWithStackTrace(error!, stackTrace!);
+    return value as T;
+  }
+
+  /// Where the app is, as the address bar shows it.
+  Uri get location => coordinator.currentUri;
+
+  /// Takes the app down: the widget tree, then the router, then the
+  /// session and the databases — in the zone they were used in — and
+  /// forgets the services.
+  Future<void> close(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox());
+    coordinator.dispose();
+    await drive(tester, closeDependencies());
+    await tester.pump(const Duration(seconds: 1));
+  }
+}
