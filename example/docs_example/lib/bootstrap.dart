@@ -28,9 +28,13 @@ Future<void> bootstrap() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   // On the web Flutter builds the accessibility tree only after the user
-  // opts in. Built up front, screen readers — and browser automation — see
-  // the pages at once.
-  if (kIsWeb) SemanticsBinding.instance.ensureSemantics();
+  // opts in through its own hidden control, and screen readers do. Building
+  // it up front for everyone costs DOM work on every scrolled frame, so it
+  // is only done for a build that asks — browser automation does, with
+  // `--dart-define=WEB_SEMANTICS=true`.
+  if (kIsWeb && const bool.fromEnvironment('WEB_SEMANTICS')) {
+    SemanticsBinding.instance.ensureSemantics();
+  }
 
   AppFonts.registerLicenses();
 

@@ -1335,7 +1335,7 @@ final _demoItems = [for (final section in _demoSections) ...section.items];
 /// The tabs of the gallery's demos: the five sections pinned, seven items
 /// open — twelve, more than a strip shows at once.
 class _DemoTabs {
-  _DemoTabs()
+  new()
     : tabs = [
         for (final item in _demoItems)
           AppTab(id: item.id, label: item.label, icon: item.icon, pinned: true),
@@ -1420,7 +1420,7 @@ class _DemoTabs {
 }
 
 class _Window extends StatelessWidget {
-  const _Window();
+  const new();
 
   @override
   Widget build(BuildContext context) => Column(
@@ -1460,11 +1460,7 @@ class _Window extends StatelessWidget {
 /// A browser window of [size] — the page at that width — scaled down to
 /// fit the column.
 class _Viewport extends StatelessWidget {
-  const _Viewport({
-    required this.label,
-    required this.size,
-    required this.child,
-  });
+  const new({required this.label, required this.size, required this.child});
 
   final String label;
   final Size size;
@@ -1528,7 +1524,7 @@ class _Viewport extends StatelessWidget {
 /// A page of the site with the demo's window on it: the site's masthead
 /// over the window, gone while the window is maximized.
 class _WindowDemo extends StatefulWidget {
-  const _WindowDemo({this.maximized = false});
+  const new({this.maximized = false});
 
   final bool maximized;
 
@@ -1614,7 +1610,7 @@ class _WindowDemoState extends State<_WindowDemo> {
 
 /// What the gallery's window shows: the active tab's name and a few rows.
 class _DemoBody extends StatelessWidget {
-  const _DemoBody({required this.tab});
+  const new({required this.tab});
 
   final AppTab tab;
 
@@ -1675,7 +1671,7 @@ class _DemoBody extends StatelessWidget {
 }
 
 class _Tabs extends StatefulWidget {
-  const _Tabs();
+  const new();
 
   @override
   State<_Tabs> createState() => _TabsState();
@@ -1742,7 +1738,7 @@ class _TabsState extends State<_Tabs> {
 }
 
 class _Navigation extends StatefulWidget {
-  const _Navigation();
+  const new();
 
   @override
   State<_Navigation> createState() => _NavigationState();

@@ -1,3 +1,6 @@
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/components/chrome_scroll.dart';
+import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -5,15 +8,11 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import '../colors.dart';
-import '../tokens.dart';
-import 'chrome_scroll.dart';
-
 /// One tab of an [AppTabStrip]: what the tab shows. What it opens is the
 /// app's business — the strip only reports [id]s.
 @immutable
 class AppTab {
-  const AppTab({
+  const new({
     required this.id,
     required this.label,
     this.icon,
@@ -81,7 +80,7 @@ class AppTab {
 /// shown in its × tooltip as [shortcutHint] ("⌘W"); the strip does not
 /// bind it — the window's layout does.
 class AppTabStrip extends StatefulWidget {
-  const AppTabStrip({
+  const new({
     super.key,
     required this.tabs,
     required this.activeId,
@@ -386,7 +385,7 @@ class _AppTabStripState extends State<AppTabStrip> {
 /// One tab: a label on the strip, or — active — a sheet of the page below
 /// with an ink outline on three sides.
 class _TabView extends StatefulWidget {
-  const _TabView({
+  const new({
     super.key,
     required this.tab,
     required this.active,
@@ -570,7 +569,7 @@ class _TabViewState extends State<_TabView> {
 /// darkens under the pointer. Hidden, it keeps its room — hovering a tab
 /// moves nothing — and lets taps through to the tab.
 class _CloseButton extends StatefulWidget {
-  const _CloseButton({
+  const new({
     required this.visible,
     required this.tooltip,
     required this.onPressed,
@@ -640,7 +639,7 @@ class _CloseButtonState extends State<_CloseButton> {
 
 /// The mark of a tab with unsaved changes: a small orange sticker.
 class _DirtyMark extends StatelessWidget {
-  const _DirtyMark();
+  const new();
 
   @override
   Widget build(BuildContext context) {
@@ -664,7 +663,7 @@ class _DirtyMark extends StatelessWidget {
 /// The hairline between two tabs on the strip; none next to the active
 /// one. Always there, so a tab that becomes active moves nothing.
 class _Separator extends StatelessWidget {
-  const _Separator({required this.visible});
+  const new({required this.visible});
 
   final bool visible;
 

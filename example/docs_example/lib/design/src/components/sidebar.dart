@@ -1,31 +1,29 @@
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/components/list_row.dart';
+import 'package:docs_example/design/src/components/section_header.dart'
+    show groupDigits;
+import 'package:docs_example/design/src/components/status.dart';
+import 'package:docs_example/design/src/components/window.dart';
+import 'package:docs_example/design/src/hard_shadow.dart';
+import 'package:docs_example/design/src/tokens.dart';
+import 'package:docs_example/design/src/typography.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-
-import '../colors.dart';
-import '../hard_shadow.dart';
-import '../tokens.dart';
-import '../typography.dart';
-import 'list_row.dart';
-import 'section_header.dart' show groupDigits;
-import 'status.dart';
-import 'window.dart';
 
 /// A count next to a section in the window's navigation — changes waiting
 /// to be sent, conflicts waiting for a decision — printed as a sync-state
 /// chip of its [kind].
 @immutable
 class AppSidebarBadge {
-  const AppSidebarBadge({required this.kind, required this.count, this.label});
+  const new({required this.kind, required this.count, this.label});
 
   /// Changes of the section waiting in the outbox: a sky `queued` chip.
-  const AppSidebarBadge.pending(this.count, {this.label})
-    : kind = AppStatusKind.queued;
+  const new pending(this.count, {this.label}) : kind = AppStatusKind.queued;
 
   /// Conflicts of the section waiting for a decision: a pink `conflict`
   /// chip.
-  const AppSidebarBadge.conflicts(this.count, {this.label})
-    : kind = AppStatusKind.conflict;
+  const new conflicts(this.count, {this.label}) : kind = AppStatusKind.conflict;
 
   final AppStatusKind kind;
 
@@ -76,7 +74,7 @@ class AppSidebarBadge {
 /// [AppSidebar] and [AppWindowBottomBar] draw the same items.
 @immutable
 class AppSidebarItem {
-  const AppSidebarItem({
+  const new({
     required this.id,
     required this.label,
     required this.icon,
@@ -104,7 +102,7 @@ class AppSidebarItem {
 /// A group of [AppSidebarItem]s under an optional title.
 @immutable
 class AppSidebarSection {
-  const AppSidebarSection({this.title, required this.items});
+  const new({this.title, required this.items});
 
   /// Printed in capitals over the items (the docs sidebar's group titles);
   /// a hairline rule in its place on the rail.
@@ -141,7 +139,7 @@ String? _describe(List<AppSidebarBadge> badges) {
 ///
 /// A phone gets the same items in an [AppWindowBottomBar].
 class AppSidebar extends StatelessWidget {
-  const AppSidebar({
+  const new({
     super.key,
     required this.sections,
     required this.selectedId,
@@ -276,11 +274,7 @@ class AppSidebar extends StatelessWidget {
 /// An item of the open sidebar: a dense list row with the icon, the name
 /// and the counts as chips.
 class _OpenItem extends StatelessWidget {
-  const _OpenItem({
-    required this.item,
-    required this.selected,
-    required this.onTap,
-  });
+  const new({required this.item, required this.selected, required this.onTap});
 
   final AppSidebarItem item;
   final bool selected;
@@ -336,11 +330,7 @@ class _OpenItem extends StatelessWidget {
 /// An item of the rail: the icon on a sticker when selected, the most
 /// urgent count on its corner, the rest in the tooltip.
 class _RailItem extends StatefulWidget {
-  const _RailItem({
-    required this.item,
-    required this.selected,
-    required this.onTap,
-  });
+  const new({required this.item, required this.selected, required this.onTap});
 
   final AppSidebarItem item;
   final bool selected;
@@ -401,7 +391,7 @@ class _RailItemState extends State<_RailItem> {
 /// The foot of the sidebar: the button that collapses it to the rail or
 /// opens it again.
 class _CollapseToggle extends StatelessWidget {
-  const _CollapseToggle({required this.collapsed, required this.onChanged});
+  const new({required this.collapsed, required this.onChanged});
 
   final bool collapsed;
   final ValueChanged<bool> onChanged;
@@ -441,7 +431,7 @@ class _CollapseToggle extends StatelessWidget {
 /// a yellow sticker, the most urgent count on its corner. Keep it to five
 /// items.
 class AppWindowBottomBar extends StatelessWidget {
-  const AppWindowBottomBar({
+  const new({
     super.key,
     required this.items,
     required this.selectedId,
@@ -499,11 +489,7 @@ class AppWindowBottomBar extends StatelessWidget {
 }
 
 class _BarItem extends StatefulWidget {
-  const _BarItem({
-    required this.item,
-    required this.selected,
-    required this.onTap,
-  });
+  const new({required this.item, required this.selected, required this.onTap});
 
   final AppSidebarItem item;
   final bool selected;
@@ -590,7 +576,7 @@ class _BarItemState extends State<_BarItem> {
 /// A navigation icon: on the yellow sticker when selected, on the wash
 /// when hovered, with a count sticker on its corner.
 class _IconSticker extends StatelessWidget {
-  const _IconSticker({
+  const new({
     required this.icon,
     required this.selected,
     required this.hovered,
@@ -658,7 +644,7 @@ class _IconSticker extends StatelessWidget {
 
 /// A count on a navigation icon: a small sticker of the badge's tone.
 class _CountSticker extends StatelessWidget {
-  const _CountSticker({required this.badge});
+  const new({required this.badge});
 
   final AppSidebarBadge badge;
 

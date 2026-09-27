@@ -1,14 +1,13 @@
 import 'dart:math' as math;
 
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/components/chrome_scroll.dart';
+import 'package:docs_example/design/src/hard_shadow.dart';
+import 'package:docs_example/design/src/toast.dart';
+import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:zentoast/zentoast.dart';
-
-import '../colors.dart';
-import '../hard_shadow.dart';
-import '../toast.dart';
-import '../tokens.dart';
-import 'chrome_scroll.dart';
 
 /// The demo as an app of its own inside the site: a sheet of paper with a
 /// title bar, the app's navigation and its content.
@@ -49,7 +48,7 @@ import 'chrome_scroll.dart';
 /// breakpoints and maximizing keep the body's state: only the chrome around
 /// it changes.
 class AppWindow extends StatelessWidget {
-  const AppWindow({
+  const new({
     super.key,
     required this.title,
     required this.body,
@@ -275,7 +274,7 @@ class AppWindow extends StatelessWidget {
 }
 
 class _AppWindowScope extends InheritedWidget {
-  const _AppWindowScope({required this.size, required super.child});
+  const new({required this.size, required super.child});
 
   final AppWindowSize size;
 
@@ -287,7 +286,7 @@ class _AppWindowScope extends InheritedWidget {
 /// with [scopeToasts] the window's toasts appear over it (the provider is
 /// the window's, so a toast from the title bar lands here too).
 class _WindowBody extends StatelessWidget {
-  const _WindowBody({required this.scopeToasts, required this.child});
+  const new({required this.scopeToasts, required this.child});
 
   final bool scopeToasts;
   final Widget child;
@@ -305,7 +304,7 @@ enum _TitleSlot { name, leading, trailing, buttons }
 
 /// The title bar: the name, the pills, the window buttons.
 class _TitleBar extends StatelessWidget {
-  const _TitleBar({
+  const new({
     required this.title,
     required this.logo,
     required this.leading,
@@ -492,7 +491,7 @@ class _TitleBar extends StatelessWidget {
 /// The pills scroll sideways when they get less than they need; the name
 /// ends in an ellipsis.
 class _TitleBarLayout extends MultiChildLayoutDelegate {
-  _TitleBarLayout({required this.textDirection});
+  new({required this.textDirection});
 
   final TextDirection textDirection;
 
@@ -567,7 +566,7 @@ class _TitleBarLayout extends MultiChildLayoutDelegate {
 
 /// The pills of a slot in a row, [AppTokens.spaceSm] apart.
 class _Pills extends StatelessWidget {
-  const _Pills({required this.children});
+  const new({required this.children});
 
   final List<Widget> children;
 
@@ -587,7 +586,7 @@ class _Pills extends StatelessWidget {
 /// tone's sticker on hover — yellow to maximize, tomato to close — and
 /// sunk onto its shadow while pressed. [AppTokens.minTarget] square to hit.
 class _WindowButton extends StatefulWidget {
-  const _WindowButton({
+  const new({
     required this.icon,
     required this.tooltip,
     required this.tone,
