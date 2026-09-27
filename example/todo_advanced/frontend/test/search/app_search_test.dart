@@ -27,9 +27,9 @@ void main() {
   setUp(() async {
     db = createTestDatabase();
     search = createTestSearch(db);
-    todos = TodoRepository(db, todoSyncTable(db));
-    notes = NoteRepository(db, noteSyncTable(db));
-    await search.start();
+    todos = TodoRepository(db, todoSyncTable(db), userId: testUser);
+    notes = NoteRepository(db, noteSyncTable(db), userId: testUser);
+    await search.start(userId: testUser);
   });
 
   tearDown(() async {
@@ -215,7 +215,7 @@ void main() {
         ),
       );
       addTearDown(search.dispose);
-      await search.start();
+      await search.start(userId: testUser);
 
       await _noteWithAttachment(db, id: 'n1', title: 'Marble hearing');
       await search.indexNow();
@@ -234,7 +234,7 @@ void main() {
         maxTryCount: 1,
       );
       addTearDown(search.dispose);
-      await search.start();
+      await search.start(userId: testUser);
 
       await _noteWithAttachment(db, id: 'n1', title: 'Marble hearing');
       final stats = await search.indexNow();
@@ -253,7 +253,7 @@ void main() {
         maxTryCount: 2,
       );
       addTearDown(search.dispose);
-      await search.start();
+      await search.start(userId: testUser);
 
       await _noteWithAttachment(db, id: 'n1', title: 'Marble hearing');
       await search.indexNow();
@@ -279,7 +279,7 @@ void main() {
         maxTryCount: 2,
       );
       addTearDown(search.dispose);
-      await search.start();
+      await search.start(userId: testUser);
 
       await _noteWithAttachment(db, id: 'n1', title: 'Marble hearing');
       await search.indexNow();

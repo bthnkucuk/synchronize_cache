@@ -10,10 +10,15 @@ import '../database/database.dart';
 /// operation, and always hand `replaceAndEnqueue` the version that was
 /// edited (`baseUpdatedAt`) plus the fields that actually changed.
 class NoteRepository {
-  NoteRepository(this._db, SyncableTable<Note> syncTable)
+  /// [userId] is the signed-in user, stamped on every note created here —
+  /// see `TodoRepository`.
+  NoteRepository(this._db, SyncableTable<Note> syncTable, {this.userId})
     : _writer = SyncWriter<AppDatabase>(_db).forTable(syncTable);
 
   final AppDatabase _db;
+
+  /// Whose notes these are; `null` in tests that do not care.
+  final String? userId;
   final _uuid = const Uuid();
   final SyncEntityWriter<Note, AppDatabase> _writer;
 
@@ -52,6 +57,7 @@ class NoteRepository {
     final now = DateTime.now().toUtc();
     final note = Note(
       id: _uuid.v4(),
+      userId: userId,
       title: title,
       body: body,
       pinned: pinned,
@@ -81,6 +87,7 @@ class NoteRepository {
 
     final updated = Note(
       id: note.id,
+      userId: note.userId,
       title: title ?? note.title,
       // `body` is passed through as given so clearing it really clears it.
       body: body,

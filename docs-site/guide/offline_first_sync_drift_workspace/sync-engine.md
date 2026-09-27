@@ -759,6 +759,88 @@ void dispose() {
 
 ---
 
+## Users
+
+A device can be shared: one person signs out, another one signs in. The engine
+itself knows nothing about users. It keeps **one pull cursor per kind**
+(`sync_cursors`) and **one outbox** (`sync_outbox`) without a user column, and
+it sends whatever is queued with the token the transport returns at that
+moment. Several users in one database would therefore share both:
+
+- A change alice queued while offline would be pushed with bob's token after
+  a switch — into bob's account, or refused — but never as hers.
+- Avoiding that means flushing the outbox before every switch, which is
+  impossible offline, or throwing alice's unsent changes away.
+- The cursor of a kind says "pulled up to here". After a switch it points
+  into alice's history, so bob would miss everything older than it until a
+  full resync — and switching back would need another one.
+
+**Give every user a database of their own on each device.** Name it after the
+device and the user — the example app uses `todo_advanced_<device>_<user>` —
+and treat a switch as closing one database and opening another:
+
+```dart
+Future<void> closeUser(
+  SyncEngine<AppDatabase> engine,
+  AppDatabase db, {
+  Future<void>? syncInFlight, // the sync() you started, if one is running
+}) async {
+  engine.stopAuto();
+  // dispose() does not cancel a sync that is under way, and closing the
+  // database beneath it would fail it halfway: let it finish.
+  await syncInFlight;
+  engine.dispose();
+  // ...stop everything else that uses the database (a SearchEngine:
+  // stop(), then dispose()), and only then:
+  await db.close();
+}
+
+SyncEngine<AppDatabase> openUser(String userId, Credentials credentials) {
+  final db = AppDatabase.open(name: 'todo_advanced_${deviceId}_$userId');
+  return SyncEngine<AppDatabase>(
+    db: db,
+    transport: RestTransport(
+      base: apiUrl,
+      // Asked before every pull and push: a token renewed after a 401 is
+      // the one the very next request carries.
+      token: () async => 'Bearer ${credentials.token}',
+    ),
+    tables: [/* the same registrations as before */],
+  );
+}
+```
+
+What that keeps:
+
+- **Unsent changes wait for their user.** They stay in that user's outbox
+  until the user signs in again, and go out with the user's token. A switch
+  while offline loses nothing and sends nothing on anybody else's behalf.
+- **Switching back costs no pull.** Cursors, rows and outbox are where the
+  user left them; the next sync is an ordinary incremental one.
+- **Nothing else changes.** Conflict resolution, the retry budget and the
+  full resync behave per database exactly as they do with one user.
+
+The server has to do its part: stamp every record with the user of the token
+that wrote it, return only the caller's rows from a pull, and answer a request
+for another user's record the way it answers one for a record that does not
+exist. A `401` — a token that expired or was signed out — is environmental
+(`SyncErrorInfo.isEnvironmental`): the operation keeps its retry budget and
+waits, and after the app has signed in again the next sync delivers it.
+
+Removing a user from a device is closing their database and deleting it —
+the file natively, the IndexedDB or OPFS database on the web
+(`WasmDatabase.probe(...).deleteDatabase`). What was never sent goes with it;
+what reached the server comes back with the first sync after the next
+sign-in, which is a full resync of an empty database.
+
+> A per-user namespace inside one database — a user column on the outbox and
+> the cursors, and an engine bound to one user — would let users share a
+> database. It is a possible feature of the engine, not something it does
+> today; until then, one database per user is what keeps the guarantees
+> above.
+
+---
+
 ## SyncConfig — Configuration
 
 ```dart

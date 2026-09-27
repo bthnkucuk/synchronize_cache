@@ -34,17 +34,27 @@ typedef ChannelFactory = WebSocketChannel Function(Uri url);
 /// Turning it off is a feature, not a fallback: with live updates off the
 /// difference between "arrives instantly" and "arrives at the next sync"
 /// becomes something you can watch.
+///
+/// The feed is not signed in, so it carries every user's changes; a frame
+/// names the user whose record changed, and [userId]'s app pulls only for
+/// its own.
 class LiveUpdates extends ChangeNotifier {
   LiveUpdates({
     required Uri backendUrl,
     required this.onChanged,
     required this.log,
+    this.userId,
     ChannelFactory? connect,
     this.debounce = const Duration(milliseconds: 300),
   }) : _url = _feedUrl(backendUrl),
        _connect = connect ?? WebSocketChannel.connect;
 
   final Uri _url;
+
+  /// The signed-in user. A `changed` frame that names somebody else is
+  /// dropped: their records are not in this user's pull, so waking up for
+  /// them would only cost a request. `null` follows every frame.
+  final String? userId;
 
   /// Runs a pull of one kind after the server said it changed.
   final Future<void> Function(String kind) onChanged;
@@ -149,6 +159,10 @@ class LiveUpdates extends ChangeNotifier {
       case 'changed':
         final kind = json['kind'] as String?;
         if (kind == null || kind.isEmpty) return;
+        // A frame that names nobody comes from a server without users, and
+        // is everybody's business.
+        final owner = json['userId'] as String?;
+        if (userId != null && owner != null && owner != userId) return;
         // A frame can arrive before `hello` is processed on a slow tab.
         if (_state != LiveUpdatesState.connected) {
           _setState(LiveUpdatesState.connected);

@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
+import '../../auth/auth_client.dart';
 import '../../database/database.dart';
 import '../../main.dart' show kBackendUrl;
 import '../../scenarios/scenario.dart';
+import '../../session/session.dart';
 
 /// Runs a list of behaviour checks against the demo backend and shows the
 /// evidence for each one.
@@ -10,6 +13,10 @@ import '../../scenarios/scenario.dart';
 /// Scenarios use their own scratch database, so the todos in the main app are
 /// never touched. [wipe] empties it before every run: which tables that is
 /// depends on the list, so it comes with it.
+///
+/// They run as the signed-in user, with a token of their own: the screen
+/// signs that user in once for its runs, so a scenario that signs its token
+/// out leaves the app signed in.
 class ScenariosScreen extends StatefulWidget {
   const ScenariosScreen({
     required this.title,
@@ -33,10 +40,23 @@ class _ScenariosScreenState extends State<ScenariosScreen> {
   final Map<String, ScenarioOutcome> _outcomes = {};
   String? _running;
 
+  late final String _user = context.read<Session>().userId;
+  final _auth = AuthClient(backendUrl: Uri.parse(kBackendUrl));
+  String? _token;
+
   @override
   void dispose() {
     _db.close();
+    _auth.close();
     super.dispose();
+  }
+
+  /// The scenarios' token, signed in on first use and again whenever a
+  /// scenario has signed it out.
+  Future<String> _scenarioToken() async {
+    final known = _token;
+    if (known != null && await _auth.userOf(known) == _user) return known;
+    return _token = await _auth.login(_user);
   }
 
   Future<void> _run(Scenario scenario) async {
@@ -49,7 +69,12 @@ class _ScenariosScreenState extends State<ScenariosScreen> {
     try {
       await widget.wipe(_db);
       outcome = await scenario.run(
-        ScenarioContext(db: _db, backendUrl: kBackendUrl),
+        ScenarioContext(
+          db: _db,
+          backendUrl: kBackendUrl,
+          user: _user,
+          token: await _scenarioToken(),
+        ),
       );
     } catch (error) {
       outcome = ScenarioOutcome.fail('Scenario crashed: $error');
@@ -82,7 +107,8 @@ class _ScenariosScreenState extends State<ScenariosScreen> {
         children: [
           Text(
             'Each scenario states a behaviour the library must guarantee and '
-            'checks it against the real engine and backend ($kBackendUrl).',
+            'checks it against the real engine and backend ($kBackendUrl), '
+            'signed in as $_user.',
             style: Theme.of(context).textTheme.bodyMedium,
           ),
           const SizedBox(height: 12),

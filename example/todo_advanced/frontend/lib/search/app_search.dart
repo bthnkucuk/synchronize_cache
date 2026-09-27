@@ -51,18 +51,13 @@ final appSearchConfig = SearchConfig(
 /// one, or a conflict resolution. And nothing here builds a query: the whole
 /// query side is the engine's too, down to the debounce of the search box.
 class AppSearch {
+  /// [client] downloads the attachments behind the notes; the session hands
+  /// in one that carries the signed-in user's token, because an attachment
+  /// is as private as its note.
   AppSearch(this._db, {http.Client? client, SearchConfig? config})
     : _client = client ?? http.Client(),
       _ownsClient = client == null,
       _config = config ?? appSearchConfig;
-
-  /// Everything indexed belongs to one "user": this app has no accounts, and
-  /// each device already has its own database.
-  ///
-  /// None of its tables has a `user_id` column either, so the engine stores
-  /// the documents as shared ones. The name still matters — it is what
-  /// `start()` attaches to and what a query is made on behalf of.
-  static const userId = 'local';
 
   final AppDatabase _db;
   final http.Client _client;
@@ -131,10 +126,17 @@ class AppSearch {
   Duration get debounce => _config.indexDebounce;
 
   /// Installs the triggers, queues whatever was never indexed, and starts
-  /// indexing in the background. It does not wait for the index to be
-  /// complete — [indexNow] does.
-  Future<void> start() => _engine.start(userId: userId);
+  /// indexing [userId]'s rows in the background. It does not wait for the
+  /// index to be complete — [indexNow] does.
+  ///
+  /// `todos` and `notes` carry a `user_id`, so their documents are filed
+  /// under the user they belong to. The Search lab's kinds have no owner
+  /// column and are indexed as shared — which, in a database that belongs to
+  /// one user, is still that user's.
+  Future<void> start({required String userId}) => _engine.start(userId: userId);
 
+  /// Detaches from the user, after the indexing pass that is under way has
+  /// finished — so nothing is written to the database after this returns.
   Future<void> stop() => _engine.stop();
 
   /// Indexes everything that is due and reports what it did. This is what

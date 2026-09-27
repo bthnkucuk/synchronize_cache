@@ -69,13 +69,20 @@ Future<String> attachmentText(
 ///   searchable and the text may arrive a second later. The engine still
 ///   stops asking after `SearchConfig.contentGiveUpAfter`, so a URL that
 ///   never answers is not retried for ever.
+/// - `401`: the sign-in expired. The client that sent the request signs in
+///   again when it sees one, so the next attempt carries a new token — the
+///   same reason the sync engine never counts a `401` against an operation.
 ///
-/// What is left — `400`, `401`, `403`, `410` — says the request itself is
-/// wrong, and repeating it would not change that: those spend the budget and
-/// end up in the stuck list, where somebody can look at them.
+/// What is left — `400`, `403`, `410` — says the request itself is wrong,
+/// and repeating it would not change that: those spend the budget and end
+/// up in the stuck list, where somebody can look at them.
 bool isTransientAttachmentFailure(Object error) => switch (error) {
   http.ClientException() || TimeoutException() => true,
   AttachmentUnavailable(:final status) =>
-    status == 404 || status == 408 || status == 429 || status >= 500,
+    status == 401 ||
+        status == 404 ||
+        status == 408 ||
+        status == 429 ||
+        status >= 500,
   _ => false,
 };

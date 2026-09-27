@@ -6,6 +6,7 @@ import '../../models/todo.dart';
 import '../../repositories/note_repository.dart';
 import '../../repositories/todo_repository.dart';
 import '../../scenarios/sync_scenarios.dart';
+import '../../scenarios/user_scenarios.dart';
 import '../../services/lab_actions.dart';
 import '../../services/sync_service.dart';
 import '../widgets/experiment_card.dart';
@@ -57,6 +58,23 @@ class _LabScreenState extends State<LabScreen> {
             ),
             icon: const Icon(Icons.playlist_add_check),
             label: const Text('Automated sync scenarios'),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute<void>(
+                builder: (_) => ScenariosScreen(
+                  title: 'User scenarios',
+                  scenarios: userScenarios(),
+                  // They open sessions of made-up users on a device of
+                  // their own; the scratch database is not theirs.
+                  wipe: (_) async {},
+                ),
+              ),
+            ),
+            icon: const Icon(Icons.people_outline),
+            label: const Text('Automated user scenarios'),
           ),
           const SizedBox(height: 4),
           Text(

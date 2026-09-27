@@ -1,5 +1,8 @@
 import 'package:http/http.dart' as http;
 
+/// One request a [RecordingClient] saw answered.
+typedef RecordedResponse = ({String method, Uri url, int status});
+
 /// An [http.Client] that records every request it sends.
 ///
 /// [maxRequests] is a safety valve for scenarios that may trigger a runaway
@@ -14,6 +17,10 @@ class RecordingClient extends http.BaseClient {
   /// Every request sent so far, in order.
   final List<http.BaseRequest> requests = [];
 
+  /// The status the server answered each request with, in the order the
+  /// answers arrived. A request that never got one is not here.
+  final List<RecordedResponse> responses = [];
+
   /// Whether [maxRequests] was exceeded at least once.
   bool guardTripped = false;
 
@@ -23,14 +30,20 @@ class RecordingClient extends http.BaseClient {
       .length;
 
   @override
-  Future<http.StreamedResponse> send(http.BaseRequest request) {
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
     requests.add(request);
     final limit = maxRequests;
     if (limit != null && requests.length > limit) {
       guardTripped = true;
       throw StateError('scenario guard: more than $limit requests');
     }
-    return _inner.send(request);
+    final response = await _inner.send(request);
+    responses.add((
+      method: request.method,
+      url: request.url,
+      status: response.statusCode,
+    ));
+    return response;
   }
 
   @override

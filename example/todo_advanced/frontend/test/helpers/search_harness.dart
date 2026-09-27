@@ -3,6 +3,10 @@ import 'package:search_engine/search_engine.dart';
 import 'package:todo_advanced_frontend/database/database.dart';
 import 'package:todo_advanced_frontend/search/app_search.dart';
 
+/// The user a test's search is started for — the one a session would
+/// start it for.
+const testUser = 'alice';
+
 /// An [AppSearch] wired the way the app wires it, with two differences: the
 /// debounce is short enough for a test to wait for one pass, and a failed
 /// document is due again at once instead of in seconds.

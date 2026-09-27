@@ -16,13 +16,32 @@ class ScenarioOutcome {
 }
 
 /// Everything a scenario needs: a scratch database that is wiped before every
-/// run and the URL of the demo backend.
+/// run, the URL of the demo backend, and whom to run as.
 @immutable
 class ScenarioContext {
-  const ScenarioContext({required this.db, required this.backendUrl});
+  const ScenarioContext({
+    required this.db,
+    required this.backendUrl,
+    required this.user,
+    required this.token,
+  });
 
   final AppDatabase db;
   final String backendUrl;
+
+  /// The signed-in user the scenario runs as.
+  final String user;
+
+  /// The scenario's own token for [user], signed in for the run — not the
+  /// app's, so a scenario can sign it out without signing the app out.
+  final String token;
+
+  /// The `Authorization` header of a request the scenario makes by hand.
+  Map<String, String> get authorization => {'Authorization': 'Bearer $token'};
+
+  /// The token for `RestTransport(token: …)`, which asks before every
+  /// request.
+  Future<String> bearer() async => 'Bearer $token';
 }
 
 typedef ScenarioBody = Future<ScenarioOutcome> Function(

@@ -429,7 +429,7 @@ Future<ScenarioOutcome> _idsAreEncodedIntoTheUrl(ScenarioContext ctx) async {
     // Best-effort cleanup of whatever entity the upsert really created.
     await http.delete(
       upsert.url.removeFragment(),
-      headers: {'X-Force-Delete': 'true'},
+      headers: {...ctx.authorization, 'X-Force-Delete': 'true'},
     );
 
     if (upsertOk && dotsOk) {
@@ -551,7 +551,7 @@ Future<ScenarioOutcome> _emptyPageWithNextTokenIsFollowed(
       ids.add(id);
       final response = await http.post(
         Uri.parse('${ctx.backendUrl}/$_kind'),
-        headers: {'Content-Type': 'application/json'},
+        headers: {...ctx.authorization, 'Content-Type': 'application/json'},
         body: jsonEncode({'id': id, 'title': title}),
       );
       if (response.statusCode >= 300) {
@@ -794,7 +794,7 @@ Future<ScenarioOutcome> _outagesDoNotParkWrites(ScenarioContext ctx) async {
   const config = SyncConfig();
   RestTransport transportTo(String url) => RestTransport(
     base: Uri.parse(url),
-    token: () async => '',
+    token: ctx.bearer,
     client: client,
     maxRetries: 0,
     backoffMin: const Duration(milliseconds: 1),
@@ -856,6 +856,7 @@ Future<ScenarioOutcome> _outagesDoNotParkWrites(ScenarioContext ctx) async {
     final queued = (await ctx.db.takeOutbox(limit: 10)).length;
     final response = await http.get(
       Uri.parse('${ctx.backendUrl}/$_kind/${todo.id}'),
+      headers: ctx.authorization,
     );
 
     final evidence =
@@ -903,6 +904,7 @@ Future<ScenarioOutcome> _remoteDeleteArrives(ScenarioContext ctx) async {
     // Another device deletes the todo.
     final deleted = await http.delete(
       Uri.parse('${ctx.backendUrl}/$_kind/${synced.id}'),
+      headers: ctx.authorization,
     );
     if (deleted.statusCode >= 300) {
       throw StateError('DELETE failed: ${deleted.statusCode}');
@@ -948,7 +950,7 @@ Future<String> _createOnServer(ScenarioContext ctx, String title) async {
   final id = 'scenario-${_uuid.v4()}';
   final response = await http.post(
     Uri.parse('${ctx.backendUrl}/$_kind'),
-    headers: {'Content-Type': 'application/json'},
+    headers: {...ctx.authorization, 'Content-Type': 'application/json'},
     body: jsonEncode({'id': id, 'title': title}),
   );
   if (response.statusCode >= 300) {
@@ -1803,7 +1805,7 @@ RestTransport _transport(
   Duration? requestTimeout = const Duration(seconds: 30),
 }) => RestTransport(
   base: Uri.parse(ctx.backendUrl),
-  token: () async => '',
+  token: ctx.bearer,
   client: client,
   // Scenarios must fail fast and deterministically: no retries.
   maxRetries: 0,
@@ -1878,7 +1880,7 @@ Future<void> _serverSidePriorityChange(
   final response = await http.post(
     Uri.parse('${ctx.backendUrl}/simulate/prioritize'),
     headers: {'Content-Type': 'application/json'},
-    body: jsonEncode({'id': id, 'priority': priority}),
+    body: jsonEncode({'id': id, 'priority': priority, 'user': ctx.user}),
   );
   if (response.statusCode != 200) {
     throw StateError(
@@ -1910,7 +1912,10 @@ Future<Todo?> _localTodo(ScenarioContext ctx, String id) => (ctx.db.select(
 )..where((t) => t.id.equals(id))).getSingleOrNull();
 
 Future<Map<String, dynamic>> _serverTodo(ScenarioContext ctx, String id) async {
-  final response = await http.get(Uri.parse('${ctx.backendUrl}/$_kind/$id'));
+  final response = await http.get(
+    Uri.parse('${ctx.backendUrl}/$_kind/$id'),
+    headers: ctx.authorization,
+  );
   return jsonDecode(response.body) as Map<String, dynamic>;
 }
 

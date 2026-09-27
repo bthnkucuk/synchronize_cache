@@ -33,7 +33,7 @@ void main() {
     db = createTestDatabase();
     search = createTestSearch(db, debounce: const Duration(minutes: 5));
     await SearchLabData(db).generate(count: 9);
-    await search.start();
+    await search.start(userId: testUser);
     await search.indexNow();
 
     runner = SearchLabRunner(data: SearchLabData(db), search: search);
@@ -54,7 +54,8 @@ void main() {
         value: NoteRepository(db, noteSyncTable(db)),
       ),
       Provider<LabActions>(
-        create: (_) => LabActions(backendUrl: 'http://localhost:8080'),
+        create: (_) =>
+            LabActions(backendUrl: 'http://localhost:8080', user: testUser),
         dispose: (_, actions) => actions.dispose(),
       ),
       ChangeNotifierProvider<SearchLabRunner>.value(value: runner),

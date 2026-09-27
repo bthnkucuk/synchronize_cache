@@ -11,7 +11,7 @@ import '../repositories/settings_repository.dart';
 import '../sync/note_sync.dart';
 import 'auto_sync.dart';
 import 'conflict_handler.dart';
-import 'item_sync_state.dart';
+import 'item_sync_state_store.dart';
 import 'live_updates.dart';
 import 'network_switch.dart';
 import 'notes_conflict_policy.dart';
@@ -67,7 +67,17 @@ class LastSyncSummary {
 /// Owns the [SyncEngine] and everything the sync panel drives: automatic
 /// sync and its countdown, "send right after every change", the manual
 /// buttons and the stuck list.
+///
+/// One service per signed-in user: it syncs that user's database with that
+/// user's token, and [close] ends it before another user's service starts.
 class SyncService extends ChangeNotifier {
+  /// [token] gives the `Authorization` header for each request (the
+  /// transport asks before every pull and push); without it requests carry
+  /// none. [onUnauthorized] is called when the server refuses it with `401`
+  /// — its job is to get a new one, which the next request then carries.
+  /// [userId] is whose `/ws` wakes to follow; with [liveUpdates] false the
+  /// feed stays off whatever the settings say. [client] is what the
+  /// requests go through, underneath the lab's network switch.
   SyncService({
     required AppDatabase db,
     required String baseUrl,
@@ -76,17 +86,22 @@ class SyncService extends ChangeNotifier {
     SyncableTable<Note>? noteSync,
     this.settings,
     NetworkSwitch? networkSwitch,
+    AuthTokenProvider? token,
+    this._onUnauthorized,
+    String? userId,
+    http.Client? client,
+    bool liveUpdates = true,
     int maxRetries = 1,
     int maxPushRetries = 5,
   }) : _db = db,
        _conflictHandler = conflictHandler,
+       _liveUpdatesAllowed = liveUpdates,
        networkSwitch = networkSwitch ?? NetworkSwitch() {
     _noteSync = noteSync ?? noteSyncTable(db);
     _transport = RestTransport(
       base: Uri.parse(baseUrl),
-      // No auth for demo
-      token: () async => '',
-      client: SwitchableClient(this.networkSwitch),
+      token: token ?? () async => '',
+      client: SwitchableClient(this.networkSwitch, inner: client),
       maxRetries: maxRetries,
       // An interactive app must answer "Send now" quickly, also when it
       // cannot get through. RestTransport's defaults (5 retries backing off
@@ -112,6 +127,7 @@ class SyncService extends ChangeNotifier {
 
     live = LiveUpdates(
       backendUrl: Uri.parse(baseUrl),
+      userId: userId,
       onChanged: _pullBecauseServerSaidSo,
       log: (message) => _conflictHandler.logEvent(message),
     );
@@ -120,6 +136,21 @@ class SyncService extends ChangeNotifier {
 
   final AppDatabase _db;
   final ConflictHandler _conflictHandler;
+  final Future<void> Function()? _onUnauthorized;
+  final bool _liveUpdatesAllowed;
+
+  /// The sign-in a `401` set off, while it runs: the rest of the batch's
+  /// `401`s wait for it instead of starting their own.
+  Future<void>? _signingInAgain;
+
+  /// Completes when the sync that is running now has finished; `null`
+  /// while none is.
+  Completer<void>? _idle;
+
+  /// How long [close] waits for a sync that is under way.
+  static const _closeTimeout = Duration(seconds: 30);
+
+  bool _closed = false;
 
   /// The todo table registered with the engine.
   final SyncableTable<Todo> todoSync;
@@ -300,10 +331,12 @@ class SyncService extends ChangeNotifier {
       );
       if (_pushOnChange) await _rebuildEngine();
       await live.setEnabled(
-        value: await settings.readBool(SettingKeys.liveUpdates, orElse: true),
+        value:
+            _liveUpdatesAllowed &&
+            await settings.readBool(SettingKeys.liveUpdates, orElse: true),
       );
     } else {
-      await live.setEnabled(value: true);
+      await live.setEnabled(value: _liveUpdatesAllowed);
     }
     _applyAutoSync();
     notifyListeners();
@@ -409,7 +442,7 @@ class SyncService extends ChangeNotifier {
   }
 
   void _begin() {
-    _status = SyncStatus.syncing;
+    _setStatus(SyncStatus.syncing);
     _error = null;
     _progress = 0;
     notifyListeners();
@@ -429,7 +462,7 @@ class SyncService extends ChangeNotifier {
       stuckOps: stuckOps,
       firstError: firstError == null ? null : describeFailure(firstError),
     );
-    _status = SyncStatus.idle;
+    _setStatus(SyncStatus.idle);
     _progress = 1;
     if (_autoSync.enabled) _autoSyncStartedAt ??= DateTime.now();
     _conflictHandler.logEvent(_lastSync!.headline);
@@ -438,7 +471,7 @@ class SyncService extends ChangeNotifier {
 
   void _fail(Object e) {
     _error = _sanitizeError(e);
-    _status = SyncStatus.error;
+    _setStatus(SyncStatus.error);
     _conflictHandler.logEvent(
       'Sync failed: $_error',
       level: SyncLogLevel.error,
@@ -545,7 +578,7 @@ class SyncService extends ChangeNotifier {
 
     switch (event) {
       case SyncStarted(:final phase):
-        _status = SyncStatus.syncing;
+        _setStatus(SyncStatus.syncing);
         _progress = 0;
         _conflictHandler.logEvent('Sync $phase started...');
         notifyListeners();
@@ -558,14 +591,15 @@ class SyncService extends ChangeNotifier {
 
       case SyncCompleted(:final stats):
         _lastStats = stats;
-        _status = SyncStatus.idle;
+        _setStatus(SyncStatus.idle);
         _progress = 1;
         notifyListeners();
 
-      case SyncErrorEvent(:final error):
+      case SyncErrorEvent(:final error, :final errorInfo):
         _error = _sanitizeError(error);
-        _status = SyncStatus.error;
+        _setStatus(SyncStatus.error);
         notifyListeners();
+        _signInAgainIfRefused(errorInfo);
 
       case OperationPushedEvent(
         :final kind,
@@ -578,6 +612,7 @@ class SyncService extends ChangeNotifier {
         // The precise reason, while it is still in memory; the outbox only
         // keeps the message as a string.
         itemStates.recordFailure(opId, errorInfo);
+        _signInAgainIfRefused(errorInfo);
         _conflictHandler.logEvent(
           '$kind: ${describeFailure(errorInfo).words}',
           level: SyncLogLevel.warning,
@@ -610,6 +645,53 @@ class SyncService extends ChangeNotifier {
   void _update(VoidCallback change) {
     change();
     notifyListeners();
+  }
+
+  void _setStatus(SyncStatus status) {
+    _status = status;
+    if (status == SyncStatus.syncing) {
+      _idle ??= Completer<void>();
+    } else {
+      _idle?.complete();
+      _idle = null;
+    }
+  }
+
+  /// Gets a new token when the server refused this one — expired, signed
+  /// out, or forgotten by a restarted server.
+  ///
+  /// Nothing is retried here: the refused operations are waiting to retry
+  /// (a `401` never counts against them), and the next sync — automatic, a
+  /// live update, a button — asks the transport for a token and gets the
+  /// new one.
+  void _signInAgainIfRefused(SyncErrorInfo info) {
+    final signIn = _onUnauthorized;
+    if (signIn == null || info.statusCode != 401 || _closed) return;
+    if (_signingInAgain != null) return;
+    _conflictHandler.logEvent(
+      'The server refused the sign-in; signing in again',
+    );
+    _signingInAgain = signIn().whenComplete(() => _signingInAgain = null);
+  }
+
+  /// Ends this service and waits until nothing it started is still running:
+  /// automatic sync and the live feed stop, the sync that is under way is
+  /// let finish, then the engine goes.
+  ///
+  /// What a switch of user does before the database closes. A sync blocked
+  /// on a conflict dialog would never finish — close the conflict handler
+  /// first, so it defers instead of waiting for an answer.
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    _engine.stopAuto();
+    _autoSyncStartedAt = null;
+    await live.setEnabled(value: false);
+    // Bounded: every request of a run has its own timeout, so a run that is
+    // still going after this is not going to end by itself.
+    await _idle?.future.timeout(_closeTimeout, onTimeout: () {});
+    await _signingInAgain?.timeout(_closeTimeout, onTimeout: () {});
+    dispose();
   }
 
   @override

@@ -22,6 +22,9 @@ final class SearchLabRunner extends ChangeNotifier {
 
   bool _running = false;
   bool _stopping = false;
+
+  /// The run that is going on, for [close] to wait for.
+  Future<void>? _current;
   bool _indexWhileWriting = false;
   int _written = 0;
   int _target = 0;
@@ -146,10 +149,27 @@ final class SearchLabRunner extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Stops the run that is going on after its batch and waits until it has
+  /// — what a switch of user does before the database closes.
+  Future<void> close() async {
+    stop();
+    await _current;
+  }
+
   /// [target] is how many items the run will write, so the progress is
   /// already 0 of that many at the first notification rather than unknown.
-  Future<void> _run(Future<String> Function() action, {int target = 0}) async {
-    if (_running) return;
+  Future<void> _run(Future<String> Function() action, {int target = 0}) {
+    if (_running) return Future.value();
+    return _current = _runNow(
+      action,
+      target: target,
+    ).whenComplete(() => _current = null);
+  }
+
+  Future<void> _runNow(
+    Future<String> Function() action, {
+    required int target,
+  }) async {
     _running = true;
     _stopping = false;
     _written = 0;

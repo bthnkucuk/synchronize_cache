@@ -42,8 +42,8 @@ void main() {
     // A debounce no test reaches: the engine must not wake up by itself
     // while the fake clock is in charge.
     search = createTestSearch(db, debounce: const Duration(minutes: 5));
-    todos = TodoRepository(db, todoSyncTable(db));
-    notes = NoteRepository(db, noteSyncTable(db));
+    todos = TodoRepository(db, todoSyncTable(db), userId: testUser);
+    notes = NoteRepository(db, noteSyncTable(db), userId: testUser);
 
     await todos.create(title: 'Harbour inspection', description: 'the pier');
     await todos.create(title: 'Reservation for dinner');
@@ -85,7 +85,7 @@ void main() {
           );
     }
 
-    await search.start();
+    await search.start(userId: testUser);
     await search.indexNow();
 
     runner = SearchLabRunner(data: SearchLabData(db), search: search);

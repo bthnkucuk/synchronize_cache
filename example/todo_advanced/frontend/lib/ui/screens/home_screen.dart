@@ -5,6 +5,7 @@ import '../../app/device.dart';
 import '../../services/conflict_handler.dart';
 import '../widgets/conflict_dialog.dart';
 import '../widgets/sync_status_indicator.dart';
+import '../widgets/user_menu.dart';
 import 'lab_screen.dart';
 import 'note_list_screen.dart';
 import 'search_screen.dart';
@@ -71,7 +72,9 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ],
         ),
-        actions: const [SyncStatusIndicator(), SizedBox(width: 8)],
+        // Who is signed in is as visible as which device this is: with two
+        // users on one device, it is what tells their data apart.
+        actions: const [UserMenu(), SyncStatusIndicator(), SizedBox(width: 8)],
       ),
       body: Stack(
         children: [

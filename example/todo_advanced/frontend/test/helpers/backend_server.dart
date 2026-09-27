@@ -24,7 +24,25 @@ class BackendServer {
   Uri get baseUrl => Uri.parse('http://localhost:$port');
 
   /// Starts the server on an available port.
+  ///
+  /// One test file at a time: every `dart_frog dev` generates its server
+  /// into the backend's `.dart_frog` directory, and two test files that
+  /// start one at the same moment break each other's. A lock file outside
+  /// the project makes the second wait until the first is up.
   Future<void> start() async {
+    final lock = await File(
+      '${Directory.systemTemp.path}/todo_advanced_backend_server.lock',
+    ).open(mode: FileMode.write);
+    await lock.lock(FileLock.blockingExclusive);
+    try {
+      await _start();
+    } finally {
+      await lock.unlock();
+      await lock.close();
+    }
+  }
+
+  Future<void> _start() async {
     _port = await _findAvailablePort();
     final vmServicePort = await _findAvailablePort();
 

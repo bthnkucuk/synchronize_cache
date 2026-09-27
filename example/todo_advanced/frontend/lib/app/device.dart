@@ -3,7 +3,7 @@ import 'package:flutter/foundation.dart' show kIsWeb, immutable;
 /// Which device this app instance pretends to be.
 ///
 /// Two browser tabs on `?device=A` and `?device=B` are two *devices*: each
-/// gets its own local database but they talk to the same backend, which is
+/// gets its own local databases but they talk to the same backend, which is
 /// the only honest way to show what sync actually does. Without this the
 /// second tab would share the first one's IndexedDB and nothing would ever
 /// have to travel through the server.
@@ -26,27 +26,37 @@ class Device {
     return Device(fromDefine.isEmpty ? 'A' : _normalize(fromDefine));
   }
 
-  /// A short identifier such as `A` or `B`.
+  /// A short identifier such as `A` or `B`: letters and digits only, so that
+  /// it can sit between the underscores of a database name without being
+  /// mistaken for part of a user id.
   final String id;
 
   /// What the app bar shows.
   String get label => 'Device $id';
 
-  /// The name of this device's local database.
+  /// The database of [userId] on this device: `todo_advanced_<device>_<user>`.
   ///
-  /// Device A keeps the original name so an existing installation — the one
-  /// in the reader's browser — keeps its todos when they first open `?device=A`.
-  String get databaseName =>
-      isPrimary ? 'todo_advanced' : 'todo_advanced_${id.toLowerCase()}';
+  /// Every user has a database of their own on every device — see the
+  /// "Users" chapter of `docs/sync-engine.md` for why — and it shares
+  /// nothing with any other except the server.
+  String databaseNameFor(String userId) =>
+      'todo_advanced_${id.toLowerCase()}_$userId';
 
-  /// Whether this is the default device that owns the original database.
-  bool get isPrimary => id == 'A';
+  /// The database of this device's own settings — who signed in last, who
+  /// has signed in here at all — which belongs to no user.
+  ///
+  /// `__device` cannot collide with a user's database: a user id never
+  /// starts with `_`, and the device id holds no `_` of its own, so nothing
+  /// else produces two underscores in a row. It is not `todo_advanced_a`
+  /// either, the name a database from before users had.
+  String get settingsDatabaseName =>
+      'todo_advanced_${id.toLowerCase()}__device';
 
-  /// Keeps the id usable as part of a database name, and short enough to fit
-  /// in an app bar.
+  /// Keeps the id usable as part of a database name — letters and digits
+  /// only, see [id] — and short enough to fit in an app bar.
   static String _normalize(String raw) {
     final cleaned = raw.trim().toUpperCase().replaceAll(
-      RegExp('[^A-Z0-9_-]'),
+      RegExp('[^A-Z0-9]'),
       '',
     );
     if (cleaned.isEmpty) return 'A';

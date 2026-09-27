@@ -19,7 +19,7 @@ void main() {
     db = createTestDatabase();
     search = createTestSearch(db, debounce: const Duration(minutes: 5));
     runner = SearchLabRunner(data: SearchLabData(db), search: search);
-    await search.start();
+    await search.start(userId: testUser);
   });
 
   tearDown(() async {

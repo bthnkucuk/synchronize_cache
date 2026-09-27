@@ -93,6 +93,8 @@ void main() {
         // Not there *yet*: another device writes the address the moment an
         // upload starts.
         const AttachmentUnavailable('n1', 404),
+        // The sign-in expired; the next attempt carries a new token.
+        const AttachmentUnavailable('n1', 401),
       ]) {
         expect(
           isTransientAttachmentFailure(error),
@@ -105,7 +107,6 @@ void main() {
     test('a request the server will keep refusing spends the budget', () {
       for (final error in [
         const AttachmentUnavailable('n1', 400),
-        const AttachmentUnavailable('n1', 401),
         const AttachmentUnavailable('n1', 403),
         const AttachmentUnavailable('n1', 410),
         StateError('something else entirely'),

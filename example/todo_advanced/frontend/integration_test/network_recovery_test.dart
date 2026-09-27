@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:integration_test/integration_test.dart';
 import 'package:provider/provider.dart';
+import 'package:todo_advanced_frontend/auth/auth_client.dart';
 import 'package:todo_advanced_frontend/database/database.dart';
 import 'package:todo_advanced_frontend/repositories/todo_repository.dart';
 import 'package:todo_advanced_frontend/services/conflict_handler.dart';
@@ -166,6 +167,10 @@ void main() {
     setUp(() async {
       // Reset server data before each test to ensure clean state
       await http.post(Uri.parse('$baseUrl/reset'));
+      // Every request to /todos needs a signed-in user's token.
+      final auth = AuthClient(backendUrl: Uri.parse(baseUrl));
+      final token = await auth.login('integration');
+      auth.close();
 
       db = AppDatabase(NativeDatabase.memory());
       final todoSync = todoSyncTable(db);
@@ -176,6 +181,7 @@ void main() {
         baseUrl: baseUrl,
         conflictHandler: conflictHandler,
         todoSync: todoSync,
+        token: () async => 'Bearer $token',
       );
     });
 

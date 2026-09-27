@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:todo_advanced_frontend/auth/auth_client.dart';
 import 'package:todo_advanced_frontend/database/database.dart';
 import 'package:todo_advanced_frontend/repositories/todo_repository.dart';
 import 'package:todo_advanced_frontend/services/conflict_handler.dart';
@@ -27,6 +28,12 @@ void main() {
   late ConflictHandler conflictHandler;
   late SyncService syncService;
 
+  /// The test's user signs in once; every request to `/todos` needs the
+  /// token, the app's and "the other client's" alike.
+  late String token;
+  Map<String, String> signedIn() => {'Authorization': 'Bearer $token'};
+  Future<String> bearer() async => 'Bearer $token';
+
   /// Gets the backend path relative to the test execution directory.
   String getBackendPath() {
     final currentDir = Directory.current.path;
@@ -46,6 +53,7 @@ void main() {
     final response = await http.put(
       Uri.parse('${server.baseUrl}/todos/$id'),
       headers: {
+        ...signedIn(),
         'Content-Type': 'application/json',
         'X-Force-Update': 'true', // Bypass conflict check
       },
@@ -64,6 +72,9 @@ void main() {
   setUpAll(() async {
     server = BackendServer(backendPath: getBackendPath());
     await server.start();
+    final auth = AuthClient(backendUrl: server.baseUrl);
+    token = await auth.login('e2e');
+    auth.close();
   });
 
   tearDownAll(() async {
@@ -80,6 +91,7 @@ void main() {
       baseUrl: server.baseUrl.toString(),
       conflictHandler: conflictHandler,
       todoSync: todoSync,
+      token: bearer,
     );
   });
 
@@ -163,6 +175,7 @@ void main() {
       // (we need to re-fetch from server to verify)
       final response = await http.get(
         Uri.parse('${server.baseUrl}/todos/${todo.id}'),
+        headers: signedIn(),
       );
       final serverTodo = jsonDecode(response.body) as Map<String, dynamic>;
       expect(serverTodo['title'], 'Local Version');
@@ -354,7 +367,11 @@ void main() {
       // Server changes description
       final response = await http.put(
         Uri.parse('${server.baseUrl}/todos/${todo.id}'),
-        headers: {'Content-Type': 'application/json', 'X-Force-Update': 'true'},
+        headers: {
+          ...signedIn(),
+          'Content-Type': 'application/json',
+          'X-Force-Update': 'true',
+        },
         body: jsonEncode({
           'title': 'Original',
           'description': 'Server desc',
@@ -502,7 +519,11 @@ void main() {
       // Server changes title and completed
       await http.put(
         Uri.parse('${server.baseUrl}/todos/${todo.id}'),
-        headers: {'Content-Type': 'application/json', 'X-Force-Update': 'true'},
+        headers: {
+          ...signedIn(),
+          'Content-Type': 'application/json',
+          'X-Force-Update': 'true',
+        },
         body: jsonEncode({
           'title': 'Server Title',
           'description': 'Original Desc',
@@ -545,7 +566,11 @@ void main() {
       // Server adds more info to description
       await http.put(
         Uri.parse('${server.baseUrl}/todos/${todo.id}'),
-        headers: {'Content-Type': 'application/json', 'X-Force-Update': 'true'},
+        headers: {
+          ...signedIn(),
+          'Content-Type': 'application/json',
+          'X-Force-Update': 'true',
+        },
         body: jsonEncode({
           'title': 'Important Task',
           'description':
@@ -644,6 +669,7 @@ void main() {
         baseUrl: server.baseUrl.toString(),
         conflictHandler: freshConflictHandler,
         todoSync: todoSync,
+        token: bearer,
       );
 
       await syncService.sync();
@@ -671,7 +697,11 @@ void main() {
       // Server only changes title
       await http.put(
         Uri.parse('${server.baseUrl}/todos/${todo.id}'),
-        headers: {'Content-Type': 'application/json', 'X-Force-Update': 'true'},
+        headers: {
+          ...signedIn(),
+          'Content-Type': 'application/json',
+          'X-Force-Update': 'true',
+        },
         body: jsonEncode({
           'title': 'Server Title',
           'description': 'Test description',
@@ -716,7 +746,11 @@ void main() {
       // Server changes
       await http.put(
         Uri.parse('${server.baseUrl}/todos/${todo.id}'),
-        headers: {'Content-Type': 'application/json', 'X-Force-Update': 'true'},
+        headers: {
+          ...signedIn(),
+          'Content-Type': 'application/json',
+          'X-Force-Update': 'true',
+        },
         body: jsonEncode({
           'title': '更新されたタスク',
           'description': 'Новое описание 🎉',

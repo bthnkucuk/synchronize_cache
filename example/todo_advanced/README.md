@@ -17,6 +17,10 @@ late to explain it. This example makes it visible:
   will be sent.
 - **Two devices, one backend.** Open the app twice with `?device=A` and
   `?device=B`: two local databases, one server. Watch a change cross.
+- **Users.** Sign in as alice, bob or carol — any name works, there are no
+  passwords — and every user gets a database of their own on every device.
+  Switch in the app bar: the other user's todos, notes and search results
+  are gone, and their unsent changes wait for them.
 - **Nothing happens by magic.** The sync panel shows the countdown to the next
   automatic sync, whether writes go out immediately, and four buttons that do
   it by hand.
@@ -69,6 +73,9 @@ paging or conflicts would not demonstrate anything.
   arrives in about a second — and a switch to turn it off and see the
   difference
 - **Devices**: `?device=B` opens a second, independent local database
+- **Users**: a sign-in screen, the user in the app bar with a switch to the
+  others, sign-out, and "Forget this user on this device"; one database per
+  device and user, so a switch never mixes two users' data
 - **Conflict Detection**: server returns 409 when the base version does not
   match
 - **Manual resolution for todos**: local / server / field-by-field merge, and
@@ -84,8 +91,9 @@ paging or conflicts would not demonstrate anything.
   screen itself, with insert and indexing rates, stuck documents, a rebuild
   that keeps answering searches, and a note whose text has to be downloaded
 - **Sync lab**: nine experiments you arm and drive yourself
-- **Automated scenarios**: 21 sync checks and 7 search checks that run
-  against the real engine and the real backend and report pass or fail
+- **Automated scenarios**: 21 sync checks, 7 search checks and 5 user
+  checks that run against the real engine and the real backend and report
+  pass or fail
 - **Sync Log**: history of sync operations
 
 ## Project Structure
@@ -94,10 +102,15 @@ paging or conflicts would not demonstrate anything.
 todo_advanced/
 ├── frontend/
 │   ├── lib/
-│   │   ├── main.dart
-│   │   ├── app/device.dart             # ?device=B → its own database
-│   │   ├── database/                   # schemaVersion 4, two synced kinds,
-│   │   │                               #   three lab kinds, search tables
+│   │   ├── main.dart                   # the device, and who signed in last
+│   │   ├── app/                        # ?device=B, the app and the scope
+│   │   │                               #   that hands a session to screens
+│   │   ├── auth/                       # sign-in, the token, renewing it
+│   │   ├── session/                    # one user's database and engines,
+│   │   │                               #   and the switch between users
+│   │   ├── database/                   # schemaVersion 5, two synced kinds,
+│   │   │                               #   three lab kinds, search tables;
+│   │   │                               #   the device's own settings
 │   │   ├── models/                     # Todo, Note
 │   │   ├── repositories/               # todos, notes, settings
 │   │   ├── search/
@@ -106,7 +119,8 @@ todo_advanced/
 │   │   │   ├── attachment_text.dart    # the content callback of `notes`
 │   │   │   ├── search_lab_data.dart    # the seeded generator
 │   │   │   └── search_lab_runner.dart  # one owner of a generator run
-│   │   ├── scenarios/                  # the 21 sync + 7 search checks
+│   │   ├── scenarios/                  # the 21 sync, 7 search and 5 user
+│   │   │                               #   checks
 │   │   ├── services/
 │   │   │   ├── sync_service.dart       # owns the engine and the panel state
 │   │   │   ├── item_sync_state.dart    # the chip on every card
@@ -123,6 +137,7 @@ todo_advanced/
 │
 └── backend/
     ├── routes/
+    │   ├── auth/               # login, me, logout
     │   ├── todos/              # CRUD with conflict detection
     │   ├── notes/              # Same contract, second kind
     │   ├── ws.dart             # Live change feed
@@ -137,6 +152,7 @@ todo_advanced/
     │       ├── prioritize.dart
     │       └── reminder.dart
     ├── lib/
+    │   ├── auth/               # users, tokens, the 401 guard
     │   ├── api/                # SyncApi: the REST contract, once
     │   ├── models/             # SyncRecord, Todo, Note
     │   ├── repositories/       # SyncRepository + one class per kind
@@ -197,13 +213,13 @@ Then open **two tabs**:
 - <http://localhost:8091/?device=A>
 - <http://localhost:8091/?device=B>
 
-Each tab is a *device*: `?device=B` opens the local database
-`todo_advanced_b`, which shares nothing with A except the backend. Device A
-keeps the original database name, so an installation that already has todos
-does not lose them. Natively the same switch is
-`--dart-define=DEVICE=B`.
+Each tab is a *device*: sign in on both, and `?device=B` opens alice's
+database `todo_advanced_b_alice`, which shares nothing with device A's
+`todo_advanced_a_alice` except the backend. Natively the same switch is
+`--dart-define=DEVICE=B`. (Databases from before users — `todo_advanced` and
+`todo_advanced_b` — are left where they are and no longer opened.)
 
-What to try:
+What to try (signed in as the same user on both):
 
 1. Create a todo on A. Its chip says **Only on this device**.
 2. Press **Send now** on A (or wait for the automatic sync). The chip becomes
@@ -218,6 +234,39 @@ What to try:
 
 The same flow is checked automatically by scenario **D1** on the *Sync lab →
 Automated sync scenarios* screen.
+
+### Users on one device
+
+The first start asks who is using the device; alice, bob and carol are one
+tap away and any other name works. The last user is signed in again at the
+next start. The person chip in the app bar says who is signed in and offers
+the others, **Sign out** and **Forget … on this device**.
+
+Every user has a database of their own on every device,
+`todo_advanced_<device>_<user>`, and a switch closes one and opens the other:
+the old user's sync and search engines are stopped and disposed, their
+database is closed, and the new user's database, repositories and engines
+are built again with the new user's token. Why a database per user rather
+than one shared database is in the "Users" chapter of
+[`docs/sync-engine.md`](../../docs/sync-engine.md); in short, the sync
+engine's cursors and outbox belong to a database, not to a user.
+
+What to try:
+
+1. Sign in as alice, add a todo and a note, and sync. Switch to bob: none of
+   it is listed, and searching for it finds nothing — also after bob pulls.
+2. As bob, switch the connection off in the Sync lab, edit something and
+   switch to alice. Alice's sync sends nothing of bob's. Switch back to bob,
+   connection on, **Send now**: now it goes, as bob's.
+3. Switching back to alice is instant: her rows and her search results are
+   there before any pull.
+4. **Forget alice on this device** deletes her database here. Her synced
+   data comes back at her next sign-in; what was never sent does not — the
+   dialog says how much that is.
+
+The *Sync lab → Automated user scenarios* screen checks exactly these (U1 to
+U5), with users of its own on a device of its own, so your data is never
+touched.
 
 ### What each item's chip means
 
@@ -255,8 +304,10 @@ and — the part that matters in sync — what must **not** happen.
 
 The *Automated sync scenarios* button on the same screen opens the other kind
 of check: 21 scenarios that run by themselves against a scratch database and
-the real backend, and report pass or fail with the evidence. Use the lab to
-*watch* the behaviour, the scenarios to *prove* it.
+the real backend, as the signed-in user with a token of their own, and report
+pass or fail with the evidence. Use the lab to *watch* the behaviour, the
+scenarios to *prove* it. *Automated user scenarios* next to it are the five
+checks of users sharing a device.
 
 The Search lab has the same button for the seven search scenarios, S1 to S7:
 a row pulled with an older timestamp is still indexed, one row the app cannot
@@ -355,18 +406,64 @@ The *Search lab* screen (the flask next to the search box) adds the rest:
 `{kind}` is `todos` or `notes`. Both behave identically — see
 `docs/backend-transport.md` for the full contract.
 
+### Users and sign-in
+
+Users are names; there are no passwords. This is a showcase of what a
+backend does *with* a signed-in user, not of how one proves who they are —
+and that part is real: every record belongs to the user whose token wrote
+it, and nobody else can tell it exists.
+
+```http
+POST /auth/login
+{"user": "alice"}
+
+200 OK
+{"userId": "alice", "token": "3f9c…"}   // 64 hex characters, opaque
+```
+
+- The name is trimmed and lower-cased (`Alice` is `alice`) and must then be
+  1–32 letters, digits, `-` or `_`; anything else is a `400` saying so. Every
+  login returns a new token — two devices of one user hold two.
+- Every `/todos`, `/notes` and `/attachments` request needs
+  `Authorization: Bearer <token>`. Without one, or with a token the server
+  does not know (signed out, or issued before a restart — tokens live in
+  memory like everything else), the answer is
+  `401 {"error": "…"}` with `WWW-Authenticate: Bearer`. The check runs before
+  any armed `/simulate/*` switch, so a refused request consumes none of
+  them.
+- `GET /auth/me` answers `{"userId": "alice"}` for a valid token, `401`
+  otherwise. `POST /auth/logout` invalidates the token it is sent with — which
+  is also how the scenarios make a token expire on purpose.
+- A record carries `user_id`, set from the token on every write: a body that
+  names another user is ignored. A pull returns the caller's records only,
+  paged by `(updated_at, id)` over their own rows. A record of another user
+  answers `404` on `GET`, `PUT`, `DELETE`, a `POST` with its id, and its
+  attachment — exactly what an id nobody ever used answers.
+- The `/ws` feed is not signed in: every app hears every write, and the frame
+  names the user it belongs to so an app can skip the ones that are not its
+  signed-in user's.
+- `/health`, `/ws`, `/reset` and `/simulate/*` need no token. The hooks that
+  act on one record find it by id (ids are UUIDs, unique across users) and
+  take an optional `"user"`: with it, a record of anybody else is `404`, as it
+  is for the sync API. `/simulate/complete` acts on one user's todos: the
+  `"user"` named, or the first user that ever signed in (`alice` before
+  anybody has). `/reset` clears every user's records and keeps the tokens.
+
 ### CRUD Endpoints
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
+| POST | `/auth/login` | `{"user": "<name>"}` → `{"userId", "token"}` |
+| GET | `/auth/me` | Who the token belongs to |
+| POST | `/auth/logout` | Invalidates the token it is sent with |
 | GET | `/health` | Health check (the client probes it before a sync run) |
 | GET | `/{kind}` | Pull a page, ordered by `(updated_at, id)` |
 | GET | `/{kind}/:id` | Get a single record |
 | POST | `/{kind}` | Create with a server-chosen id |
 | PUT | `/{kind}/:id` | Upsert with the version check — what the client uses |
 | DELETE | `/{kind}/:id` | Soft delete (sets `deleted_at`) |
-| GET | `/attachments/:id` | The text behind a note's `attachment_url` — `200 text/plain; charset=utf-8`, or `404` when nothing was attached |
-| POST | `/reset` | Clear **every** kind (development only), and the attachments with them |
+| GET | `/attachments/:id` | The text behind a note's `attachment_url` — `200 text/plain; charset=utf-8`, or `404` when nothing was attached or the note is another user's |
+| POST | `/reset` | Clear **every** kind of every user (development only), and the attachments with them |
 | GET | `/ws` | Live change feed (WebSocket) |
 
 ### Records
@@ -377,13 +474,13 @@ to **milliseconds** so browsers can echo a version back unchanged.
 
 ```jsonc
 // todos
-{ "id": "…", "title": "Buy milk", "description": null, "completed": false,
-  "priority": 3, "due_date": null,
+{ "id": "…", "user_id": "alice", "title": "Buy milk", "description": null,
+  "completed": false, "priority": 3, "due_date": null,
   "updated_at": "2026-09-19T20:59:44.086Z", "deleted_at": null }
 
 // notes
-{ "id": "…", "title": "Groceries", "body": "Milk, bread", "pinned": true,
-  "attachment_url": null,
+{ "id": "…", "user_id": "alice", "title": "Groceries", "body": "Milk, bread",
+  "pinned": true, "attachment_url": null,
   "updated_at": "2026-09-19T20:59:44.071Z", "deleted_at": null }
 ```
 
@@ -466,7 +563,7 @@ anything):
 
 ```json
 {"type": "hello",   "clients": 2}
-{"type": "changed", "kind": "notes", "id": "note-1", "at": "2026-09-19T20:59:44.071Z"}
+{"type": "changed", "kind": "notes", "userId": "alice", "id": "note-1", "at": "2026-09-19T20:59:44.071Z"}
 ```
 
 - `hello` arrives once on connect. `clients` counts the connection that just
@@ -476,8 +573,11 @@ anything):
   to the repositories, not to the routes. Writes that changed nothing (a
   rejected conflict, a simulated failure) produce no frame.
 - The device that made the write gets the frame too: the server cannot tell
-  whose write it was. Debounce on the client and pull; pulling your own
+  which device wrote it. Debounce on the client and pull; pulling your own
   change is harmless.
+- `userId` is the user the changed record belongs to. The socket is not
+  signed in, so every app hears every user's writes; the app ignores the
+  frames of other users — their changes would not be in its pull anyway.
 - `POST /reset` deliberately stays silent — a frame per cleared record would
   be a storm. Connected apps notice at their next pull.
 
@@ -497,11 +597,11 @@ consumes nothing that was armed for the sync API.
 
 | Method | Endpoint | Body | Description |
 |--------|----------|------|-------------|
-| POST | `/simulate/reminder` | `{"id": "…", "text": "…"}` | Another device appended a reminder to a todo |
-| POST | `/simulate/complete` | — | A cron job auto-completed every overdue todo |
-| POST | `/simulate/prioritize` | `{"id": "…", "priority": 1}` | Another device changed a todo's priority |
-| POST | `/simulate/edit_note` | `{"id": "…", "title"?: "…", "body"?: "…"}` | Another device edited a note; only the fields you send change |
-| POST | `/simulate/attach` | `{"id": "…", "text": "…"}` | Another device attached a document to a note: the text goes behind `GET /attachments/{id}`, the note's `attachment_url` points at it and its `updated_at` is bumped |
+| POST | `/simulate/reminder` | `{"id": "…", "text": "…", "user"?: "…"}` | Another device appended a reminder to a todo |
+| POST | `/simulate/complete` | `{"user"?: "…"}` | A cron job auto-completed one user's overdue todos (default: the first user that signed in, or `alice`) |
+| POST | `/simulate/prioritize` | `{"id": "…", "priority": 1, "user"?: "…"}` | Another device changed a todo's priority |
+| POST | `/simulate/edit_note` | `{"id": "…", "title"?: "…", "body"?: "…", "user"?: "…"}` | Another device edited a note; only the fields you send change |
+| POST | `/simulate/attach` | `{"id": "…", "text": "…", "user"?: "…"}` | Another device attached a document to a note: the text goes behind `GET /attachments/{id}`, the note's `attachment_url` points at it and its `updated_at` is bumped |
 | POST | `/simulate/fail_attachments` | `{"requests": 2, "status": 503}` | The next attachment downloads fail with that status while the notes keep syncing; `requests: 0` disarms it |
 | POST | `/simulate/delay` | `{"milliseconds": 6000, "requests": 1, "target"?: "attachments"}` | A stalled connection. Without `target` (or with `"api"`) the sync API and `/health` stall; with `"attachments"` only the downloads do — and one never uses up the other's slots |
 | POST | `/simulate/fail_writes` | `{"status": 422, "requests": 5, "id"?: "…"}` | Writes fail with that status. With `id`, only that record fails — and only it uses up a slot |
@@ -512,6 +612,10 @@ consumes nothing that was armed for the sync API.
 | POST | `/simulate/fail_lists` | `{"after": 1, "requests": 1, "status"?: 503}` | Lets `after` list requests through, then fails the next ones: a download cut off in the middle |
 
 `{"requests": 0}` disarms `fail_writes`.
+
+`"user"` on the hooks that name a record makes them act only on that user's
+record — another user's is `404`, like in the sync API. Without it the id
+alone decides, since ids are unique across users.
 
 The `id` of `fail_writes` matches the `{id}` of `/{kind}/{id}`, which is what
 the sync client uses for every upsert and delete. A body-only `POST /{kind}`
@@ -625,6 +729,9 @@ dart test
 ```
 
 Tests include:
+- Sign-in, the `401` guard, and every record scoped to its user: another
+  user's rows are not listed, fetched, edited, deleted or attached to, and
+  pull pages stay within the caller's rows
 - CRUD operations for both kinds
 - Conflict detection (409 responses)
 - Force update/delete headers and idempotency keys
@@ -640,6 +747,11 @@ flutter test
 ```
 
 Tests include:
+- The session and the switch between users: one database per device and
+  user, the old session closed before the new one opens, a queued change
+  sent only with its own user's token, the token renewed after a `401`, the
+  sign-in screen and the user menu
+- The user scenarios U1–U5 against a real `dart_frog` backend
 - Model serialization
 - Repository operations for both kinds, including what each write queues
 - The per-item sync state, every state, without a widget
@@ -651,8 +763,9 @@ Tests include:
   scope and recency queries, and the short-query fallback
 - The generator: same seed, same rows, and exactly the promised number of
   marker hits
-- The v1 → v4, v2 → v4 and v3 → v4 migrations, the last of which ends with an
-  index that finds the rows the old version had
+- The schema, checked against drift's dump of it (`SchemaVerifier`): a new
+  database is exactly what `drift_schemas/` says, table by table and index
+  by index
 - Conflict handler resolution
 - Widget tests for the list, the chip, the panel and the conflict dialog
 - End-to-end tests that start a real `dart_frog` backend on a free port
@@ -809,16 +922,34 @@ B are only different because they open different local databases.
   shorter tokens.
 - The line above the results says how many documents are indexed, how many
   are queued and how many are stuck. If it says 0 indexed, the engine did not
-  start — it is started once in `main`.
+  start — it is started with every sign-in, for the user who signed in.
+- Search only finds the signed-in user's rows: every user has a database of
+  their own.
 - If it says something is stuck, the *Search lab* lists what and why.
 
 ### The app does not start after an upgrade
 
-Schema version 4 replaces the search tables of v3, adds `attachment_url` to
-notes and creates the Search lab's tables; version 3 added notes and the
-settings. If `onUpgrade` throws, the database will not open at all.
-`test/database/migration_test.dart` builds a real v2 replica and upgrades it;
-run it before shipping a schema change.
+The schema is at version 5 and has no migration history: nothing of this
+example is published, so the steps and dumps of the versions before it are
+gone. A database from before — the user-less `todo_advanced` and
+`todo_advanced_b` of earlier builds — is not opened any more; every user has a
+database of their own, `todo_advanced_<device>_<user>`, created fresh at the
+first sign-in. One that is still opened — the scratch database the automated
+scenarios reuse, say — is built again from nothing, in today's shape; its rows
+are gone.
+
+`frontend/drift_schemas/` holds drift's dump of the current version, and
+`test/database/migration_test.dart` checks that a database the app creates is
+exactly that. The first real migration starts from there: bump
+`schemaVersion`, write its step (`stepByStep`, once there are two versions),
+regenerate in `frontend/`, and add a `v5 → v6` test on `verifier.startAt(5)`:
+
+```bash
+dart run drift_dev schema dump lib/database/database.dart drift_schemas/
+dart run drift_dev schema steps drift_schemas/ lib/database/database.steps.dart
+dart run drift_dev schema generate --data-classes --companions \
+    drift_schemas/ test/generated_migrations/
+```
 
 ## Related
 

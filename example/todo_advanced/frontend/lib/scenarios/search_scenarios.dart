@@ -8,6 +8,9 @@ import 'package:offline_first_sync_drift_rest/offline_first_sync_drift_rest.dart
 import 'package:search_engine/search_engine.dart';
 import 'package:uuid/uuid.dart';
 
+import '../auth/auth_client.dart';
+import '../auth/authorized_client.dart';
+import '../auth/user_credentials.dart';
 import '../database/database.dart';
 import '../search/app_search.dart';
 import '../search/attachment_text.dart';
@@ -123,7 +126,7 @@ Future<ScenarioOutcome> _olderPulledRowIsIndexed(ScenarioContext ctx) async {
     // Something recent, indexed first — this is what used to move the
     // cursor past everything older.
     await _putNote(ctx, title: 'Recent local note');
-    await _start(search);
+    await _start(ctx, search);
     await search.indexNow();
 
     // Nothing below calls the engine: the pass that indexes the row that
@@ -193,7 +196,7 @@ Future<ScenarioOutcome> _poisonRowDoesNotBlockTheBatch(
 
   final seen = _EventLog(search);
   try {
-    await _start(search);
+    await _start(ctx, search);
     final stats = await search.indexNow();
     final found = await _hits(search, 'Thicket');
     final good = ids.where((id) => id != poisoned).toSet();
@@ -231,7 +234,9 @@ Future<ScenarioOutcome> _poisonRowDoesNotBlockTheBatch(
 Future<ScenarioOutcome> _attachmentArrivesAfterRetries(
   ScenarioContext ctx,
 ) async {
-  final client = http.Client();
+  // An attachment is as private as its note: the download carries the
+  // scenario's token, like the sync does.
+  final client = _signedIn(ctx);
   final sync = _syncEngine(ctx, client);
   // A word that occurs only in the attachment, never in the note itself.
   final marker = 'kestanelik${_uuid.v4().substring(0, 6)}';
@@ -276,6 +281,7 @@ Future<ScenarioOutcome> _attachmentArrivesAfterRetries(
 
     await _simulate(ctx, 'attach', {
       'id': id,
+      'user': ctx.user,
       'text': 'The transcript mentions $marker twice.',
     });
     // The note learns the address of its document, never the document.
@@ -288,7 +294,7 @@ Future<ScenarioOutcome> _attachmentArrivesAfterRetries(
       );
     }
 
-    await _start(search);
+    await _start(ctx, search);
     final seen = _EventLog(search);
 
     // Two passes whose download does not count, then the third.
@@ -378,7 +384,7 @@ Future<ScenarioOutcome> _childChangeUpdatesTheParent(
           mode: InsertMode.insertOrReplace,
         );
     await _putSection(ctx, articleId, ordinal: 0, body: 'the first paragraph');
-    await _start(search);
+    await _start(ctx, search);
     await search.indexNow();
 
     if ((await _hits(search, added)).isNotEmpty) {
@@ -430,11 +436,16 @@ Future<ScenarioOutcome> _remoteDeleteRemovesTheHit(ScenarioContext ctx) async {
     await SyncWriter<AppDatabase>(ctx.db)
         .forTable(todoSyncTable(ctx.db))
         .insertAndEnqueue(
-          Todo(id: id, title: 'Compass calibration', updatedAt: now),
+          Todo(
+            id: id,
+            userId: ctx.user,
+            title: 'Compass calibration',
+            updatedAt: now,
+          ),
           localTimestamp: now,
         );
     await sync.sync();
-    await _start(search);
+    await _start(ctx, search);
     await search.indexNow();
 
     if (!(await _hits(search, 'Compass')).contains(id)) {
@@ -446,6 +457,7 @@ Future<ScenarioOutcome> _remoteDeleteRemovesTheHit(ScenarioContext ctx) async {
     // Another device deletes it; the server keeps a tombstone.
     final response = await client.delete(
       Uri.parse('${ctx.backendUrl}/todos/$id'),
+      headers: ctx.authorization,
     );
     if (response.statusCode >= 300) {
       return ScenarioOutcome.fail(
@@ -492,7 +504,7 @@ Future<ScenarioOutcome> _bulkIndexIsComplete(ScenarioContext ctx) async {
     final data = SearchLabData(ctx.db);
     final written = await data.generate(count: _bulkItems, seed: 1);
 
-    await _start(search);
+    await _start(ctx, search);
     final stats = await search.indexNow();
 
     final query = Stopwatch()..start();
@@ -533,7 +545,7 @@ Future<ScenarioOutcome> _searchAnswersDuringARebuild(
   final search = _engine(ctx, config: _quiet);
   try {
     await SearchLabData(ctx.db).generate(count: _bulkItems, seed: 2);
-    await _start(search);
+    await _start(ctx, search);
     await search.indexNow();
 
     final before = await _hits(search, markerWord, limit: _bulkItems);
@@ -597,15 +609,20 @@ const _live = Duration(milliseconds: 100);
 /// Attaches [search] to an index that holds nothing from the scenario before
 /// it, and queues everything the wipe left behind.
 ///
-/// `clear` is what makes a scenario independent: none of this app's tables
-/// has a user column, so every document is stored under the shared user
-/// `''`, and clearing that takes the documents, the queue and what the
-/// engine remembers with it. The `start()` that follows finds no state and
+/// `clear` is what makes a scenario independent. The rows a scenario writes
+/// by hand have no `user_id` and are indexed as shared, under `''`; the
+/// ones a pull brings carry the scenario's user, and are indexed under it.
+/// Clearing both takes the documents, the queue and what the engine
+/// remembers with them. The `start()` that follows finds no state and
 /// backfills, so the pass each scenario then drives is the only one that
 /// ever wrote anything.
-Future<void> _start(SearchEngine<AppDatabase> search) async {
+Future<void> _start(
+  ScenarioContext ctx,
+  SearchEngine<AppDatabase> search,
+) async {
   await search.clear(userId: '');
-  await search.start(userId: AppSearch.userId);
+  await search.clear(userId: ctx.user);
+  await search.start(userId: ctx.user);
 }
 
 SearchEngine<AppDatabase> _engine(
@@ -614,7 +631,7 @@ SearchEngine<AppDatabase> _engine(
   List<SearchSource> Function(AppDatabase db)? tables,
   http.Client? client,
 }) {
-  final owned = client ?? http.Client();
+  final owned = client ?? _signedIn(ctx);
   return SearchEngine<AppDatabase>(
     db: ctx.db,
     config: appSearchConfig.copyWith(
@@ -649,12 +666,22 @@ SearchEngine<AppDatabase> _engine(
   );
 }
 
+/// An [http.Client] that sends the scenario's token with every request —
+/// what the attachment downloads need.
+http.Client _signedIn(ScenarioContext ctx) => AuthorizedClient(
+  UserCredentials(
+    userId: ctx.user,
+    auth: AuthClient(backendUrl: Uri.parse(ctx.backendUrl)),
+    token: ctx.token,
+  ),
+);
+
 SyncEngine<AppDatabase> _syncEngine(ScenarioContext ctx, http.Client client) =>
     SyncEngine<AppDatabase>(
       db: ctx.db,
       transport: RestTransport(
         base: Uri.parse(ctx.backendUrl),
-        token: () async => '',
+        token: ctx.bearer,
         client: client,
         maxRetries: 0,
         backoffMin: const Duration(milliseconds: 1),
@@ -743,6 +770,9 @@ Future<String> _putNote(
       .insert(
         Note(
           id: id,
+          // A pulled row carries its owner, and the index files it under
+          // them — a row without one would only be indexed as shared.
+          userId: ctx.user,
           title: title,
           updatedAt: updatedAt ?? DateTime.now().toUtc(),
         ).toInsertable(),
@@ -755,7 +785,12 @@ Future<String> _putNote(
 /// will push it — so a sync can deliver it to the server.
 Future<String> _createNote(ScenarioContext ctx, {required String title}) async {
   final now = DateTime.now().toUtc();
-  final note = Note(id: 'scenario-${_uuid.v4()}', title: title, updatedAt: now);
+  final note = Note(
+    id: 'scenario-${_uuid.v4()}',
+    userId: ctx.user,
+    title: title,
+    updatedAt: now,
+  );
   await SyncWriter<AppDatabase>(ctx.db)
       .forTable(noteSyncTable(ctx.db))
       .insertAndEnqueue(note, localTimestamp: now);

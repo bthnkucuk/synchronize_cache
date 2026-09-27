@@ -10,10 +10,16 @@ import '../database/database.dart';
 /// 1. Update local database immediately
 /// 2. Enqueue operation for sync to server
 class TodoRepository {
-  TodoRepository(this._db, SyncableTable<Todo> syncTable)
+  /// [userId] is the signed-in user, stamped on every todo created here; the
+  /// server stamps the same one from the token anyway, and the search index
+  /// files the row under it.
+  TodoRepository(this._db, SyncableTable<Todo> syncTable, {this.userId})
     : _writer = SyncWriter<AppDatabase>(_db).forTable(syncTable);
 
   final AppDatabase _db;
+
+  /// Whose todos these are; `null` in tests that do not care.
+  final String? userId;
   final _uuid = const Uuid();
   final SyncEntityWriter<Todo, AppDatabase> _writer;
 
@@ -64,6 +70,7 @@ class TodoRepository {
 
     final todo = Todo(
       id: id,
+      userId: userId,
       title: title,
       description: description,
       completed: completed,

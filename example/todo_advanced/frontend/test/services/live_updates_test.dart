@@ -137,6 +137,60 @@ void main() {
     expect(pulled, ['todos', 'notes']);
   });
 
+  group('signed in as one user', () {
+    late LiveUpdates alices;
+
+    setUp(() {
+      alices = LiveUpdates(
+        backendUrl: Uri.parse('http://localhost:8080'),
+        userId: 'alice',
+        onChanged: (kind) async => pulled.add(kind),
+        log: logged.add,
+        connect: (_) => channel,
+        debounce: const Duration(milliseconds: 10),
+      );
+    });
+
+    tearDown(() => alices.dispose());
+
+    test('a change of another user wakes nobody', () async {
+      await alices.setEnabled(value: true);
+      channel.emit(
+        jsonEncode({
+          'type': 'changed',
+          'kind': 'todos',
+          'userId': 'bob',
+          'id': 'todo-1',
+        }),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      // His change would not be in her pull anyway; the request is saved.
+      expect(pulled, isEmpty);
+      expect(logged.where((line) => line.startsWith('Woken')), isEmpty);
+    });
+
+    test('a change of her own pulls, and so does one that names nobody — a '
+        'server from before users', () async {
+      await alices.setEnabled(value: true);
+      channel
+        ..emit(
+          jsonEncode({
+            'type': 'changed',
+            'kind': 'todos',
+            'userId': 'alice',
+            'id': 'todo-1',
+          }),
+        )
+        ..emit(
+          jsonEncode({'type': 'changed', 'kind': 'notes', 'id': 'note-1'}),
+        );
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      expect(pulled, ['todos', 'notes']);
+    });
+  });
+
   test('a frame that is not JSON, or has no kind, is ignored', () async {
     await live.setEnabled(value: true);
     channel

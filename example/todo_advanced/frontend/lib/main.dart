@@ -4,19 +4,12 @@ import 'package:flutter/semantics.dart';
 import 'package:provider/provider.dart';
 
 import 'app/device.dart';
-import 'database/database.dart';
-import 'repositories/note_repository.dart';
-import 'repositories/settings_repository.dart';
-import 'repositories/todo_repository.dart';
-import 'search/app_search.dart';
-import 'search/search_lab_data.dart';
-import 'search/search_lab_runner.dart';
-import 'services/conflict_handler.dart';
-import 'services/lab_actions.dart';
-import 'services/sync_service.dart';
-import 'sync/note_sync.dart';
-import 'sync/todo_sync.dart';
-import 'ui/screens/home_screen.dart';
+import 'app/todo_advanced_app.dart';
+import 'auth/auth_client.dart';
+import 'database/device_database.dart';
+import 'session/device_settings.dart';
+import 'session/session.dart';
+import 'session/session_controller.dart';
 
 /// Backend server URL.
 ///
@@ -41,88 +34,37 @@ void main() async {
   }
 
   // Which device this tab is. `?device=B` in the browser, or
-  // `--dart-define=DEVICE=B` natively; device A keeps the original database.
+  // `--dart-define=DEVICE=B` natively. Every user gets a database of their
+  // own on every device; the device's own database only remembers who.
   final device = Device.fromEnvironment();
-  final db = AppDatabase.open(name: device.databaseName);
-
-  // Two synced kinds, one engine.
-  final todoSync = todoSyncTable(db);
-  final noteSync = noteSyncTable(db);
-  final todoRepo = TodoRepository(db, todoSync);
-  final noteRepo = NoteRepository(db, noteSync);
-  final settings = SettingsRepository(db);
-
-  final search = AppSearch(db);
-  final conflictHandler = ConflictHandler();
-  final syncService = SyncService(
-    db: db,
-    baseUrl: kBackendUrl,
-    conflictHandler: conflictHandler,
-    todoSync: todoSync,
-    noteSync: noteSync,
-    settings: settings,
+  final backendUrl = Uri.parse(kBackendUrl);
+  final environment = SessionEnvironment(
+    backendUrl: backendUrl,
+    device: device,
+    auth: AuthClient(backendUrl: backendUrl),
+  );
+  final sessions = SessionController(
+    device: device,
+    settings: DeviceSettings(
+      DeviceDatabase.open(name: device.settingsDatabaseName),
+    ),
+    openSession: (userId) => Session.open(environment, userId: userId),
   );
 
-  // Start indexing and restore this device's sync preferences. Both are
-  // awaited so the first frame already shows the real state instead of
-  // flipping a switch under the user a moment later. `start()` does not wait
-  // for the index to be complete — on a device with thousands of rows that
-  // would hold the first frame back for as long as the backfill takes.
-  await search.start();
-  await syncService.start();
+  // Whoever was signed in when the app last ran is signed in again before
+  // the first frame, so the app starts where it was left instead of
+  // flashing the sign-in screen. Opening a session does not wait for the
+  // index to be complete — on a device with thousands of rows that would
+  // hold the first frame back for as long as the backfill takes.
+  await sessions.restore();
 
   runApp(
     MultiProvider(
       providers: [
         Provider<Device>.value(value: device),
-        Provider<AppDatabase>.value(value: db),
-        Provider<TodoRepository>.value(value: todoRepo),
-        Provider<NoteRepository>.value(value: noteRepo),
-        Provider<SettingsRepository>.value(value: settings),
-        Provider<AppSearch>.value(value: search),
-        // Above the app's screens, not inside one: a hundred thousand rows
-        // take minutes, and leaving the Search tab must not stop them.
-        ChangeNotifierProvider<SearchLabRunner>(
-          create: (_) =>
-              SearchLabRunner(data: SearchLabData(db), search: search)
-                ..refresh(),
-        ),
-        Provider<LabActions>(
-          create: (_) => LabActions(backendUrl: kBackendUrl),
-          dispose: (_, actions) => actions.dispose(),
-        ),
-        ChangeNotifierProvider<ConflictHandler>.value(value: conflictHandler),
-        ChangeNotifierProvider<SyncService>.value(value: syncService),
+        ChangeNotifierProvider<SessionController>.value(value: sessions),
       ],
       child: const TodoAdvancedApp(),
     ),
   );
-}
-
-/// Todo Advanced application with conflict resolution.
-class TodoAdvancedApp extends StatelessWidget {
-  const TodoAdvancedApp({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Todo Advanced',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.deepPurple,
-          brightness: Brightness.light,
-        ),
-      ),
-      darkTheme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.deepPurple,
-          brightness: Brightness.dark,
-        ),
-      ),
-      home: const HomeScreen(),
-    );
-  }
 }
