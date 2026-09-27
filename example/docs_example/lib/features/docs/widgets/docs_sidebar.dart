@@ -51,16 +51,7 @@ final class DocsSidebar extends StatelessWidget {
 
   Widget _list(BuildContext context, DocsManifest manifest) {
     final current = this.current;
-    final rows = docsPageRows(
-      context,
-      manifest: manifest,
-      current: current?.slug,
-      onSelect: (page) =>
-          unawaited(DI.coordinator.navigate(DocsPageRoute(slug: page.slug))),
-      below: showOutline && current != null
-          ? _CurrentOutline(route: current)
-          : null,
-    );
+    final rows = manifest.rows;
     return SuperListView.builder(
       padding: const .fromLTRB(
         AppTokens.spaceSm,
@@ -69,7 +60,23 @@ final class DocsSidebar extends StatelessWidget {
         AppTokens.spaceLg,
       ),
       itemCount: rows.length,
-      itemBuilder: (context, index) => rows[index],
+      itemBuilder: (context, index) => switch (rows[index]) {
+        DocsGroupRow(:final name) => DocsGroupLabel(
+          name,
+          key: ValueKey('group $name'),
+        ),
+        DocsPageRow(:final page) => DocsPageLink(
+          key: ValueKey('page ${page.slug}'),
+          page: page,
+          selected: page.slug == current?.slug,
+          onTap: () => unawaited(
+            DI.coordinator.navigate(DocsPageRoute(slug: page.slug)),
+          ),
+          below: showOutline && current != null && page.slug == current.slug
+              ? _CurrentOutline(route: current)
+              : null,
+        ),
+      },
     );
   }
 }
@@ -98,49 +105,65 @@ final class DocsSearchField extends StatelessWidget {
   }
 }
 
-/// The pages, grouped as the sidebar lists them, the current one marked;
-/// [below] is shown under the current page. Rows of one list, so the
-/// sidebar and the contents sheet scroll as one.
-List<Widget> docsPageRows(
-  BuildContext context, {
-  required DocsManifest manifest,
-  required String? current,
-  required ValueChanged<DocsManifestEntry> onSelect,
-  Widget? below,
-}) {
-  final typography = AppTypography.of(context);
-  final colors = AppColors.of(context);
-  return [
-    for (final (group, pages) in manifest.groups) ...[
-      Padding(
-        key: ValueKey('group $group'),
-        padding: const .fromLTRB(
-          AppTokens.spaceSm,
-          AppTokens.spaceMd,
-          AppTokens.spaceSm,
-          AppTokens.spaceXs,
-        ),
-        child: Semantics(
-          header: true,
-          child: Text(
-            group.toUpperCase(),
-            style: typography.eyebrow.copyWith(color: colors.inkMuted),
-          ),
-        ),
+/// A group's name over its pages, in a list of the docs' pages: the
+/// sidebar, the contents sheet.
+final class DocsGroupLabel extends StatelessWidget {
+  const new(this.group, {super.key});
+
+  final String group;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const .fromLTRB(
+      AppTokens.spaceSm,
+      AppTokens.spaceMd,
+      AppTokens.spaceSm,
+      AppTokens.spaceXs,
+    ),
+    child: Semantics(
+      header: true,
+      child: Text(
+        group.toUpperCase(),
+        style: AppTypography.of(context).eyebrow
+            .copyWith(color: AppColors.of(context).inkMuted),
       ),
-      for (final page in pages) ...[
-        AppListRow(
-          key: ValueKey('page ${page.slug}'),
-          dense: true,
-          showDivider: false,
-          selected: page.slug == current,
-          title: Text(page.label),
-          onTap: () => onSelect(page),
-        ),
-        if (page.slug == current && below != null) below,
-      ],
-    ],
-  ];
+    ),
+  );
+}
+
+/// A page in a list of the docs' pages, marked when it is [selected] —
+/// with [below] under it, the current page's headings in the sidebar.
+final class DocsPageLink extends StatelessWidget {
+  const new({
+    super.key,
+    required this.page,
+    required this.selected,
+    required this.onTap,
+    this.below,
+  });
+
+  final DocsManifestEntry page;
+  final bool selected;
+  final VoidCallback onTap;
+  final Widget? below;
+
+  @override
+  Widget build(BuildContext context) {
+    final link = AppListRow(
+      dense: true,
+      showDivider: false,
+      selected: selected,
+      title: Text(page.label),
+      onTap: onTap,
+    );
+    final below = this.below;
+    if (below == null) return link;
+    return Column(
+      crossAxisAlignment: .stretch,
+      mainAxisSize: .min,
+      children: [link, below],
+    );
+  }
 }
 
 class _CurrentOutline extends StatelessWidget {

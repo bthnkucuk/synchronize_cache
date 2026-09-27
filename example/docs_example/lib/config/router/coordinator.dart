@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/env/env.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/module.dart';
@@ -26,7 +27,6 @@ import 'package:docs_example/features/todos/views/todo_detail_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-import 'package:get_it/get_it.dart';
 import 'package:zenrouter/zenrouter.dart';
 import 'package:zenrouter_devtools/zenrouter_devtools.dart';
 
@@ -52,8 +52,8 @@ enum AppSection {
 ///
 /// Every screen is a URL. The browser's back and forward, a refresh and a
 /// link from outside all come in through the manifest — the same patterns
-/// [AppLocations] builds URLs from — so a URL the app writes is always one
-/// it can read back.
+/// the routes build their URLs from ([appLocation]) — so a URL the app
+/// writes is always one it can read back.
 ///
 /// zenrouter's devtools ([CoordinatorDebug]) come with a debug build that
 /// asks for them — `--dart-define=ZENROUTER_DEVTOOLS=true`, or Alt+Shift+Z
@@ -91,9 +91,6 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
     addListener(_logNavigation);
   }
 
-  /// Typed URLs of the app, without building a route.
-  static const location = AppLocations();
-
   @override
   Iterable<RouteModule<AppRoute>> defineModules() => [AppRouteModule(this)];
 
@@ -109,7 +106,7 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
   /// logged by their URL instead ([_logNavigation]).
   @override
   List<NavigatorObserver> get observers => [
-    TalkerRouterObserverX(talker: GetIt.instance<Talker>()),
+    TalkerRouterObserverX(talker: DI.talker),
   ];
 
   /// A website changes pages without animating them; sheets bring their
@@ -177,16 +174,30 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
     notifyListeners();
   }
 
+  /// Screens for the graph of the devtools' Observed tab are captured —
+  /// the whole app rendered to an image, then encoded — only while their
+  /// panel is open, not at every navigation while their launcher waits.
+  @override
+  bool get debugCaptureRouteScreenshots => debugOverlayOpen;
+
   /// One route per section and per kind of route: a tab, a page pushed over
   /// a tab, a sheet over a page, a picker, a search with its query in the
   /// URL.
   ///
-  /// Fresh routes on every read, where ire caches the list: the devtools
-  /// push the instance they are given, and a route with query parameters
-  /// disposes its notifier when it is popped — a cached one could not be
-  /// opened twice.
+  /// Fresh routes on every read while the panel is open, where ire caches
+  /// the list: the devtools push the instance they are given, and a route
+  /// with query parameters disposes its notifier when it is popped — a
+  /// cached one could not be opened twice. While the panel is closed only
+  /// the launcher reads them, counting the routes whose URL cannot be built
+  /// at every rebuild — every navigation — so it gets a list built once.
   @override
-  List<AppRoute> get debugRoutes => [
+  List<AppRoute> get debugRoutes => debugOverlayOpen
+      ? _quickActions()
+      : _closedQuickActions ??= List.unmodifiable(_quickActions());
+
+  List<AppRoute>? _closedQuickActions;
+
+  static List<AppRoute> _quickActions() => [
     LandingRoute(),
     DesignRoute(),
     DesignSortSheetRoute(),

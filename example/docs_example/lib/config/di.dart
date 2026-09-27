@@ -10,6 +10,7 @@ import 'package:docs_example/features/docs/data/docs_source.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/data/device_settings.dart';
 import 'package:docs_example/features/session/data/session.dart';
+import 'package:flutter/widgets.dart';
 import 'package:get_it/get_it.dart';
 import 'package:talker_flutter/talker_flutter.dart';
 
@@ -84,9 +85,15 @@ void registerDependencies({
 
 /// Starts the background work: signing in whoever was signed in when the
 /// app last ran, and bringing the docs index up to date with the pages.
+///
+/// The index starts once the app's first frame is out: the first time the
+/// app runs on a device it reads and parses every page, and the landing
+/// page does not wait for that. The pages are then parsed one per task
+/// ([DocsLibrary.page]), so frames go on between them.
 void startServices() {
   unawaited(DI.session.restore());
-  unawaited(DI.docsIndex.start());
+  final docsIndex = DI.docsIndex;
+  unawaited(WidgetsBinding.instance.endOfFrame.then((_) => docsIndex.start()));
 }
 
 /// Ends the session and closes the databases, the user's first — then

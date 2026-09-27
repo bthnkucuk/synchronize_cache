@@ -572,6 +572,12 @@ MaterialApp.router(
   directions (always visible on desktops, while scrolling on phones) and keeps
   Material's physics, which stupid_simple_sheet relies on. Do not put another
   `ScrollConfiguration` inside a sheet.
+- A notch of a mouse wheel glides for 200 ms instead of jumping; notches on
+  the way turn the glide from where the page is, at the speed it has, and
+  the pointer stays live while it glides (a click or a hover reaches what is
+  under it). What may be a trackpad — a step under 32 px, or a stream of steps
+  of changing sizes, which is what Firefox reports a trackpad as — lands at
+  once, as do Shift, horizontal steps and every step with reduced motion.
 - Sheet routes: `StackTransition.custom(builder: …, pageBuilder: (context,
   key, child) => AppSheet.page(key: key, child: child))` on a route that mixes
   in `RouteTransition`; dialog routes the same with `AppDialog.page`. A sheet

@@ -29,6 +29,9 @@ final class DocsIndexRoute extends AppRoute {
 
 /// `/docs`: every page, grouped as the sidebar groups them, each with its
 /// first paragraph.
+///
+/// The list builds a row when it shows it, from the manifest's rows
+/// ([DocsManifest.rows]).
 final class const DocsIndexView({super.key}) extends StatelessWidget {
   @override
   Widget build(BuildContext context) => BlocSignalProvider<DocsOverviewCubit>(
@@ -37,33 +40,51 @@ final class const DocsIndexView({super.key}) extends StatelessWidget {
       builder: (context, manifest) =>
           BlocSignalBuilder<DocsOverviewCubit, Loadable<Map<String, String>>>(
             builder: (context, overview) {
-              final theme = Theme.of(context);
               final descriptions = switch (overview) {
                 Loaded(:final value) => value,
                 _ => const <String, String>{},
               };
-              final rows = <Widget>[
-                const AppSectionHeader(
-                  eyebrow: 'Documentation',
-                  title: 'Every page',
-                  subtitle:
-                      'How to keep a drift database in sync with a server, '
-                      'settle what two devices changed at once, and search '
-                      'it all — from the first table to the internals.',
-                ),
-                if (manifest case Loaded(value: final manifest))
-                  for (final (group, pages) in manifest.groups) ...[
-                    Padding(
-                      key: ValueKey('group $group'),
-                      padding: const .only(top: AppTokens.spaceLg),
-                      child: AppSectionHeader(
-                        title: group,
-                        count: pages.length,
-                        dense: true,
+              final rows = switch (manifest) {
+                Loaded(:final value) => value.rows,
+                _ => const <DocsListRow>[],
+              };
+              final failed = manifest is LoadFailed<DocsManifest>;
+              return DefaultTextStyle.merge(
+                style: Theme.of(context).textTheme.bodyMedium,
+                child: SuperListView.builder(
+                  padding: const .fromLTRB(
+                    AppTokens.spaceXl,
+                    AppTokens.spaceLg,
+                    AppTokens.spaceXl,
+                    AppTokens.space2xl,
+                  ),
+                  itemCount: 1 + (failed ? 1 : rows.length),
+                  itemBuilder: (context, index) {
+                    if (index == 0) return const _Head();
+                    if (failed) {
+                      return Padding(
+                        padding: const .only(top: AppTokens.spaceLg),
+                        child: AppEmptyState.error(
+                          title: 'The pages could not be read',
+                          action: TextButton(
+                            onPressed: () =>
+                                context.read<DocsManifestCubit>().load(),
+                            child: const Text('Try again'),
+                          ),
+                        ),
+                      );
+                    }
+                    return switch (rows[index - 1]) {
+                      DocsGroupRow(:final name, :final pages) => Padding(
+                        key: ValueKey('group $name'),
+                        padding: const .only(top: AppTokens.spaceLg),
+                        child: AppSectionHeader(
+                          title: name,
+                          count: pages,
+                          dense: true,
+                        ),
                       ),
-                    ),
-                    for (final page in pages)
-                      AppListRow(
+                      DocsPageRow(:final page) => AppListRow(
                         key: ValueKey('page ${page.slug}'),
                         title: Text(page.title),
                         subtitle: switch (descriptions[page.slug]) {
@@ -77,35 +98,27 @@ final class const DocsIndexView({super.key}) extends StatelessWidget {
                           ),
                         ),
                       ),
-                  ]
-                else if (manifest is LoadFailed<DocsManifest>)
-                  Padding(
-                    padding: const .only(top: AppTokens.spaceLg),
-                    child: AppEmptyState.error(
-                      title: 'The pages could not be read',
-                      action: TextButton(
-                        onPressed: () =>
-                            context.read<DocsManifestCubit>().load(),
-                        child: const Text('Try again'),
-                      ),
-                    ),
-                  ),
-              ];
-              return DefaultTextStyle.merge(
-                style: theme.textTheme.bodyMedium,
-                child: SuperListView.builder(
-                  padding: const .fromLTRB(
-                    AppTokens.spaceXl,
-                    AppTokens.spaceLg,
-                    AppTokens.spaceXl,
-                    AppTokens.space2xl,
-                  ),
-                  itemCount: rows.length,
-                  itemBuilder: (context, index) => rows[index],
+                    };
+                  },
                 ),
               );
             },
           ),
     ),
+  );
+}
+
+/// What the docs are about, over the list of pages.
+class _Head extends StatelessWidget {
+  const new();
+
+  @override
+  Widget build(BuildContext context) => const AppSectionHeader(
+    eyebrow: 'Documentation',
+    title: 'Every page',
+    subtitle:
+        'How to keep a drift database in sync with a server, settle what two '
+        'devices changed at once, and search it all — from the first table '
+        'to the internals.',
   );
 }

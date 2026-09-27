@@ -142,10 +142,7 @@ void main() {
         '/app/todos/1?device=B',
       );
       expect(
-        AppCoordinator.location.docsPage(
-          'migration',
-          anchor: 'outbox-indexes-021',
-        ),
+        DocsPageRoute(slug: 'migration', anchor: 'outbox-indexes-021').toUri(),
         Uri.parse('/docs/migration?device=B#outbox-indexes-021'),
       );
     });

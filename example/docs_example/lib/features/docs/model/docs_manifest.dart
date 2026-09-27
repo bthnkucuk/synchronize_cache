@@ -88,13 +88,26 @@ final class DocsManifest {
 
   /// The pages grouped the way the sidebar lists them, groups in the order
   /// their first page comes.
-  List<(String group, List<DocsManifestEntry> pages)> get groups {
+  late final List<(String group, List<DocsManifestEntry> pages)> groups = () {
     final byGroup = <String, List<DocsManifestEntry>>{};
     for (final page in pages) {
       byGroup.putIfAbsent(page.group, () => []).add(page);
     }
-    return [for (final MapEntry(:key, :value) in byGroup.entries) (key, value)];
-  }
+    return List<(String, List<DocsManifestEntry>)>.unmodifiable([
+      for (final MapEntry(:key, :value) in byGroup.entries)
+        (key, List<DocsManifestEntry>.unmodifiable(value)),
+    ]);
+  }();
+
+  /// The rows of a list of the pages — each group's name, then its pages —
+  /// as data: the sidebar, the contents sheet and the index build a row
+  /// when they show it, not every row whenever they build.
+  late final List<DocsListRow> rows = List.unmodifiable([
+    for (final (group, pages) in groups) ...[
+      DocsGroupRow(group, pages: pages.length),
+      for (final page in pages) DocsPageRow(page),
+    ],
+  ]);
 
   /// The page before [slug] in the sidebar, for "previous" at the bottom of
   /// a page.
@@ -119,4 +132,26 @@ final class DocsManifest {
 
   @override
   int get hashCode => Object.hashAll(pages);
+}
+
+/// A row of a list of the docs' pages ([DocsManifest.rows]).
+sealed class DocsListRow {
+  const new();
+}
+
+/// A group's name, over its pages.
+final class DocsGroupRow extends DocsListRow {
+  const new(this.name, {required this.pages});
+
+  final String name;
+
+  /// How many pages the group has.
+  final int pages;
+}
+
+/// A page.
+final class DocsPageRow extends DocsListRow {
+  const new(this.page);
+
+  final DocsManifestEntry page;
 }

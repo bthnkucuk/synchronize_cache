@@ -32,11 +32,13 @@ abstract final class AppSheet {
   ///
   /// A sheet that is not [dismissible] ignores taps on the barrier and the
   /// back gesture, and springs back when dragged down; its content has to
-  /// offer the way out. The other parameters are [AppSheetPage]'s.
+  /// offer the way out. [name] is the page's name, which a route observer
+  /// logs it by. The other parameters are [AppSheetPage]'s.
   static Page<T> page<T>({
     required LocalKey key,
     required Widget child,
     bool dismissible = true,
+    String? name,
     String? restorationId,
     Motion motion = AppSheetPage.defaultMotion,
     bool draggable = true,
@@ -46,6 +48,7 @@ abstract final class AppSheet {
   }) => AppSheetPage<T>(
     key: key,
     dismissible: dismissible,
+    name: name,
     restorationId: restorationId,
     motion: motion,
     draggable: draggable,

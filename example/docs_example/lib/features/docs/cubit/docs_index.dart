@@ -124,7 +124,7 @@ final class DocsIndex extends CubitSignal<DocsIndexState> {
   /// it. On a device that indexed these pages before, nothing changed and
   /// this is a read of the manifest and one query.
   Future<void> start() async {
-    if (value.phase != DocsIndexPhase.idle) return;
+    if (isClosed || value.phase != DocsIndexPhase.idle) return;
     emit(const DocsIndexState(phase: DocsIndexPhase.indexing));
     final watch = Stopwatch()..start();
     try {

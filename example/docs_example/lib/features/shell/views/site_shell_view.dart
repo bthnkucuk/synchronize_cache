@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
+import 'package:docs_example/config/router/branch_stack.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/design/design.dart';
@@ -18,6 +19,11 @@ import 'package:zenrouter/zenrouter.dart';
 /// The frame around every section — ire's `MainTabLayout`: the layout of
 /// the site's branched path, which [SiteShellView] draws around the section
 /// on screen.
+///
+/// The sections are built as zenrouter builds a branched path — every one
+/// kept alive, one shown — with the tickers of the hidden ones muted
+/// ([BranchStack]): the landing page's animations do not run while the
+/// reader is in the docs.
 final class SiteShellLayout extends AppRoute with RouteLayout<AppRoute> {
   @override
   StackPath<RouteUnique> resolvePath(covariant AppCoordinator coordinator) =>
@@ -25,7 +31,12 @@ final class SiteShellLayout extends AppRoute with RouteLayout<AppRoute> {
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>
-      SiteShellView(body: buildPath(coordinator));
+      SiteShellView(
+        body: BranchStack(
+          path: coordinator.module.sections,
+          coordinator: coordinator,
+        ),
+      );
 }
 
 /// The site's frame, built by its layout route — ire's `MainTabView`: the

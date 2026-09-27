@@ -4,6 +4,7 @@ import 'package:docs_example/design/src/components/code_block.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
 import 'package:flutter/material.dart';
+import 'package:markdown/markdown.dart' as m;
 import 'package:markdown_widget/markdown_widget.dart';
 
 /// How the docs pages render Markdown with `markdown_widget`, in the
@@ -141,6 +142,10 @@ abstract final class AppMarkdownStyle {
   /// [AppCallout]s. A quote that starts with "Important", "Warning" or
   /// "Caution" is a caution callout, "Note" or "Info" an info one, "Tip" a
   /// positive one, "Danger" a negative one; any other is a plain note.
+  ///
+  /// Code — fenced or indented — goes to [of]'s code builder, with its
+  /// language or none; markdown_widget's own node would print "get language
+  /// error" to the console for every block without one.
   static MarkdownGenerator generator({RichTextBuilder? richTextBuilder}) =>
       MarkdownGenerator(
         linesMargin: const .symmetric(vertical: AppTokens.spaceSm),
@@ -150,6 +155,13 @@ abstract final class AppMarkdownStyle {
             tag: MarkdownTag.blockquote.name,
             generator: (element, config, visitor) =>
                 _CalloutNode(calloutTone(element.textContent), config, visitor),
+          ),
+          SpanNodeGeneratorWithTag(
+            tag: MarkdownTag.pre.name,
+            generator: (element, config, visitor) => switch (config.pre) {
+              PreConfig(:final builder?) => _CodeNode(element, builder),
+              final pre => CodeBlockNode(element, pre, visitor),
+            },
           ),
         ],
       );
@@ -284,4 +296,23 @@ class _CalloutNode extends ElementNode {
   @override
   TextStyle? get style =>
       TextStyle(color: config.blockquote.textColor).merge(parentStyle);
+}
+
+/// A block of code, drawn by the configuration's code builder with the
+/// fence's language — `language-dart` on the parser's `code` element — or
+/// an empty one.
+class _CodeNode extends ElementNode {
+  new(this.element, this.builder);
+
+  final m.Element element;
+  final CodeBuilder builder;
+
+  @override
+  InlineSpan build() {
+    final code = element.children?.firstOrNull;
+    final fence = code is m.Element ? code.attributes['class'] : null;
+    return WidgetSpan(
+      child: builder(element.textContent, fence?.split('-').last ?? ''),
+    );
+  }
 }

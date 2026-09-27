@@ -63,7 +63,7 @@ void main() {
     await tester.pump();
     MessageSink.add(message);
     await tester.pump();
-    MessageSink.add(emptyMessage);
+    MessageSink.add(const Message('', importance: MessageImportance.empty));
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.byType(AppToastCard), findsNWidgets(2));

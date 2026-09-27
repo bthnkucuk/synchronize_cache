@@ -81,14 +81,14 @@ final class const LandingView({super.key}) extends StatelessWidget {
     final gutter = size == AppWindowSize.compact
         ? AppTokens.spaceMd
         : AppTokens.spaceLg;
-    final sections = <Widget>[
-      _Hero(
+    Widget section(_LandingSection section) => switch (section) {
+      _LandingSection.hero => _Hero(
         size: size,
         onQuickStart: () => _openDoc('quick-start'),
         onDemo: () => unawaited(DI.coordinator.openLink(DemoIndexRoute())),
         onSearch: () => unawaited(DI.coordinator.navigate(DocsSearchRoute())),
       ),
-      _Section(
+      _LandingSection.features => _Section(
         eyebrow: 'What it does',
         title: 'Offline first, in every part',
         child: _Grid(
@@ -105,7 +105,7 @@ final class const LandingView({super.key}) extends StatelessWidget {
           ],
         ),
       ),
-      _Section(
+      _LandingSection.howItWorks => _Section(
         eyebrow: 'How it works',
         title: 'Read locally. Sync when ready.',
         child: Column(
@@ -121,7 +121,7 @@ final class const LandingView({super.key}) extends StatelessWidget {
           ],
         ),
       ),
-      _Section(
+      _LandingSection.packages => _Section(
         eyebrow: 'The family',
         title: 'Three packages, one idea',
         child: _Grid(
@@ -136,13 +136,13 @@ final class const LandingView({super.key}) extends StatelessWidget {
           ],
         ),
       ),
-      _Section(
+      _LandingSection.conflicts => _Section(
         eyebrow: 'Conflicts',
         title: 'Resolved field by field',
         child: _Merge(onMore: () => _openDoc('conflict-resolution')),
       ),
-      const _Footer(),
-    ];
+      _LandingSection.footer => const _Footer(),
+    };
     return LayoutBuilder(
       builder: (context, constraints) {
         final spare = constraints.maxWidth - AppTokens.pageMaxWidth;
@@ -152,13 +152,18 @@ final class const LandingView({super.key}) extends StatelessWidget {
           // The page's few long sections, laid out ahead of the reader: the
           // scrollbar knows the page's length from the start.
           extentPrecalculationPolicy: _extents,
-          itemCount: sections.length,
-          itemBuilder: (context, index) => sections[index],
+          itemCount: _LandingSection.values.length,
+          itemBuilder: (context, index) =>
+              section(_LandingSection.values[index]),
         );
       },
     );
   }
 }
+
+/// The landing page's sections, top to bottom: the list builds one when it
+/// lays it out.
+enum _LandingSection { hero, features, howItWorks, packages, conflicts, footer }
 
 class _Hero extends StatelessWidget {
   const new({

@@ -90,6 +90,37 @@ void main() {
     expect(blocks.first.code, contains('SyncEngine('));
   });
 
+  testWidgets('code without a language — fenced or indented — is a plain '
+      'code block, and nothing is printed about it', (tester) async {
+    final printed = <String>[];
+    final print = debugPrint;
+    debugPrint = (message, {wrapWidth}) => printed.add('$message');
+    try {
+      await pumpDesign(
+        tester,
+        Builder(
+          builder: (context) => MarkdownBlock(
+            data: '```\nplain text\n```\n\nThen:\n\n    indented code\n',
+            config: AppMarkdownStyle.of(context),
+            generator: AppMarkdownStyle.generator(),
+          ),
+        ),
+        scroll: true,
+      );
+    } finally {
+      debugPrint = print;
+    }
+    expect(printed, isEmpty);
+    final blocks = tester
+        .widgetList<AppCodeBlock>(find.byType(AppCodeBlock))
+        .toList();
+    expect(blocks.map((block) => block.language), [null, null]);
+    expect(blocks.map((block) => block.code.trim()), [
+      'plain text',
+      'indented code',
+    ]);
+  });
+
   testWidgets('quotes become callouts, toned by their first word', (
     tester,
   ) async {

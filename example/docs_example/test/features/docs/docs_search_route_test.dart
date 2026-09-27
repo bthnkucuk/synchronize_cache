@@ -2,7 +2,6 @@ import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/sticky_query.dart';
 import 'package:docs_example/features/docs/model/docs_search_query.dart';
-import 'package:docs_example/features/docs/views/docs_page_view.dart';
 import 'package:docs_example/features/docs/views/docs_search_view.dart';
 import 'package:docs_example/features/docs/views/docs_view.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -120,17 +119,6 @@ void main() {
       expect(coordinator.navigated, [same(route)]);
       expect(coordinator.rebuilds, hasLength(1));
       expect(route.search.sort, SearchSort.recency);
-    });
-
-    test('resolveFilterRoute finds the search on screen, and nothing '
-        'elsewhere', () {
-      final coordinator = TestCoordinator();
-      addTearDown(coordinator.dispose);
-      final route = DocsSearchRoute();
-      coordinator.active = route;
-      expect(DocsSearchRoute.resolveFilterRoute(coordinator), same(route));
-      coordinator.active = DocsPageRoute(slug: 'testing');
-      expect(DocsSearchRoute.resolveFilterRoute(coordinator), isNull);
     });
 
     test('lives on the docs stack: no layout of its own, so the URL is the '

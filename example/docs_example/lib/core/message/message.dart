@@ -4,8 +4,8 @@ import 'package:flutter/foundation.dart' show immutable;
 // message_toast.dart and the delivery channel in message_sink.dart, so a
 // domain class can import this file alone.
 
-/// How loudly a message is presented. [empty] is a message that never
-/// shows: the initial state of the one place that shows them.
+/// How loudly a message is presented. A message of [empty] importance
+/// never shows.
 enum MessageImportance { info, success, warning, error, empty }
 
 /// Everything the app can put in front of a user as a toast or an inline
@@ -73,6 +73,3 @@ class Message {
 mixin HasToastDetail on Message {
   String get detail;
 }
-
-/// A message that never shows.
-const emptyMessage = Message('', importance: MessageImportance.empty);

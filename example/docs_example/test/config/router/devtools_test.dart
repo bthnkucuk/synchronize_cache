@@ -234,6 +234,46 @@ void main() {
     });
   });
 
+  testWidgets('the devtools capture the screens for their graph only while '
+      'their panel is open', (tester) async {
+    await _withDevtoolsPanel(() async {
+      final app = TestApp(bundle: bundle);
+      await app.pump(tester);
+      final coordinator = app.coordinator..toggleDevtools();
+      await app.settle(tester);
+      expect(find.byKey(_launcher), findsOneWidget);
+      expect(coordinator.debugScreenCaptureEnabled, isFalse);
+
+      coordinator.toggleDebugOverlay();
+      await app.settle(tester);
+      expect(coordinator.debugScreenCaptureEnabled, isTrue);
+
+      coordinator.toggleDebugOverlay();
+      await app.settle(tester);
+      expect(coordinator.debugScreenCaptureEnabled, isFalse);
+
+      await app.close(tester);
+    });
+  });
+
+  test('the quick actions are fresh routes while the panel is open, and a '
+      'list built once while it is closed', () {
+    final coordinator = AppCoordinator();
+    addTearDown(coordinator.dispose);
+    // Closed: the launcher counts the actions' problems at every rebuild.
+    expect(coordinator.debugRoutes, same(coordinator.debugRoutes));
+    // Open: the panel pushes the instance it is given, and a query route
+    // disposes its notifier when it is popped — a second push needs a new
+    // one.
+    coordinator.toggleDebugOverlay();
+    final first = coordinator.debugRoutes;
+    final second = coordinator.debugRoutes;
+    expect(first, isNot(same(second)));
+    for (var i = 0; i < first.length; i++) {
+      expect(first[i], isNot(same(second[i])));
+    }
+  });
+
   test('every quick action of the devtools reads back from its URL', () async {
     final coordinator = AppCoordinator();
     for (final route in coordinator.debugRoutes) {

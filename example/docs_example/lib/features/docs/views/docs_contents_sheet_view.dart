@@ -120,12 +120,19 @@ final class DocsContentsSheetView extends StatelessWidget {
                         ),
                       ],
                       if (manifest case Loaded(value: final manifest))
-                        ...docsPageRows(
-                          context,
-                          manifest: manifest,
-                          current: slug,
-                          onSelect: _openPage,
-                        ),
+                        for (final row in manifest.rows)
+                          switch (row) {
+                            DocsGroupRow(:final name) => DocsGroupLabel(
+                              name,
+                              key: ValueKey('group $name'),
+                            ),
+                            DocsPageRow(:final page) => DocsPageLink(
+                              key: ValueKey('page ${page.slug}'),
+                              page: page,
+                              selected: page.slug == slug,
+                              onTap: () => _openPage(page),
+                            ),
+                          },
                     ],
                   ),
                 );

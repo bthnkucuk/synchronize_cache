@@ -18,6 +18,11 @@ final class DocsLibrary {
   Future<DocsManifest> manifest() => _manifest ??= _readManifest();
 
   /// The page [slug], parsed.
+  ///
+  /// Parsed in a task of its own, after the read: when many pages are read
+  /// at once — the docs index, the first time it reads them all — they are
+  /// parsed one per task, and the app draws its frames between them, even
+  /// from a source that answers at once.
   Future<DocPage> page(String slug) => _pages[slug] ??= _read(slug);
 
   Future<DocsManifest> _readManifest() async {
@@ -43,12 +48,15 @@ final class DocsLibrary {
 
   Future<DocPage> _read(String slug) async {
     try {
+      final markdown = await source.read(slug);
+      await Future<void>.delayed(Duration.zero);
       final watch = Stopwatch()..start();
-      final page = DocPage.parse(slug, await source.read(slug));
+      final page = DocPage.parse(slug, markdown);
       log(
         LogTopic.docs,
         'Read $slug: ${page.headings.length} headings, '
-        '${page.text.length} characters, ${watch.elapsedMilliseconds} ms',
+        '${page.text.length} characters, parsed in '
+        '${watch.elapsedMilliseconds} ms',
         level: LogLevel.debug,
       );
       return page;

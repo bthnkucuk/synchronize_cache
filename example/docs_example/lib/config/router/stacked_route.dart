@@ -57,7 +57,7 @@ mixin StackedRoute on AppRoute implements RouteDeepLink {
 /// stack of the page it is over — the section's navigator — so closing it
 /// closes the sheet and nothing else, and the browser's back to the page
 /// is zenrouter's navigate popping back to it. It is presented as the
-/// design's sheet ([AppSheetPage]) under [sheetName], which the route
+/// design's sheet ([AppSheet.page]) under [sheetName], which the route
 /// observer logs it by.
 mixin RouteSheet on StackedRoute implements RouteTransition {
   /// The sheet's page name, for the log.
@@ -76,7 +76,7 @@ mixin RouteSheet on StackedRoute implements RouteTransition {
     covariant BaseCoordinator<AppRoute> coordinator,
   ) => StackTransition<T>.custom(
     builder: (context) => build(coordinator, context),
-    pageBuilder: (context, key, child) => AppSheetPage<Object?>(
+    pageBuilder: (context, key, child) => AppSheet.page<Object?>(
       key: key,
       name: sheetName,
       dismissible: dismissible,
@@ -101,7 +101,7 @@ mixin RouteSheet on StackedRoute implements RouteTransition {
 ///
 /// Like a sheet, it sits on the stack of the page it is over and replaces
 /// its history entry when it closes. It is presented as the design's dialog
-/// ([AppDialogPage]) under [dialogName].
+/// ([AppDialog.page]) under [dialogName].
 mixin RouteDialog on StackedRoute implements RouteTransition {
   /// The dialog's page name, for the log.
   String get dialogName;
@@ -118,7 +118,7 @@ mixin RouteDialog on StackedRoute implements RouteTransition {
     covariant BaseCoordinator<AppRoute> coordinator,
   ) => StackTransition<T>.custom(
     builder: (context) => build(coordinator, context),
-    pageBuilder: (context, key, child) => AppDialogPage<Object?>(
+    pageBuilder: (context, key, child) => AppDialog.page<Object?>(
       key: key,
       name: dialogName,
       dismissible: dismissible,

@@ -18,6 +18,10 @@ import 'package:markdown_widget/markdown_widget.dart' show highLightSpans;
 ///
 /// The docs render every fenced block with it (through
 /// [AppMarkdownStyle]); the landing page and screens use it directly.
+///
+/// A piece of code is highlighted once for the whole app: a block built
+/// again — scrolled back into view, laid out ahead of the reader, shown in
+/// the other theme — only colors what the highlighter found the first time.
 class AppCodeBlock extends StatefulWidget {
   const new({
     super.key,
@@ -46,7 +50,10 @@ class _AppCodeBlockState extends State<AppCodeBlock> {
   Timer? _copiedTimer;
   bool _copied = false;
 
-  Object? _spanKey;
+  // The spans of the last build, and what they were made from.
+  _Highlighting? _highlighting;
+  AppColors? _colors;
+  TextStyle? _font;
   List<InlineSpan>? _spans;
 
   @override
@@ -56,7 +63,9 @@ class _AppCodeBlockState extends State<AppCodeBlock> {
     super.dispose();
   }
 
-  String get _text => widget.code.replaceAll(RegExp(r'\s+$'), '');
+  String get _text => widget.code.replaceAll(_trailingSpace, '');
+
+  static final _trailingSpace = RegExp(r'\s+$');
 
   Future<void> _copy() async {
     await Clipboard.setData(ClipboardData(text: _text));
@@ -68,27 +77,23 @@ class _AppCodeBlockState extends State<AppCodeBlock> {
     });
   }
 
+  /// The code in the syntax colors of [colors], in [font]: the app's
+  /// highlighting of it ([_Highlighting.of]), colored once per theme.
   List<InlineSpan> _highlighted(AppColors colors, TextStyle font) {
     final language = AppSyntax.languageOf(widget.language);
-    final key = (colors.brightness, language, widget.code);
-    if (key == _spanKey && _spans != null) return _spans!;
-    List<InlineSpan> spans;
-    if (language == null) {
-      spans = [TextSpan(text: _text)];
-    } else {
-      try {
-        spans = highLightSpans(
-          _text,
-          language: language,
-          theme: AppSyntax.theme(colors),
-          textStyle: font,
-        );
-      } on Object {
-        spans = [TextSpan(text: _text)];
-      }
+    if (language == null) return [TextSpan(text: _text)];
+    final highlighting = _Highlighting.of(_text, language);
+    final spans = _spans;
+    if (spans != null &&
+        identical(highlighting, _highlighting) &&
+        identical(colors, _colors) &&
+        font == _font) {
+      return spans;
     }
-    _spanKey = key;
-    return _spans = spans;
+    _highlighting = highlighting;
+    _colors = colors;
+    _font = font;
+    return _spans = highlighting.spans(colors, font);
   }
 
   @override
@@ -214,6 +219,10 @@ class _AppCodeBlockState extends State<AppCodeBlock> {
 /// sheet and pastel on the dark one — every one at least 4.5:1 on the
 /// code's background.
 abstract final class AppSyntax {
+  /// How many times the highlighter has run: tests count it.
+  @visibleForTesting
+  static int get highlighterRuns => _Highlighting.runs;
+
   /// highlight.js class names to styles, for [highLightSpans].
   static Map<String, TextStyle> theme(AppColors c) {
     final keyword = TextStyle(color: c.infoText, fontWeight: .w700);
@@ -291,5 +300,87 @@ abstract final class AppSyntax {
     final name = fence?.trim().toLowerCase();
     if (name == null || name.isEmpty) return null;
     return _aliases[name];
+  }
+}
+
+/// What the highlighter found in a piece of code: its text in runs, each
+/// with the highlight.js class that colors it, or none.
+///
+/// It does not depend on the theme — the colors are applied when a block is
+/// built ([spans]) — so a piece of code is highlighted once for the whole
+/// app. The highlightings are kept in one cache, by language and text, the
+/// least recently used out first: a block that is built again — scrolled
+/// back into view, laid out ahead of the reader by a sliver list that
+/// measures its items, shown in the other theme, on another page — finds
+/// its highlighting there.
+///
+/// The key holds the text itself, not a hash of it: two blocks whose hashes
+/// collide are still two blocks.
+final class _Highlighting {
+  const new _(this._runs);
+
+  /// Blocks remembered: several times the longest docs page's.
+  static const _capacity = 256;
+  static final _cache = <(String, String), _Highlighting>{};
+
+  /// How many times the highlighter has run.
+  static int runs = 0;
+
+  final List<(String, String?)> _runs;
+
+  /// [code] in [language], highlighted — from the cache when it was before.
+  static _Highlighting of(String code, String language) {
+    final key = (language, code);
+    final cached = _cache.remove(key);
+    if (cached != null) return _cache[key] = cached;
+    final highlighting = _highlight(code, language);
+    _cache[key] = highlighting;
+    if (_cache.length > _capacity) _cache.remove(_cache.keys.first);
+    return highlighting;
+  }
+
+  /// A style of its own for every class [AppSyntax.theme] colors, standing
+  /// for that class: the highlighter's spans are read back into runs by
+  /// them. A class the theme does not color gets none, as it does in a
+  /// colored run — the highlighter then colors a nested token by its own
+  /// class instead.
+  static final Map<String, TextStyle> _markers = {
+    for (final name in AppSyntax.theme(AppColors.light).keys)
+      name: TextStyle(debugLabel: name),
+  };
+  static final Map<TextStyle, String> _classOf = Map.identity()
+    ..addEntries(_markers.entries.map((e) => MapEntry(e.value, e.key)));
+
+  static _Highlighting _highlight(String code, String language) {
+    runs++;
+    final result = <(String, String?)>[];
+    void read(InlineSpan span) {
+      if (span is! TextSpan) return;
+      final text = span.text;
+      if (text != null && text.isNotEmpty) {
+        result.add((text, _classOf[span.style]));
+      }
+      span.children?.forEach(read);
+    }
+
+    try {
+      highLightSpans(code, language: language, theme: _markers).forEach(read);
+    } on Object {
+      return _Highlighting._([(code, null)]);
+    }
+    return _Highlighting._(result);
+  }
+
+  /// The runs in the syntax colors of [colors], in [font]: what
+  /// `highLightSpans` makes with the same theme and style.
+  List<InlineSpan> spans(AppColors colors, TextStyle font) {
+    final styles = {
+      for (final MapEntry(:key, :value) in AppSyntax.theme(colors).entries)
+        key: value.merge(font),
+    };
+    return [
+      for (final (text, name) in _runs)
+        TextSpan(text: text, style: name == null ? null : styles[name]),
+    ];
   }
 }

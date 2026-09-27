@@ -48,6 +48,7 @@ enum TestScreen {
 final class TestApp {
   new({
     required DocsTestBundle bundle,
+    DocsSource? docsSource,
     this.device = const Device('A'),
     this.signedIn,
     ThemeMode themeMode = ThemeMode.light,
@@ -63,7 +64,7 @@ final class TestApp {
       client: backend.client,
       liveUpdates: false,
     );
-    docs = DocsLibrary(AssetDocsSource(bundle: bundle));
+    docs = DocsLibrary(docsSource ?? AssetDocsSource(bundle: bundle));
     theme = ThemeModeCubit(initial: themeMode, save: (_) async {});
     session = SessionCubit(
       device: device,
@@ -90,11 +91,14 @@ final class TestApp {
   late AppCoordinator coordinator;
 
   /// Pumps the app opened at [location] — the URL a browser would load, or
-  /// reload — on [screen].
+  /// reload — on [screen]. [beforeFirstFrame] runs where `bootstrap` starts
+  /// the background work: the services are registered, `runApp` has been
+  /// called, and the app's first frame has not been drawn yet.
   Future<void> pump(
     WidgetTester tester, {
     String location = '/',
     TestScreen screen = TestScreen.desktop,
+    VoidCallback? beforeFirstFrame,
   }) async {
     tester.view
       ..physicalSize = screen.size
@@ -126,7 +130,21 @@ final class TestApp {
       docsIndex: docsIndex,
     );
     coordinator = DI.coordinator;
-    await tester.pumpWidget(ToastProvider.create(child: const App()));
+    if (beforeFirstFrame == null) {
+      await tester.pumpWidget(ToastProvider.create(child: const App()));
+    } else {
+      // What `pumpWidget` does, with what `bootstrap` does between `runApp`
+      // and the first frame.
+      tester.binding
+        ..attachRootWidget(
+          tester.binding.wrapWithDefaultView(
+            ToastProvider.create(child: const App()),
+          ),
+        )
+        ..scheduleFrame();
+      beforeFirstFrame();
+      await tester.pump();
+    }
     await settle(tester);
   }
 

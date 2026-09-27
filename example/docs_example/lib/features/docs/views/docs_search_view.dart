@@ -45,16 +45,6 @@ final class DocsSearchRoute extends AppRoute with RouteQueryParameters {
   void setSearch(Coordinator coordinator, DocsSearchQuery next) =>
       updateQueries(coordinator, queries: next.applyToQueries(queries));
 
-  /// The search route on screen, for a widget that does not own it — ire's
-  /// `resolveFilterRoute`. The search is never a layout, so the active
-  /// path's top route is the only place to look. [coordinator] is the app's
-  /// unless a test hands in another.
-  static DocsSearchRoute? resolveFilterRoute([CoordinatorCore? coordinator]) =>
-      switch ((coordinator ?? DI.coordinator).activePath.activeRoute) {
-        final DocsSearchRoute route => route,
-        _ => null,
-      };
-
   @override
   Type? get layout => DocsLayout;
 
