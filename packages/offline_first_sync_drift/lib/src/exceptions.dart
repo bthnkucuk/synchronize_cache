@@ -23,11 +23,10 @@ sealed class SyncException implements Exception {
 }
 
 /// Network error (server unavailable, timeout, etc.).
-class NetworkException extends SyncException {
-  const NetworkException(super.message, [super.cause, super.stackTrace]);
-
+class const NetworkException(super.message, [super.cause, super.stackTrace])
+    extends SyncException {
   /// Create from network error.
-  factory NetworkException.fromError(Object error, [StackTrace? stackTrace]) =>
+  factory fromError(Object error, [StackTrace? stackTrace]) =>
       NetworkException('Network request failed: $error', error, stackTrace);
 }
 
@@ -48,12 +47,11 @@ class TransportException extends SyncException {
   final String? responseBody;
 
   /// Create for unsuccessful HTTP response.
-  factory TransportException.httpError(int statusCode, [String? body]) =>
-      TransportException(
-        'HTTP error $statusCode',
-        statusCode: statusCode,
-        responseBody: body,
-      );
+  factory httpError(int statusCode, [String? body]) => TransportException(
+    'HTTP error $statusCode',
+    statusCode: statusCode,
+    responseBody: body,
+  );
 
   /// Create for a successful HTTP response whose body could not be parsed.
   ///
@@ -61,17 +59,14 @@ class TransportException extends SyncException {
   /// malformed — this is a server-side data-shape problem, not a network
   /// failure. [statusCode] is set to `0` as a sentinel meaning "no status;
   /// parse failed".
-  factory TransportException.parseError(
-    String body,
-    Object cause, [
-    StackTrace? stackTrace,
-  ]) => TransportException(
-    'Failed to parse response body: $cause',
-    statusCode: 0,
-    responseBody: body,
-    cause: cause,
-    stackTrace: stackTrace,
-  );
+  factory parseError(String body, Object cause, [StackTrace? stackTrace]) =>
+      TransportException(
+        'Failed to parse response body: $cause',
+        statusCode: 0,
+        responseBody: body,
+        cause: cause,
+        stackTrace: stackTrace,
+      );
 
   @override
   String toString() => statusCode == null
@@ -80,11 +75,10 @@ class TransportException extends SyncException {
 }
 
 /// Database error.
-class DatabaseException extends SyncException {
-  const DatabaseException(super.message, [super.cause, super.stackTrace]);
-
+class const DatabaseException(super.message, [super.cause, super.stackTrace])
+    extends SyncException {
   /// Create from database error.
-  factory DatabaseException.fromError(Object error, [StackTrace? stackTrace]) =>
+  factory fromError(Object error, [StackTrace? stackTrace]) =>
       DatabaseException('Database operation failed: $error', error, stackTrace);
 }
 
@@ -161,10 +155,9 @@ class MaxRetriesExceededException extends SyncException {
 }
 
 /// Data parsing error.
-class ParseException extends SyncException {
-  const ParseException(super.message, [super.cause, super.stackTrace]);
-
+class const ParseException(super.message, [super.cause, super.stackTrace])
+    extends SyncException {
   /// Create from parsing error.
-  factory ParseException.fromError(Object error, [StackTrace? stackTrace]) =>
+  factory fromError(Object error, [StackTrace? stackTrace]) =>
       ParseException('Failed to parse data: $error', error, stackTrace);
 }

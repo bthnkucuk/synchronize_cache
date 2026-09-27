@@ -10,6 +10,7 @@ final class const PullPage({
 });
 
 /// Push result for a single operation.
+@immutable
 final class const OpPushResult({
   required final String opId,
   required final PushResult result,
@@ -21,6 +22,7 @@ final class const OpPushResult({
 }
 
 /// Push result for a batch of operations.
+@immutable
 final class const BatchPushResult({required final List<OpPushResult> results}) {
   /// Whether all operations succeeded.
   bool get allSuccess => results.every((r) => r.isSuccess);

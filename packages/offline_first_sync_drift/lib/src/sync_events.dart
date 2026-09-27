@@ -4,7 +4,7 @@ import 'package:offline_first_sync_drift/src/sync_error.dart';
 
 /// Synchronization events for logging, UI, and metrics.
 
-sealed class const SyncEvent() {}
+sealed class const SyncEvent();
 
 /// Synchronization phase.
 enum SyncPhase { push, pull }
@@ -35,12 +35,11 @@ final class const SyncStarted(final SyncPhase phase) implements SyncEvent {
 
 /// Synchronization progress.
 @immutable
-class SyncProgress implements SyncEvent {
-  const SyncProgress(this.phase, this.done, this.total);
-  final SyncPhase phase;
-  final int done;
-  final int total;
-
+final class const SyncProgress(
+  final SyncPhase phase,
+  final int done,
+  final int total,
+) implements SyncEvent {
   double get progress => total > 0 ? done / total : 0;
 
   @override
