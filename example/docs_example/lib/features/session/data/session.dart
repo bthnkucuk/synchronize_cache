@@ -1,27 +1,71 @@
 import 'package:docs_example/core/device.dart';
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/database/database.dart';
+import 'package:docs_example/features/lab/data/search_lab_data.dart';
+import 'package:docs_example/features/notes/data/note_repository.dart';
+import 'package:docs_example/features/search/data/app_search.dart';
 import 'package:docs_example/features/session/data/auth_client.dart';
+import 'package:docs_example/features/session/data/authorized_client.dart';
 import 'package:docs_example/features/session/data/user_credentials.dart';
+import 'package:docs_example/features/sync/cubit/network_switch.dart';
 import 'package:docs_example/features/sync/data/session_sync.dart';
+import 'package:docs_example/features/sync/data/switchable_client.dart';
+import 'package:docs_example/features/sync/data/sync_settings.dart';
+import 'package:docs_example/features/todos/data/todo_repository.dart';
 import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 /// What opening a [Session] takes from the app: which backend, which device,
 /// and how a database is opened.
 final class SessionEnvironment {
-  new({
+  /// [auth] signs users in; without one, a client of [backendUrl] that goes
+  /// through [network] — the Sync lab's "no connection" cuts sign-ins too.
+  factory({
+    required Uri backendUrl,
+    required Device device,
+    AuthClient? auth,
+    NetworkSwitch? network,
+    AppDatabase Function(String name)? openDatabase,
+    http.Client? client,
+    bool liveUpdates = true,
+    WebSocketChannel Function(Uri url)? connectLiveFeed,
+  }) {
+    final airplane = network ?? NetworkSwitch();
+    return SessionEnvironment._(
+      backendUrl: backendUrl,
+      device: device,
+      network: airplane,
+      auth:
+          auth ??
+          AuthClient(
+            backendUrl: backendUrl,
+            client: SwitchableClient(airplane, inner: client),
+          ),
+      openDatabase: openDatabase ?? ((name) => AppDatabase.open(name: name)),
+      client: client,
+      liveUpdates: liveUpdates,
+      connectLiveFeed: connectLiveFeed,
+    );
+  }
+
+  new _({
     required this.backendUrl,
     required this.device,
+    required this.network,
     required this.auth,
-    AppDatabase Function(String name)? openDatabase,
-    this.client,
-    this.liveUpdates = true,
-    this.connectLiveFeed,
-  }) : openDatabase = openDatabase ?? ((name) => AppDatabase.open(name: name));
+    required this.openDatabase,
+    required this.client,
+    required this.liveUpdates,
+    required this.connectLiveFeed,
+  });
 
   final Uri backendUrl;
   final Device device;
+
+  /// The Sync lab's airplane mode — the device's, so it stays as it is when
+  /// another user signs in. The sync, the live feed, the sign-ins and the
+  /// attachment downloads of every session go through it.
+  final NetworkSwitch network;
 
   /// Signs the session's user in, and again after a `401`.
   final AuthClient auth;
@@ -42,22 +86,33 @@ final class SessionEnvironment {
 }
 
 /// Everything that belongs to one signed-in user on this device: their
-/// database, the token that syncs it, and the sync itself.
+/// database, the token that syncs it, the repositories and the search index
+/// on it, and the sync — the session's scope.
 ///
 /// A switch of user closes one session and opens another; nothing is shared
-/// between them except the backend. That is the whole design (the "Users"
-/// chapter of the sync engine's documentation says why): the engine keeps
-/// one cursor per kind and an outbox without a user column, so a database
-/// shared by two users would push one user's queued changes with the other
-/// one's token. With a database per user, a user's unsent changes wait in
-/// their database until they are back, and switching back costs no pull.
+/// between them except the backend and the device's network switch. That is
+/// the whole design (the "Users" chapter of the sync engine's documentation
+/// says why): the engine keeps one cursor per kind and an outbox without a
+/// user column, so a database shared by two users would push one user's
+/// queued changes with the other one's token. With a database per user, a
+/// user's unsent changes wait in their database until they are back, and
+/// switching back costs no pull.
+///
+/// The screens are handed what they show from here — `todos`, `notes`,
+/// `search`, `sync` — and are built again for the next session.
 final class Session {
   new _({
     required this.userId,
     required this.databaseName,
     required this.credentials,
     required this.db,
+    required this.todos,
+    required this.notes,
+    required this.search,
+    required this.labData,
     required this.sync,
+    required this.downloads,
+    required this._client,
   });
 
   /// Signs [userId] in and opens their data on this device.
@@ -81,23 +136,40 @@ final class Session {
 
     final databaseName = environment.device.databaseNameFor(userId);
     final db = environment.openDatabase(databaseName);
+    // Everything this session sends carries the user's token.
+    final client = AuthorizedClient(credentials, inner: environment.client);
+    final sync = SessionSync(
+      db: db,
+      backendUrl: environment.backendUrl,
+      credentials: credentials,
+      userId: userId,
+      network: environment.network,
+      client: client,
+      settings: SyncSettings(db),
+      liveUpdates: environment.liveUpdates,
+      connectLiveFeed: environment.connectLiveFeed,
+    );
+    // An attachment is as private as its note, and its download is this
+    // device's request: the user's token, and the device's network switch.
+    final downloads = SwitchableClient(environment.network, inner: client);
     final session = Session._(
       userId: userId,
       databaseName: databaseName,
       credentials: credentials,
       db: db,
-      sync: SessionSync(
-        db: db,
-        backendUrl: environment.backendUrl,
-        credentials: credentials,
-        userId: userId,
-        client: environment.client,
-        liveUpdates: environment.liveUpdates,
-        connectLiveFeed: environment.connectLiveFeed,
-      ),
+      todos: TodoRepository(db, sync.todoTable, userId: userId),
+      notes: NoteRepository(db, sync.noteTable, userId: userId),
+      search: AppSearch(db, client: downloads),
+      labData: SearchLabData(db),
+      sync: sync,
+      downloads: downloads,
+      client: client,
     );
     try {
-      await session.sync.start();
+      // Awaited so the first frame shows the real state; neither waits for
+      // the index to be complete or for a sync.
+      await session.search.start(userId: userId);
+      await sync.start();
     } on Object {
       await session.close();
       rethrow;
@@ -116,17 +188,53 @@ final class Session {
   final UserCredentials credentials;
 
   final AppDatabase db;
+
+  /// The user's todos.
+  final TodoRepository todos;
+
+  /// The user's notes.
+  final NoteRepository notes;
+
+  /// The user's search index: the todos, the notes with their attachments,
+  /// and the Search lab's kinds.
+  final AppSearch search;
+
+  /// The Search lab's generated rows.
+  final SearchLabData labData;
+
+  /// The sync, and what is around it: conflicts, the chips, the log.
   final SessionSync sync;
+
+  /// What the attachment downloads go through: the user's token, and the
+  /// device's network switch.
+  final http.Client downloads;
+
+  final http.Client _client;
+
+  /// How long [close] waits for the search index to let go.
+  static const _searchStopLimit = Duration(milliseconds: 250);
 
   bool _closed = false;
 
-  /// Ends the session and closes the database, after the sync that uses it
-  /// has stopped. Queued changes stay queued: they are in this user's
-  /// database, and go out the next time this user syncs.
+  /// Ends the session and closes the database, after everything that uses
+  /// it has stopped: the sync first — its open conflicts deferred, the run
+  /// under way let finish — then the indexing pass under way. Queued
+  /// changes stay queued: they are in this user's database, and go out the
+  /// next time this user syncs.
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
     await sync.close();
+    // The pass under way stops at its next batch, and its content callbacks
+    // are not waited for. Bounded all the same — a sign-out or a switch of
+    // user does not wait on the index: it is derived data, its queue is a
+    // table, and a pass cut short is taken up again at this user's next
+    // start; `dispose` lets a pass that is still running finish quietly. (In
+    // a widget test's fake-async zone `stop` never returns: it waits for a
+    // drift stream to wind down, whose future completes in the root zone.)
+    await search.stop().timeout(_searchStopLimit, onTimeout: () {});
+    search.dispose();
+    _client.close();
     await db.close();
     log(LogTopic.session, '$userId closed $databaseName');
   }

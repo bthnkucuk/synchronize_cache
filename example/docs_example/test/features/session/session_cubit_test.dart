@@ -108,6 +108,33 @@ void main() {
     expect(sessions.value.knownUsers, containsAll(['alice', 'bob']));
   });
 
+  test("a switch closes the old user's sync scope before the new one "
+      'opens: conflicts deferred, the engine, the chips and the log '
+      'closed', () async {
+    await sessions.signIn('alice');
+    final alice = sessions.value.session!.sync;
+
+    await sessions.signIn('bob');
+
+    expect(alice.conflicts.isClosed, isTrue);
+    expect(alice.service.isClosed, isTrue);
+    expect(alice.itemStates.isClosed, isTrue);
+    expect(alice.log.isClosed, isTrue);
+    final bob = sessions.value.session!.sync;
+    expect(bob.userId, 'bob');
+    expect(bob.service.isClosed, isFalse);
+  });
+
+  test('signing out closes the sync scope too', () async {
+    await sessions.signIn('alice');
+    final alice = sessions.value.session!.sync;
+
+    await sessions.signOut();
+
+    expect(alice.service.isClosed, isTrue);
+    expect(alice.conflicts.isClosed, isTrue);
+  });
+
   test('taps in quick succession are applied one after the other', () async {
     await Future.wait([
       sessions.signIn('bob'),

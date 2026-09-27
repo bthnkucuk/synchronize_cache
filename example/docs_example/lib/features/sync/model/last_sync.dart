@@ -1,0 +1,67 @@
+import 'package:docs_example/features/sync/model/failure_reason.dart';
+import 'package:flutter/foundation.dart' show immutable;
+import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
+
+/// What the last run of the sync did.
+@immutable
+final class LastSyncSummary {
+  const new({
+    required this.what,
+    required this.at,
+    required this.stats,
+    required this.stuckOps,
+    this.firstError,
+  });
+
+  /// `Sync`, `Send now`, `Get changes`, `Full resync`, `Live update`.
+  final String what;
+  final DateTime at;
+  final SyncStats stats;
+
+  /// Operations that ran out of retries, after the run.
+  final int stuckOps;
+
+  /// The first thing that went wrong on the way, in words — a run can
+  /// finish and still have skipped a row.
+  final FailureReason? firstError;
+
+  /// `2 sent, 1 received, 0 conflicts, 0 errors`.
+  String get counts =>
+      '${stats.pushed} sent, ${stats.pulled} received, '
+      '${stats.conflicts} conflicts, ${stats.errors} errors';
+
+  /// `Sync — 2 sent, 1 received, 0 conflicts, 0 errors`.
+  String get headline => '$what — $counts';
+
+  /// Whether nothing went wrong on the way.
+  bool get isClean => firstError == null && stats.errors == 0 && stuckOps == 0;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LastSyncSummary &&
+          other.what == what &&
+          other.at == at &&
+          other.stats.pushed == stats.pushed &&
+          other.stats.pulled == stats.pulled &&
+          other.stats.conflicts == stats.conflicts &&
+          other.stats.conflictsResolved == stats.conflictsResolved &&
+          other.stats.errors == stats.errors &&
+          other.stuckOps == stuckOps &&
+          other.firstError == firstError;
+
+  @override
+  int get hashCode => Object.hash(
+    what,
+    at,
+    stats.pushed,
+    stats.pulled,
+    stats.conflicts,
+    stats.errors,
+    stuckOps,
+    firstError,
+  );
+
+  @override
+  String toString() => 'LastSyncSummary($headline)';
+}

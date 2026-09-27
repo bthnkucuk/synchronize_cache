@@ -53,3 +53,52 @@ FailureReason describeFailure(SyncErrorInfo info) {
   };
   return FailureReason(words, environmental: info.isEnvironmental);
 }
+
+/// The best guess from what the outbox stored about an operation's last
+/// attempt.
+///
+/// `sync_outbox_meta.last_error` is only a string — it survives a reload,
+/// which the engine's live `SyncErrorInfo` does not — so a chip can still
+/// explain itself after the app is opened again. Prefer [describeFailure]
+/// whenever the live error is there: it never has to guess.
+FailureReason describeStoredFailure(String lastError) {
+  final status = _statusIn(lastError);
+  if (status != null) {
+    return describeFailure(
+      SyncErrorInfo(
+        category: switch (status) {
+          401 || 403 => SyncErrorCategory.auth,
+          >= 500 => SyncErrorCategory.server,
+          _ => SyncErrorCategory.unknown,
+        },
+        retryable: status >= 500 || const {408, 425, 429}.contains(status),
+        statusCode: status,
+      ),
+    );
+  }
+
+  const networkMarkers = [
+    'NetworkException',
+    'ClientException',
+    'TimeoutException',
+    'MaxRetriesExceeded',
+    'SocketException',
+    'Failed host lookup',
+  ];
+  if (networkMarkers.any(lastError.contains)) {
+    return const FailureReason(
+      'No connection to the server',
+      environmental: true,
+    );
+  }
+
+  return FailureReason(lastError, environmental: false);
+}
+
+/// `401` out of `TransportException: HTTP error 401 (status: 401)`.
+int? _statusIn(String message) {
+  final match =
+      RegExp(r'status:\s*(\d{3})').firstMatch(message) ??
+      RegExp(r'HTTP error (\d{3})').firstMatch(message);
+  return match == null ? null : int.tryParse(match.group(1)!);
+}

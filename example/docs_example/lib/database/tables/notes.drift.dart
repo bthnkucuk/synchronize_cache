@@ -1,0 +1,716 @@
+// dart format width=80
+// ignore_for_file: type=lint
+import 'package:drift/drift.dart' as i0;
+import 'package:docs_example/features/notes/model/note.dart' as i1;
+import 'package:docs_example/database/tables/notes.drift.dart' as i2;
+import 'package:docs_example/database/tables/notes.dart' as i3;
+import 'package:drift/src/runtime/query_builder/query_builder.dart' as i4;
+
+typedef $$NotesTableCreateCompanionBuilder = i2.NotesCompanion Function({
+  required DateTime updatedAt,
+  i0.Value<DateTime?> deletedAt,
+  i0.Value<DateTime?> deletedAtLocal,
+  required String id,
+  i0.Value<String?> userId,
+  required String title,
+  i0.Value<String?> body,
+  i0.Value<bool> pinned,
+  i0.Value<String?> attachmentUrl,
+  i0.Value<int> rowid,
+});
+typedef $$NotesTableUpdateCompanionBuilder = i2.NotesCompanion Function({
+  i0.Value<DateTime> updatedAt,
+  i0.Value<DateTime?> deletedAt,
+  i0.Value<DateTime?> deletedAtLocal,
+  i0.Value<String> id,
+  i0.Value<String?> userId,
+  i0.Value<String> title,
+  i0.Value<String?> body,
+  i0.Value<bool> pinned,
+  i0.Value<String?> attachmentUrl,
+  i0.Value<int> rowid,
+});
+
+class $$NotesTableFilterComposer
+    extends i0.Composer<i0.GeneratedDatabase, i2.$NotesTable> {
+  $$NotesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  i0.ColumnFilters<DateTime> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => i0.ColumnFilters(column),
+  );
+
+  i0.ColumnFilters<DateTime> get deletedAt => $composableBuilder(
+    column: $table.deletedAt,
+    builder: (column) => i0.ColumnFilters(column),
+  );
+
+  i0.ColumnFilters<DateTime> get deletedAtLocal => $composableBuilder(
+    column: $table.deletedAtLocal,
+    builder: (column) => i0.ColumnFilters(column),
+  );
+
+  i0.ColumnFilters<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => i0.ColumnFilters(column),
+  );
+
+  i0.ColumnFilters<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => i0.ColumnFilters(column),
+  );
+
+  i0.ColumnFilters<String> get title => $composableBuilder(
+    column: $table.title,
+    builder: (column) => i0.ColumnFilters(column),
+  );
+
+  i0.ColumnFilters<String> get body => $composableBuilder(
+    column: $table.body,
+    builder: (column) => i0.ColumnFilters(column),
+  );
+
+  i0.ColumnFilters<bool> get pinned => $composableBuilder(
+    column: $table.pinned,
+    builder: (column) => i0.ColumnFilters(column),
+  );
+
+  i0.ColumnFilters<String> get attachmentUrl => $composableBuilder(
+    column: $table.attachmentUrl,
+    builder: (column) => i0.ColumnFilters(column),
+  );
+}
+
+class $$NotesTableOrderingComposer
+    extends i0.Composer<i0.GeneratedDatabase, i2.$NotesTable> {
+  $$NotesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  i0.ColumnOrderings<DateTime> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => i0.ColumnOrderings(column),
+  );
+
+  i0.ColumnOrderings<DateTime> get deletedAt => $composableBuilder(
+    column: $table.deletedAt,
+    builder: (column) => i0.ColumnOrderings(column),
+  );
+
+  i0.ColumnOrderings<DateTime> get deletedAtLocal => $composableBuilder(
+    column: $table.deletedAtLocal,
+    builder: (column) => i0.ColumnOrderings(column),
+  );
+
+  i0.ColumnOrderings<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => i0.ColumnOrderings(column),
+  );
+
+  i0.ColumnOrderings<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => i0.ColumnOrderings(column),
+  );
+
+  i0.ColumnOrderings<String> get title => $composableBuilder(
+    column: $table.title,
+    builder: (column) => i0.ColumnOrderings(column),
+  );
+
+  i0.ColumnOrderings<String> get body => $composableBuilder(
+    column: $table.body,
+    builder: (column) => i0.ColumnOrderings(column),
+  );
+
+  i0.ColumnOrderings<bool> get pinned => $composableBuilder(
+    column: $table.pinned,
+    builder: (column) => i0.ColumnOrderings(column),
+  );
+
+  i0.ColumnOrderings<String> get attachmentUrl => $composableBuilder(
+    column: $table.attachmentUrl,
+    builder: (column) => i0.ColumnOrderings(column),
+  );
+}
+
+class $$NotesTableAnnotationComposer
+    extends i0.Composer<i0.GeneratedDatabase, i2.$NotesTable> {
+  $$NotesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  i0.GeneratedColumn<DateTime> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+
+  i0.GeneratedColumn<DateTime> get deletedAt =>
+      $composableBuilder(column: $table.deletedAt, builder: (column) => column);
+
+  i0.GeneratedColumn<DateTime> get deletedAtLocal => $composableBuilder(
+    column: $table.deletedAtLocal,
+    builder: (column) => column,
+  );
+
+  i0.GeneratedColumn<String> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  i0.GeneratedColumn<String> get userId =>
+      $composableBuilder(column: $table.userId, builder: (column) => column);
+
+  i0.GeneratedColumn<String> get title =>
+      $composableBuilder(column: $table.title, builder: (column) => column);
+
+  i0.GeneratedColumn<String> get body =>
+      $composableBuilder(column: $table.body, builder: (column) => column);
+
+  i0.GeneratedColumn<bool> get pinned =>
+      $composableBuilder(column: $table.pinned, builder: (column) => column);
+
+  i0.GeneratedColumn<String> get attachmentUrl => $composableBuilder(
+    column: $table.attachmentUrl,
+    builder: (column) => column,
+  );
+}
+
+class $$NotesTableTableManager
+    extends
+        i0.RootTableManager<
+          i0.GeneratedDatabase,
+          i2.$NotesTable,
+          i1.Note,
+          i2.$$NotesTableFilterComposer,
+          i2.$$NotesTableOrderingComposer,
+          i2.$$NotesTableAnnotationComposer,
+          $$NotesTableCreateCompanionBuilder,
+          $$NotesTableUpdateCompanionBuilder,
+          (
+            i1.Note,
+            i0.BaseReferences<i0.GeneratedDatabase, i2.$NotesTable, i1.Note>,
+          ),
+          i1.Note,
+          i0.PrefetchHooks Function()
+        > {
+  $$NotesTableTableManager(i0.GeneratedDatabase db, i2.$NotesTable table)
+    : super(
+        i0.TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              i2.$$NotesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              i2.$$NotesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              i2.$$NotesTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                i0.Value<DateTime> updatedAt = const i0.Value.absent(),
+                i0.Value<DateTime?> deletedAt = const i0.Value.absent(),
+                i0.Value<DateTime?> deletedAtLocal = const i0.Value.absent(),
+                i0.Value<String> id = const i0.Value.absent(),
+                i0.Value<String?> userId = const i0.Value.absent(),
+                i0.Value<String> title = const i0.Value.absent(),
+                i0.Value<String?> body = const i0.Value.absent(),
+                i0.Value<bool> pinned = const i0.Value.absent(),
+                i0.Value<String?> attachmentUrl = const i0.Value.absent(),
+                i0.Value<int> rowid = const i0.Value.absent(),
+              }) => i2.NotesCompanion(
+                updatedAt: updatedAt,
+                deletedAt: deletedAt,
+                deletedAtLocal: deletedAtLocal,
+                id: id,
+                userId: userId,
+                title: title,
+                body: body,
+                pinned: pinned,
+                attachmentUrl: attachmentUrl,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required DateTime updatedAt,
+                i0.Value<DateTime?> deletedAt = const i0.Value.absent(),
+                i0.Value<DateTime?> deletedAtLocal = const i0.Value.absent(),
+                required String id,
+                i0.Value<String?> userId = const i0.Value.absent(),
+                required String title,
+                i0.Value<String?> body = const i0.Value.absent(),
+                i0.Value<bool> pinned = const i0.Value.absent(),
+                i0.Value<String?> attachmentUrl = const i0.Value.absent(),
+                i0.Value<int> rowid = const i0.Value.absent(),
+              }) => i2.NotesCompanion.insert(
+                updatedAt: updatedAt,
+                deletedAt: deletedAt,
+                deletedAtLocal: deletedAtLocal,
+                id: id,
+                userId: userId,
+                title: title,
+                body: body,
+                pinned: pinned,
+                attachmentUrl: attachmentUrl,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<i2.$NotesTable, i1.Note>(table),
+                  i0.BaseReferences<
+                    i0.GeneratedDatabase,
+                    i2.$NotesTable,
+                    i1.Note
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$NotesTableProcessedTableManager =
+    i0.ProcessedTableManager<
+      i0.GeneratedDatabase,
+      i2.$NotesTable,
+      i1.Note,
+      i2.$$NotesTableFilterComposer,
+      i2.$$NotesTableOrderingComposer,
+      i2.$$NotesTableAnnotationComposer,
+      $$NotesTableCreateCompanionBuilder,
+      $$NotesTableUpdateCompanionBuilder,
+      (
+        i1.Note,
+        i0.BaseReferences<i0.GeneratedDatabase, i2.$NotesTable, i1.Note>,
+      ),
+      i1.Note,
+      i0.PrefetchHooks Function()
+    >;
+
+class $NotesTable extends i3.Notes with i0.TableInfo<$NotesTable, i1.Note> {
+  @override
+  final i0.GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $NotesTable(this.attachedDatabase, [this._alias]);
+  static const i0.VerificationMeta _updatedAtMeta = const i0.VerificationMeta(
+    'updatedAt',
+  );
+  @override
+  late final i0.GeneratedColumn<DateTime> updatedAt =
+      i0.GeneratedColumn<DateTime>(
+        'updated_at',
+        aliasedName,
+        false,
+        type: i0.DriftSqlType.dateTime,
+        requiredDuringInsert: true,
+      );
+  static const i0.VerificationMeta _deletedAtMeta = const i0.VerificationMeta(
+    'deletedAt',
+  );
+  @override
+  late final i0.GeneratedColumn<DateTime> deletedAt =
+      i0.GeneratedColumn<DateTime>(
+        'deleted_at',
+        aliasedName,
+        true,
+        type: i0.DriftSqlType.dateTime,
+        requiredDuringInsert: false,
+      );
+  static const i0.VerificationMeta _deletedAtLocalMeta =
+      const i0.VerificationMeta('deletedAtLocal');
+  @override
+  late final i0.GeneratedColumn<DateTime> deletedAtLocal =
+      i0.GeneratedColumn<DateTime>(
+        'deleted_at_local',
+        aliasedName,
+        true,
+        type: i0.DriftSqlType.dateTime,
+        requiredDuringInsert: false,
+      );
+  static const i0.VerificationMeta _idMeta = const i0.VerificationMeta('id');
+  @override
+  late final i0.GeneratedColumn<String> id = i0.GeneratedColumn<String>(
+    'id',
+    aliasedName,
+    false,
+    type: i0.DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const i0.VerificationMeta _userIdMeta = const i0.VerificationMeta(
+    'userId',
+  );
+  @override
+  late final i0.GeneratedColumn<String> userId = i0.GeneratedColumn<String>(
+    'user_id',
+    aliasedName,
+    true,
+    type: i0.DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const i0.VerificationMeta _titleMeta = const i0.VerificationMeta(
+    'title',
+  );
+  @override
+  late final i0.GeneratedColumn<String> title = i0.GeneratedColumn<String>(
+    'title',
+    aliasedName,
+    false,
+    additionalChecks: i0.GeneratedColumn.checkTextLength(
+      minTextLength: 1,
+      maxTextLength: 255,
+    ),
+    type: i0.DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const i0.VerificationMeta _bodyMeta = const i0.VerificationMeta(
+    'body',
+  );
+  @override
+  late final i0.GeneratedColumn<String> body = i0.GeneratedColumn<String>(
+    'body',
+    aliasedName,
+    true,
+    type: i0.DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const i0.VerificationMeta _pinnedMeta = const i0.VerificationMeta(
+    'pinned',
+  );
+  @override
+  late final i0.GeneratedColumn<bool> pinned = i0.GeneratedColumn<bool>(
+    'pinned',
+    aliasedName,
+    false,
+    type: i0.DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: i0.GeneratedColumn.constraintIsAlways(
+      'CHECK ("pinned" IN (0, 1))',
+    ),
+    defaultValue: const i4.Constant(false),
+  );
+  static const i0.VerificationMeta _attachmentUrlMeta =
+      const i0.VerificationMeta('attachmentUrl');
+  @override
+  late final i0.GeneratedColumn<String> attachmentUrl =
+      i0.GeneratedColumn<String>(
+        'attachment_url',
+        aliasedName,
+        true,
+        type: i0.DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  @override
+  List<i0.GeneratedColumn> get $columns => [
+    updatedAt,
+    deletedAt,
+    deletedAtLocal,
+    id,
+    userId,
+    title,
+    body,
+    pinned,
+    attachmentUrl,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'notes';
+  @override
+  i0.VerificationContext validateIntegrity(
+    i0.Insertable<i1.Note> instance, {
+    bool isInserting = false,
+  }) {
+    final context = i0.VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('updated_at')) {
+      context.handle(
+        _updatedAtMeta,
+        updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_updatedAtMeta);
+    }
+    if (data.containsKey('deleted_at')) {
+      context.handle(
+        _deletedAtMeta,
+        deletedAt.isAcceptableOrUnknown(data['deleted_at']!, _deletedAtMeta),
+      );
+    }
+    if (data.containsKey('deleted_at_local')) {
+      context.handle(
+        _deletedAtLocalMeta,
+        deletedAtLocal.isAcceptableOrUnknown(
+          data['deleted_at_local']!,
+          _deletedAtLocalMeta,
+        ),
+      );
+    }
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    } else if (isInserting) {
+      context.missing(_idMeta);
+    }
+    if (data.containsKey('user_id')) {
+      context.handle(
+        _userIdMeta,
+        userId.isAcceptableOrUnknown(data['user_id']!, _userIdMeta),
+      );
+    }
+    if (data.containsKey('title')) {
+      context.handle(
+        _titleMeta,
+        title.isAcceptableOrUnknown(data['title']!, _titleMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_titleMeta);
+    }
+    if (data.containsKey('body')) {
+      context.handle(
+        _bodyMeta,
+        body.isAcceptableOrUnknown(data['body']!, _bodyMeta),
+      );
+    }
+    if (data.containsKey('pinned')) {
+      context.handle(
+        _pinnedMeta,
+        pinned.isAcceptableOrUnknown(data['pinned']!, _pinnedMeta),
+      );
+    }
+    if (data.containsKey('attachment_url')) {
+      context.handle(
+        _attachmentUrlMeta,
+        attachmentUrl.isAcceptableOrUnknown(
+          data['attachment_url']!,
+          _attachmentUrlMeta,
+        ),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<i0.GeneratedColumn> get $primaryKey => {id};
+  @override
+  i1.Note map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return i1.Note(
+      id: attachedDatabase.typeMapping.read(
+        i0.DriftSqlType.string,
+        data['${effectivePrefix}id'],
+      )!,
+      userId: attachedDatabase.typeMapping.read(
+        i0.DriftSqlType.string,
+        data['${effectivePrefix}user_id'],
+      ),
+      title: attachedDatabase.typeMapping.read(
+        i0.DriftSqlType.string,
+        data['${effectivePrefix}title'],
+      )!,
+      body: attachedDatabase.typeMapping.read(
+        i0.DriftSqlType.string,
+        data['${effectivePrefix}body'],
+      ),
+      pinned: attachedDatabase.typeMapping.read(
+        i0.DriftSqlType.bool,
+        data['${effectivePrefix}pinned'],
+      )!,
+      attachmentUrl: attachedDatabase.typeMapping.read(
+        i0.DriftSqlType.string,
+        data['${effectivePrefix}attachment_url'],
+      ),
+      updatedAt: attachedDatabase.typeMapping.read(
+        i0.DriftSqlType.dateTime,
+        data['${effectivePrefix}updated_at'],
+      )!,
+      deletedAt: attachedDatabase.typeMapping.read(
+        i0.DriftSqlType.dateTime,
+        data['${effectivePrefix}deleted_at'],
+      ),
+      deletedAtLocal: attachedDatabase.typeMapping.read(
+        i0.DriftSqlType.dateTime,
+        data['${effectivePrefix}deleted_at_local'],
+      ),
+    );
+  }
+
+  @override
+  $NotesTable createAlias(String alias) {
+    return $NotesTable(attachedDatabase, alias);
+  }
+}
+
+class NotesCompanion extends i0.UpdateCompanion<i1.Note> {
+  final i0.Value<DateTime> updatedAt;
+  final i0.Value<DateTime?> deletedAt;
+  final i0.Value<DateTime?> deletedAtLocal;
+  final i0.Value<String> id;
+  final i0.Value<String?> userId;
+  final i0.Value<String> title;
+  final i0.Value<String?> body;
+  final i0.Value<bool> pinned;
+  final i0.Value<String?> attachmentUrl;
+  final i0.Value<int> rowid;
+  const NotesCompanion({
+    this.updatedAt = const i0.Value.absent(),
+    this.deletedAt = const i0.Value.absent(),
+    this.deletedAtLocal = const i0.Value.absent(),
+    this.id = const i0.Value.absent(),
+    this.userId = const i0.Value.absent(),
+    this.title = const i0.Value.absent(),
+    this.body = const i0.Value.absent(),
+    this.pinned = const i0.Value.absent(),
+    this.attachmentUrl = const i0.Value.absent(),
+    this.rowid = const i0.Value.absent(),
+  });
+  NotesCompanion.insert({
+    required DateTime updatedAt,
+    this.deletedAt = const i0.Value.absent(),
+    this.deletedAtLocal = const i0.Value.absent(),
+    required String id,
+    this.userId = const i0.Value.absent(),
+    required String title,
+    this.body = const i0.Value.absent(),
+    this.pinned = const i0.Value.absent(),
+    this.attachmentUrl = const i0.Value.absent(),
+    this.rowid = const i0.Value.absent(),
+  }) : updatedAt = i0.Value(updatedAt),
+       id = i0.Value(id),
+       title = i0.Value(title);
+  static i0.Insertable<i1.Note> custom({
+    i0.Expression<DateTime>? updatedAt,
+    i0.Expression<DateTime>? deletedAt,
+    i0.Expression<DateTime>? deletedAtLocal,
+    i0.Expression<String>? id,
+    i0.Expression<String>? userId,
+    i0.Expression<String>? title,
+    i0.Expression<String>? body,
+    i0.Expression<bool>? pinned,
+    i0.Expression<String>? attachmentUrl,
+    i0.Expression<int>? rowid,
+  }) {
+    return i0.RawValuesInsertable({
+      if (updatedAt != null) 'updated_at': updatedAt,
+      if (deletedAt != null) 'deleted_at': deletedAt,
+      if (deletedAtLocal != null) 'deleted_at_local': deletedAtLocal,
+      if (id != null) 'id': id,
+      if (userId != null) 'user_id': userId,
+      if (title != null) 'title': title,
+      if (body != null) 'body': body,
+      if (pinned != null) 'pinned': pinned,
+      if (attachmentUrl != null) 'attachment_url': attachmentUrl,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  i2.NotesCompanion copyWith({
+    i0.Value<DateTime>? updatedAt,
+    i0.Value<DateTime?>? deletedAt,
+    i0.Value<DateTime?>? deletedAtLocal,
+    i0.Value<String>? id,
+    i0.Value<String?>? userId,
+    i0.Value<String>? title,
+    i0.Value<String?>? body,
+    i0.Value<bool>? pinned,
+    i0.Value<String?>? attachmentUrl,
+    i0.Value<int>? rowid,
+  }) {
+    return i2.NotesCompanion(
+      updatedAt: updatedAt ?? this.updatedAt,
+      deletedAt: deletedAt ?? this.deletedAt,
+      deletedAtLocal: deletedAtLocal ?? this.deletedAtLocal,
+      id: id ?? this.id,
+      userId: userId ?? this.userId,
+      title: title ?? this.title,
+      body: body ?? this.body,
+      pinned: pinned ?? this.pinned,
+      attachmentUrl: attachmentUrl ?? this.attachmentUrl,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, i0.Expression> toColumns(bool nullToAbsent) {
+    final map = <String, i0.Expression>{};
+    if (updatedAt.present) {
+      map['updated_at'] = i0.Variable<DateTime>(updatedAt.value);
+    }
+    if (deletedAt.present) {
+      map['deleted_at'] = i0.Variable<DateTime>(deletedAt.value);
+    }
+    if (deletedAtLocal.present) {
+      map['deleted_at_local'] = i0.Variable<DateTime>(deletedAtLocal.value);
+    }
+    if (id.present) {
+      map['id'] = i0.Variable<String>(id.value);
+    }
+    if (userId.present) {
+      map['user_id'] = i0.Variable<String>(userId.value);
+    }
+    if (title.present) {
+      map['title'] = i0.Variable<String>(title.value);
+    }
+    if (body.present) {
+      map['body'] = i0.Variable<String>(body.value);
+    }
+    if (pinned.present) {
+      map['pinned'] = i0.Variable<bool>(pinned.value);
+    }
+    if (attachmentUrl.present) {
+      map['attachment_url'] = i0.Variable<String>(attachmentUrl.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = i0.Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('NotesCompanion(')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('deletedAt: $deletedAt, ')
+          ..write('deletedAtLocal: $deletedAtLocal, ')
+          ..write('id: $id, ')
+          ..write('userId: $userId, ')
+          ..write('title: $title, ')
+          ..write('body: $body, ')
+          ..write('pinned: $pinned, ')
+          ..write('attachmentUrl: $attachmentUrl, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class _$NoteInsertable implements i0.Insertable<i1.Note> {
+  i1.Note _object;
+  _$NoteInsertable(this._object);
+  @override
+  Map<String, i0.Expression> toColumns(bool nullToAbsent) {
+    return i2.NotesCompanion(
+      updatedAt: i0.Value(_object.updatedAt),
+      deletedAt: i0.Value(_object.deletedAt),
+      deletedAtLocal: i0.Value(_object.deletedAtLocal),
+      id: i0.Value(_object.id),
+      userId: i0.Value(_object.userId),
+      title: i0.Value(_object.title),
+      body: i0.Value(_object.body),
+      pinned: i0.Value(_object.pinned),
+      attachmentUrl: i0.Value(_object.attachmentUrl),
+    ).toColumns(false);
+  }
+}
+
+extension NoteToInsertable on i1.Note {
+  _$NoteInsertable toInsertable() {
+    return _$NoteInsertable(this);
+  }
+}

@@ -1,5 +1,9 @@
 import 'package:docs_example/database/database.drift.dart';
+import 'package:docs_example/database/database.steps.dart';
 import 'package:docs_example/database/tables/app_settings.dart';
+import 'package:docs_example/database/tables/notes.dart';
+import 'package:docs_example/database/tables/search_lab.dart';
+import 'package:docs_example/database/tables/todos.dart';
 import 'package:docs_example/database/web_options.dart';
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
@@ -7,6 +11,11 @@ import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:search_engine/search_engine.dart';
 
 export 'package:docs_example/database/tables/app_settings.drift.dart';
+export 'package:docs_example/database/tables/notes.drift.dart';
+export 'package:docs_example/database/tables/search_lab.drift.dart';
+export 'package:docs_example/database/tables/todos.drift.dart';
+export 'package:docs_example/features/notes/model/note.dart';
+export 'package:docs_example/features/todos/model/todo.dart';
 
 /// The database of one user on one device: `docs_example_<device>_<user>`.
 ///
@@ -16,16 +25,24 @@ export 'package:docs_example/database/tables/app_settings.drift.dart';
 ///   lookup tables.
 /// Both arrive with the `include:` below and are not listed in `tables:`.
 ///
-/// Phase 1 has no synced kind yet — the todos and notes of the demo come
-/// with phase 2 — so the only table of the app's own is [AppSettings], the
-/// user's sync preferences on this device. The outbox is already here: it is
-/// what the app bar's queued count reads.
+/// The app's own tables: the two synced kinds of the demo ([Todos],
+/// [Notes]), the user's sync preferences on this device ([AppSettings]), and
+/// the Search lab's local-only kinds ([Articles] with their
+/// [ArticleSections], [Quotes], [Messages]).
 @DriftDatabase(
   include: {
     'package:offline_first_sync_drift/src/sync_tables.drift',
     'package:search_engine/src/tables/search_tables.drift',
   },
-  tables: [AppSettings],
+  tables: [
+    AppSettings,
+    Todos,
+    Notes,
+    Articles,
+    ArticleSections,
+    Quotes,
+    Messages,
+  ],
 )
 class AppDatabase extends $AppDatabase
     with SyncDatabaseMixin, SearchDatabaseMixin {
@@ -40,10 +57,40 @@ class AppDatabase extends $AppDatabase
   static AppDatabase open({required String name}) =>
       AppDatabase(driftDatabase(name: name, web: webDatabaseOptions));
 
+  /// 1: phase 1 of the demo — the settings, the outbox and the search
+  /// engine's tables. 2: the demo's kinds.
+  ///
+  /// Every version is dumped in `drift_schemas/app_database/`, the steps
+  /// between them are generated into `database.steps.dart`, and
+  /// `test/database/migration_test.dart` checks each step against the dumps.
+  /// A new version: bump this, then, in `example/docs_example`,
+  ///
+  ///     fvm dart run drift_dev schema dump lib/database/database.dart drift_schemas/app_database/
+  ///     fvm dart run drift_dev schema steps drift_schemas/app_database/ lib/database/database.steps.dart
+  ///     fvm dart run drift_dev schema generate --data-classes --companions drift_schemas/app_database/ test/database/generated_migrations/
+  ///
+  /// and write its `fromNToN+1` below and its test.
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
 
   @override
-  MigrationStrategy get migration =>
-      MigrationStrategy(onCreate: (m) => m.createAll());
+  MigrationStrategy get migration => MigrationStrategy(
+    onCreate: (m) => m.createAll(),
+    onUpgrade: stepByStep(
+      // The demo's kinds arrive: the two synced ones and the Search lab's.
+      // Their search triggers are the engine's — `SearchEngine.start()`
+      // installs them for every registered kind and queues the rows.
+      from1To2: (m, schema) async {
+        await m.createTable(schema.todos);
+        await m.createTable(schema.notes);
+        await m.createTable(schema.articles);
+        await m.createTable(schema.articleSections);
+        await m.createTable(schema.quotes);
+        await m.createTable(schema.messages);
+        await m.createIndex(schema.idxArticlesUpdatedAt);
+        await m.createIndex(schema.idxArticleSectionsArticle);
+        await m.createIndex(schema.idxMessagesChannel);
+      },
+    ),
+  );
 }

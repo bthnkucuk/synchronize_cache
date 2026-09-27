@@ -8,7 +8,6 @@ import 'package:docs_example/features/docs/cubit/docs_index.dart';
 import 'package:docs_example/features/docs/data/docs_library.dart';
 import 'package:docs_example/features/docs/data/docs_source.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
-import 'package:docs_example/features/session/data/auth_client.dart';
 import 'package:docs_example/features/session/data/device_settings.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:get_it/get_it.dart';
@@ -38,10 +37,11 @@ Future<void> setupDependencies({
 }) async {
   final deviceDb = DeviceDatabase.open(name: device.settingsDatabaseName);
   final settings = DeviceSettings(deviceDb);
+  // Sign-ins go through the device's network switch, like every other
+  // request of the demo.
   final environment = SessionEnvironment(
     backendUrl: backendUrl,
     device: device,
-    auth: AuthClient(backendUrl: backendUrl),
   );
   final docs = DocsLibrary(docsSource);
   registerDependencies(
