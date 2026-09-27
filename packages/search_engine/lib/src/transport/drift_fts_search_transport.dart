@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:rxdart/rxdart.dart';
@@ -10,6 +12,7 @@ import 'package:search_engine/src/internal/sql_statement.dart';
 import 'package:search_engine/src/models/search_document.dart';
 import 'package:search_engine/src/models/search_query.dart';
 import 'package:search_engine/src/models/search_results.dart';
+import 'package:search_engine/src/models/search_write.dart';
 import 'package:search_engine/src/search_database.dart';
 import 'package:search_engine/src/transport/search_transport.dart';
 
@@ -24,8 +27,13 @@ import 'package:search_engine/src/transport/search_transport.dart';
 final class DriftFtsSearchTransport implements SearchTransport {
   /// Indexes into, and searches, the FTS5 tables of [db].
   ///
-  /// The engine builds one of these when no other transport is passed, so an
-  /// app only names it to index into a database that is not the engine's own.
+  /// The engine builds one of these when no other transport is passed. One
+  /// built by hand — to wrap it — has to be built on the engine's own
+  /// database: a `content` text is written only while the engine's queue
+  /// row for it is still the one that asked, checked in the same statement
+  /// against the `search_queue` of [db]. On another database that row is
+  /// never there, so every content text would be dropped without a word,
+  /// while titles and descriptions were indexed as usual.
   DriftFtsSearchTransport(
     SearchDatabaseMixin db, {
     SearchConfig config = const SearchConfig(),
@@ -48,11 +56,11 @@ final class DriftFtsSearchTransport implements SearchTransport {
 
   @override
   Future<void> upsert(SearchDocument document) =>
-      _db.writeSearch(() => _index.write(document, keepContent: false));
+      _write(() => _index.write(document, keepContent: false));
 
   @override
   Future<void> upsertText(SearchDocument document) =>
-      _db.writeSearch(() => _index.write(document, keepContent: true));
+      _write(() => _index.write(document, keepContent: true));
 
   @override
   Future<void> upsertContent({
@@ -61,7 +69,7 @@ final class DriftFtsSearchTransport implements SearchTransport {
     required String userId,
     required String content,
     int? ifQueuedSeq,
-  }) => _db.writeSearch(
+  }) => _write(
     () => _index.writeContent(
       originalId: originalId,
       kind: kind,
@@ -76,17 +84,21 @@ final class DriftFtsSearchTransport implements SearchTransport {
     required String originalId,
     required String kind,
     required String userId,
-  }) => _db.writeSearch(
+  }) => _write(
     () => _index.remove(originalId: originalId, kind: kind, userId: userId),
   );
 
   @override
+  Future<void> writeAll(List<SearchWrite> writes) =>
+      _write(() => _index.writeAll(writes));
+
+  @override
   Future<void> deleteKind({required String userId, required String kind}) =>
-      _db.writeSearch(() => _index.removeKind(userId: userId, kind: kind));
+      _write(() => _index.removeKind(userId: userId, kind: kind));
 
   @override
   Future<void> deleteUser({required String userId}) =>
-      _db.writeSearch(() => _index.removeUser(userId: userId));
+      _write(() => _index.removeUser(userId: userId));
 
   @override
   Future<void> beginRebuild(String kind, {required String userId}) =>
@@ -101,8 +113,28 @@ final class DriftFtsSearchTransport implements SearchTransport {
       _index.isRebuilding(kind, userId: userId);
 
   @override
-  Future<void> writeBatch(Future<void> Function() writes) =>
-      _db.runSearchBatch(writes);
+  Future<void> writeBatch(Future<void> Function() writes) async {
+    try {
+      await _db.runSearchBatch(writes);
+    } catch (_) {
+      // Rolled back — and with it any table a first document of a kind and
+      // user made the batch create: what the index remembers is read again.
+      await _index.reload();
+      rethrow;
+    }
+  }
+
+  /// One write in a transaction of its own, unless a batch already opened
+  /// one; and, when the transaction is this write's and fails, the index
+  /// told that it was rolled back (a batch's is told in [writeBatch]).
+  Future<void> _write(Future<void> Function() body) async {
+    try {
+      await _db.writeSearch(body);
+    } catch (_) {
+      if (Zone.current[#searchEngineBatch] != true) await _index.reload();
+      rethrow;
+    }
+  }
 
   @override
   Future<void> merge(Iterable<String> kinds, {required String userId}) =>
@@ -143,6 +175,7 @@ final class DriftFtsSearchTransport implements SearchTransport {
     // What the hits are marked with, folded like the text once per search.
     final variants = foldedVariants(terms);
     final groups = <SearchGroup>[];
+    final failedKinds = <String, Object>{};
     var usedFallback = false;
     for (final kind in kinds) {
       // One transaction per kind, and the live generation resolved inside
@@ -151,24 +184,35 @@ final class DriftFtsSearchTransport implements SearchTransport {
       // resolve a generation and then run its statements against the table
       // the swap has just dropped — `no such table: global_search__…__g0`,
       // out of a search the app did nothing wrong to ask for.
-      final found = await _db.transaction(() async {
-        final branches = await _index.liveOf(kind, userId: userId);
-        if (branches.isEmpty) return null;
-        final plan = FtsQuery(
-          query: query,
-          userId: userId,
-          kind: kind,
-          branches: branches,
-          terms: terms,
-          config: _config,
-        );
-        return (
-          fallback: plan.needsFallback,
-          group: plan.needsFallback
-              ? await _fallbackGroup(plan, variants)
-              : await _group(plan, variants),
-        );
-      });
+      final ({bool fallback, SearchGroup? group})? found;
+      try {
+        found = await _db.transaction(() async {
+          final branches = await _index.liveOf(kind, userId: userId);
+          if (branches.isEmpty) return null;
+          final plan = FtsQuery(
+            query: query,
+            userId: userId,
+            kind: kind,
+            branches: branches,
+            terms: terms,
+            config: _config,
+          );
+          return (
+            fallback: plan.needsFallback,
+            group: plan.needsFallback
+                ? await _fallbackGroup(plan, variants)
+                : await _group(plan, variants),
+          );
+        });
+      } catch (error) {
+        // One damaged table must not take the answers of every other kind
+        // with it: the kind is left out and named, and the engine repairs
+        // it. Anything else — a database that is gone, a statement that is
+        // wrong — fails the search, as it always did.
+        if (!_isDamage(error)) rethrow;
+        failedKinds[kind] = error;
+        continue;
+      }
       if (found == null) continue;
       usedFallback |= found.fallback;
       if (found.group case final group?) groups.add(group);
@@ -178,6 +222,7 @@ final class DriftFtsSearchTransport implements SearchTransport {
       groups: groups,
       took: took.elapsed,
       usedFallback: usedFallback,
+      failedKinds: failedKinds,
     );
   }
 
@@ -298,4 +343,15 @@ final class DriftFtsSearchTransport implements SearchTransport {
 
   Future<List<QueryRow>> _rows(Statement statement) =>
       _db.customSelect(statement.sql, variables: statement.variables).get();
+
+  /// Whether [error] is SQLite saying that what it read is damaged — the
+  /// `SQLITE_CORRUPT` family, FTS5's `corruption found reading blob`
+  /// included.
+  ///
+  /// Told by SQLite's own words for it, which every build uses and which
+  /// survive whatever carried the error here: through an isolate or a web
+  /// worker it comes as the remote error's text, and this package does not
+  /// depend on `sqlite3` to name its exception type.
+  static bool _isDamage(Object error) =>
+      '$error'.contains('database disk image is malformed');
 }

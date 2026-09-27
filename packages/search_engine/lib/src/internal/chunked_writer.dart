@@ -5,14 +5,16 @@ import 'package:meta/meta.dart';
 import 'package:synchronized/synchronized.dart';
 
 /// Collects what arrives one item at a time and hands it to [write] in
-/// chunks of [size] — what the content pass does with the texts its
-/// callbacks return.
+/// chunks — what the content pass does with the texts its callbacks return.
 ///
 /// The point is memory. A batch of 200 notes with a 500 KB attachment each
 /// is 100 MB of text when it is all held until the last callback answers;
-/// written as it arrives, never much more than a chunk is waiting. A caller
-/// whose item fills a chunk waits for it to be written, which is what keeps
-/// fast callbacks from running ahead of the database.
+/// written as it arrives, never much more than a chunk is waiting. A chunk
+/// is bounded twice, by its count and by its size: two hundred short notes
+/// go together, because every chunk is a commit and every commit costs FTS5
+/// a segment, while two big attachments do not. A caller whose item fills a
+/// chunk waits for it to be written, which is what keeps fast callbacks from
+/// running ahead of the database.
 ///
 /// One chunk is written at a time. When a write fails, nothing more is
 /// written — the database is unlikely to take the next chunk either, and
@@ -21,15 +23,23 @@ import 'package:synchronized/synchronized.dart';
 /// `forEachLimited` keeps its promise not to.
 @internal
 final class ChunkedWriter<T> {
-  ChunkedWriter({required int size, required this._write})
-    : _size = math.max(size, 1);
+  ChunkedWriter({
+    required int size,
+    required int maxBytes,
+    required this._sizeOf,
+    required this._write,
+  }) : _size = math.max(size, 1),
+       _maxBytes = math.max(maxBytes, 1);
 
   final int _size;
+  final int _maxBytes;
+  final int Function(T item) _sizeOf;
   final Future<void> Function(List<T> chunk) _write;
 
   // A deque, because chunks leave from the front: a list would move every
   // item behind a chunk, for every chunk, while callbacks keep adding more.
-  final ListQueue<T> _waiting = ListQueue<T>();
+  final ListQueue<(T item, int bytes)> _waiting = ListQueue();
+  int _waitingBytes = 0;
   final Lock _lock = Lock();
   (Object, StackTrace)? _failure;
 
@@ -37,12 +47,17 @@ final class ChunkedWriter<T> {
   /// caller can skip the work of producing more.
   bool get hasFailed => _failure != null;
 
+  /// Whether what is waiting fills a chunk, by count or by size.
+  bool get _full => _waiting.length >= _size || _waitingBytes >= _maxBytes;
+
   /// Adds [item], and writes a chunk when this completes one.
   Future<void> add(T item) async {
     if (hasFailed) return;
-    _waiting.add(item);
-    if (_waiting.length < _size) return;
-    await _lock.synchronized(() => _writeWhile(() => _waiting.length >= _size));
+    final bytes = _sizeOf(item);
+    _waiting.add((item, bytes));
+    _waitingBytes += bytes;
+    if (!_full) return;
+    await _lock.synchronized(() => _writeWhile(() => _full));
   }
 
   /// Writes what is left, and throws the error of a write that failed.
@@ -55,16 +70,29 @@ final class ChunkedWriter<T> {
 
   Future<void> _writeWhile(bool Function() more) async {
     while (!hasFailed && more()) {
-      final chunk = List<T>.generate(
-        math.min(_size, _waiting.length),
-        (_) => _waiting.removeFirst(),
-      );
+      final chunk = _take();
       try {
         await _write(chunk);
       } catch (error, stackTrace) {
         _failure = (error, stackTrace);
         _waiting.clear();
+        _waitingBytes = 0;
       }
     }
+  }
+
+  /// The next chunk: items from the front until the count or the size is
+  /// reached — always at least one, however big it is.
+  List<T> _take() {
+    final chunk = <T>[];
+    var bytes = 0;
+    while (_waiting.isNotEmpty && chunk.length < _size) {
+      if (chunk.isNotEmpty && bytes + _waiting.first.$2 > _maxBytes) break;
+      final (item, size) = _waiting.removeFirst();
+      _waitingBytes -= size;
+      bytes += size;
+      chunk.add(item);
+    }
+    return chunk;
   }
 }

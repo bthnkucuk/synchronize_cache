@@ -118,6 +118,16 @@ final class SearchResults({
   /// "no results": a search field shows what it showed, or a hint, rather
   /// than "nothing found" for a reader who is still typing.
   final bool tooShort = false,
+
+  /// The kinds this search could not read, each with the error SQLite gave
+  /// — a kind whose index table it found damaged. They have no group and
+  /// [total] does not count them; every other kind answered as usual.
+  ///
+  /// Empty unless something is wrong with the index. The engine reports
+  /// such a kind once, as an `IndexingErrorEvent`, and its next pass checks
+  /// the kind and builds it again; until the rebuilt table takes over,
+  /// searches keep leaving the kind out and naming it here.
+  final Map<String, Object> failedKinds = const {},
 }) {
   /// Every hit, grouped kind by kind for [SearchSort.relevance] and newest
   /// first across kinds for [SearchSort.recency].
@@ -156,5 +166,6 @@ final class SearchResults({
   String toString() =>
       'SearchResults(${groups.length} kinds, $total hits, '
       '${took.inMilliseconds}ms${usedFallback ? ', fallback' : ''}'
-      '${tooShort ? ', too short' : ''})';
+      '${tooShort ? ', too short' : ''}'
+      '${failedKinds.isEmpty ? '' : ', failed: ${failedKinds.keys.join(', ')}'})';
 }

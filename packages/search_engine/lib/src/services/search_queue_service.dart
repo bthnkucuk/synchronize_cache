@@ -135,6 +135,17 @@ final class SearchQueueService {
     return deleted > 0;
   }
 
+  /// [ack] for every one of [rows], as one statement batch — one round
+  /// trip for a batch of documents instead of one per document.
+  Future<void> ackAll(List<SearchQueueRow> rows) async {
+    if (rows.isEmpty) return;
+    await _db.batch((batch) {
+      for (final row in rows) {
+        batch.deleteWhere(_queue, (t) => sameRow(t, row));
+      }
+    });
+  }
+
   /// Notes that the document of [row] is written but its `content` callback
   /// still has to run. Guarded by the `seq`, like every other write: a row
   /// that changed in the meantime is already queued afresh, with its content
@@ -143,6 +154,20 @@ final class SearchQueueService {
     await (_db.update(_queue)..where((t) => sameRow(t, row))).write(
       const SearchQueueCompanion(contentPending: Value(true)),
     );
+  }
+
+  /// [markContentPending] for every one of [rows], as one statement batch.
+  Future<void> markContentPendingAll(List<SearchQueueRow> rows) async {
+    if (rows.isEmpty) return;
+    await _db.batch((batch) {
+      for (final row in rows) {
+        batch.update(
+          _queue,
+          const SearchQueueCompanion(contentPending: Value(true)),
+          where: (t) => sameRow(t, row),
+        );
+      }
+    });
   }
 
   /// Puts off the documents whose content failed for a reason they are not to

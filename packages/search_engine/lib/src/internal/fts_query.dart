@@ -10,21 +10,19 @@ import 'package:search_engine/src/models/search_query.dart';
 @internal
 const int shortestIndexedWord = 3;
 
-/// Whether [text] holds nothing long enough to search for — every word of it
-/// is shorter than [minLength], which is `SearchConfig.minQueryLength`.
+/// Whether [text] holds nothing long enough to search for — every word of
+/// it, as a search takes them ([queryWords]: a phrase is one, closing
+/// punctuation is none), is shorter than [minLength], which is
+/// `SearchConfig.minQueryLength`. Counted on those words and not on what
+/// was typed: `ab,` is as short as `ab`.
 ///
 /// An empty query is not too short; it is empty, and answered with nothing
 /// either way.
 @internal
 bool isTooShort(String text, int minLength) {
-  final words = [
-    for (final word in text.split(_whitespace))
-      if (word.isNotEmpty) word,
-  ];
+  final words = queryWords(text);
   return words.isNotEmpty && words.every((word) => word.length < minLength);
 }
-
-final RegExp _whitespace = RegExp(r'\s+');
 
 /// The words of [text] that the index can match, each with its spellings.
 ///
@@ -101,19 +99,25 @@ final class FtsQuery {
   /// matched, ordered and paged on the regular table so that `scope` and
   /// recency are index lookups.
   ///
-  /// The total rides along on every row, as a window over the whole match
-  /// that SQLite computes before it applies the limit. The `MATCH` — the
-  /// expensive part — therefore runs once for the page and its count, where
-  /// a `COUNT(*)` of its own would run it a second time. A page past the end
-  /// of the matches has no row to carry the total, and needs none: a kind
-  /// with nothing on the page is left out of the results.
+  /// The total rides along on every row, as a scalar subquery SQLite runs
+  /// once: a second `MATCH`, which FTS5 answers from its index without
+  /// reading a row of anything — unless a scope narrows the page, in which
+  /// case the lookup rows are joined and filtered the way the page's are. A
+  /// window over the page's own match would save the second `MATCH`, but a
+  /// window materializes every matching row, columns and all, before the
+  /// page is cut from it: at 50,000 matches 37 ms against 25 with the count
+  /// from the index. A page past the end of the matches has no row to carry
+  /// the total, and needs none: a kind with nothing on the page is left out
+  /// of the results.
   ///
   /// Two things are kept away from the FTS5 table on purpose — measured on
   /// 100,000 documents with a three-letter query that matched half of them:
-  /// - the owner is checked on the lookup row, never on the FTS5 `user_id`
-  ///   column. An `UNINDEXED` column is read from the content row, so a
-  ///   filter on it loads the text of every matching document: 17 ms of a
-  ///   65 ms page. The lookup row is read anyway, for `scope` and the date;
+  /// - nothing but the match is asked of it. The owner is the table's, and
+  ///   the lookup row is found by rowid, which is its own key; an
+  ///   `UNINDEXED` column would have been read from the content row, so a
+  ///   filter on one loaded the text of every matching document — 17 ms of
+  ///   a 65 ms page — which is why the document tables hold no such column
+  ///   at all. The lookup row is read anyway, for `scope` and the date;
   /// - for [SearchSort.recency] no `bm25()` is computed at all. It touched
   ///   every matching document — 14 ms — for a tiebreaker between rows of
   ///   the same millisecond that nobody could tell from the rowid's.
@@ -125,20 +129,37 @@ final class FtsQuery {
     return (
       sql:
           'SELECT m.rowid AS fts_rowid, m.owner AS owner, l.original_id, '
-          'l.user_id, l.scope, l.updated_at_ms, COUNT(*) OVER () AS total '
+          'l.user_id, l.scope, l.updated_at_ms, (${_total()}) AS total '
           'FROM (${_matching(ranked: ranked)}) m '
           '$_lookupJoin '
           '${_scopeFilter()}'
           'ORDER BY $order LIMIT ? OFFSET ?',
       variables: [
+        ..._totalVariables(),
         ..._matchingVariables(),
-        Variable.withString(kind),
-        ?_scopeVariable(),
+        ..._scopeVariables(),
         Variable.withInt(query.limit),
         Variable.withInt(query.offset),
       ],
     );
   }
+
+  /// How many documents match in all — from the index alone, table by
+  /// table, when nothing narrows the page; through the lookup rows when a
+  /// scope does. Every document table row has its lookup row, so the two
+  /// counts agree.
+  String _total() => _scopes.isEmpty
+      ? [
+          for (final branch in branches)
+            '(SELECT COUNT(*) FROM ${branch.table} '
+                'WHERE ${branch.table} MATCH ?)',
+        ].join(' + ')
+      : 'SELECT COUNT(*) FROM (${_matching(ranked: false)}) m '
+            '$_lookupJoin WHERE ${_inScopes()}';
+
+  List<Variable<Object>> _totalVariables() => _scopes.isEmpty
+      ? [for (final _ in branches) Variable.withString(match)]
+      : [..._matchingVariables(), ..._scopeVariables()];
 
   /// The text of the rows on the page — the only ones a reader will see,
   /// and the only ones worth marking. Read by rowid, without a `MATCH`:
@@ -161,8 +182,9 @@ final class FtsQuery {
   /// For Chinese or Japanese one or two characters are a whole word, which
   /// is what this is for. What it cannot do is match the content, or fold
   /// anything the tokenizer would have folded: only the spellings of the
-  /// query are tried, and it reads every row of the kind — once, with the
-  /// total riding along the way it does on [page].
+  /// query are tried, and it reads every row of the kind — once: here the
+  /// total is a window over the scan, because a second scan for a count
+  /// would cost what the window saves on [page].
   Statement fallbackPage() => (
     sql:
         'SELECT m.rowid AS fts_rowid, m.owner AS owner, l.original_id, '
@@ -174,38 +196,33 @@ final class FtsQuery {
         'ORDER BY l.updated_at_ms DESC, m.rowid DESC LIMIT ? OFFSET ?',
     variables: [
       ..._scanningVariables(),
-      Variable.withString(kind),
-      ?_scopeVariable(),
+      ..._scopeVariables(),
       Variable.withInt(query.limit),
       Variable.withInt(query.offset),
     ],
   );
 
-  /// Every lookup row of a matched rowid: the kind's, of the table's owner,
-  /// in the generation the table is.
-  static const String _lookupJoin =
-      'JOIN search_lookup l ON l.kind = ? AND l.user_id = m.owner '
-      'AND l.generation = m.gen AND l.fts_rowid = m.rowid';
+  /// The lookup row of a matched rowid — its own key: a document's rowid is
+  /// the id of its lookup row, unique across every table at once.
+  static const String _lookupJoin = 'JOIN search_lookup l ON l.id = m.rowid';
 
   /// What matched in every table of this search, with its rank when the
-  /// page is ordered by it, and with the owner and generation of the table
-  /// it came from — what the lookup join needs, since rowids of different
-  /// tables collide.
+  /// page is ordered by it, and with the owner of the table it came from —
+  /// which is how the page's text is then read, table by table.
   String _matching({required bool ranked}) => [
     for (final branch in branches)
       ranked
-          ? 'SELECT rowid, bm25(${branch.table}, 0.0, 0.0, '
+          ? 'SELECT rowid, bm25(${branch.table}, '
                 '${config.weights.$1}, ${config.weights.$2}, '
-                '${config.weights.$3}) AS rank, ? AS owner, ? AS gen '
+                '${config.weights.$3}) AS rank, ? AS owner '
                 'FROM ${branch.table} WHERE ${branch.table} MATCH ?'
-          : 'SELECT rowid, ? AS owner, ? AS gen '
+          : 'SELECT rowid, ? AS owner '
                 'FROM ${branch.table} WHERE ${branch.table} MATCH ?',
   ].join(' UNION ALL ');
 
   List<Variable<Object>> _matchingVariables() => [
     for (final branch in branches) ...[
       Variable.withString(branch.scope),
-      Variable.withInt(branch.generation),
       Variable.withString(match),
     ],
   ];
@@ -214,23 +231,35 @@ final class FtsQuery {
   /// description holds every word, with the text it matched on.
   String _scanning() => [
     for (final branch in branches)
-      'SELECT rowid, ? AS owner, ? AS gen, title, description '
+      'SELECT rowid, ? AS owner, title, description '
           'FROM ${branch.table} WHERE ${_like()}',
   ].join(' UNION ALL ');
 
   List<Variable<Object>> _scanningVariables() => [
     for (final branch in branches) ...[
       Variable.withString(branch.scope),
-      Variable.withInt(branch.generation),
       ..._likeVariables(),
     ],
   ];
 
-  String _scopeFilter({String join = 'WHERE'}) =>
-      query.scope == null ? '' : '$join l.scope = ? ';
+  /// The scopes the page is narrowed to — `SearchQuery.scope` and `scopes`
+  /// together, empty when nothing narrows it.
+  Set<String> get _scopes => query.scopeFilter;
 
-  Variable<Object>? _scopeVariable() =>
-      query.scope == null ? null : Variable.withString(query.scope!);
+  String _scopeFilter() => _scopes.isEmpty ? '' : 'WHERE ${_inScopes()} ';
+
+  /// The scope of a matched row, compared on its lookup row — found by
+  /// rowid, so neither form reads a lookup row the match did not name. One
+  /// scope keeps the `= ?` it always had; several are one `IN`, with a `?`
+  /// each. A document of a kind without a scope column has none, and
+  /// `NULL` is in no list.
+  String _inScopes() => _scopes.length == 1
+      ? 'l.scope = ?'
+      : 'l.scope IN (${List.filled(_scopes.length, '?').join(', ')})';
+
+  List<Variable<Object>> _scopeVariables() => [
+    for (final scope in _scopes) Variable.withString(scope),
+  ];
 
   /// Every word has to be in the title or the description, in one of its
   /// spellings.

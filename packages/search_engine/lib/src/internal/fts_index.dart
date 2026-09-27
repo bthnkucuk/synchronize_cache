@@ -1,26 +1,25 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:search_engine/src/internal/fts_tables.dart';
 import 'package:search_engine/src/internal/search_schema.dart';
 import 'package:search_engine/src/models/search_document.dart';
+import 'package:search_engine/src/models/search_write.dart';
 import 'package:search_engine/src/search_database.dart';
 import 'package:search_engine/src/tables/search_index.dart';
 import 'package:search_engine/src/tables/search_index.drift.dart';
 import 'package:search_engine/src/tables/search_lookup.dart';
 import 'package:search_engine/src/tables/search_lookup.drift.dart';
 
-/// What a document is made of in SQLite, in this order. `original_id` and
-/// `user_id` are stored but not tokenized: they are what a hit carries back,
-/// never what is searched.
-const List<String> _columns = [
-  'original_id',
-  'user_id',
-  'title',
-  'description',
-  'content',
-];
+/// What a document table holds, in this order: the text, and nothing else.
+/// Where a hit came from — the id of its row, its owner, its scope, its
+/// date — is in `search_lookup`, whose `id` is the document's rowid.
+const List<String> _columns = ['title', 'description', 'content'];
+
+/// SQLite builds before 3.32 accept at most 999 variables per statement.
+const int _maxIdsPerQuery = 500;
 
 /// The layout and tokenizer of the FTS5 tables — and of the lookup rows that
 /// point into them. A package that changes either bumps this, and every kind
@@ -29,10 +28,13 @@ const List<String> _columns = [
 /// 2: `generation` is part of the `search_lookup` key, so the two generations
 /// of a rebuild coexist.
 /// 3: one table per kind *and user*, and `search_index` keyed by `(kind,
-/// user_id)`. A database of an earlier version is repaired by
+/// user_id)`.
+/// 4: `search_lookup.id` is the document's rowid in its FTS5 table, which
+/// holds the text and nothing else, and a batch is written as one statement
+/// batch in rowid order. A database of an earlier version is repaired by
 /// `SearchEngine.start()` itself.
 @internal
-const int searchStorageVersion = 3;
+const int searchStorageVersion = 4;
 
 /// One FTS5 table a search reads: its name, the generation its lookup rows
 /// carry, and whose documents it holds — a user id, or `''` for the shared
@@ -42,6 +44,9 @@ typedef IndexTable = ({String table, int generation, String scope});
 
 /// A kind and whose documents: what one FTS5 table (per generation) holds.
 typedef _Slot = ({String kind, String scope});
+
+/// A write and the table it goes into.
+typedef _Planned = ({SearchWrite write, String table, int generation});
 
 /// The FTS5 tables — one per kind and user, generation by generation.
 ///
@@ -94,9 +99,15 @@ final class FtsIndex {
   /// of them.
   static String channelOf(String kind) => 'search_kind__$kind';
 
-  /// Says that something of [kind] changed.
-  void announce(String kind) =>
-      _db.notifyUpdates({TableUpdate(channelOf(kind))});
+  /// Says that something of [kind] changed — and that `search_lookup` did,
+  /// which every stream over the lookup rows (the index state, the scopes
+  /// of a kind) listens to: a statement batch writes the rows with raw
+  /// statements drift cannot attribute to a table, so nothing else would
+  /// say so.
+  void announce(String kind) => _db.notifyUpdates({
+    TableUpdate(channelOf(kind)),
+    TableUpdate(_lookup.actualTableName),
+  });
 
   /// Whether [kind] is being rebuilt for [userId] right now.
   bool isRebuilding(String kind, {required String userId}) =>
@@ -182,6 +193,21 @@ final class FtsIndex {
     return stale;
   }
 
+  /// Reads the generations again from `search_index` — after a transaction
+  /// was rolled back. A write creates the table of a kind and user with its
+  /// first document, inside the transaction of its batch, and remembers it
+  /// here; when that transaction is rolled back the table and its row go
+  /// with it, and what is remembered would say otherwise.
+  Future<void> reload() async {
+    _generations.clear();
+    for (final row in await _db.select(_index).get()) {
+      _generations[(kind: row.kind, scope: row.userId)] = (
+        live: row.liveGeneration,
+        building: row.buildingGeneration,
+      );
+    }
+  }
+
   /// Starts a rebuild of [kind] for [userId]: an empty table beside the live
   /// one, which keeps answering until [finishRebuild] swaps them. Nothing to
   /// do while the user has no table of the kind — there is no hole to avoid.
@@ -228,57 +254,8 @@ final class FtsIndex {
   /// Writes [document]. With [keepContent] the text the content pass found
   /// earlier is carried over, inside SQLite — reading it into Dart first
   /// would cost a round trip per document.
-  Future<void> write(
-    SearchDocument document, {
-    required bool keepContent,
-  }) async {
-    final (:table, :generation) = await _writeTarget((
-      kind: document.kind,
-      scope: document.userId,
-    ));
-    final key = [
-      Variable.withString(document.originalId),
-      Variable.withString(document.kind),
-      Variable.withString(document.userId),
-      Variable.withInt(generation),
-    ];
-    final previous = _rowidOf();
-
-    final rowid = await _db.customInsert(
-      'INSERT INTO $table (${_columns.join(', ')}) VALUES (?, ?, ?, ?, '
-      '${keepContent ? 'COALESCE((SELECT content FROM $table WHERE rowid = ($previous)), ?)' : '?'})',
-      variables: [
-        Variable.withString(document.originalId),
-        Variable.withString(document.userId),
-        Variable.withString(document.title),
-        Variable.withString(document.description),
-        if (keepContent) ...key,
-        Variable.withString(keepContent ? '' : document.content),
-      ],
-    );
-    await _db.customStatement('DELETE FROM $table WHERE rowid = ($previous)', [
-      document.originalId,
-      document.kind,
-      document.userId,
-      generation,
-    ]);
-    announce(document.kind);
-    await _db
-        .into(_lookup)
-        .insertOnConflictUpdate(
-          SearchLookupCompanion.insert(
-            originalId: document.originalId,
-            kind: document.kind,
-            userId: document.userId,
-            ftsRowid: rowid,
-            generation: Value(generation),
-            scope: Value(document.scope),
-            updatedAtMs: Value(
-              document.updatedAt?.toUtc().millisecondsSinceEpoch,
-            ),
-          ),
-        );
-  }
+  Future<void> write(SearchDocument document, {required bool keepContent}) =>
+      writeAll([SearchUpsert(document, keepContent: keepContent)]);
 
   /// Replaces the content of a document and nothing else.
   ///
@@ -292,34 +269,15 @@ final class FtsIndex {
     required String userId,
     required String content,
     int? ifQueuedSeq,
-  }) async {
-    final slot = (kind: kind, scope: userId);
-    final generation = _writeGeneration(slot);
-    if (generation == null) return;
-    final table = tableOf(kind, userId, generation);
-    announce(kind);
-    await _db.customUpdate(
-      'UPDATE $table SET content = ? WHERE rowid = (${_rowidOf()})'
-      '${ifQueuedSeq == null ? '' : ' AND EXISTS ($_queuedWithSeq)'}',
-      variables: [
-        Variable.withString(content),
-        Variable.withString(originalId),
-        Variable.withString(kind),
-        Variable.withString(userId),
-        Variable.withInt(generation),
-        if (ifQueuedSeq != null) ...[
-          Variable.withInt(ifQueuedSeq),
-          Variable.withString(kind),
-          Variable.withString(originalId),
-          Variable.withString(userId),
-        ],
-      ],
-      // FTS5 tables cannot be watched, so every write is announced through
-      // `search_lookup`, which is what the streams read from.
-      updates: {_lookup},
-      updateKind: UpdateKind.update,
-    );
-  }
+  }) => writeAll([
+    SearchContentWrite(
+      originalId: originalId,
+      kind: kind,
+      userId: userId,
+      content: content,
+      ifQueuedSeq: ifQueuedSeq,
+    ),
+  ]);
 
   /// Removes one document — from the generation that is being written.
   ///
@@ -331,24 +289,217 @@ final class FtsIndex {
     required String originalId,
     required String kind,
     required String userId,
-  }) async {
-    announce(kind);
-    final slot = (kind: kind, scope: userId);
-    final generation = _writeGeneration(slot);
-    if (generation == null) return;
-    await _db.customStatement(
-      'DELETE FROM ${tableOf(kind, userId, generation)} '
-      'WHERE rowid = (${_rowidOf()})',
-      [originalId, kind, userId, generation],
-    );
-    await (_db.delete(_lookup)..where(
-          (t) =>
-              t.originalId.equals(originalId) &
-              t.kind.equals(kind) &
-              t.userId.equals(userId) &
-              t.generation.equals(generation),
-        ))
-        .go();
+  }) => writeAll([
+    SearchDelete(originalId: originalId, kind: kind, userId: userId),
+  ]);
+
+  /// Writes [writes] — the writes of one batch of a pass — as one statement
+  /// batch, in rowid order.
+  ///
+  /// Two things decide the shape. The round trips: on a device every
+  /// statement is a message to the isolate or worker that runs SQLite —
+  /// some 20 µs natively, far more on the web — and a document used to cost
+  /// four of them, 400,000 for a first index of 100,000. And the order: FTS5
+  /// keeps the terms of a transaction in memory and writes them out as one
+  /// segment when it commits, unless a rowid arrives that is smaller than
+  /// the one before it, which makes it write out what it has first. A batch
+  /// in rowid order leaves one segment behind; the same batch in queue order
+  /// left one per document, and a table in hundreds of pieces answers slowly
+  /// until it is merged.
+  ///
+  /// So the documents that already have a rowid go first, ascending, and the
+  /// new ones after them in the order they came: SQLite hands their rowids
+  /// out in that order, above every existing one. The table of a kind and
+  /// user is created before the batch when this is its first document.
+  /// Throws when any statement failed, with nothing of the batch written;
+  /// the engine then writes the documents one at a time to find the one it
+  /// was.
+  Future<void> writeAll(List<SearchWrite> writes) async {
+    if (writes.isEmpty) return;
+
+    // 1. The table of every write. A content write or a delete of a kind
+    //    and user without a table has nothing to write into, and creating
+    //    an empty table for it would only leave one behind.
+    final targets = <_Slot, ({String table, int generation})?>{};
+    final planned = <_Planned>[];
+    for (final write in writes) {
+      final slot = (kind: write.kind, scope: write.userId);
+      var target = targets[slot];
+      if (target == null &&
+          (write is SearchUpsert || !targets.containsKey(slot))) {
+        target = await _targetOf(slot, create: write is SearchUpsert);
+        targets[slot] = target;
+      }
+      if (target == null) continue;
+      planned.add((
+        write: write,
+        table: target.table,
+        generation: target.generation,
+      ));
+    }
+
+    // 2. The rowids the documents already have — one read per kind and user.
+    final ids = await _idsOf(planned);
+
+    // 3. What has a rowid first, ascending; then what gets one, in order.
+    final known = <(int id, int order, _Planned item)>[];
+    final fresh = <_Planned>[];
+    for (final (order, item) in planned.indexed) {
+      final id =
+          ids[(item.write.kind, item.write.userId, item.write.originalId)];
+      if (id == null) {
+        fresh.add(item);
+      } else {
+        known.add((id, order, item));
+      }
+    }
+    known.sort((a, b) {
+      final byId = a.$1.compareTo(b.$1);
+      return byId != 0 ? byId : a.$2.compareTo(b.$2);
+    });
+
+    final changed = <String>{};
+    await _db.batch((batch) {
+      for (final (id, _, item) in known) {
+        if (_statements(batch, item, id: id)) changed.add(item.write.kind);
+      }
+      for (final item in fresh) {
+        if (_statements(batch, item, id: null)) changed.add(item.write.kind);
+      }
+    });
+    for (final kind in changed) {
+      announce(kind);
+    }
+  }
+
+  /// Adds the statements of [item] to [batch], for the document with the
+  /// rowid [id] — or, when it has none yet, for a new one. Returns whether
+  /// anything is written at all.
+  bool _statements(Batch batch, _Planned item, {required int? id}) {
+    final lookup = _lookup.actualTableName;
+    final table = item.table;
+    switch (item.write) {
+      case SearchUpsert(:final document, :final keepContent):
+        final scope = document.scope;
+        final updatedAtMs = document.updatedAt?.toUtc().millisecondsSinceEpoch;
+        if (id == null) {
+          // The FTS5 row takes the rowid SQLite just handed out to the
+          // lookup row, read on the same connection before the insert of
+          // its own takes its place.
+          batch
+            ..customStatement(
+              'INSERT INTO $lookup (original_id, kind, user_id, generation, '
+              'scope, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)',
+              [
+                document.originalId,
+                document.kind,
+                document.userId,
+                item.generation,
+                scope,
+                updatedAtMs,
+              ],
+            )
+            ..customStatement(
+              'INSERT INTO $table (rowid, ${_columns.join(', ')}) '
+              'VALUES (last_insert_rowid(), ?, ?, ?)',
+              [
+                document.title,
+                document.description,
+                keepContent ? '' : document.content,
+              ],
+            );
+        } else {
+          // REPLACE on the same rowid: FTS5 removes the old row and writes
+          // the new one without breaking the segment it is filling. The
+          // content it keeps is read before the old row goes.
+          batch
+            ..customStatement(
+              'UPDATE $lookup SET scope = ?, updated_at_ms = ? WHERE id = ?',
+              [scope, updatedAtMs, id],
+            )
+            ..customStatement(
+              'INSERT OR REPLACE INTO $table (rowid, ${_columns.join(', ')}) '
+              'VALUES (?, ?, ?, '
+              '${keepContent ? "COALESCE((SELECT content FROM $table WHERE rowid = ?), '')" : '?'})',
+              [
+                id,
+                document.title,
+                document.description,
+                keepContent ? id : document.content,
+              ],
+            );
+        }
+        return true;
+      case SearchContentWrite(:final content, :final ifQueuedSeq):
+        if (id == null) return false;
+        batch.customStatement(
+          'UPDATE $table SET content = ? WHERE rowid = ?'
+          '${ifQueuedSeq == null ? '' : ' AND EXISTS ($_queuedWithSeq)'}',
+          [
+            content,
+            id,
+            if (ifQueuedSeq != null) ...[
+              ifQueuedSeq,
+              item.write.kind,
+              item.write.originalId,
+              item.write.userId,
+            ],
+          ],
+        );
+        return true;
+      case SearchDelete():
+        if (id == null) return false;
+        batch
+          ..customStatement('DELETE FROM $table WHERE rowid = ?', [id])
+          ..customStatement('DELETE FROM $lookup WHERE id = ?', [id]);
+        return true;
+    }
+  }
+
+  /// The rowids of the documents of [planned] that are indexed already, by
+  /// `(kind, user, original id)` — one read per kind and user, in chunks
+  /// that stay under the variable limit of older SQLite builds.
+  Future<Map<(String, String, String), int>> _idsOf(
+    List<_Planned> planned,
+  ) async {
+    final bySlot = <(_Slot, int), Set<String>>{};
+    for (final item in planned) {
+      bySlot
+          .putIfAbsent((
+            (kind: item.write.kind, scope: item.write.userId),
+            item.generation,
+          ), () => {})
+          .add(item.write.originalId);
+    }
+    final ids = <(String, String, String), int>{};
+    for (final MapEntry(key: (slot, generation), value: originalIds)
+        in bySlot.entries) {
+      final all = originalIds.toList();
+      for (var from = 0; from < all.length; from += _maxIdsPerQuery) {
+        final chunk = all.sublist(
+          from,
+          math.min(from + _maxIdsPerQuery, all.length),
+        );
+        final rows = await _db
+            .customSelect(
+              'SELECT id, original_id FROM ${_lookup.actualTableName} '
+              'WHERE kind = ? AND user_id = ? AND generation = ? '
+              'AND original_id IN (${List.filled(chunk.length, '?').join(', ')})',
+              variables: [
+                Variable.withString(slot.kind),
+                Variable.withString(slot.scope),
+                Variable.withInt(generation),
+                for (final originalId in chunk) Variable.withString(originalId),
+              ],
+            )
+            .get();
+        for (final row in rows) {
+          ids[(slot.kind, slot.scope, row.read<String>('original_id'))] = row
+              .read<int>('id');
+        }
+      }
+    }
+    return ids;
   }
 
   /// Removes every document of [userId] that belongs to [kind]: the tables
@@ -426,9 +577,15 @@ final class FtsIndex {
     ]);
   }
 
-  /// The table a document of [slot] is written into, created with its
-  /// `search_index` row when this is the first document of a kind and user.
-  Future<({String table, int generation})> _writeTarget(_Slot slot) async {
+  /// The table a document of [slot] is written into — the one being built
+  /// while a rebuild runs, the live one otherwise. With [create], the table
+  /// and its `search_index` row are made when this is the first document of
+  /// a kind and user; without it, a kind and user that have no table get
+  /// `null`.
+  Future<({String table, int generation})?> _targetOf(
+    _Slot slot, {
+    required bool create,
+  }) async {
     var state = _generations[slot];
     if (state == null) {
       final row = await (_db.select(
@@ -436,7 +593,7 @@ final class FtsIndex {
       )..where((t) => _isSlot(t, slot))).getSingleOrNull();
       if (row != null) {
         state = (live: row.liveGeneration, building: row.buildingGeneration);
-      } else {
+      } else if (create) {
         await _tables.create(tableOf(slot.kind, slot.scope, 0));
         await _db
             .into(_index)
@@ -449,6 +606,8 @@ final class FtsIndex {
               ),
             );
         state = (live: 0, building: null);
+      } else {
+        return null;
       }
       _generations[slot] = state;
     }
@@ -458,11 +617,6 @@ final class FtsIndex {
       generation: generation,
     );
   }
-
-  int? _writeGeneration(_Slot slot) => switch (_generations[slot]) {
-    final state? => state.building ?? state.live,
-    null => null,
-  };
 
   List<String> _writeTables(Iterable<String> kinds) {
     final wanted = kinds.toSet();
@@ -498,20 +652,6 @@ final class FtsIndex {
 
   static Expression<bool> _isSlot(SearchIndex t, _Slot slot) =>
       t.kind.equals(slot.kind) & t.userId.equals(slot.scope);
-
-  /// The rowid a document has in its FTS5 table, as a scalar subquery — at
-  /// most one row, since these four columns are the lookup's key.
-  ///
-  /// Always `rowid = (…)`, never `rowid IN (…)`: SQLite treats a write to a
-  /// virtual table with an `IN` as one that may touch several rows and opens
-  /// a statement savepoint for it, and FTS5 answers a savepoint by flushing
-  /// its pending terms into a new segment. With `IN`, a batch of 200
-  /// documents left 200 segments behind — even when the DELETE removed
-  /// nothing — and a first index of 100,000 documents spent a third of its
-  /// time on that. With `=`, one segment per batch.
-  String _rowidOf() =>
-      'SELECT fts_rowid FROM ${_lookup.actualTableName} '
-      'WHERE original_id = ? AND kind = ? AND user_id = ? AND generation = ?';
 
   static const String _queuedWithSeq =
       'SELECT 1 FROM search_queue '

@@ -79,7 +79,7 @@ List<TableInfo<Table, Object?>> searchSchemaTables(GeneratedDatabase db) => [
 List<DatabaseSchemaEntity> searchSchemaEntities(GeneratedDatabase db) => [
   ...searchSchemaTables(db),
   idxSearchLookupUserKindScope,
-  idxSearchLookupKindRowid,
+  idxSearchLookupDocument,
   idxSearchQueueSeq,
 ];
 

@@ -38,7 +38,12 @@ final class const SearchConfig({
 
   /// How many queued rows one pass reads at a time. A drain keeps taking
   /// batches until nothing is due.
-  final int batchSize = 200,
+  ///
+  /// A batch is one transaction and one statement batch, so bigger is
+  /// cheaper per document — 500 indexed 16% faster than 200 at 20,000
+  /// documents, 1,000 another 5% — but a batch holds the database for as
+  /// long as it takes, and a search asked in the meantime waits for it.
+  final int batchSize = 500,
 
   /// How often a pass counts again what is left to do, for the `total` of
   /// `IndexingProgress`.
@@ -73,20 +78,46 @@ final class const SearchConfig({
   /// leans on the network.
   final int contentConcurrency = 3,
 
+  /// How long one `content` callback may take. One that has not answered
+  /// by then has failed for a reason its row is not to blame for — a
+  /// `TimeoutException`, which costs no attempt: it is tried again after a
+  /// backoff and parked after [contentGiveUpAfter], like a server that is
+  /// down.
+  ///
+  /// Without it one callback that never answers — a request on a socket
+  /// that went silent, an HTTP client without a timeout of its own — holds
+  /// its batch for good, and the titles written in the meantime with it:
+  /// they wait for the batch to end. A minute is what a phone needs to
+  /// fetch and read a document it could index at all (5 MB at a slow
+  /// 1 Mbit/s is 40 s), and as long as a stuck request may hold everything
+  /// behind it. Raise it for attachments that take longer.
+  ///
+  /// A sign-out, a switch to another user and `dispose` wait for no
+  /// callback at all; see `SearchEngine.stop`.
+  final Duration contentTimeout = const Duration(minutes: 1),
+
   /// How long a document may keep failing for reasons it is not to blame
   /// for before the engine stops trying. A URL that has answered nothing
   /// for a week will not answer tomorrow either.
   final Duration contentGiveUpAfter = const Duration(days: 7),
 
-  /// How many `content` texts are written per transaction.
+  /// How many `content` texts are written per transaction, at most.
   ///
   /// Texts are written as their callbacks answer, a chunk at a time, instead
   /// of once the whole batch has answered: two hundred notes with a 500 KB
   /// attachment each would otherwise be 100 MB held in memory before the
-  /// first of them reached the index. About two chunks and the callbacks in
-  /// flight is what waits at any moment. Smaller chunks hold less and commit
-  /// more often.
-  final int contentWriteChunk = 20,
+  /// first of them reached the index. A chunk is cut short by
+  /// [contentWriteChunkBytes] as well, so this many go together only while
+  /// they are small. Every chunk is a commit, and every commit costs FTS5 a
+  /// segment, which is why the count is not smaller: 20 texts per commit
+  /// spent a quarter of a content pass on segments.
+  final int contentWriteChunk = 200,
+
+  /// How much `content` text a chunk holds before it is written, in bytes of
+  /// memory — about two per character. About two chunks and the callbacks
+  /// in flight is what waits at any moment; a text bigger than this is
+  /// written on its own.
+  final int contentWriteChunkBytes = 2 * 1024 * 1024,
 
   /// The longest `content` the index keeps, in UTF-16 code units — what
   /// `String.length` counts. Longer texts are cut to it before they are
@@ -184,8 +215,10 @@ final class const SearchConfig({
     Duration? backoffMin,
     Duration? backoffMax,
     int? contentConcurrency,
+    Duration? contentTimeout,
     Duration? contentGiveUpAfter,
     int? contentWriteChunk,
+    int? contentWriteChunkBytes,
     int? maxContentLength,
     bool Function(Object error)? isTransient,
     Duration? watchThrottleWhileIndexing,
@@ -206,8 +239,11 @@ final class const SearchConfig({
     backoffMin: backoffMin ?? this.backoffMin,
     backoffMax: backoffMax ?? this.backoffMax,
     contentConcurrency: contentConcurrency ?? this.contentConcurrency,
+    contentTimeout: contentTimeout ?? this.contentTimeout,
     contentGiveUpAfter: contentGiveUpAfter ?? this.contentGiveUpAfter,
     contentWriteChunk: contentWriteChunk ?? this.contentWriteChunk,
+    contentWriteChunkBytes:
+        contentWriteChunkBytes ?? this.contentWriteChunkBytes,
     maxContentLength: maxContentLength ?? this.maxContentLength,
     isTransient: isTransient ?? this.isTransient,
     watchThrottleWhileIndexing:

@@ -30,6 +30,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SearchDocument` is no longer exported. It is the engine's write model,
   built from the registered tables and never by an app; hits are
   `SearchHit`. Its 0.2.x leftovers (`fromSql`, `hl*`, `displayed*`) are gone.
+- **Storage version 4.** `search_lookup.id` is the document's rowid in its
+  FTS5 table — an `INTEGER PRIMARY KEY`, unique across every document table
+  at once — and the document tables hold the text and nothing else: the
+  `original_id` and `user_id` `UNINDEXED` columns are gone, `search_lookup`
+  is keyed by `id` with a unique index on `(kind, user_id, generation,
+  original_id)`, and the page joins by rowid. A database of an earlier
+  release is repaired by the next `start()`, which builds the index again
+  from the rows — one `RebuildStarted(…, storageVersion)`, like any storage
+  change. `SearchTransport` gains `writeAll(List<SearchWrite>)`: the writes
+  of one batch as one unit, all or nothing; a backend that cannot batch
+  loops over the single methods, which is what the engine falls back to
+  itself when `writeAll` throws.
+- `SearchConfig.batchSize` is 500 (was 200) and `contentWriteChunk` 200
+  (was 20); `contentWriteChunkBytes` (2 MiB) bounds a chunk by size as
+  well. See "Changed" for the measurements.
 
 ### Added
 
@@ -38,13 +53,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   under. `followUser` is unchanged.
 - `SearchConfig.progressInterval` (500 ms): how often a pass counts again
   what is left, for `IndexingProgress.total`.
-- `SearchConfig.contentWriteChunk` (20): `content` texts written per
-  transaction, as the callbacks answer.
+- `SearchConfig.contentWriteChunk` (200) and `contentWriteChunkBytes`
+  (2 MiB): `content` texts written per transaction, as the callbacks answer
+  — a chunk closes at either bound, and a text bigger than the budget is
+  written on its own.
 - `SearchConfig.maxContentLength` (`null`): longer `content` is cut before it
   is written — the one knob that bounds the index when attachments are big.
+- `SearchQuery.scopes`: a search narrowed to the rows of any of several
+  scopes. `scope` is the one-value form, the two together are one filter
+  (`SearchQuery.scopeFilter`), and `null` or an empty set narrows nothing.
+  One `IN` on the lookup row, which the match still finds by rowid, and the
+  total counts through the same rows. `SearchEngine.results(scopes:)` passes
+  it on.
+- `SearchEngine.scopesOf(kind)` and `watchScopesOf(kind)`: the distinct
+  scopes of the signed-in user's documents and of the shared ones, in the
+  live generation, sorted — what a row of chips is built from. A walk over
+  `idx_search_lookup_user_kind_scope` from one scope to the next: 0.16 ms at
+  100,000 documents in four scopes, where reading every lookup row took
+  23 ms. The stream reads again when `search_lookup` or `search_index`
+  changes, throttled by `watchThrottle`, and says nothing when the list did
+  not change.
+- `parseScopeTags(text, known)` and `ScopeTags`: the `#tags` typed into a
+  search field that name a known scope become scopes and leave the text;
+  any other `#word` stays text. Case is folded with `toLowerCase()`, which
+  knows no language — see its documentation for what that means in Turkish.
+- `SearchConfig.contentTimeout` (1 minute): how long a `content` callback
+  may take. A slower one has failed with a `TimeoutException`, which costs
+  no attempt: it is tried again after a backoff and parked after
+  `contentGiveUpAfter`. See "Fixed".
+- `SearchResults.failedKinds` and `IndexingErrorEvent.kind`: the kinds a
+  search could not read because SQLite found their index damaged, each
+  with its error. See "Fixed".
 
 ### Changed
 
+- **A batch of documents is one statement batch.** A document cost four
+  round trips to the isolate or worker that runs SQLite — the insert, the
+  delete of its previous row, the lookup upsert, the queue ack — and on a
+  device that round trip, not SQLite, is what indexing costs. A batch now
+  costs about five: one read of the rowids its documents already have, one
+  statement batch for the documents, one for their queue rows, and the reads
+  a pass makes anyway. 20,000 documents through an isolate: 2,572 → 647 ms
+  (4×); in process 1,017 → 589 ms; the same 20,000 rewritten in place
+  3,404 → 861 ms; 3,000 documents as batches 92 ms against 565 one statement
+  at a time. A batch the database refuses is rolled back and written again
+  one document at a time, so the write that fails is still that document's
+  failure alone.
+- **Written in rowid order.** FTS5 keeps the terms of a transaction in
+  memory and writes them out as one segment when it commits — unless a
+  rowid arrives that is smaller than the one before it, which makes it
+  write out what it has first. A batch in queue order left up to one segment
+  per document; the documents that have a rowid now go first, ascending, and
+  the new ones after them, so a batch leaves one.
+- **The page's total is counted from the index alone.** It was a window
+  over the page's own match (`COUNT(*) OVER ()`), which materializes every
+  matching row before the page is cut from it; now that the lookup join is
+  a rowid lookup that window was the dearest part of a page. The total is a
+  scalar subquery FTS5 answers from its index without reading a row: 37 →
+  25 ms at 50,000 matches of "ısı" in 100,000 documents, 7.5 → 5.0 ms at
+  10,000 — through the lookup rows only when a scope narrows the page.
+- **Content chunks of 200 texts, bounded by 2 MiB.** Every chunk is a
+  commit and every commit costs FTS5 a segment: 20 texts per commit spent a
+  third of a content pass on them. 20,000 callbacks through an isolate:
+  3,946 ms in chunks of 20, 2,622 in chunks of 200.
+- Every document table is created with `automerge` 8 (FTS5's default is 4):
+  fewer merges during a pass, whose segments the pass merges afterwards
+  anyway; a query over the handful more segments in between costs the same.
+- A watched search no longer re-runs a moment after a pass is over for a
+  change the pass made: a change is judged before the throttle, so one held
+  back during the pass cannot come out of the throttle's trailing edge after
+  the end of the pass has already answered it.
 - **A table a pass left in pieces is merged afterwards.** FTS5 leaves a
   table written in a hurry — a first index, a repair, a rebuild — in many
   segments, and a query pays a lookup per segment and term: a search over a
@@ -119,13 +197,60 @@ queued rows (native SQLite, medians, both variants in the same test):
   instead of three (23.4 ms → 16.6 ms), shows a pass starting or ending and a
   pause at once, and does not repeat an equal state. A 100-batch drain reads
   it about 5 times instead of 102.
-- A search runs each kind's `MATCH` once: the page carries the kind's total
-  (`COUNT(*) OVER ()`), two statements per kind instead of three
-  (29.7 ms → 24.5 ms at 20,000 matches). Totals and paging are unchanged; a
-  page past the end of a kind still leaves the kind out.
+- A search runs two statements per kind instead of three: the page carries
+  the kind's total (29.7 ms → 24.5 ms at 20,000 matches when it was a window
+  over the match; see above for what it is now). Totals and paging are
+  unchanged; a page past the end of a kind still leaves the kind out.
 - The content pass writes as the callbacks answer, a chunk per transaction,
   instead of holding a batch's texts until the last one answered: about two
   chunks wait in memory instead of the whole batch.
+
+### Fixed
+
+- **A `content` callback that never answers no longer locks the engine.**
+  One request on a socket that went silent held its batch for good:
+  `indexNow()`, `stop()` and `start(userId: 'u2')` never returned, and the
+  engine stayed attached to the old user. A callback now gets
+  `contentTimeout`, and `stop()`, a switch to another user and `dispose()`
+  end the pass that is running without waiting for its callbacks: they wait
+  for the writes of its batch and nothing else. What a callback returns
+  after its user was left is not written; the document stays queued, owing
+  its content, with its retry budget untouched. Nor do they wait any more
+  for that pass to work through the rest of the queue — the user it works
+  for is left the moment they begin, so it stops at its batch, as
+  documented.
+- **`watch()`, `results()` and `watchScopesOf()` follow the signed-in user**,
+  as `watchIndexState()` does. They were bound to the user they were built
+  for: after `start(userId: 'u2')` a list on screen went on answering with
+  the documents of u1, after `stop()` the next keystroke put a `StateError`
+  on the stream, and `results()` built before the first `start()` threw.
+  Now they run again for the new user and never again for the one before,
+  answer with no hits (no scopes) while nobody is signed in, end when the
+  engine is disposed, and can be built before `start()`. `search()` and
+  `scopesOf()`, asked once, still need a user.
+- **Quotes, closing punctuation and typographic apostrophes.** `"new york"`
+  found nothing — the quotes were searched for — and neither did `york,`;
+  `don't` and the `don’t` iOS types did not find each other; and a phrase
+  could not be searched for at all. Text between double quotes, straight or
+  curly, is now one phrase, matched as consecutive characters;
+  `,.;:!?()"` at either end of a word is not part of it; and each
+  apostrophe of a query tries `'`, `’` and `‘`, which the tokenizer keeps
+  apart. `minQueryLength` is measured on those words: `ab,` is as short as
+  `ab`. Breaking only for an app that relied on quotes being searched for.
+- **A snippet no longer cuts an emoji in two.** When an edge of the snippet
+  window fell between the two halves of a character outside the Basic
+  Multilingual Plane, the snippet held half of it — a replacement character,
+  or an exception from the text renderer. The window now takes the whole
+  character, and the ellipses still say where the content was cut. A mark
+  could not do this and cannot: it begins and ends where a spelling does.
+- **One damaged kind no longer fails every search.** A kind whose index
+  table SQLite found damaged (`SqliteException(267) … database disk image
+  is malformed`) made every search over all kinds throw until the app
+  called `verify()`. The search now answers with the other kinds and names
+  the damaged one in `SearchResults.failedKinds`; the engine reports it
+  once, as an `IndexingErrorEvent` with its `kind`, and wakes a pass, which
+  checks the kind as `verify()` does and builds it again
+  (`RebuildStarted(…, manual)`). Any other error still fails the search.
 
 ## [0.3.0] - 2026-09-22
 

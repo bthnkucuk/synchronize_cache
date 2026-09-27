@@ -102,8 +102,11 @@ Widget build(BuildContext context) => StreamBuilder<SearchResults>(
 `results` debounces, drops the answer of a query the user has typed past, and
 answers an empty field with empty results at once. The list of the last thing
 typed then stays live: a document indexed while the reader is looking at it
-appears in it, which is what a bulk load looks like when it is working. For
-one-off searches there are `search(SearchQuery)` and `watch(SearchQuery)`.
+appears in it, which is what a bulk load looks like when it is working. It
+follows the signed-in user, like `followUser` does: it can be built before
+sign-in and stay on screen across a switch, and answers for whoever is signed
+in — with no hits while nobody is. For one-off searches there are
+`search(SearchQuery)` and `watch(SearchQuery)`.
 
 A query whose every word is shorter than three characters is not run at all —
 empty groups with `SearchResults.tooShort`, nothing read — because three is
@@ -111,6 +114,29 @@ what a trigram index holds, and a field that answered the first two keystrokes
 from somewhere else would change its mind at the third. An app whose words are
 shorter than that (Chinese, Japanese) sets `SearchConfig.minQueryLength: 1` and
 gets a `LIKE` over titles and descriptions for those queries instead.
+
+Every word of a query has to be in a hit, anywhere inside its text. Text in
+double quotes is one phrase — `"new york"` finds "New York city", not "York is
+new" — the punctuation that closes a word is not searched for (`york,` is
+`york`), and an apostrophe finds its typographic twin: `don't` finds the
+`don’t` an iPhone types.
+
+## Filtering by scope
+
+A `SearchText.scope` — a project, a folder, a channel — narrows a search to
+its rows, and `SearchQuery.scopes` to the rows of any of several; a kind
+without a scope column has nothing in any scope. The scopes to offer come
+from the index itself — `scopesOf(kind)`, or `watchScopesOf(kind)` for a row
+of chips that keeps up — and `#tags` typed into the field can pick them too:
+
+```dart
+final channels = await search.scopesOf('messages');  // ['destek', 'duyurular']
+final typed = parseScopeTags('#destek sunucu', channels);
+final results = await search.search(SearchQuery(
+  text: typed.text,                                  // 'sunucu'
+  scopes: {...picked, ...typed.scopes},              // chips, and 'destek'
+));
+```
 
 ## Text that is not in the row
 
@@ -148,11 +174,15 @@ The title and the description are searchable as soon as the row is written;
 content arrives when it arrives. A failed fetch never withholds the document.
 Errors that are not about the row (`TimeoutException`, `SearchRetryLater`, or
 whatever `SearchConfig.isTransient` accepts) cost no attempt; everything else
-brings the document closer to `getStuckDocuments()`.
+brings the document closer to `getStuckDocuments()`. A callback that has not
+answered within `SearchConfig.contentTimeout` (a minute) has failed with a
+`TimeoutException`, and a sign-out never waits for one: what it returns after
+the user has gone is not written.
 
-Content is written as the callbacks answer, `SearchConfig.contentWriteChunk`
-texts per transaction, so a batch of big attachments is never held in memory
-all at once. `SearchConfig.maxContentLength` is the one knob that bounds the
+Content is written as the callbacks answer, a chunk per transaction —
+`SearchConfig.contentWriteChunk` texts, or fewer once they hold
+`contentWriteChunkBytes` together — so a batch of big attachments is never
+held in memory all at once. `SearchConfig.maxContentLength` is the one knob that bounds the
 size of the index: longer texts are cut before they are written, and what is
 cut off is not found.
 
@@ -186,7 +216,10 @@ await search.clear(userId: uid);                      // a sign-out that wipes
 
 A rebuild is built beside the live index and swapped in one transaction, so a
 search keeps answering with everything it had — and a search that is running
-while the swap happens is never caught by it. `clear(userId:)` leaves the
+while the swap happens is never caught by it. A pass merges what it left in
+pieces by itself (`SearchConfig.maxSegments`); `optimize()` is for an index
+that has been edited for a long time, and after a fresh load it gains nothing
+measurable. `clear(userId:)` leaves the
 shared documents of tables without a user column alone — those are indexed
 under `''`, and `clear(userId: '')` is what removes them; it needs no `start()`
 first.

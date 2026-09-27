@@ -10,16 +10,36 @@ void main() {
   /// What reached `write`, one list per chunk, in the order it arrived.
   late List<List<int>> written;
 
-  ChunkedWriter<int> writerOf(int size) =>
-      ChunkedWriter(size: size, write: (chunk) async => written.add(chunk));
+  /// A writer bounded by count alone: every item is one byte, the budget
+  /// is never reached.
+  ChunkedWriter<int> writerOf(
+    int size, {
+    Future<void> Function(List<int> chunk)? write,
+  }) => ChunkedWriter(
+    size: size,
+    maxBytes: 1 << 30,
+    sizeOf: (_) => 1,
+    write: write ?? (chunk) async => written.add(chunk),
+  );
+
+  /// A writer whose items are their own size in bytes.
+  ChunkedWriter<int> sizedWriterOf({
+    required int size,
+    required int maxBytes,
+  }) => ChunkedWriter(
+    size: size,
+    maxBytes: maxBytes,
+    sizeOf: (item) => item,
+    write: (chunk) async => written.add(chunk),
+  );
 
   /// A writer whose every write throws [error] with [trace].
   ChunkedWriter<int> failingWriterOf(
     int size, {
     required Object error,
     StackTrace? trace,
-  }) => ChunkedWriter(
-    size: size,
+  }) => writerOf(
+    size,
     write: (chunk) async {
       written.add(chunk);
       Error.throwWithStackTrace(error, trace ?? StackTrace.current);
@@ -31,8 +51,8 @@ void main() {
   test('items reach write in the order they arrived, even when they pile up '
       'behind a slow write', () async {
     final slowWrite = Completer<void>();
-    final writer = ChunkedWriter<int>(
-      size: 3,
+    final writer = writerOf(
+      3,
       write: (chunk) async {
         written.add(chunk);
         await slowWrite.future;
@@ -105,6 +125,69 @@ void main() {
       );
     });
   }
+
+  group('the size budget', () {
+    test('items go together while they fit within maxBytes, and a chunk is '
+        'written as soon as they no longer do', () async {
+      final writer = sizedWriterOf(size: 10, maxBytes: 100);
+
+      for (final item in [40, 40, 40, 5]) {
+        await writer.add(item);
+      }
+      final beforeClose = [...written];
+      await writer.close();
+
+      expect(
+        beforeClose,
+        equals([
+          [40, 40],
+        ]),
+        reason: 'the third item took the waiting bytes past the budget',
+      );
+      expect(
+        written,
+        equals([
+          [40, 40],
+          [40, 5],
+        ]),
+      );
+    });
+
+    test('an item bigger than the budget is written on its own', () async {
+      final writer = sizedWriterOf(size: 10, maxBytes: 100);
+
+      for (final item in [250, 10, 20]) {
+        await writer.add(item);
+      }
+      await writer.close();
+
+      expect(
+        written,
+        equals([
+          [250],
+          [10, 20],
+        ]),
+      );
+    });
+
+    test('the count still caps a chunk of small items', () async {
+      final writer = sizedWriterOf(size: 3, maxBytes: 1000);
+
+      for (var i = 1; i <= 7; i++) {
+        await writer.add(i);
+      }
+      await writer.close();
+
+      expect(
+        written,
+        equals([
+          [1, 2, 3],
+          [4, 5, 6],
+          [7],
+        ]),
+      );
+    });
+  });
 
   test('after a failed write nothing more is written', () async {
     final writer = failingWriterOf(2, error: StateError('disk full'));
@@ -181,8 +264,8 @@ void main() {
   );
 
   test('concurrent adds deliver each item exactly once', () async {
-    final writer = ChunkedWriter<int>(
-      size: 7,
+    final writer = writerOf(
+      7,
       write: (chunk) async {
         // A write that takes a turn of the event loop, so adds keep arriving
         // while it is under way — the way content callbacks answer.

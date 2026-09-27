@@ -34,9 +34,9 @@ class _Schema extends QueryInterceptor {
   }
 }
 
-/// The `search_lookup` of the release before this one: the same columns and
-/// the same indexes, keyed without `generation` — so the key is the only
-/// thing that can be noticed about it.
+/// The `search_lookup` of the release before this one: keyed by the
+/// document, with the rowid of the FTS5 row in a column of its own — so the
+/// key and the columns are what can be noticed about it.
 Future<void> degradeToPreviousLookup(TestDatabase db) async {
   for (final statement in [
     'DROP TABLE search_lookup',
@@ -48,7 +48,7 @@ Future<void> degradeToPreviousLookup(TestDatabase db) async {
         '"generation" INTEGER NOT NULL DEFAULT 0, '
         '"scope" TEXT NULL, '
         '"updated_at_ms" INTEGER NULL, '
-        'PRIMARY KEY ("original_id", "kind", "user_id"))',
+        'PRIMARY KEY ("original_id", "kind", "user_id", "generation"))',
     'CREATE INDEX IF NOT EXISTS idx_search_lookup_user_kind_scope '
         'ON search_lookup (user_id, kind, scope)',
     'CREATE INDEX IF NOT EXISTS idx_search_lookup_kind_rowid '
@@ -105,7 +105,7 @@ void main() {
     expect(await hits(search, 'foxes'), equals(['n1']));
     expect(
       await keyOf(db, 'search_lookup'),
-      equals({'original_id', 'kind', 'user_id', 'generation'}),
+      equals({'id'}),
       reason: 'the table is the one this version declares',
     );
     expect(

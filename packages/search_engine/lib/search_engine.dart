@@ -50,6 +50,7 @@ export 'src/config.dart';
 export 'src/exceptions.dart';
 export 'src/models/index_state.dart';
 export 'src/models/index_stats.dart';
+export 'src/models/scope_tags.dart';
 export 'src/models/search_dependency.dart';
 export 'src/models/search_folding.dart';
 export 'src/models/search_query.dart';

@@ -29,6 +29,49 @@ void main() {
       expect(matchOf('meet'), equals('("meet"*)'));
       expect(matchOf('meet '), equals('("meet")'));
     });
+
+    test('a quoted phrase is one term, and the punctuation that closes a '
+        'word is none of it', () {
+      expect(matchOf('"new york"'), equals('("new york"*)'));
+      expect(matchOf('(york), city!'), equals('("york"*) AND ("city"*)'));
+    });
+  });
+
+  group('the words of a query', () {
+    test('a phrase in quotes is one word, its spaces one space', () {
+      expect(
+        queryWords('say "new  york" now'),
+        equals(['say', 'new york', 'now']),
+      );
+      expect(queryWords('“new york”'), equals(['new york']));
+      expect(queryWords('„new york“'), equals(['new york']));
+      expect(
+        queryWords('"york,"'),
+        equals(['york,']),
+        reason: 'inside quotes, what was typed is what is searched for',
+      );
+    });
+
+    test('punctuation that closes a word is not part of it', () {
+      expect(queryWords('york, (city)! new-york?'), [
+        'york',
+        'city',
+        'new-york',
+      ]);
+      expect(
+        queryWords('"new york'),
+        equals(['new', 'york']),
+        reason: 'a quote without its pair goes',
+      );
+      expect(queryWords('node.js e.g. a:b'), equals(['node.js', 'e.g', 'a:b']));
+      expect(queryWords('... !!! "'), isEmpty);
+    });
+
+    test('is what decides whether a query is too short', () {
+      expect(isTooShort('ab,', 3), isTrue, reason: 'as short as "ab"');
+      expect(isTooShort('"ab"', 3), isTrue);
+      expect(isTooShort('"a b"', 3), isFalse, reason: 'three characters');
+    });
   });
 
   group('QueryFolding', () {
@@ -107,6 +150,20 @@ void main() {
         variants,
         hasLength(2),
         reason: 'a variant equal to the term adds nothing',
+      );
+    });
+
+    test('an apostrophe tries its typographic spellings, whichever one was '
+        'typed', () {
+      const folding = QueryFolding();
+
+      expect(
+        folding.terms("don't").single.variants,
+        unorderedEquals(["don't", 'don’t', 'don‘t']),
+      );
+      expect(
+        folding.terms('don’t').single.variants,
+        containsAll(<String>["don't", 'don’t']),
       );
     });
 
@@ -257,6 +314,62 @@ void main() {
 
       expect(await found(index, 'елка'), equals(['elka']));
       expect(await found(index, 'ёлка'), equals(['elka']));
+    });
+
+    test('a phrase in quotes finds the words together, and only '
+        'together', () async {
+      final index = await indexOf({
+        'together': 'New York city',
+        'apart': 'York is new',
+        'comma': 'new, york',
+      });
+
+      expect(await found(index, '"new york"'), equals(['together']));
+      expect(
+        await found(index, '“new york”'),
+        equals(['together']),
+        reason: 'what a phone types for quotes',
+      );
+      expect(
+        await found(index, 'new york'),
+        unorderedEquals(['together', 'apart', 'comma']),
+        reason: 'without quotes every word is on its own',
+      );
+    });
+
+    test('punctuation that closes a word is not searched for', () async {
+      final index = await indexOf({'york': 'New York', 'paris': 'Paris'});
+
+      for (final query in ['york,', 'york.', '(york)', 'york!?', '"york']) {
+        expect(await found(index, query), equals(['york']), reason: query);
+      }
+    });
+
+    test('an apostrophe finds its typographic twin, and marks it', () async {
+      final index = await indexOf({
+        'straight': "I don't know",
+        'curly': 'I don’t know',
+      });
+
+      expect(
+        await found(index, "don't"),
+        unorderedEquals(['straight', 'curly']),
+      );
+      expect(
+        await found(index, 'don’t'),
+        unorderedEquals(['straight', 'curly']),
+        reason: 'what iOS types for an apostrophe',
+      );
+      final results = await index.search(
+        const SearchQuery(text: "don't"),
+        userId: 'u1',
+        kinds: const ['notes'],
+      );
+      final curly = results.hits.firstWhere((hit) => hit.id == 'curly');
+      expect(
+        curly.title.where((segment) => segment.isMatch).map((s) => s.text),
+        equals(['don’t']),
+      );
     });
 
     test('a special letter finds the plain text with nothing '

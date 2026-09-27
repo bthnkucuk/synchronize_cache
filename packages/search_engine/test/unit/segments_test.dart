@@ -13,6 +13,25 @@ List<String> marked(List<SearchSegment> segments) => [
 String plain(List<SearchSegment> segments) =>
     segments.map((segment) => segment.text).join();
 
+/// Whether no segment holds half a character: every leading surrogate
+/// followed by a trailing one, every trailing one preceded by a leading one.
+bool wholeCharacters(List<SearchSegment> segments) => segments.every((segment) {
+  final text = segment.text;
+  for (var i = 0; i < text.length; i++) {
+    final unit = text.codeUnitAt(i);
+    final leading = unit >= 0xD800 && unit <= 0xDBFF;
+    final trailing = unit >= 0xDC00 && unit <= 0xDFFF;
+    if (leading) {
+      if (i + 1 == text.length) return false;
+      final next = text.codeUnitAt(++i);
+      if (next < 0xDC00 || next > 0xDFFF) return false;
+    } else if (trailing) {
+      return false;
+    }
+  }
+  return true;
+});
+
 void main() {
   const turkish = QueryFolding(foldings: {SearchFolding.turkish});
 
@@ -89,6 +108,65 @@ void main() {
 
       expect(plain(snippet), equals('…${'x' * 27}rhubarb'));
       expect(marked(snippet), equals(['rhubarb']));
+    });
+
+    group('never cuts an emoji in two', () {
+      test('at the start of the window: it takes the whole emoji', () {
+        // 60 code units of emoji: the window would start at the 49th, the
+        // second half of one.
+        final snippet = snippetOf('${'😀' * 30}rhubarb${'y' * 100}', [
+          'rhubarb',
+        ], tokens: 32);
+
+        expect(wholeCharacters(snippet), isTrue);
+        expect(plain(snippet), startsWith('…😀'));
+        expect(marked(snippet), equals(['rhubarb']));
+      });
+
+      test('at the end of the window: it takes the whole emoji', () {
+        final snippet = snippetOf('${'x' * 100}rhubarb ${'😀' * 30}', [
+          'rhubarb',
+        ], tokens: 32);
+
+        expect(wholeCharacters(snippet), isTrue);
+        expect(plain(snippet), endsWith('😀…'));
+      });
+
+      test('and says nothing was cut where the whole emoji reaches the '
+          'start of the content', () {
+        // The window would start at the second half of the first emoji.
+        final snippet = snippetOf('😀${'x' * 10}rhubarb${'y' * 100}', [
+          'rhubarb',
+        ], tokens: 32);
+
+        expect(plain(snippet), startsWith('😀x'));
+        expect(snippet.first.text, isNot(equals('…')));
+      });
+
+      test('wherever the window falls among them', () {
+        for (var lead = 0; lead < 40; lead++) {
+          for (final content in [
+            '${'😀' * 40}${'x' * lead}rhubarb${'😀' * 40}',
+            '${'x' * lead}${'😀' * 40}rhubarb ${'👍🏽' * 40}',
+          ]) {
+            final snippet = snippetOf(content, ['rhubarb'], tokens: 32);
+            expect(wholeCharacters(snippet), isTrue, reason: content);
+            expect(marked(snippet), equals(['rhubarb']), reason: content);
+          }
+        }
+      });
+
+      test('nor does a mark, which begins and ends where a spelling '
+          'does', () {
+        final segments = markVariants('fox 😀🦊 fox', ['😀🦊', 'fox']);
+
+        expect(wholeCharacters(segments), isTrue);
+        expect(marked(segments), equals(['fox', '😀🦊', 'fox']));
+        expect(
+          wholeCharacters(snippetOf('😀 fox 😀', ['fox'], tokens: 1)),
+          isTrue,
+        );
+      });
     });
   });
 }

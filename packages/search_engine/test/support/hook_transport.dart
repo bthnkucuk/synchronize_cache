@@ -1,5 +1,6 @@
 import 'package:search_engine/search_engine.dart';
 import 'package:search_engine/src/models/search_document.dart';
+import 'package:search_engine/src/models/search_write.dart';
 
 /// Wraps a transport and lets a test get between the engine and the index:
 /// throw where a write would fail, or change the database underneath a pass
@@ -13,10 +14,16 @@ final class HookTransport implements SearchTransport {
     this.onUpsertText,
     this.afterUpsertText,
     this.onUpsertContent,
+    this.onWriteAll,
     this.onSearch,
   });
 
   final SearchTransport _inner;
+
+  /// Called with the writes of a batch before they are written together.
+  /// Throwing from it is how a test makes the batch fail, which makes the
+  /// engine write the documents one at a time.
+  final Future<void> Function(List<SearchWrite> writes)? onWriteAll;
 
   /// Called with the document that is about to be written. Throwing from it
   /// is how a test makes one write fail.
@@ -68,6 +75,39 @@ final class HookTransport implements SearchTransport {
   @override
   Future<void> writeBatch(Future<void> Function() writes) =>
       _inner.writeBatch(writes);
+
+  /// The batch as the inner transport writes it — unless a hook is on one
+  /// of the writes, in which case they go one at a time through the methods
+  /// the hooks are on, which is what lets a hook fail one write of a pass.
+  @override
+  Future<void> writeAll(List<SearchWrite> writes) async {
+    await onWriteAll?.call(writes);
+    if (onUpsertText == null &&
+        afterUpsertText == null &&
+        onUpsertContent == null) {
+      return _inner.writeAll(writes);
+    }
+    for (final write in writes) {
+      switch (write) {
+        case SearchUpsert(:final document, :final keepContent):
+          await (keepContent ? upsertText(document) : upsert(document));
+        case SearchContentWrite(:final content, :final ifQueuedSeq):
+          await upsertContent(
+            originalId: write.originalId,
+            kind: write.kind,
+            userId: write.userId,
+            content: content,
+            ifQueuedSeq: ifQueuedSeq,
+          );
+        case SearchDelete():
+          await delete(
+            originalId: write.originalId,
+            kind: write.kind,
+            userId: write.userId,
+          );
+      }
+    }
+  }
 
   @override
   Future<void> delete({

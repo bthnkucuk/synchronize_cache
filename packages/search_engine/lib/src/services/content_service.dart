@@ -4,11 +4,13 @@ import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:search_engine/src/config.dart';
 import 'package:search_engine/src/exceptions.dart';
+import 'package:search_engine/src/internal/attachment.dart';
 import 'package:search_engine/src/internal/chunked_writer.dart';
 import 'package:search_engine/src/internal/concurrency.dart';
 import 'package:search_engine/src/internal/failure_reporter.dart';
 import 'package:search_engine/src/internal/source_binding.dart';
 import 'package:search_engine/src/models/index_stats.dart';
+import 'package:search_engine/src/models/search_write.dart';
 import 'package:search_engine/src/search_events.dart';
 import 'package:search_engine/src/services/search_queue_service.dart';
 import 'package:search_engine/src/tables/search_queue.drift.dart';
@@ -51,38 +53,57 @@ final class ContentService {
   ///
   /// The documents are already searchable by their title, so nothing here
   /// withholds one: what a failure costs is another attempt at its content.
+  ///
+  /// A callback gets [SearchConfig.contentTimeout] to answer; one that takes
+  /// longer has failed with a [TimeoutException], which costs its document
+  /// no attempt. Once [attachment] is over — the user was left, the engine
+  /// disposed — nothing is waited for at all: no callback is started, and
+  /// one that is running is left to finish on its own, its answer not
+  /// written. Those documents stay queued as they were, owing their
+  /// content; what came back before is written.
   Future<IndexStats> resolve(
     List<PendingContent> pending,
-    FailureReporter reporter,
-  ) async {
+    FailureReporter reporter, {
+    required Attachment attachment,
+  }) async {
     if (pending.isEmpty) return const IndexStats();
 
     final failed = <({SearchQueueRow row, Object error})>[];
     final postponed = <({SearchQueueRow row, Object error, bool givenUp})>[];
     var resolved = 0;
+    // The callbacks whose answer — or failure — this pass took in.
+    var answered = 0;
 
     // 1. Run the callbacks — outside any transaction, because they wait for
     //    things the database knows nothing about — and write what they
-    //    return as it arrives, SearchConfig.contentWriteChunk texts per
-    //    transaction. Held until the last callback had answered, a batch of
-    //    big attachments would be a batch of them in memory at once.
+    //    return as it arrives, a chunk per transaction: contentWriteChunk
+    //    texts, or fewer once they hold contentWriteChunkBytes together.
+    //    Held until the last callback had answered, a batch of big
+    //    attachments would be a batch of them in memory at once.
     final writer = ChunkedWriter<_Resolved>(
       size: _config.contentWriteChunk,
+      maxBytes: _config.contentWriteChunkBytes,
+      // What a Dart string takes in memory: two bytes per code unit.
+      sizeOf: (item) => item.content.length * 2,
       write: (chunk) => _write(chunk, failed),
     );
-    await forEachLimited(
+    final callbacks = forEachLimited(
       pending,
       limit: _config.contentConcurrency,
       task: (item) async {
-        // A chunk the database would not take at all ends the pass; fetching
-        // more for it would be work for nobody. What is left stays queued.
-        if (writer.hasFailed) return;
+        // A chunk the database would not take at all ends the pass, and so
+        // does a user that was left; fetching more would be work for
+        // nobody. What is left stays queued.
+        if (writer.hasFailed || attachment.isOver) return;
         final String content;
         try {
-          content = await item.binding.contentOf!(
-            item.binding.rowOf(item.source),
-          );
+          content = await item
+              .binding
+              .contentOf!(item.binding.rowOf(item.source))
+              .timeout(_config.contentTimeout);
         } catch (error) {
+          if (attachment.isOver) return;
+          answered++;
           // An error the row is not to blame for costs it no attempt — until
           // it has been failing for so long that there is nothing to wait
           // for any more. One it is to blame for brings it closer to stuck.
@@ -97,6 +118,10 @@ final class ContentService {
           }
           return;
         }
+        // An answer that comes after the user was left is nobody's: the
+        // pass that asked for it is over.
+        if (attachment.isOver) return;
+        answered++;
         resolved++;
         await writer.add((
           row: item.row,
@@ -104,6 +129,9 @@ final class ContentService {
         ));
       },
     );
+    // A callback may never answer, and a sign-out must not wait for one:
+    // the wait ends with the attachment as well.
+    await Future.any([callbacks, attachment.whenOver]);
     await writer.close();
 
     // 2. Book what did not work out, and say so.
@@ -131,35 +159,59 @@ final class ContentService {
 
     return IndexStats(
       contentResolved: resolved,
-      contentPending: failed.length + postponed.length,
+      // What failed, and what nobody waited for once the user was left.
+      contentPending:
+          failed.length + postponed.length + pending.length - answered,
       failed: failed.length + postponed.length,
     );
   }
 
-  /// Writes one chunk in one transaction, each text still on its own: a
-  /// write that fails is that row's failure, and the chunk commits.
+  /// Writes one chunk in one transaction: one statement batch for the texts
+  /// and one for the queue rows. When that fails — one write the database
+  /// refused — nothing of it was written, and the chunk is written again
+  /// one text at a time, each on its own: the write that fails is that
+  /// row's failure, and the rest commit.
+  ///
+  /// Every write carries the `seq` that was read: a callback that comes
+  /// back after its row changed again writes nothing, and the newer version
+  /// stays queued for its own pass.
   Future<void> _write(
     List<_Resolved> chunk,
     List<({SearchQueueRow row, Object error})> failed,
-  ) => _transport.writeBatch(() async {
-    for (final entry in chunk) {
-      try {
-        // Both writes carry the `seq` that was read: a callback that comes
-        // back after its row changed again writes nothing, and the newer
-        // version stays queued for its own pass.
-        await _transport.upsertContent(
-          originalId: entry.row.entityId,
-          kind: entry.row.kind,
-          userId: entry.row.userId,
-          content: entry.content,
-          ifQueuedSeq: entry.row.seq,
-        );
-        await _queue.ack(entry.row);
-      } catch (error) {
-        failed.add((row: entry.row, error: error));
-      }
+  ) async {
+    try {
+      await _transport.writeBatch(() async {
+        await _transport.writeAll([
+          for (final entry in chunk)
+            SearchContentWrite(
+              originalId: entry.row.entityId,
+              kind: entry.row.kind,
+              userId: entry.row.userId,
+              content: entry.content,
+              ifQueuedSeq: entry.row.seq,
+            ),
+        ]);
+        await _queue.ackAll([for (final entry in chunk) entry.row]);
+      });
+    } catch (_) {
+      await _transport.writeBatch(() async {
+        for (final entry in chunk) {
+          try {
+            await _transport.upsertContent(
+              originalId: entry.row.entityId,
+              kind: entry.row.kind,
+              userId: entry.row.userId,
+              content: entry.content,
+              ifQueuedSeq: entry.row.seq,
+            );
+            await _queue.ack(entry.row);
+          } catch (error) {
+            failed.add((row: entry.row, error: error));
+          }
+        }
+      });
     }
-  });
+  }
 
   /// Whether this document has been waiting for its content for longer than
   /// [SearchConfig.contentGiveUpAfter].

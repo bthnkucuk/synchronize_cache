@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:meta/meta.dart';
+import 'package:search_engine/src/internal/attachment.dart';
 import 'package:search_engine/src/internal/pause_switch.dart';
 import 'package:search_engine/src/search_events.dart';
 import 'package:synchronized/synchronized.dart';
@@ -16,6 +17,20 @@ import 'package:synchronized/synchronized.dart';
 final class EngineState {
   /// The signed-in user whose rows are being indexed, `null` while stopped.
   String? userId;
+
+  /// The attachment to [userId], which the pass that works for them holds
+  /// on to: over while the engine is attached to nobody, and ended the
+  /// moment it leaves the user — before anything waits for that pass.
+  Attachment attachment = Attachment.over();
+
+  /// The kinds a search has found damaged since the engine attached to
+  /// [userId] — SQLite could not read their index. Each is reported once,
+  /// however many searches run into it after that.
+  final Set<String> damagedKinds = {};
+
+  /// The damaged kinds the next pass has to check, and build again when
+  /// SQLite agrees that they are damaged.
+  final Set<String> repairsDue = {};
 
   /// Set once by `dispose`; every entry point checks it.
   bool isDisposed = false;

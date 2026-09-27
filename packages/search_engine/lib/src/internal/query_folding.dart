@@ -8,6 +8,54 @@ import 'package:search_engine/src/models/search_folding.dart';
 @internal
 typedef TermVariants = ({String term, List<String> variants});
 
+/// The words of what a reader typed, the way a search takes them: split at
+/// whitespace, with a quoted phrase kept whole and the punctuation that
+/// closes a word taken off its ends.
+///
+/// - Text between two double quotes is one word, spaces and all: a phrase.
+///   The trigram index matches it as consecutive characters, so `"new
+///   york"` finds "New York" and not "York is new". Whitespace inside it
+///   counts as one space; nothing else in it is changed.
+/// - `,.;:!?()"` at either end of any other word is not part of it —
+///   `york,` is `york`, `(york)` is `york`, a quote without its pair goes —
+///   and a word made of nothing else is no word. Inside a word they stay:
+///   `node.js`, `e.g`, `a:b`.
+/// - Curly double quotes, which is what a phone types for `"`, quote like
+///   straight ones.
+@internal
+List<String> queryWords(String text) {
+  final straight = text.replaceAll(_curlyQuotes, '"');
+  final words = <String>[];
+  var from = 0;
+  for (final phrase in _phrase.allMatches(straight)) {
+    words.addAll(_bareWords(straight.substring(from, phrase.start)));
+    final inner = phrase[1]!.trim().replaceAll(_whitespace, ' ');
+    if (inner.isNotEmpty) words.add(inner);
+    from = phrase.end;
+  }
+  words.addAll(_bareWords(straight.substring(from)));
+  return words;
+}
+
+/// The words of [text], which holds no phrase, without the punctuation that
+/// closes them.
+Iterable<String> _bareWords(String text) => [
+  for (final word in text.split(_whitespace))
+    if (word.replaceAll(_closing, '') case final bare when bare.isNotEmpty)
+      bare,
+];
+
+final RegExp _whitespace = RegExp(r'\s+');
+
+/// A pair of straight double quotes and what is between them.
+final RegExp _phrase = RegExp('"([^"]*)"');
+
+/// `“`, `”` and `„`.
+final RegExp _curlyQuotes = RegExp('[“”„]');
+
+/// What closes a sentence or a bracket, at the start or the end of a word.
+final RegExp _closing = RegExp(r'^[,.;:!?()"]+|[,.;:!?()"]+$');
+
 /// Turns what a user typed into the spellings the index may hold.
 ///
 /// The tokenizer folds accents but not letters that stand on their own
@@ -24,6 +72,10 @@ typedef TermVariants = ({String term, List<String> variants});
 ///    for the [SearchConfig.foldings] an app configured, plus whatever
 ///    `SearchConfig.queryVariants` adds.
 ///
+/// Apostrophes are a folding of their own, always on: `'`, `’` and `‘`
+/// are three characters to the index, and which one a text holds depends
+/// on the keyboard it was typed on, not on its language.
+///
 /// Expansion happens per term and is capped, leftmost positions first: one
 /// long word of plain letters cannot turn into thousands of variants.
 @internal
@@ -39,12 +91,20 @@ final class QueryFolding {
   /// Most spellings one term may turn into.
   final int cap;
 
-  /// The terms of [query], each with its spellings. Empty when there is
-  /// nothing to search for.
+  /// The terms of [query] — its [queryWords] — each with its spellings.
+  /// Empty when there is nothing to search for.
   List<TermVariants> terms(String query) => [
-    for (final term in query.split(RegExp(r'\s+')))
-      if (term.isNotEmpty) (term: term, variants: _variantsOf(term)),
+    for (final term in queryWords(query))
+      (term: term, variants: _variantsOf(term)),
   ];
+
+  /// Apostrophes as keyboards type them: `'` on a desk, `’` from a phone's
+  /// smart punctuation, and `‘` where it takes the apostrophe for an
+  /// opening quote. The tokenizer keeps the three apart (`fold_test` asks
+  /// SQLite), and so does the text: a note written on one device is
+  /// searched for on another. So every apostrophe of a query tries all
+  /// three, whatever an app configured.
+  static const List<(String, String)> _apostrophes = [('’', "'"), ('‘', "'")];
 
   List<String> _variantsOf(String term) {
     final base = foldCase(term);
@@ -53,7 +113,10 @@ final class QueryFolding {
       seeds.add(foldCase(variant));
     }
 
-    final pairs = [for (final folding in foldings) ...folding.pairs];
+    final pairs = [
+      ..._apostrophes,
+      for (final folding in foldings) ...folding.pairs,
+    ];
     final variants = <String>{};
     for (final seed in seeds) {
       if (variants.length >= cap) break;
@@ -63,13 +126,14 @@ final class QueryFolding {
   }
 
   /// Every special letter this package knows, replaced by what it stands
-  /// for — `ığdır` → `igdir`, `größe` → `grosse`.
+  /// for — `ığdır` → `igdir`, `größe` → `grosse`, `don’t` → `don't`.
   String _toPlain(String term) {
     var plain = term;
-    for (final folding in SearchFolding.builtIn) {
-      for (final (special, replacement) in folding.pairs) {
-        plain = plain.replaceAll(special, replacement);
-      }
+    for (final (special, replacement) in [
+      ..._apostrophes,
+      for (final folding in SearchFolding.builtIn) ...folding.pairs,
+    ]) {
+      plain = plain.replaceAll(special, replacement);
     }
     return plain;
   }

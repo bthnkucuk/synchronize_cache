@@ -380,18 +380,15 @@ void main() {
       await db.customStatement(
         'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n '
         'WHERE i < ?) '
-        'INSERT INTO global_search__notes__u75__g0 (rowid, original_id, user_id, '
-        "title, description, content) SELECT i, 'n' || i, 'u', "
-        "'note ' || i || ' about the river', 'a description', '' FROM n",
+        'INSERT INTO search_lookup (original_id, kind, user_id, generation, '
+        "updated_at_ms) SELECT 'n' || i, 'notes', 'u', 0, i FROM n",
         [rows],
       );
       await db.customStatement(
-        'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n '
-        'WHERE i < ?) '
-        'INSERT INTO search_lookup (original_id, kind, user_id, fts_rowid, '
-        "generation, updated_at_ms) SELECT 'n' || i, 'notes', 'u', i, 0, i "
-        'FROM n',
-        [rows],
+        'INSERT INTO global_search__notes__u75__g0 (rowid, title, '
+        "description, content) SELECT id, 'note ' || original_id || "
+        "' about the river', 'a description', '' FROM search_lookup "
+        "WHERE kind = 'notes' AND user_id = 'u' ORDER BY id",
       );
     }
 
@@ -406,72 +403,76 @@ void main() {
       config: const SearchConfig(),
     );
 
-    test('the page reads the match once and carries the total', () async {
+    test('the page carries the total, counted from the index alone', () async {
       await riverDocuments(50);
       final page = river().page();
 
-      final plan = await planOf(db, page);
+      final plan = (await planOf(db, page)).join(' | ');
       final rows = await db
           .customSelect(page.sql, variables: page.variables)
           .get();
 
       expect(
-        plan.where((step) => step.contains('VIRTUAL TABLE')),
-        hasLength(1),
-        reason: 'one MATCH for the page and its count',
+        'VIRTUAL TABLE'.allMatches(plan),
+        hasLength(2),
+        reason: 'one MATCH for the page, one for its count',
+      );
+      expect(
+        page.sql,
+        contains('(SELECT COUNT(*) FROM global_search__notes__u75__g0 WHERE '),
+        reason: 'the count reads no lookup row',
       );
       expect(rows, hasLength(20), reason: 'the page is the page');
       expect(rows.map((row) => row.read<int>('total')).toSet(), equals({50}));
     });
 
-    test('at 20,000 matches the page with its total costs no more than the '
-        'page and a count of its own', () async {
+    test('at 20,000 matches the page with its total from the index costs '
+        'less than with a window over its own match', () async {
       await riverDocuments(20000);
       final page = river().page();
-      // What a search ran before: the same page without the window, and a
-      // COUNT over the same match and join.
-      final pageAlone = (
-        sql: page.sql.replaceFirst(', COUNT(*) OVER () AS total', ''),
-        variables: page.variables,
+      // What the page ran before: the total as a window over the match,
+      // computed by SQLite before it applies the limit.
+      final total = page.sql.substring(
+        page.sql.indexOf('((SELECT COUNT(*)'),
+        page.sql.indexOf(' AS total'),
       );
-      final count = (
+      final windowed = (
+        sql: page.sql.replaceFirst(total, 'COUNT(*) OVER ()'),
+        variables: page.variables.sublist(1),
+      );
+      expect(windowed.sql, contains('COUNT(*) OVER () AS total'));
+      // And a count of its own, over the lookup join the page uses.
+      final counted = (
         sql:
             'SELECT COUNT(*) AS total'
-            '${page.sql.substring(page.sql.indexOf(' FROM ('), page.sql.indexOf(' ORDER BY '))}',
-        variables: page.variables.sublist(0, page.variables.length - 2),
+            '${windowed.sql.substring(windowed.sql.indexOf(' FROM ('), windowed.sql.indexOf(' ORDER BY '))}',
+        variables: windowed.variables.sublist(0, windowed.variables.length - 2),
       );
       final carried =
           (await db.customSelect(page.sql, variables: page.variables).get())
               .first
               .read<int>('total');
-      final counted =
+      final joined =
           (await db
-                  .customSelect(count.sql, variables: count.variables)
+                  .customSelect(counted.sql, variables: counted.variables)
                   .getSingle())
               .read<int>('total');
-      expect(carried, equals(counted), reason: 'the totals are unchanged');
+      expect(carried, equals(joined), reason: 'every row has its lookup row');
 
-      final (together, apart) = await compareMedians(
+      final (fromIndex, window) = await compareMedians(
         () => run(db, page),
-        () async {
-          await run(db, pageAlone);
-          await run(db, count);
-        },
+        () => run(db, windowed),
       );
 
-      // With the owner checked on the lookup row, a count of its own is
-      // nearly as cheap as the window (both are one probe of the lookup
-      // index per match), so the two shapes measure within a few per cent
-      // of each other: 19.7 against 20.6 ms here. The single statement is
-      // kept for one MATCH and one round trip; what this test guards is
-      // that it never becomes the slower way.
-      expect(together, lessThan(apart * 1.15));
+      // 5.0 against 7.5 ms here: a window materializes every matching row
+      // before the page is cut from it, a count from the index reads none.
+      expect(fromIndex, lessThan(window));
       // Information only.
       // ignore: avoid_print
       print(
-        'a page and its total at $counted matches: one statement '
-        '${together.inMicroseconds / 1000} ms, page + count '
-        '${apart.inMicroseconds / 1000} ms',
+        'a page and its total at $carried matches: counted from the index '
+        '${fromIndex.inMicroseconds / 1000} ms, as a window over the match '
+        '${window.inMicroseconds / 1000} ms',
       );
     });
   });

@@ -3,11 +3,13 @@ import 'dart:async';
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:search_engine/src/config.dart';
+import 'package:search_engine/src/internal/attachment.dart';
 import 'package:search_engine/src/internal/event_emitter.dart';
 import 'package:search_engine/src/internal/failure_reporter.dart';
 import 'package:search_engine/src/internal/source_binding.dart';
 import 'package:search_engine/src/models/search_document.dart';
 import 'package:search_engine/src/models/index_stats.dart';
+import 'package:search_engine/src/models/search_write.dart';
 import 'package:search_engine/src/search_events.dart';
 import 'package:search_engine/src/services/content_service.dart';
 import 'package:search_engine/src/services/search_queue_service.dart';
@@ -24,8 +26,9 @@ import 'package:search_engine/src/transport/search_transport.dart';
 ///   that writes its document, and only while it still carries the `seq` that
 ///   was read: a row that changed while it was being indexed stays queued;
 /// - a first sync is tens of thousands of documents, so the work is done per
-///   batch, not per row — one query per kind to load them, one transaction to
-///   write them, and the event loop gets a turn in between.
+///   batch, not per row — one query per kind to load them, one statement
+///   batch in one transaction to write them, and the event loop gets a turn
+///   in between.
 @internal
 final class IndexService {
   IndexService({
@@ -55,10 +58,15 @@ final class IndexService {
   /// user changes ends at the next batch boundary, with everything it has
   /// written committed and everything else still queued.
   ///
+  /// [attachment] is the one to [userId] this drain works for. Once it is
+  /// over, the content pass of the batch at hand stops waiting for its
+  /// callbacks as well: what has not answered stays queued.
+  ///
   /// A document that fails keeps the `seq` it had, so this run walks past it:
   /// it is due again after its backoff, with one more attempt spent.
   Future<IndexStats> drain({
     required String userId,
+    required Attachment attachment,
     bool Function() shouldContinue = _always,
   }) async {
     if (!shouldContinue()) return const IndexStats();
@@ -108,7 +116,7 @@ final class IndexService {
         break;
       }
       afterSeq = batch.last.seq;
-      stats += await _indexBatch(batch, failures);
+      stats += await _indexBatch(batch, failures, attachment);
       done += batch.length;
       // A count reads every row that is left, so it is not taken per batch:
       // once the pass has done what it knew of, and otherwise at most once
@@ -136,20 +144,14 @@ final class IndexService {
   Future<IndexStats> _indexBatch(
     List<SearchQueueRow> batch,
     FailureReporter reporter,
+    Attachment attachment,
   ) async {
     final sources = await _readSources(batch);
-    final failures = <({SearchQueueRow row, Object error, IndexStage stage})>[];
+    final failures = <_Failure>[];
 
     // 1. Build the documents. Nothing is written yet, so a callback that
     //    throws costs its own row an attempt and nothing else.
-    final planned =
-        <
-          ({
-            SearchQueueRow row,
-            SearchDocument? document,
-            PendingContent? pending,
-          })
-        >[];
+    final planned = <_Planned>[];
     for (final queued in batch) {
       try {
         if (sources.failures[(queued.kind, queued.userId)] case final read?) {
@@ -175,45 +177,25 @@ final class IndexService {
       }
     }
 
-    // 2. Write them, all in one transaction, each still on its own: a write
-    //    that fails is that row's failure, and the batch commits.
+    // 2. Write them: the whole batch as one statement batch, the queue rows
+    //    acknowledged in the same transaction. When that fails — one write
+    //    the database refused — nothing of it was written, and the batch is
+    //    written again one document at a time, each in its own try/catch,
+    //    so that the write is that row's failure and the rest commit.
     var indexed = 0;
     var removed = 0;
     final pendingContent = <PendingContent>[];
     if (planned.isNotEmpty) {
-      await _transport.writeBatch(() async {
-        for (final item in planned) {
-          try {
-            final document = item.document;
-            if (document == null) {
-              await _transport.delete(
-                originalId: item.row.entityId,
-                kind: item.row.kind,
-                userId: item.row.userId,
-              );
-              removed++;
-              await _queue.ack(item.row);
-            } else {
-              await _transport.upsertText(document);
-              indexed++;
-              if (item.pending == null) {
-                await _queue.ack(item.row);
-              } else {
-                // The document is written and searchable; the row stays
-                // queued until its content has been resolved too.
-                await _queue.markContentPending(item.row);
-                pendingContent.add(item.pending!);
-              }
-            }
-          } catch (error) {
-            failures.add((
-              row: item.row,
-              error: error,
-              stage: IndexStage.write,
-            ));
-          }
-        }
-      });
+      try {
+        (indexed, removed) = await _writeTogether(planned, pendingContent);
+      } catch (_) {
+        pendingContent.clear();
+        (indexed, removed) = await _writeOneByOne(
+          planned,
+          pendingContent,
+          failures,
+        );
+      }
     }
 
     // 3. Book the failures, outside the transaction that wrote the rest.
@@ -235,8 +217,13 @@ final class IndexService {
     }
 
     // 4. Fetch what is not in the rows. Documents are already searchable by
-    //    title, so this can take as long as it takes.
-    final content = await _content.resolve(pendingContent, reporter);
+    //    title, so this can take as long as it takes — `contentTimeout` a
+    //    callback at most, and not a moment longer once the user is left.
+    final content = await _content.resolve(
+      pendingContent,
+      reporter,
+      attachment: attachment,
+    );
 
     return IndexStats(
           indexed: indexed,
@@ -244,6 +231,91 @@ final class IndexService {
           failed: failures.length,
         ) +
         content;
+  }
+
+  /// The batch as one statement batch for the documents and one for the
+  /// queue rows, in one transaction. What it counted — or a throw, with
+  /// nothing of it written.
+  Future<(int indexed, int removed)> _writeTogether(
+    List<_Planned> planned,
+    List<PendingContent> pendingContent,
+  ) async {
+    final writes = <SearchWrite>[];
+    final done = <SearchQueueRow>[];
+    final owing = <SearchQueueRow>[];
+    var indexed = 0;
+    var removed = 0;
+    for (final item in planned) {
+      final document = item.document;
+      if (document == null) {
+        writes.add(
+          SearchDelete(
+            originalId: item.row.entityId,
+            kind: item.row.kind,
+            userId: item.row.userId,
+          ),
+        );
+        done.add(item.row);
+        removed++;
+      } else {
+        writes.add(SearchUpsert(document, keepContent: true));
+        indexed++;
+        if (item.pending == null) {
+          done.add(item.row);
+        } else {
+          // The document is written and searchable; the row stays queued
+          // until its content has been resolved too.
+          owing.add(item.row);
+          pendingContent.add(item.pending!);
+        }
+      }
+    }
+    await _transport.writeBatch(() async {
+      await _transport.writeAll(writes);
+      await _queue.ackAll(done);
+      await _queue.markContentPendingAll(owing);
+    });
+    return (indexed, removed);
+  }
+
+  /// The batch one document at a time, all in one transaction, each still
+  /// on its own: a write that fails is that row's failure, and the batch
+  /// commits.
+  Future<(int indexed, int removed)> _writeOneByOne(
+    List<_Planned> planned,
+    List<PendingContent> pendingContent,
+    List<_Failure> failures,
+  ) async {
+    var indexed = 0;
+    var removed = 0;
+    await _transport.writeBatch(() async {
+      for (final item in planned) {
+        try {
+          final document = item.document;
+          if (document == null) {
+            await _transport.delete(
+              originalId: item.row.entityId,
+              kind: item.row.kind,
+              userId: item.row.userId,
+            );
+            removed++;
+            await _queue.ack(item.row);
+          } else {
+            await _transport.upsertText(document);
+            indexed++;
+            if (item.pending == null) {
+              await _queue.ack(item.row);
+            } else {
+              await _queue.markContentPending(item.row);
+              pendingContent.add(item.pending!);
+            }
+          }
+        } catch (error) {
+          failures.add((row: item.row, error: error, stage: IndexStage.write));
+        }
+      }
+    });
+    return (indexed, removed);
   }
 
   /// Reads the source rows of a batch: one query per `(kind, user)` group
@@ -295,3 +367,13 @@ typedef _Sources = ({
   Map<(String, String, String), TypedResult> rows,
   Map<(String, String), ({Object error, StackTrace stackTrace})> failures,
 });
+
+/// A queue row with the document built for it — `null` when the row is
+/// gone — and the content pass it still owes, if any.
+typedef _Planned = ({
+  SearchQueueRow row,
+  SearchDocument? document,
+  PendingContent? pending,
+});
+
+typedef _Failure = ({SearchQueueRow row, Object error, IndexStage stage});

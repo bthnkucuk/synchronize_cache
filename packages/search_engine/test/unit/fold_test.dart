@@ -18,7 +18,7 @@ final class _NoSchema implements QueryExecutorUser {
 
 void main() {
   test('folds like the trigram tokenizer with remove_diacritics 1, for '
-      'every code point up to U+1FFF', () async {
+      'every code point up to U+1FFF and the curly quotes', () async {
     final sqlite = NativeDatabase.memory();
     addTearDown(sqlite.close);
     await sqlite.ensureOpen(_NoSchema());
@@ -31,7 +31,13 @@ void main() {
       "CREATE VIRTUAL TABLE v USING fts5vocab('t', 'instance')",
     );
     await sqlite.runCustom('BEGIN');
-    for (var unit = 0x20; unit < 0x2000; unit++) {
+    for (final unit in [
+      for (var unit = 0x20; unit < 0x2000; unit++) unit,
+      // ‘ ’ “ ”: kept as they are — by the tokenizer, and so by fold() —
+      // which is why a query carries an apostrophe's other spellings
+      // itself instead of the index folding them.
+      0x2018, 0x2019, 0x201C, 0x201D,
+    ]) {
       if (unit >= 0xD800 && unit <= 0xDFFF) continue;
       // One trigram per row: the code point between two plain letters.
       await sqlite.runInsert('INSERT INTO t (rowid, x) VALUES (?, ?)', [
@@ -75,6 +81,13 @@ void main() {
           'lib/src/internal/fold.dart from this test\'s SQLite',
     );
     expect(termsByUnit.length, greaterThan(7000));
+    for (final unit in [0x2018, 0x2019, 0x201C, 0x201D]) {
+      expect(
+        termsByUnit[unit]!.single.codeUnitAt(1),
+        equals(unit),
+        reason: 'U+${unit.toRadixString(16)} is its own character',
+      );
+    }
   });
 
   test('keeps the length and the positions of the text', () {

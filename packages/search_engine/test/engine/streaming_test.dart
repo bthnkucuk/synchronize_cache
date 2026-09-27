@@ -422,4 +422,115 @@ void main() {
       expect(seen.last, equals(100), reason: 'and it ends on the truth');
     });
   });
+
+  group('following the signed-in user', () {
+    late SearchEngine<TestDatabase> search;
+
+    setUp(() async {
+      search = engineFor(
+        db,
+        tables: [db.notes],
+        config: quiet.copyWith(watchThrottle: const Duration(milliseconds: 10)),
+      );
+      await putNote(db, id: 'mine', userId: 'u1', title: 'foxes of the first');
+      await putNote(db, id: 'theirs', userId: 'u2', title: 'foxes, second');
+    });
+
+    /// Everything [results] says, as the ids of its hits.
+    List<List<String>> idsOf(Stream<SearchResults> results) {
+      final seen = <List<String>>[];
+      final subscription = results.listen(
+        (results) => seen.add([for (final hit in results.hits) hit.id]),
+      );
+      addTearDown(subscription.cancel);
+      return seen;
+    }
+
+    test('a watch answers for the next user after a switch, and never again '
+        'for the one before', () async {
+      await search.start(userId: 'u1');
+      await search.indexNow();
+      final seen = idsOf(search.watch(const SearchQuery(text: 'foxes')));
+      await settle();
+      expect(seen.last, equals(['mine']));
+      final before = seen.length;
+
+      await search.start(userId: 'u2');
+      await search.indexNow();
+      await settle(12);
+
+      expect(seen.skip(before), everyElement(isNot(contains('mine'))));
+      expect(seen.last, equals(['theirs']));
+    });
+
+    test('a watch answers with nothing while nobody is signed in, and for '
+        'whoever signs in next', () async {
+      await search.start(userId: 'u1');
+      await search.indexNow();
+      final errors = <Object>[];
+      final seen = <List<String>>[];
+      final subscription = search
+          .watch(const SearchQuery(text: 'foxes'))
+          .listen(
+            (results) => seen.add([for (final hit in results.hits) hit.id]),
+            onError: errors.add,
+          );
+      addTearDown(subscription.cancel);
+      await settle();
+
+      await search.stop();
+      await settle();
+      expect(seen.last, isEmpty, reason: 'nobody is signed in');
+
+      await search.start(userId: 'u1');
+      await settle();
+      expect(seen.last, equals(['mine']));
+      expect(errors, isEmpty);
+    });
+
+    test('results can be built before the first start, and answer for '
+        'whoever is signed in as the user types', () async {
+      final input = StreamController<String>();
+      addTearDown(input.close);
+      final seen = idsOf(
+        search.results(input.stream, debounce: const Duration(milliseconds: 5)),
+      );
+
+      input.add('foxes');
+      await settle();
+      expect(seen.last, isEmpty, reason: 'nobody to search for yet');
+
+      await search.start(userId: 'u1');
+      await search.indexNow();
+      await settle();
+      expect(seen.last, equals(['mine']));
+
+      await search.stop();
+      input.add('foxes of');
+      await settle();
+      expect(
+        seen.last,
+        isEmpty,
+        reason: 'what is typed after a sign-out is answered, with nothing',
+      );
+    });
+
+    test('a watch ends when the engine is disposed', () async {
+      await search.start(userId: 'u1');
+      await search.indexNow();
+      final done = Completer<void>();
+      final subscription = search
+          .watch(const SearchQuery(text: 'foxes'))
+          .listen(null, onDone: done.complete);
+      addTearDown(subscription.cancel);
+      await settle();
+
+      search.dispose();
+
+      await expectLater(
+        done.future.timeout(const Duration(seconds: 5)),
+        completes,
+      );
+    });
+  });
 }

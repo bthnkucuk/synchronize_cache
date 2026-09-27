@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:meta/meta.dart';
+import 'package:search_engine/src/internal/attachment.dart';
 import 'package:search_engine/src/internal/engine_drain.dart';
 import 'package:search_engine/src/internal/engine_services.dart';
 import 'package:search_engine/src/internal/engine_state.dart';
@@ -12,7 +13,8 @@ import 'package:search_engine/src/search_events.dart';
 /// Attaches an engine to a user and detaches it again: the storage made
 /// ready, the triggers installed, what was never indexed queued, the
 /// wake-ups listening — and on the way out, no pass of the old user left
-/// running.
+/// running, and none waited for longer than its current batch takes to
+/// write what it has.
 ///
 /// [start], [stop] and [clear] run under [EngineState.lifecycleLock], so a
 /// sign-in and a sign-out that overlap are applied one after the other.
@@ -100,7 +102,10 @@ final class EngineLifecycle {
   void dispose() {
     if (_state.isDisposed) return;
     _state.isDisposed = true;
-    _state.userId = null;
+    // The pass under way stops waiting for its callbacks, and what follows
+    // the user hears that there is none before its stream ends.
+    _state.attachment.end();
+    _announce(null);
     unawaited(_drain.wakeUps.detach());
     _state.closeStreams();
   }
@@ -123,15 +128,25 @@ final class EngineLifecycle {
   }
 
   Future<void> _detach() async {
+    // Ended first: the pass that works for the user being left stops at its
+    // next batch, and stops waiting for its `content` callbacks at once — a
+    // callback that never answers must not keep a sign-out waiting.
+    _state.attachment.end();
     await _drain.wakeUps.detach();
-    // Let an indexing pass that is under way finish, so no document of the
-    // old user is written after this returns.
+    // Let the pass that is under way finish, so no document of the old user
+    // is written after this returns.
     await _state.drainLock.synchronized(() async {});
   }
 
-  /// Records the user and tells everything that follows them.
+  /// Records the user and tells everything that follows them. Attaching to
+  /// a user starts a new attachment, with nothing found damaged yet.
   void _announce(String? userId) {
     _state.userId = userId;
+    if (userId != null) {
+      _state.attachment = Attachment();
+      _state.damagedKinds.clear();
+      _state.repairsDue.clear();
+    }
     if (!_state.userChanges.isClosed) _state.userChanges.add(userId);
   }
 }

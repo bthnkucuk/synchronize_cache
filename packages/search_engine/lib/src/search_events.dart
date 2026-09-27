@@ -27,7 +27,9 @@ enum RebuildReason {
   /// with.
   indexVersion,
 
-  /// `SearchEngine.rebuild()`.
+  /// `SearchEngine.rebuild()` — or `verify()`, for the kinds it found
+  /// damaged, whether the app called it or the engine did after a search
+  /// could not read a kind.
   manual,
 
   /// A new version of this package writes its tables differently.
@@ -66,17 +68,29 @@ final class const IndexingCompleted(final IndexStats stats, final Duration took)
   String toString() => 'IndexingCompleted($stats in ${took.inMilliseconds}ms)';
 }
 
-/// The pass itself failed — the database could not be read, the index could
-/// not be opened. Nothing was lost: everything it had not finished is still
-/// queued. `indexNow()` throws this error as well; a pass that nobody
+/// Something failed that is not one document's doing.
+///
+/// Most often the pass itself — the database could not be read, the index
+/// could not be opened. Nothing was lost: everything it had not finished is
+/// still queued. `indexNow()` throws this error as well; a pass that nobody
 /// awaited reports it only here.
+///
+/// With [kind] set, a search could not read that kind's index: SQLite found
+/// its table damaged. The search answered without the kind (it is in
+/// `SearchResults.failedKinds`), and the next pass checks the kind and
+/// builds it again, as `SearchEngine.verify()` would. Said once per kind
+/// while a user is signed in, not once per search.
 @immutable
 final class const IndexingErrorEvent(
   final Object error,
-  final StackTrace stackTrace,
-) implements SearchEvent {
+  final StackTrace stackTrace, {
+
+  /// The kind a search found damaged; `null` when a pass failed.
+  final String? kind,
+}) implements SearchEvent {
   @override
-  String toString() => 'IndexingErrorEvent($error)';
+  String toString() =>
+      'IndexingErrorEvent(${kind == null ? '' : '$kind: '}$error)';
 }
 
 /// A pass had more failures than it is willing to report one by one; this

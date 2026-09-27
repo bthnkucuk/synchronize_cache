@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:search_engine/src/models/search_document.dart';
 import 'package:search_engine/src/models/search_query.dart';
 import 'package:search_engine/src/models/search_results.dart';
+import 'package:search_engine/src/models/search_write.dart';
 
 /// Backend-agnostic contract for the search index. The mirror of
 /// `TransportAdapter` in `offline_first_sync_drift`: lets the engine talk to
@@ -10,8 +11,7 @@ import 'package:search_engine/src/models/search_results.dart';
 /// without leaking implementation details.
 ///
 /// The default implementation is `DriftFtsSearchTransport`, which the engine
-/// builds when no transport is passed; pass one yourself to index into a
-/// database that is not the engine's own. The write side takes the engine's
+/// builds when no transport is passed. The write side takes the engine's
 /// internal document model, which this package does not export: documents
 /// are the engine's to build, and a backend of another kind is written
 /// inside this package, next to the model it depends on.
@@ -56,6 +56,17 @@ abstract interface class const SearchTransport() {
     required String kind,
     required String userId,
   });
+
+  /// Apply all of [writes] — one batch of a pass — as one unit: a backend
+  /// that can send a batch in one round trip does. On a device that round
+  /// trip is the dominant cost of indexing — not SQLite, but the message to
+  /// the isolate or worker that runs it, once per statement.
+  ///
+  /// All or nothing: throws when any of them failed, with none of them
+  /// applied. The engine then writes them one at a time through
+  /// [upsertText], [upsertContent] and [delete] to find the one it was, so
+  /// a backend that cannot batch may simply loop over those here.
+  Future<void> writeAll(List<SearchWrite> writes);
 
   /// Remove every document of [userId] that belongs to [kind].
   Future<void> deleteKind({required String userId, required String kind});

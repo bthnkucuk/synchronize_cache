@@ -110,6 +110,7 @@ class SearchEngine<DB extends GeneratedDatabase>({
   late final EngineQueries _queries = EngineQueries(
     state: _state,
     services: _services,
+    drain: _drain,
   );
 
   /// What the engine is doing, for progress, logging and error reporting.
@@ -154,7 +155,8 @@ class SearchEngine<DB extends GeneratedDatabase>({
   /// you need the index to be current.
   ///
   /// Calling it again for another user switches: the rows of the first user
-  /// stay indexed and searchable when that user signs in again.
+  /// stay indexed and searchable when that user signs in again. The pass
+  /// that works for the first user ends first, as it does for [stop].
   ///
   /// An app without accounts calls `start()`: [userId] defaults to `''`,
   /// the scope every row without an owner is indexed under — the rows of a
@@ -165,6 +167,13 @@ class SearchEngine<DB extends GeneratedDatabase>({
   /// Detaches from the current user. Queued rows stay queued and the
   /// triggers stay installed, so writes that happen while nobody is signed in
   /// are indexed at the next [start].
+  ///
+  /// A pass that is running for the user ends first: it writes what its
+  /// batch has, and no document of theirs is written after this returns.
+  /// Its `content` callbacks are not waited for — one may never answer, and
+  /// a sign-out cannot wait for it: what they return later is not written,
+  /// and their documents stay queued, owing their content, for the user's
+  /// next start.
   Future<void> stop() => _lifecycle.stop();
 
   /// Indexes everything that is due right now and reports what it did.
@@ -191,6 +200,12 @@ class SearchEngine<DB extends GeneratedDatabase>({
   /// nothing reaches the database. Three characters is what the index holds;
   /// an app whose words are shorter — Chinese, Japanese — lowers it and gets
   /// the `LIKE` fallback for those queries.
+  ///
+  /// A kind whose index SQLite finds damaged does not fail the search: the
+  /// other kinds answer, the damaged one is named in
+  /// `SearchResults.failedKinds` and reported once as an
+  /// [IndexingErrorEvent], and the next pass checks it and builds it again,
+  /// as [verify] does.
   Future<SearchResults> search(SearchQuery query) => _queries.search(query);
 
   /// [search] as a stream: a fresh result whenever the index changes for one
@@ -200,6 +215,11 @@ class SearchEngine<DB extends GeneratedDatabase>({
   /// writes hundreds of batches, and a list that re-ran for each of them
   /// would keep a device busy for nothing — and always ends on the state the
   /// index settles in.
+  ///
+  /// It follows the signed-in user, as [watchIndexState] does: after a
+  /// switch it answers for the new user and never again for the one before,
+  /// while nobody is signed in it answers with no hits, and it ends when the
+  /// engine is disposed. It can therefore be built before [start].
   Stream<SearchResults> watch(SearchQuery query) => _queries.watch(query);
 
   /// Search as the user types: the whole search field, in one line.
@@ -220,11 +240,18 @@ class SearchEngine<DB extends GeneratedDatabase>({
   /// difference between a screen that fills up and one that looks frozen.
   ///
   /// The text is passed on exactly as it was typed, spaces and all — see
-  /// [SearchQuery.text] for what a trailing one means.
+  /// [SearchQuery.text] for what a trailing one means. `#tags` in it are
+  /// text too; `parseScopeTags` is how a field turns them into [scopes].
+  ///
+  /// It follows the signed-in user like [watch]: a field built before the
+  /// first [start] answers with no hits until somebody signs in, and one
+  /// that stays on screen across a sign-out never shows the previous
+  /// account.
   Stream<SearchResults> results(
     Stream<String> input, {
     Set<String>? kinds,
     String? scope,
+    Set<String>? scopes,
     SearchSort sort = SearchSort.relevance,
     int limit = 20,
     Duration debounce = const Duration(milliseconds: 250),
@@ -232,10 +259,38 @@ class SearchEngine<DB extends GeneratedDatabase>({
     input,
     kinds: kinds,
     scope: scope,
+    scopes: scopes,
     sort: sort,
     limit: limit,
     debounce: debounce,
   );
+
+  /// The scopes the signed-in user's documents of [kind] are in — the
+  /// distinct `SearchText.scope` values of their own rows and of the shared
+  /// ones, sorted by code point: what a screen offers as chips, to narrow a
+  /// search with [SearchQuery.scopes].
+  ///
+  /// Read from the index, so it lists what a search can find: a row that
+  /// is not indexed yet is not in it, and neither is what a rebuild has
+  /// written but not swapped in. A kind without a scope column has none.
+  /// It costs a few index lookups per scope, however many documents the
+  /// kind has.
+  ///
+  /// Throws an [ArgumentError] for a kind this engine does not index, and
+  /// a [StateError] while no user is attached, like [search].
+  Future<List<String>> scopesOf(String kind) => _queries.scopesOf(kind);
+
+  /// [scopesOf] as a stream: the list as it is, then a new one whenever
+  /// indexing changes it.
+  ///
+  /// Read again at most once per `SearchConfig.watchThrottle` while the
+  /// index is being written and always once more after the last write, and
+  /// a list equal to the one before is not emitted — a batch of another
+  /// kind, or one that only added documents to scopes already listed, says
+  /// nothing. Like [watch], it follows the signed-in user: no scopes while
+  /// nobody is signed in.
+  Stream<List<String>> watchScopesOf(String kind) =>
+      _queries.watchScopesOf(kind);
 
   /// The rows behind [hits] — one query per kind, and a hit whose row is
   /// gone is simply not in the answer.
@@ -284,7 +339,11 @@ class SearchEngine<DB extends GeneratedDatabase>({
   /// Checks the index tables and rebuilds the kinds SQLite reports as
   /// damaged, returning them. A search of a rebuilt kind keeps answering
   /// from the old table, with everything that was in it, until the new one
-  /// takes over.
+  /// takes over — unless the old table cannot be read at all, in which case
+  /// searches leave the kind out until then (`SearchResults.failedKinds`).
+  ///
+  /// The engine does this by itself for a kind a search found damaged; see
+  /// [search].
   Future<Set<String>> verify({Set<String>? kinds}) =>
       _maintenance.verify(kinds: kinds);
 
@@ -322,7 +381,8 @@ class SearchEngine<DB extends GeneratedDatabase>({
       _maintenance.dropStuckDocuments(kinds: kinds);
 
   /// How far the index is, and whether it is moving — for a status line. It
-  /// follows the signed-in user and reports zeroes while nobody is.
+  /// follows the signed-in user, reports zeroes while nobody is, and ends
+  /// when the engine is disposed.
   ///
   /// Throttled like [watch]: while a pass writes batch after batch the
   /// numbers are read again at most once per `SearchConfig.watchThrottle`,
@@ -343,7 +403,8 @@ class SearchEngine<DB extends GeneratedDatabase>({
   StreamSubscription<String?> followUser(Stream<String?> userIds) =>
       _lifecycle.followUser(userIds);
 
-  /// Releases the engine for good: after this every call throws, and the
-  /// pass that may still be running says nothing more.
+  /// Releases the engine for good: after this every call throws, the pass
+  /// that may still be running says nothing more and waits for none of its
+  /// `content` callbacks, and the streams that follow the user end.
   void dispose() => _lifecycle.dispose();
 }

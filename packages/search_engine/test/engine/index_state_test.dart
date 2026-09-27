@@ -277,9 +277,8 @@ void main() {
       // Documents that are not this user's to count: another user's, and one
       // of a generation that is not live.
       await db.customStatement(
-        'INSERT INTO search_lookup (original_id, kind, user_id, fts_rowid, '
-        "generation) VALUES ('x1', 'notes', 'u2', 900, 0), "
-        "('x2', 'notes', 'u1', 901, 1)",
+        'INSERT INTO search_lookup (original_id, kind, user_id, generation) '
+        "VALUES ('x1', 'notes', 'u2', 0), ('x2', 'notes', 'u1', 1)",
       );
       // Rows waiting, failing, stuck and owing their content — for this user,
       // for everybody, and for somebody else.
@@ -337,8 +336,8 @@ void main() {
     await db.customStatement(
       'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n '
       'WHERE i < ?) '
-      'INSERT INTO search_lookup (original_id, kind, user_id, fts_rowid, '
-      "generation) SELECT 'n' || i, 'notes', 'u1', i, 0 FROM n",
+      'INSERT INTO search_lookup (original_id, kind, user_id, generation) '
+      "SELECT 'n' || i, 'notes', 'u1', 0 FROM n",
       [rows],
     );
     await DriftFtsSearchTransport(db).prepare({'notes'}, userId: 'u1');

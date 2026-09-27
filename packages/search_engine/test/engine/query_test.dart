@@ -577,7 +577,8 @@ void main() {
       },
     );
 
-    test('searching without a user says which call is missing', () async {
+    test('searching without a user says which call is missing; a stream '
+        'waits for one', () async {
       search = engineFor(db, tables: [db.notes]);
 
       expect(
@@ -590,11 +591,9 @@ void main() {
           ),
         ),
       );
-      expect(
-        () => search.watch(const SearchQuery(text: 'x')),
-        throwsStateError,
-      );
-      expect(() => search.results(const Stream.empty()), throwsStateError);
+      // They follow whoever signs in; see streaming_test.dart.
+      expect(() => search.watch(const SearchQuery(text: 'x')), returnsNormally);
+      expect(() => search.results(const Stream.empty()), returnsNormally);
     });
   });
 

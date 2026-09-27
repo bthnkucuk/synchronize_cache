@@ -11,6 +11,7 @@ import 'package:search_engine/src/services/backfill_service.dart';
 import 'package:search_engine/src/services/content_service.dart';
 import 'package:search_engine/src/services/index_service.dart';
 import 'package:search_engine/src/services/index_state_service.dart';
+import 'package:search_engine/src/services/scopes_service.dart';
 import 'package:search_engine/src/services/search_queue_service.dart';
 import 'package:search_engine/src/services/search_state_service.dart';
 import 'package:search_engine/src/services/search_trigger_service.dart';
@@ -50,6 +51,7 @@ final class SearchServices {
       queue: queue,
       state: state,
       indexState: IndexStateService(db, throttle: config.watchThrottle),
+      scopes: ScopesService(db, throttle: config.watchThrottle),
       triggers: SearchTriggerService(db),
       index: IndexService(
         db: db,
@@ -82,7 +84,7 @@ final class SearchServices {
     );
   }
 
-  SearchServices._({
+  const SearchServices._({
     required this.transport,
     required this.config,
     required this.bindings,
@@ -90,6 +92,7 @@ final class SearchServices {
     required this.queue,
     required this.state,
     required this.indexState,
+    required this.scopes,
     required this.triggers,
     required this.index,
     required this.backfill,
@@ -118,6 +121,9 @@ final class SearchServices {
 
   /// The numbers of a status line: documents, queued, stuck.
   final IndexStateService indexState;
+
+  /// The scopes of a kind, for the chips that narrow a search.
+  final ScopesService scopes;
 
   /// The SQLite triggers that fill the queue.
   final SearchTriggerService triggers;

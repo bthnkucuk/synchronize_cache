@@ -31,6 +31,11 @@ List<String> foldedVariants(List<TermVariants> terms) => {
 /// A trigram index matches inside words and across spaces, so an occurrence
 /// is any substring of the folded text; overlapping ones merge into one
 /// mark, as FTS5 merges the tokens they share.
+///
+/// A mark never cuts a character outside the Basic Multilingual Plane — an
+/// emoji — in two: it begins and ends where a spelling does, a spelling is
+/// text (it neither begins with the second half of a pair nor ends with the
+/// first), and [fold] leaves every half of a pair where it was.
 @internal
 List<SearchSegment> markVariants(String text, List<String> variants) {
   if (text.isEmpty) return const [];
@@ -65,6 +70,12 @@ List<SearchSegment> snippetOf(
     end = content.length;
     start = end - width;
   }
+  // Never between the two halves of a character outside the Basic
+  // Multilingual Plane: half an emoji is no text, and a UI given one draws
+  // a replacement character or throws. The window grows to take the whole
+  // character, so the ellipsis rule below still says what was cut.
+  if (_splitsPair(content, start)) start--;
+  if (_splitsPair(content, end)) end++;
   return [
     if (start > 0) const SearchSegment('…'),
     ..._segments(content, matched, start, end),
@@ -90,6 +101,17 @@ List<bool>? _matches(String folded, List<String> variants) {
   }
   return matched;
 }
+
+/// Whether [index] falls between the two code units of a surrogate pair.
+bool _splitsPair(String text, int index) =>
+    index > 0 &&
+    index < text.length &&
+    _isLeading(text.codeUnitAt(index - 1)) &&
+    _isTrailing(text.codeUnitAt(index));
+
+bool _isLeading(int unit) => unit >= 0xD800 && unit <= 0xDBFF;
+
+bool _isTrailing(int unit) => unit >= 0xDC00 && unit <= 0xDFFF;
 
 /// [text] between [start] and [end], cut wherever [matched] changes.
 List<SearchSegment> _segments(

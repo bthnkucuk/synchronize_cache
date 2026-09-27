@@ -26,6 +26,11 @@ final class _Offline implements Exception {
   String toString() => 'offline';
 }
 
+/// Far longer than anything here takes, far shorter than the minute of
+/// `contentTimeout`: a call that has not returned by then waits for a
+/// callback it should not wait for.
+const Duration _patience = Duration(seconds: 5);
+
 void main() {
   late TestDatabase db;
   late TestClock clock;
@@ -533,5 +538,111 @@ void main() {
     await search.indexNow();
 
     expect(await hits(search, 'searchable text'), isEmpty);
+  });
+
+  group('a callback that never answers', () {
+    // Completed once the callback has been asked: the pass is waiting for
+    // it from then on, which is when a test pulls the rug.
+    late Completer<void> asked;
+
+    setUp(() {
+      asked = Completer<void>();
+    });
+
+    /// `notes` whose content comes from [answer] — a request on a socket
+    /// that went silent, when nobody ever completes it.
+    SearchSource waitingFor(Future<String> answer) => notesWithContent(
+      db,
+      content: (note) {
+        if (!asked.isCompleted) asked.complete();
+        return answer;
+      },
+    );
+
+    test('times out: the pass ends, and the document keeps its '
+        'budget', () async {
+      final search = engineFor(
+        db,
+        tables: [waitingFor(Completer<String>().future)],
+        config: quiet.copyWith(
+          contentTimeout: const Duration(milliseconds: 20),
+        ),
+      );
+      final events = recordEvents(search);
+      await search.start(userId: 'u1');
+      await putNote(db, id: 'n1', title: 'an interview');
+
+      final stats = await search.indexNow().timeout(_patience);
+      await pumpEventQueue();
+
+      expect(stats.indexed, equals(1));
+      expect(stats.contentPending, equals(1));
+      expect(
+        await hits(search, 'interview'),
+        equals(['n1']),
+        reason: 'the title is searchable all the same',
+      );
+      final row = (await queued(db)).single;
+      expect(row.contentPending, isTrue);
+      expect(row.tryCount, isZero, reason: "a timeout is not the row's fault");
+      expect(row.lastError, contains('TimeoutException'));
+      final failure = events.whereType<DocumentFailedEvent>().single;
+      expect(failure.isEnvironmental, isTrue);
+      expect(failure.willRetry, isTrue);
+    });
+
+    for (final (leaving, leave) in [
+      ('a sign-out', (SearchEngine<TestDatabase> search) => search.stop()),
+      (
+        'a switch to another user',
+        (SearchEngine<TestDatabase> search) => search.start(userId: 'u2'),
+      ),
+    ]) {
+      test('$leaving does not wait for it, and what it says later is not '
+          'written', () async {
+        final answer = Completer<String>();
+        // The default contentTimeout, a minute: it is not what ends this.
+        final search = engineFor(db, tables: [waitingFor(answer.future)]);
+        await search.start(userId: 'u1');
+        await putNote(db, id: 'n1', title: 'an interview');
+        final pass = search.indexNow();
+        await asked.future;
+
+        await leave(search).timeout(_patience);
+
+        final stats = await pass.timeout(_patience);
+        expect(stats.contentPending, equals(1), reason: 'nobody waited');
+        answer.complete('the transcript');
+        await pumpEventQueue();
+        expect(
+          await hits(search, 'transcript', userId: 'u1'),
+          isEmpty,
+          reason: 'an answer for a user who was left is not written',
+        );
+        final row = (await queued(db)).single;
+        expect(
+          row.contentPending,
+          isTrue,
+          reason: 'it is asked for again when u1 is back',
+        );
+        expect(row.tryCount, isZero);
+        expect(row.lastError, isNull, reason: 'nothing failed');
+      });
+    }
+
+    test('dispose does not wait for it either', () async {
+      final search = engineFor(
+        db,
+        tables: [waitingFor(Completer<String>().future)],
+      );
+      await search.start(userId: 'u1');
+      await putNote(db, id: 'n1', title: 'an interview');
+      final pass = search.indexNow();
+      await asked.future;
+
+      search.dispose();
+
+      await expectLater(pass.timeout(_patience), completes);
+    });
   });
 }

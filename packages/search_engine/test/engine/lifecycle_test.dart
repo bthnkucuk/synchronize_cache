@@ -236,6 +236,34 @@ void main() {
       );
     });
 
+    test('a sign-out during a pass waits for its batch, not for the rest of '
+        'the queue', () async {
+      late final SearchEngine<TestDatabase> search;
+      Future<void>? stopping;
+      search = engineFor(
+        db,
+        config: quiet.copyWith(batchSize: 2),
+        transport: HookTransport(
+          DriftFtsSearchTransport(db),
+          // Not awaited here: the sign-out waits for this very pass.
+          onUpsertText: (_) async {
+            stopping ??= search.stop();
+          },
+        ),
+      );
+      await search.start(userId: 'u1');
+      for (var i = 0; i < 6; i++) {
+        await putNote(db, id: 'n$i', title: 'note number $i');
+      }
+
+      final stats = await search.indexNow();
+      await stopping;
+
+      expect(stats.indexed, equals(2), reason: 'only the batch it was on');
+      expect(await queued(db), hasLength(4), reason: 'the rest waits for u1');
+      expect(search.userId, isNull);
+    });
+
     test('every call after dispose says the engine was disposed', () async {
       final search = engineFor(db);
       await search.start(userId: 'u1');

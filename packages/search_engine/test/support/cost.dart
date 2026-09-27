@@ -69,7 +69,7 @@ Future<void> fillQueue(
   [rows, kind, userId],
 );
 
-/// Puts [rows] documents of [kind] into its FTS5 table and `search_lookup`
+/// Puts [rows] documents of [kind] into `search_lookup` and its FTS5 table
 /// with two statements — an index the size of a big app, without indexing.
 ///
 /// Every second document holds the word `kişi`, whose trigrams a query for
@@ -90,22 +90,24 @@ Future<void> fillIndex(
     'building_generation, storage_version) VALUES (?, ?, 0, NULL, ?)',
     [kind, userId, searchStorageVersion],
   );
+  // The lookup rows first: their ids are the documents' rowids.
   await db.customStatement(
     'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n '
     'WHERE i < ?) '
-    'INSERT INTO $table (original_id, user_id, title, description, content) '
-    "SELECT 'd' || i, ?, "
+    'INSERT INTO search_lookup (original_id, kind, user_id, generation, '
+    'scope, updated_at_ms) '
+    "SELECT 'd' || i, ?, ?, 0, NULL, 1700000000000 + i FROM n",
+    [rows, kind, userId],
+  );
+  await db.customStatement(
+    'INSERT INTO $table (rowid, title, description, content) '
+    'SELECT id, '
     "CASE WHEN i % 2 = 0 THEN 'kişi ' ELSE 'kalem ' END || (i % 97) || ' bulut', "
     "'deniz orman ' || (i % 13) || ' rüzgar güneş yıldız', "
     "'toprak ateş su hava ağaç çiçek kuş balık kedi köpek ' || (i % 5) "
-    'FROM n',
-    [rows, userId],
-  );
-  await db.customStatement(
-    'INSERT INTO search_lookup (original_id, kind, user_id, fts_rowid, '
-    'generation, scope, updated_at_ms) '
-    'SELECT original_id, ?, user_id, rowid, 0, NULL, 1700000000000 + rowid '
-    'FROM $table',
-    [kind],
+    'FROM (SELECT id, CAST(SUBSTR(original_id, 2) AS INTEGER) AS i '
+    'FROM search_lookup WHERE kind = ? AND user_id = ? AND generation = 0) '
+    'ORDER BY id',
+    [kind, userId],
   );
 }

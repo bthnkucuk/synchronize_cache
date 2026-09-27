@@ -155,9 +155,10 @@ void main() {
     expect(await hits(search, 'bulk content of n4999'), equals(['n4999']));
 
     // One transaction per batch for the documents, and one per
-    // contentWriteChunk texts for their content: chunks, never documents.
-    final contentChunks = (rows / const SearchConfig().contentWriteChunk)
-        .ceil();
+    // contentWriteChunk texts of a batch for their content: chunks, never
+    // documents.
+    final contentChunks =
+        batches * (batchSize / const SearchConfig().contentWriteChunk).ceil();
     expect(
       counter.transactions,
       lessThanOrEqualTo(batches + contentChunks + 2),

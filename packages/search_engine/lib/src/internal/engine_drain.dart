@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:meta/meta.dart';
+import 'package:search_engine/src/internal/attachment.dart';
 import 'package:search_engine/src/internal/engine_services.dart';
 import 'package:search_engine/src/internal/engine_state.dart';
 import 'package:search_engine/src/internal/event_emitter.dart';
@@ -14,7 +15,8 @@ import 'package:search_engine/src/search_events.dart';
 ///
 /// A pass works for the user that is attached when it starts, and ends at
 /// the next batch once that stops being true — a sign-out, a switch to
-/// another user, a pause, a dispose.
+/// another user, a pause, a dispose. All but the pause end it sooner still
+/// when it is waiting for `content` callbacks: those are not waited for.
 @internal
 final class EngineDrain {
   EngineDrain({required this._state, required this._services});
@@ -52,23 +54,28 @@ final class EngineDrain {
   /// One pass, after the one that is running, if any.
   Future<IndexStats> run() => _state.drainLock.synchronized(() async {
     final userId = _state.userId;
-    if (userId == null || _state.isDisposed || _state.pause.isPaused) {
+    final attachment = _state.attachment;
+    if (userId == null ||
+        attachment.isOver ||
+        _state.isDisposed ||
+        _state.pause.isPaused) {
       return const IndexStats();
     }
     _setIndexing(indexing: true);
     try {
+      await _repairDamaged(userId);
       final stats = await _services.index.drain(
         userId: userId,
-        // `dispose` cannot wait for a pass that is running; this is how the
-        // pass notices, at the next batch, that nobody is listening any more.
-        shouldContinue: () =>
-            !_state.isDisposed &&
-            !_state.pause.isPaused &&
-            _state.userId == userId,
+        attachment: attachment,
+        // `dispose` cannot wait for a pass that is running, and a sign-out
+        // or a switch must not wait for more than its batch: the attachment
+        // ending is how the pass notices — at the next batch, and at once
+        // while it waits for `content` callbacks.
+        shouldContinue: () => !attachment.isOver && !_state.pause.isPaused,
       );
       await _services.afterPass.swapRebuiltKinds(userId);
       await _services.afterPass.maintain(userId);
-      await _armRetry(userId);
+      await _armRetry(userId, attachment);
       return stats;
     } catch (error, stackTrace) {
       _state.events.emit(IndexingErrorEvent(error, stackTrace));
@@ -86,11 +93,29 @@ final class EngineDrain {
     _state.stateChanged();
   }
 
+  /// The kinds a search found damaged since the last pass: checked the way
+  /// `verify()` checks them, and built again when SQLite agrees — beside
+  /// the damaged table, which searches leave out until the swap. The pass
+  /// then writes them like any other rebuild.
+  ///
+  /// Taken off the list before the check, so a check that cannot run is not
+  /// tried again by every pass; a search that runs into the kind again says
+  /// so in its results, and `verify()` is there for the app.
+  Future<void> _repairDamaged(String userId) async {
+    if (_state.repairsDue.isEmpty) return;
+    final due = _state.repairsDue.toSet();
+    _state.repairsDue.clear();
+    final broken = await _services.transport.verify(due, userId: userId);
+    if (broken.isNotEmpty) {
+      await _services.backfill.rebuild(userId: userId, kinds: broken);
+    }
+  }
+
   /// Schedules the next pass for the earliest document that is waiting out a
-  /// backoff.
-  Future<void> _armRetry(String userId) async {
+  /// backoff — unless the user was left while this pass ran.
+  Future<void> _armRetry(String userId, Attachment attachment) async {
     final due = await _services.afterPass.nextWakeUp(userId);
-    if (due == null || _state.isDisposed || _state.userId != userId) return;
+    if (due == null || attachment.isOver) return;
     wakeUps.afterBackoff(due.difference(_services.clock()));
   }
 }

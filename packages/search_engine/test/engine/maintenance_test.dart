@@ -126,6 +126,96 @@ void main() {
     });
   });
 
+  group('a kind whose table is damaged', () {
+    /// An engine over notes and tags, both indexed, and then the notes
+    /// table damaged the way `verify` sees it.
+    Future<SearchEngine<TestDatabase>> damaged({
+      SearchConfig config = quiet,
+    }) async {
+      final search = engineFor(db, tables: [db.notes, db.tags], config: config);
+      await search.start(userId: 'u1');
+      await putNote(db, id: 'n1', title: 'a note about foxes');
+      await putTag(db, id: 't1', label: 'a tag about foxes');
+      await search.indexNow();
+      await db.customStatement(
+        'DELETE FROM global_search__notes__u7531__g0_data',
+      );
+      return search;
+    }
+
+    test('is left out of a search of every kind, named, and reported '
+        'once', () async {
+      final search = await damaged();
+      final events = recordEvents(search);
+
+      final first = await search.search(const SearchQuery(text: 'foxes'));
+      final watched = await search
+          .watch(const SearchQuery(text: 'foxes'))
+          .first;
+      await pumpEventQueue();
+
+      for (final results in [first, watched]) {
+        expect(
+          results.hits.map((hit) => hit.id),
+          equals(['t1']),
+          reason: 'every other kind still answers',
+        );
+        expect(results.failedKinds.keys, equals(['notes']));
+      }
+      final reported = events.whereType<IndexingErrorEvent>().toList();
+      expect(reported, hasLength(1), reason: 'once, not once per search');
+      expect(reported.single.kind, equals('notes'));
+      expect('${reported.single.error}', contains('malformed'));
+    });
+
+    test('is built again by the next pass, without verify()', () async {
+      final search = await damaged();
+      final events = recordEvents(search);
+      await search.search(const SearchQuery(text: 'foxes'));
+
+      await search.indexNow();
+
+      final results = await search.search(const SearchQuery(text: 'foxes'));
+      expect(results.failedKinds, isEmpty);
+      expect(results.hits.map((hit) => hit.id), unorderedEquals(['n1', 't1']));
+      await pumpEventQueue();
+      expect(
+        events.whereType<RebuildStarted>().single.kinds,
+        equals({'notes'}),
+      );
+    });
+
+    test('wakes that pass up itself', () async {
+      final search = await damaged(
+        config: quiet.copyWith(indexDebounce: const Duration(milliseconds: 5)),
+      );
+
+      await search.search(const SearchQuery(text: 'foxes'));
+
+      await eventually(
+        () async =>
+            (await search.search(const SearchQuery(text: 'foxes')))
+                .failedKinds
+                .isEmpty,
+        reason: 'nobody called indexNow() or verify()',
+      );
+      expect(await hits(search, 'note about'), equals(['n1']));
+    });
+
+    test('anything else still fails the search', () async {
+      final search = await damaged();
+      await db.customStatement('DROP TABLE search_lookup');
+
+      await expectLater(
+        search.search(const SearchQuery(text: 'foxes', kinds: {'tags'})),
+        throwsA(
+          predicate<Object>((error) => '$error'.contains('no such table')),
+        ),
+        reason: 'a table that is gone is no damage the engine can repair',
+      );
+    });
+  });
+
   group('stuck documents', () {
     late SearchEngine<TestDatabase> search;
 

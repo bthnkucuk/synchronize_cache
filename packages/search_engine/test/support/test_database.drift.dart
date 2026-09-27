@@ -995,7 +995,7 @@ abstract class $TestDatabase extends i0.GeneratedDatabase {
     i2.idxSearchQueueSeq,
     searchLookup,
     i3.idxSearchLookupUserKindScope,
-    i3.idxSearchLookupKindRowid,
+    i3.idxSearchLookupDocument,
     searchIndex,
     notes,
     tags,
@@ -2669,7 +2669,7 @@ abstract class $UnmixedDatabase extends i0.GeneratedDatabase {
     i2.idxSearchQueueSeq,
     searchLookup,
     i3.idxSearchLookupUserKindScope,
-    i3.idxSearchLookupKindRowid,
+    i3.idxSearchLookupDocument,
     searchIndex,
     notes,
   ];

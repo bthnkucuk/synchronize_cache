@@ -10,7 +10,7 @@ import 'package:search_engine/src/transport/search_transport.dart';
 /// when the engine wakes up again.
 @internal
 final class AfterPass {
-  AfterPass({
+  const AfterPass({
     required this.queue,
     required this.transport,
     required this.config,

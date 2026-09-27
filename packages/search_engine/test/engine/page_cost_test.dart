@@ -44,19 +44,36 @@ void main() {
     page.sql.indexOf(') m '),
   );
 
-  /// [page] with the owner checked on the FTS5 `user_id` column inside the
-  /// match — what a single table for every user had to do.
-  Statement ownerInsideTheMatch(Statement page) => (
-    sql: page.sql.replaceFirst(
-      'MATCH ?) m ',
-      "MATCH ? AND (user_id = ? OR user_id = '')) m ",
-    ),
-    variables: [
-      ...page.variables.sublist(0, 3), // owner, generation, match
-      Variable.withString('u1'),
-      ...page.variables.sublist(3),
-    ],
-  );
+  /// [page] over a twin of the table that carries the `user_id UNINDEXED`
+  /// column a single table for every user had, with the owner checked on it
+  /// inside the match — what the page ran before there was one table per
+  /// user, and why the document tables hold no such column now.
+  Future<Statement> ownerInsideTheMatch(Statement page) async {
+    final table = plan().branches.single.table;
+    final twin = '${table}_with_owner';
+    await db.customStatement(
+      'CREATE VIRTUAL TABLE IF NOT EXISTS $twin USING fts5(user_id UNINDEXED, '
+      "title, description, content, tokenize = 'trigram remove_diacritics 1')",
+    );
+    await db.customStatement(
+      'INSERT INTO $twin (rowid, user_id, title, description, content) '
+      "SELECT rowid, 'u1', title, description, content FROM $table",
+    );
+    return (
+      sql: page.sql
+          .replaceAll(table, twin)
+          .replaceFirst('bm25($twin, ', 'bm25($twin, 0.0, ')
+          .replaceFirst(
+            'MATCH ?) m ',
+            "MATCH ? AND (user_id = ? OR user_id = '')) m ",
+          ),
+      variables: [
+        ...page.variables.sublist(0, 3), // the count's match; owner, match
+        Variable.withString('u1'),
+        ...page.variables.sublist(3),
+      ],
+    );
+  }
 
   Future<(List<int> rowids, int total)> read(Statement page) async {
     final rows = await db
@@ -77,8 +94,8 @@ void main() {
     expect(totalA, equals(totalB));
   }
 
-  test("the owner is the table's, checked on the lookup row, never on the "
-      'FTS5 column', () async {
+  test("the owner is the table's, and the lookup row is found by rowid — "
+      'nothing is checked on an FTS5 column', () async {
     final page = plan().page();
 
     expect(
@@ -86,13 +103,13 @@ void main() {
       isNot(contains('user_id')),
       reason: 'a filter on an UNINDEXED column reads every matching row',
     );
-    expect(page.sql, contains('l.user_id = m.owner'));
+    expect(page.sql, contains('l.id = m.rowid'));
   });
 
   test('at $_rows documents a page costs less than with the owner checked '
       'inside the match, and answers the same', () async {
     final page = plan().page();
-    final before = ownerInsideTheMatch(page);
+    final before = await ownerInsideTheMatch(page);
 
     await expectSameAnswer(page, before);
     final (now, then) = await compareMedians(
@@ -154,9 +171,9 @@ void main() {
   Statement fts5Highlights(FtsQuery plan, List<int> rowids) => (
     sql:
         'SELECT rowid AS fts_rowid, '
-        "highlight(${plan.branches.single.table}, 2, '<', '>') AS title, "
-        "highlight(${plan.branches.single.table}, 3, '<', '>') AS description, "
-        "snippet(${plan.branches.single.table}, 4, '<', '>', '…', 32) AS snippet "
+        "highlight(${plan.branches.single.table}, 0, '<', '>') AS title, "
+        "highlight(${plan.branches.single.table}, 1, '<', '>') AS description, "
+        "snippet(${plan.branches.single.table}, 2, '<', '>', '…', 32) AS snippet "
         'FROM ${plan.branches.single.table} WHERE ${plan.branches.single.table} MATCH ? '
         'AND rowid IN (${List.filled(rowids.length, '?').join(', ')})',
     variables: [

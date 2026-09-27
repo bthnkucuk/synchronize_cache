@@ -7,25 +7,23 @@ import 'package:drift/src/runtime/query_builder/query_builder.dart' as i3;
 
 typedef $$SearchLookupTableCreateCompanionBuilder =
     i1.SearchLookupCompanion Function({
+      i0.Value<int> id,
       required String originalId,
       required String kind,
       required String userId,
-      required int ftsRowid,
       i0.Value<int> generation,
       i0.Value<String?> scope,
       i0.Value<int?> updatedAtMs,
-      i0.Value<int> rowid,
     });
 typedef $$SearchLookupTableUpdateCompanionBuilder =
     i1.SearchLookupCompanion Function({
+      i0.Value<int> id,
       i0.Value<String> originalId,
       i0.Value<String> kind,
       i0.Value<String> userId,
-      i0.Value<int> ftsRowid,
       i0.Value<int> generation,
       i0.Value<String?> scope,
       i0.Value<int?> updatedAtMs,
-      i0.Value<int> rowid,
     });
 
 class $$SearchLookupTableFilterComposer
@@ -37,6 +35,11 @@ class $$SearchLookupTableFilterComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  i0.ColumnFilters<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => i0.ColumnFilters(column),
+  );
+
   i0.ColumnFilters<String> get originalId => $composableBuilder(
     column: $table.originalId,
     builder: (column) => i0.ColumnFilters(column),
@@ -49,11 +52,6 @@ class $$SearchLookupTableFilterComposer
 
   i0.ColumnFilters<String> get userId => $composableBuilder(
     column: $table.userId,
-    builder: (column) => i0.ColumnFilters(column),
-  );
-
-  i0.ColumnFilters<int> get ftsRowid => $composableBuilder(
-    column: $table.ftsRowid,
     builder: (column) => i0.ColumnFilters(column),
   );
 
@@ -82,6 +80,11 @@ class $$SearchLookupTableOrderingComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  i0.ColumnOrderings<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => i0.ColumnOrderings(column),
+  );
+
   i0.ColumnOrderings<String> get originalId => $composableBuilder(
     column: $table.originalId,
     builder: (column) => i0.ColumnOrderings(column),
@@ -94,11 +97,6 @@ class $$SearchLookupTableOrderingComposer
 
   i0.ColumnOrderings<String> get userId => $composableBuilder(
     column: $table.userId,
-    builder: (column) => i0.ColumnOrderings(column),
-  );
-
-  i0.ColumnOrderings<int> get ftsRowid => $composableBuilder(
-    column: $table.ftsRowid,
     builder: (column) => i0.ColumnOrderings(column),
   );
 
@@ -127,6 +125,9 @@ class $$SearchLookupTableAnnotationComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  i0.GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
   i0.GeneratedColumn<String> get originalId => $composableBuilder(
     column: $table.originalId,
     builder: (column) => column,
@@ -137,9 +138,6 @@ class $$SearchLookupTableAnnotationComposer
 
   i0.GeneratedColumn<String> get userId =>
       $composableBuilder(column: $table.userId, builder: (column) => column);
-
-  i0.GeneratedColumn<int> get ftsRowid =>
-      $composableBuilder(column: $table.ftsRowid, builder: (column) => column);
 
   i0.GeneratedColumn<int> get generation => $composableBuilder(
     column: $table.generation,
@@ -192,43 +190,39 @@ class $$SearchLookupTableTableManager
               i1.$$SearchLookupTableAnnotationComposer($db: db, $table: table),
           updateCompanionCallback:
               ({
+                i0.Value<int> id = const i0.Value.absent(),
                 i0.Value<String> originalId = const i0.Value.absent(),
                 i0.Value<String> kind = const i0.Value.absent(),
                 i0.Value<String> userId = const i0.Value.absent(),
-                i0.Value<int> ftsRowid = const i0.Value.absent(),
                 i0.Value<int> generation = const i0.Value.absent(),
                 i0.Value<String?> scope = const i0.Value.absent(),
                 i0.Value<int?> updatedAtMs = const i0.Value.absent(),
-                i0.Value<int> rowid = const i0.Value.absent(),
               }) => i1.SearchLookupCompanion(
+                id: id,
                 originalId: originalId,
                 kind: kind,
                 userId: userId,
-                ftsRowid: ftsRowid,
                 generation: generation,
                 scope: scope,
                 updatedAtMs: updatedAtMs,
-                rowid: rowid,
               ),
           createCompanionCallback:
               ({
+                i0.Value<int> id = const i0.Value.absent(),
                 required String originalId,
                 required String kind,
                 required String userId,
-                required int ftsRowid,
                 i0.Value<int> generation = const i0.Value.absent(),
                 i0.Value<String?> scope = const i0.Value.absent(),
                 i0.Value<int?> updatedAtMs = const i0.Value.absent(),
-                i0.Value<int> rowid = const i0.Value.absent(),
               }) => i1.SearchLookupCompanion.insert(
+                id: id,
                 originalId: originalId,
                 kind: kind,
                 userId: userId,
-                ftsRowid: ftsRowid,
                 generation: generation,
                 scope: scope,
                 updatedAtMs: updatedAtMs,
-                rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
               .map(
@@ -281,6 +275,15 @@ class $SearchLookupTable extends i2.SearchLookup
   final i0.GeneratedDatabase attachedDatabase;
   final String? _alias;
   $SearchLookupTable(this.attachedDatabase, [this._alias]);
+  static const i0.VerificationMeta _idMeta = const i0.VerificationMeta('id');
+  @override
+  late final i0.GeneratedColumn<int> id = i0.GeneratedColumn<int>(
+    'id',
+    aliasedName,
+    false,
+    type: i0.DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   static const i0.VerificationMeta _originalIdMeta = const i0.VerificationMeta(
     'originalId',
   );
@@ -312,17 +315,6 @@ class $SearchLookupTable extends i2.SearchLookup
     aliasedName,
     false,
     type: i0.DriftSqlType.string,
-    requiredDuringInsert: true,
-  );
-  static const i0.VerificationMeta _ftsRowidMeta = const i0.VerificationMeta(
-    'ftsRowid',
-  );
-  @override
-  late final i0.GeneratedColumn<int> ftsRowid = i0.GeneratedColumn<int>(
-    'fts_rowid',
-    aliasedName,
-    false,
-    type: i0.DriftSqlType.int,
     requiredDuringInsert: true,
   );
   static const i0.VerificationMeta _generationMeta = const i0.VerificationMeta(
@@ -361,10 +353,10 @@ class $SearchLookupTable extends i2.SearchLookup
   );
   @override
   List<i0.GeneratedColumn> get $columns => [
+    id,
     originalId,
     kind,
     userId,
-    ftsRowid,
     generation,
     scope,
     updatedAtMs,
@@ -381,6 +373,9 @@ class $SearchLookupTable extends i2.SearchLookup
   }) {
     final context = i0.VerificationContext();
     final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
     if (data.containsKey('original_id')) {
       context.handle(
         _originalIdMeta,
@@ -404,14 +399,6 @@ class $SearchLookupTable extends i2.SearchLookup
       );
     } else if (isInserting) {
       context.missing(_userIdMeta);
-    }
-    if (data.containsKey('fts_rowid')) {
-      context.handle(
-        _ftsRowidMeta,
-        ftsRowid.isAcceptableOrUnknown(data['fts_rowid']!, _ftsRowidMeta),
-      );
-    } else if (isInserting) {
-      context.missing(_ftsRowidMeta);
     }
     if (data.containsKey('generation')) {
       context.handle(
@@ -438,16 +425,15 @@ class $SearchLookupTable extends i2.SearchLookup
   }
 
   @override
-  Set<i0.GeneratedColumn> get $primaryKey => {
-    originalId,
-    kind,
-    userId,
-    generation,
-  };
+  Set<i0.GeneratedColumn> get $primaryKey => {id};
   @override
   i1.SearchLookupData map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
     return i1.SearchLookupData(
+      id: attachedDatabase.typeMapping.read(
+        i0.DriftSqlType.int,
+        data['${effectivePrefix}id'],
+      )!,
       originalId: attachedDatabase.typeMapping.read(
         i0.DriftSqlType.string,
         data['${effectivePrefix}original_id'],
@@ -459,10 +445,6 @@ class $SearchLookupTable extends i2.SearchLookup
       userId: attachedDatabase.typeMapping.read(
         i0.DriftSqlType.string,
         data['${effectivePrefix}user_id'],
-      )!,
-      ftsRowid: attachedDatabase.typeMapping.read(
-        i0.DriftSqlType.int,
-        data['${effectivePrefix}fts_rowid'],
       )!,
       generation: attachedDatabase.typeMapping.read(
         i0.DriftSqlType.int,
@@ -487,6 +469,14 @@ class $SearchLookupTable extends i2.SearchLookup
 
 class SearchLookupData extends i0.DataClass
     implements i0.Insertable<i1.SearchLookupData> {
+  /// The document's rowid in its FTS5 table — an alias of this table's own
+  /// rowid, so SQLite hands it out and it is unique across every document
+  /// table at once.
+  ///
+  /// A batch of documents is written in the order of this column, which is
+  /// what keeps FTS5 from writing out a segment in the middle of it.
+  final int id;
+
   /// Id of the row the document was built from.
   final String originalId;
 
@@ -498,16 +488,13 @@ class SearchLookupData extends i0.DataClass
   /// column — those belong to everybody who uses the database.
   final String userId;
 
-  /// The rowid inside the FTS5 table of [generation].
-  final int ftsRowid;
-
-  /// Which generation of the kind's table [ftsRowid] points into.
+  /// Which generation of the kind's table the document is in.
   ///
-  /// Part of the key, which is what lets a rebuild fill its new generation
-  /// while the live one keeps answering: a document written into generation
-  /// n+1 is a row beside the live one, not a replacement of it. The swap
-  /// drops every row that is not of the generation it makes live, in the
-  /// transaction that makes it live.
+  /// Part of the document's key, which is what lets a rebuild fill its new
+  /// generation while the live one keeps answering: a document written into
+  /// generation n+1 is a row beside the live one, not a replacement of it.
+  /// The swap drops every row that is not of the generation it makes live,
+  /// in the transaction that makes it live.
   final int generation;
 
   /// Value the app declared as `SearchText.scope` (a project id, a folder),
@@ -518,10 +505,10 @@ class SearchLookupData extends i0.DataClass
   /// table has no such column.
   final int? updatedAtMs;
   const SearchLookupData({
+    required this.id,
     required this.originalId,
     required this.kind,
     required this.userId,
-    required this.ftsRowid,
     required this.generation,
     this.scope,
     this.updatedAtMs,
@@ -529,10 +516,10 @@ class SearchLookupData extends i0.DataClass
   @override
   Map<String, i0.Expression> toColumns(bool nullToAbsent) {
     final map = <String, i0.Expression>{};
+    map['id'] = i0.Variable<int>(id);
     map['original_id'] = i0.Variable<String>(originalId);
     map['kind'] = i0.Variable<String>(kind);
     map['user_id'] = i0.Variable<String>(userId);
-    map['fts_rowid'] = i0.Variable<int>(ftsRowid);
     map['generation'] = i0.Variable<int>(generation);
     if (!nullToAbsent || scope != null) {
       map['scope'] = i0.Variable<String>(scope);
@@ -545,10 +532,10 @@ class SearchLookupData extends i0.DataClass
 
   i1.SearchLookupCompanion toCompanion(bool nullToAbsent) {
     return i1.SearchLookupCompanion(
+      id: i0.Value(id),
       originalId: i0.Value(originalId),
       kind: i0.Value(kind),
       userId: i0.Value(userId),
-      ftsRowid: i0.Value(ftsRowid),
       generation: i0.Value(generation),
       scope: scope == null && nullToAbsent
           ? const i0.Value.absent()
@@ -565,10 +552,10 @@ class SearchLookupData extends i0.DataClass
   }) {
     serializer ??= i0.driftRuntimeOptions.defaultSerializer;
     return SearchLookupData(
+      id: serializer.fromJson<int>(json['id']),
       originalId: serializer.fromJson<String>(json['originalId']),
       kind: serializer.fromJson<String>(json['kind']),
       userId: serializer.fromJson<String>(json['userId']),
-      ftsRowid: serializer.fromJson<int>(json['ftsRowid']),
       generation: serializer.fromJson<int>(json['generation']),
       scope: serializer.fromJson<String?>(json['scope']),
       updatedAtMs: serializer.fromJson<int?>(json['updatedAtMs']),
@@ -578,10 +565,10 @@ class SearchLookupData extends i0.DataClass
   Map<String, dynamic> toJson({i0.ValueSerializer? serializer}) {
     serializer ??= i0.driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
       'originalId': serializer.toJson<String>(originalId),
       'kind': serializer.toJson<String>(kind),
       'userId': serializer.toJson<String>(userId),
-      'ftsRowid': serializer.toJson<int>(ftsRowid),
       'generation': serializer.toJson<int>(generation),
       'scope': serializer.toJson<String?>(scope),
       'updatedAtMs': serializer.toJson<int?>(updatedAtMs),
@@ -589,30 +576,30 @@ class SearchLookupData extends i0.DataClass
   }
 
   i1.SearchLookupData copyWith({
+    int? id,
     String? originalId,
     String? kind,
     String? userId,
-    int? ftsRowid,
     int? generation,
     i0.Value<String?> scope = const i0.Value.absent(),
     i0.Value<int?> updatedAtMs = const i0.Value.absent(),
   }) => i1.SearchLookupData(
+    id: id ?? this.id,
     originalId: originalId ?? this.originalId,
     kind: kind ?? this.kind,
     userId: userId ?? this.userId,
-    ftsRowid: ftsRowid ?? this.ftsRowid,
     generation: generation ?? this.generation,
     scope: scope.present ? scope.value : this.scope,
     updatedAtMs: updatedAtMs.present ? updatedAtMs.value : this.updatedAtMs,
   );
   SearchLookupData copyWithCompanion(i1.SearchLookupCompanion data) {
     return SearchLookupData(
+      id: data.id.present ? data.id.value : this.id,
       originalId: data.originalId.present
           ? data.originalId.value
           : this.originalId,
       kind: data.kind.present ? data.kind.value : this.kind,
       userId: data.userId.present ? data.userId.value : this.userId,
-      ftsRowid: data.ftsRowid.present ? data.ftsRowid.value : this.ftsRowid,
       generation: data.generation.present
           ? data.generation.value
           : this.generation,
@@ -626,10 +613,10 @@ class SearchLookupData extends i0.DataClass
   @override
   String toString() {
     return (StringBuffer('SearchLookupData(')
+          ..write('id: $id, ')
           ..write('originalId: $originalId, ')
           ..write('kind: $kind, ')
           ..write('userId: $userId, ')
-          ..write('ftsRowid: $ftsRowid, ')
           ..write('generation: $generation, ')
           ..write('scope: $scope, ')
           ..write('updatedAtMs: $updatedAtMs')
@@ -638,107 +625,95 @@ class SearchLookupData extends i0.DataClass
   }
 
   @override
-  int get hashCode => Object.hash(
-    originalId,
-    kind,
-    userId,
-    ftsRowid,
-    generation,
-    scope,
-    updatedAtMs,
-  );
+  int get hashCode =>
+      Object.hash(id, originalId, kind, userId, generation, scope, updatedAtMs);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is i1.SearchLookupData &&
+          other.id == this.id &&
           other.originalId == this.originalId &&
           other.kind == this.kind &&
           other.userId == this.userId &&
-          other.ftsRowid == this.ftsRowid &&
           other.generation == this.generation &&
           other.scope == this.scope &&
           other.updatedAtMs == this.updatedAtMs);
 }
 
 class SearchLookupCompanion extends i0.UpdateCompanion<i1.SearchLookupData> {
+  final i0.Value<int> id;
   final i0.Value<String> originalId;
   final i0.Value<String> kind;
   final i0.Value<String> userId;
-  final i0.Value<int> ftsRowid;
   final i0.Value<int> generation;
   final i0.Value<String?> scope;
   final i0.Value<int?> updatedAtMs;
-  final i0.Value<int> rowid;
   const SearchLookupCompanion({
+    this.id = const i0.Value.absent(),
     this.originalId = const i0.Value.absent(),
     this.kind = const i0.Value.absent(),
     this.userId = const i0.Value.absent(),
-    this.ftsRowid = const i0.Value.absent(),
     this.generation = const i0.Value.absent(),
     this.scope = const i0.Value.absent(),
     this.updatedAtMs = const i0.Value.absent(),
-    this.rowid = const i0.Value.absent(),
   });
   SearchLookupCompanion.insert({
+    this.id = const i0.Value.absent(),
     required String originalId,
     required String kind,
     required String userId,
-    required int ftsRowid,
     this.generation = const i0.Value.absent(),
     this.scope = const i0.Value.absent(),
     this.updatedAtMs = const i0.Value.absent(),
-    this.rowid = const i0.Value.absent(),
   }) : originalId = i0.Value(originalId),
        kind = i0.Value(kind),
-       userId = i0.Value(userId),
-       ftsRowid = i0.Value(ftsRowid);
+       userId = i0.Value(userId);
   static i0.Insertable<i1.SearchLookupData> custom({
+    i0.Expression<int>? id,
     i0.Expression<String>? originalId,
     i0.Expression<String>? kind,
     i0.Expression<String>? userId,
-    i0.Expression<int>? ftsRowid,
     i0.Expression<int>? generation,
     i0.Expression<String>? scope,
     i0.Expression<int>? updatedAtMs,
-    i0.Expression<int>? rowid,
   }) {
     return i0.RawValuesInsertable({
+      if (id != null) 'id': id,
       if (originalId != null) 'original_id': originalId,
       if (kind != null) 'kind': kind,
       if (userId != null) 'user_id': userId,
-      if (ftsRowid != null) 'fts_rowid': ftsRowid,
       if (generation != null) 'generation': generation,
       if (scope != null) 'scope': scope,
       if (updatedAtMs != null) 'updated_at_ms': updatedAtMs,
-      if (rowid != null) 'rowid': rowid,
     });
   }
 
   i1.SearchLookupCompanion copyWith({
+    i0.Value<int>? id,
     i0.Value<String>? originalId,
     i0.Value<String>? kind,
     i0.Value<String>? userId,
-    i0.Value<int>? ftsRowid,
     i0.Value<int>? generation,
     i0.Value<String?>? scope,
     i0.Value<int?>? updatedAtMs,
-    i0.Value<int>? rowid,
   }) {
     return i1.SearchLookupCompanion(
+      id: id ?? this.id,
       originalId: originalId ?? this.originalId,
       kind: kind ?? this.kind,
       userId: userId ?? this.userId,
-      ftsRowid: ftsRowid ?? this.ftsRowid,
       generation: generation ?? this.generation,
       scope: scope ?? this.scope,
       updatedAtMs: updatedAtMs ?? this.updatedAtMs,
-      rowid: rowid ?? this.rowid,
     );
   }
 
   @override
   Map<String, i0.Expression> toColumns(bool nullToAbsent) {
     final map = <String, i0.Expression>{};
+    if (id.present) {
+      map['id'] = i0.Variable<int>(id.value);
+    }
     if (originalId.present) {
       map['original_id'] = i0.Variable<String>(originalId.value);
     }
@@ -747,9 +722,6 @@ class SearchLookupCompanion extends i0.UpdateCompanion<i1.SearchLookupData> {
     }
     if (userId.present) {
       map['user_id'] = i0.Variable<String>(userId.value);
-    }
-    if (ftsRowid.present) {
-      map['fts_rowid'] = i0.Variable<int>(ftsRowid.value);
     }
     if (generation.present) {
       map['generation'] = i0.Variable<int>(generation.value);
@@ -760,29 +732,25 @@ class SearchLookupCompanion extends i0.UpdateCompanion<i1.SearchLookupData> {
     if (updatedAtMs.present) {
       map['updated_at_ms'] = i0.Variable<int>(updatedAtMs.value);
     }
-    if (rowid.present) {
-      map['rowid'] = i0.Variable<int>(rowid.value);
-    }
     return map;
   }
 
   @override
   String toString() {
     return (StringBuffer('SearchLookupCompanion(')
+          ..write('id: $id, ')
           ..write('originalId: $originalId, ')
           ..write('kind: $kind, ')
           ..write('userId: $userId, ')
-          ..write('ftsRowid: $ftsRowid, ')
           ..write('generation: $generation, ')
           ..write('scope: $scope, ')
-          ..write('updatedAtMs: $updatedAtMs, ')
-          ..write('rowid: $rowid')
+          ..write('updatedAtMs: $updatedAtMs')
           ..write(')'))
         .toString();
   }
 }
 
-i0.Index get idxSearchLookupKindRowid => i0.Index(
-  'idx_search_lookup_kind_rowid',
-  'CREATE INDEX IF NOT EXISTS idx_search_lookup_kind_rowid ON search_lookup (kind, generation, fts_rowid)',
+i0.Index get idxSearchLookupDocument => i0.Index(
+  'idx_search_lookup_document',
+  'CREATE UNIQUE INDEX IF NOT EXISTS idx_search_lookup_document ON search_lookup (kind, user_id, generation, original_id)',
 );
