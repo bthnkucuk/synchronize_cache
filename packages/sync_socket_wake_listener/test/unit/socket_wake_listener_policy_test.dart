@@ -1,0 +1,539 @@
+// The listener's policy — when to connect, collecting wakes, retrying,
+// the app lifecycle — against a channel the test drives by hand, on a fake
+// clock: every delay below is exact.
+@TestOn('vm')
+library;
+
+import 'dart:async';
+import 'dart:ui' show AppLifecycleState;
+
+import 'package:drift/drift.dart' show GeneratedDatabase;
+import 'package:fake_async/fake_async.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
+    show SyncEngine, SyncStats;
+import 'package:sync_socket_wake_listener/sync_socket_wake_listener.dart';
+
+import '../support/fake_wake_channel.dart';
+
+class _MockEngine extends Mock implements SyncEngine<GeneratedDatabase> {}
+
+const _window = Duration(milliseconds: 300);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUpAll(() => registerFallbackValue(<String>{}));
+
+  late _MockEngine engine;
+  late FakeWakeChannel channel;
+  late List<String> woken;
+  late int catchUps;
+  late List<Object> errors;
+
+  setUp(() {
+    engine = _MockEngine();
+    when(() => engine.isDisposed).thenReturn(false);
+    when(() => engine.sync()).thenAnswer((_) async => const SyncStats());
+    when(
+      () => engine.sync(
+        pushKinds: any(named: 'pushKinds'),
+        pullKinds: any(named: 'pullKinds'),
+      ),
+    ).thenAnswer((_) async => const SyncStats());
+    channel = FakeWakeChannel();
+    woken = [];
+    catchUps = 0;
+    errors = [];
+  });
+
+  SocketWakeListener<GeneratedDatabase> listener({
+    Stream<bool>? authStateChanges,
+    Future<void> Function(String kind)? onWake,
+    Future<void> Function()? catchUp,
+    bool engineDefaults = false,
+  }) => SocketWakeListener<GeneratedDatabase>.channel(
+    channel: channel,
+    engine: engine,
+    authStateChanges: authStateChanges,
+    onWake: engineDefaults ? null : onWake ?? (kind) async => woken.add(kind),
+    catchUp: engineDefaults ? null : catchUp ?? () async => catchUps++,
+    reconnectionDelay: const Duration(seconds: 1),
+    reconnectionDelayMax: const Duration(seconds: 8),
+    randomizationFactor: 0,
+    onError: (error, _, [_]) => errors.add(error),
+  );
+
+  /// Starts [l] with the channel connected and the first catch-up done.
+  void connect(FakeAsync async, SocketWakeListener<GeneratedDatabase> l) {
+    unawaited(l.start());
+    async.flushMicrotasks();
+    channel.accept();
+    async.elapse(_window);
+  }
+
+  group('when to connect', () {
+    test('without an auth stream it connects on start, closes when the app '
+        'is hidden and connects again when it is shown', () {
+      fakeAsync((async) {
+        final l = listener();
+        connect(async, l);
+        expect(channel.connects, 1);
+        expect(catchUps, 1);
+        expect(l.status.value, const WakeLinkStatus(WakeLinkState.connected));
+
+        l.didChangeAppLifecycleState(AppLifecycleState.hidden);
+        async.flushMicrotasks();
+        expect(channel.open, isFalse);
+        expect(l.status.value, WakeLinkStatus.off);
+
+        l
+          ..didChangeAppLifecycleState(AppLifecycleState.paused)
+          ..didChangeAppLifecycleState(AppLifecycleState.hidden)
+          ..didChangeAppLifecycleState(AppLifecycleState.inactive);
+        async.flushMicrotasks();
+        expect(channel.connects, 2);
+        expect(l.status.value.state, WakeLinkState.connecting);
+        unawaited(l.dispose());
+      });
+    });
+
+    test('resuming while signed out opens nothing, asks for nothing and '
+        'syncs nothing', () {
+      fakeAsync((async) {
+        final auth = StreamController<bool>.broadcast();
+        final l = listener(authStateChanges: auth.stream);
+        unawaited(l.start());
+        async.flushMicrotasks();
+
+        l
+          ..didChangeAppLifecycleState(AppLifecycleState.hidden)
+          ..didChangeAppLifecycleState(AppLifecycleState.resumed);
+        async.elapse(const Duration(minutes: 5));
+
+        expect(channel.connects, 0);
+        expect(catchUps, 0);
+        expect(l.status.value, WakeLinkStatus.off);
+
+        auth.add(false);
+        l
+          ..didChangeAppLifecycleState(AppLifecycleState.hidden)
+          ..didChangeAppLifecycleState(AppLifecycleState.resumed);
+        async.elapse(const Duration(minutes: 5));
+        expect(channel.connects, 0);
+
+        auth.add(true);
+        async.flushMicrotasks();
+        expect(channel.connects, 1);
+        unawaited(l.dispose());
+        unawaited(auth.close());
+      });
+    });
+
+    test('inactive is still on screen: a Control Center glance costs no '
+        'handshake and no catch-up', () {
+      fakeAsync((async) {
+        final l = listener();
+        connect(async, l);
+
+        for (var i = 0; i < 3; i++) {
+          l
+            ..didChangeAppLifecycleState(AppLifecycleState.inactive)
+            ..didChangeAppLifecycleState(AppLifecycleState.resumed);
+          async.elapse(_window);
+        }
+
+        expect(channel.connects, 1);
+        expect(channel.disconnects, 0);
+        expect(catchUps, 1);
+        unawaited(l.dispose());
+      });
+    });
+
+    test('a sign-in while connected opens a fresh connection; a sign-out '
+        'closes it and forgets the wakes that have not run', () {
+      fakeAsync((async) {
+        final auth = StreamController<bool>.broadcast();
+        final l = listener(authStateChanges: auth.stream);
+        unawaited(l.start());
+        auth.add(true);
+        async.flushMicrotasks();
+        channel.accept();
+        async.elapse(_window);
+        expect(channel.connects, 1);
+
+        auth.add(true);
+        async.flushMicrotasks();
+        expect(channel.disconnects, 1);
+        expect(channel.connects, 2);
+
+        channel
+          ..accept()
+          ..wake('todos');
+        async.flushMicrotasks();
+        auth.add(false);
+        async.elapse(const Duration(seconds: 5));
+
+        expect(channel.open, isFalse);
+        expect(catchUps, 1, reason: 'the second catch-up had not started');
+        expect(woken, isEmpty);
+        unawaited(l.dispose());
+        unawaited(auth.close());
+      });
+    });
+
+    test('start() twice subscribes once; dispose() closes the channel', () {
+      fakeAsync((async) {
+        final l = listener();
+        unawaited(l.start());
+        unawaited(l.start());
+        async.flushMicrotasks();
+        channel
+          ..accept()
+          ..wake('todos');
+        async.elapse(_window);
+        expect(channel.connects, 1);
+        expect(catchUps, 1);
+
+        unawaited(l.dispose());
+        async.flushMicrotasks();
+        expect(channel.open, isFalse);
+        expect(l.status.value, WakeLinkStatus.off);
+      });
+    });
+  });
+
+  group('wakes', () {
+    test('a burst becomes one onWake per kind', () {
+      fakeAsync((async) {
+        final l = listener();
+        connect(async, l);
+
+        for (var i = 0; i < 5; i++) {
+          channel.wake('todos');
+        }
+        channel.wake('notes');
+        async.elapse(_window);
+
+        expect(woken, ['todos', 'notes']);
+        unawaited(l.dispose());
+      });
+    });
+
+    test('wakes during a run of their kind cause exactly one more run, '
+        'after it', () {
+      fakeAsync((async) {
+        final gate = Completer<void>();
+        var running = 0;
+        var mostAtOnce = 0;
+        final l = listener(
+          onWake: (kind) async {
+            running++;
+            mostAtOnce = running > mostAtOnce ? running : mostAtOnce;
+            woken.add(kind);
+            if (woken.length == 1) await gate.future;
+            running--;
+          },
+        );
+        connect(async, l);
+
+        channel.wake('todos');
+        async.elapse(_window);
+        expect(woken, ['todos']);
+
+        for (var i = 0; i < 3; i++) {
+          channel.wake('todos');
+        }
+        async.elapse(const Duration(seconds: 2));
+        expect(woken, ['todos'], reason: 'not while the first run is going');
+
+        gate.complete();
+        async.elapse(_window);
+        expect(woken, ['todos', 'todos']);
+        expect(mostAtOnce, 1);
+        unawaited(l.dispose());
+      });
+    });
+
+    test('a wake that arrives before the catch-up starts is part of it', () {
+      fakeAsync((async) {
+        final l = listener();
+        unawaited(l.start());
+        async.flushMicrotasks();
+        channel
+          ..accept()
+          ..wake('todos');
+        async.elapse(_window);
+
+        expect(catchUps, 1);
+        expect(woken, isEmpty);
+        unawaited(l.dispose());
+      });
+    });
+
+    test('by default a wake pushes and pulls its kind, and a connect syncs '
+        'everything', () {
+      fakeAsync((async) {
+        final l = listener(engineDefaults: true);
+        connect(async, l);
+        verify(() => engine.sync()).called(1);
+
+        channel.wake('todos');
+        async.elapse(_window);
+
+        final call = verify(
+          () => engine.sync(
+            pushKinds: captureAny(named: 'pushKinds'),
+            pullKinds: captureAny(named: 'pullKinds'),
+          ),
+        )..called(1);
+        expect(call.captured, [
+          {'todos'},
+          {'todos'},
+        ]);
+        unawaited(l.dispose());
+      });
+    });
+
+    test('wake() from elsewhere is collected with the channel\'s wakes', () {
+      fakeAsync((async) {
+        final l = listener();
+        connect(async, l);
+
+        l.wake('notes');
+        channel.wake('notes');
+        async.elapse(_window);
+
+        expect(woken, ['notes']);
+        unawaited(l.dispose());
+      });
+    });
+
+    test('a failing onWake is reported, and the next wake still runs', () {
+      fakeAsync((async) {
+        final l = listener(
+          onWake: (kind) async {
+            woken.add(kind);
+            if (woken.length == 1) throw StateError('pull failed');
+          },
+        );
+        connect(async, l);
+
+        channel.wake('todos');
+        async.elapse(_window);
+        channel.wake('todos');
+        async.elapse(_window);
+
+        expect(woken, ['todos', 'todos']);
+        expect(errors, [isA<StateError>()]);
+        unawaited(l.dispose());
+      });
+    });
+  });
+
+  group('reconnecting', () {
+    test('a kick is retried by the listener after reconnectionDelay, and '
+        'the new connection catches up', () {
+      fakeAsync((async) {
+        final l = listener();
+        connect(async, l);
+
+        channel.drop('io server disconnect');
+        async.flushMicrotasks();
+        expect(
+          l.status.value,
+          const WakeLinkStatus(
+            WakeLinkState.reconnecting,
+            reason: 'io server disconnect',
+            retryIn: Duration(seconds: 1),
+          ),
+        );
+
+        async.elapse(const Duration(milliseconds: 999));
+        expect(channel.connects, 1);
+        async.elapse(const Duration(milliseconds: 1));
+        expect(channel.connects, 2);
+
+        channel.accept();
+        async.elapse(_window);
+        expect(catchUps, 2);
+        expect(l.status.value.state, WakeLinkState.connected);
+        unawaited(l.dispose());
+      });
+    });
+
+    test('a refusal is reported as unauthorized and to onError, and retried '
+        'with doubling delays up to reconnectionDelayMax', () {
+      fakeAsync((async) {
+        final l = listener();
+        unawaited(l.start());
+        async.flushMicrotasks();
+
+        final delays = <Duration?>[];
+        for (var i = 0; i < 5; i++) {
+          channel.drop('not authorized', refused: true);
+          async.flushMicrotasks();
+          delays.add(l.status.value.retryIn);
+          expect(l.status.value.state, WakeLinkState.unauthorized);
+          expect(l.status.value.reason, 'not authorized');
+          async.elapse(l.status.value.retryIn!);
+          expect(channel.connects, i + 2);
+        }
+
+        expect(delays, const [
+          Duration(seconds: 1),
+          Duration(seconds: 2),
+          Duration(seconds: 4),
+          Duration(seconds: 8),
+          Duration(seconds: 8),
+        ]);
+        expect(errors, hasLength(5));
+        expect(errors.first, isA<WakeRefusedException>());
+        unawaited(l.dispose());
+      });
+    });
+
+    test('only a connection that holds for reconnectionDelayMax earns the '
+        'short delay back', () {
+      fakeAsync((async) {
+        final l = listener();
+        unawaited(l.start());
+        async.flushMicrotasks();
+        channel.drop('closed');
+        async.elapse(const Duration(seconds: 1));
+        channel.drop('closed');
+        async.elapse(const Duration(seconds: 2));
+
+        // Up for a second, then kicked: the delays keep growing.
+        channel.accept();
+        async.elapse(const Duration(seconds: 1));
+        channel.drop('io server disconnect');
+        async.flushMicrotasks();
+        expect(l.status.value.retryIn, const Duration(seconds: 4));
+
+        // Up for longer than reconnectionDelayMax: back to the start.
+        async.elapse(const Duration(seconds: 4));
+        channel.accept();
+        async.elapse(const Duration(seconds: 9));
+        channel.drop('io server disconnect');
+        async.flushMicrotasks();
+        expect(l.status.value.retryIn, const Duration(seconds: 1));
+        unawaited(l.dispose());
+      });
+    });
+
+    test('a drop the channel retries by itself is left to it: the listener '
+        'arms no timer of its own', () {
+      fakeAsync((async) {
+        final l = listener();
+        connect(async, l);
+
+        channel.drop('transport close', retrying: true);
+        async.flushMicrotasks();
+        expect(
+          l.status.value,
+          const WakeLinkStatus(
+            WakeLinkState.reconnecting,
+            reason: 'transport close',
+          ),
+        );
+        async.elapse(const Duration(minutes: 10));
+        expect(channel.connects, 1);
+
+        channel.accept();
+        async.elapse(_window);
+        expect(catchUps, 2);
+        unawaited(l.dispose());
+      });
+    });
+
+    test('hiding the app drops a pending retry; showing it connects at '
+        'once', () {
+      fakeAsync((async) {
+        final l = listener();
+        connect(async, l);
+        channel.drop('io server disconnect');
+        async.flushMicrotasks();
+
+        l.didChangeAppLifecycleState(AppLifecycleState.hidden);
+        async.elapse(const Duration(minutes: 1));
+        expect(channel.connects, 1);
+        expect(l.status.value, WakeLinkStatus.off);
+
+        l.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        async.flushMicrotasks();
+        expect(channel.connects, 2);
+        unawaited(l.dispose());
+      });
+    });
+
+    test('a flapping connection catches up once', () {
+      fakeAsync((async) {
+        final l = listener();
+        unawaited(l.start());
+        async.flushMicrotasks();
+        for (var i = 0; i < 3; i++) {
+          channel
+            ..accept()
+            ..drop('transport close', retrying: true);
+          async.elapse(const Duration(milliseconds: 50));
+        }
+        channel.accept();
+        async.elapse(_window);
+
+        expect(catchUps, 1);
+        unawaited(l.dispose());
+      });
+    });
+  });
+
+  group('a disposed engine', () {
+    test('opens nothing and stops the listener', () {
+      fakeAsync((async) {
+        when(() => engine.isDisposed).thenReturn(true);
+        final l = listener();
+        unawaited(l.start());
+        l
+          ..didChangeAppLifecycleState(AppLifecycleState.hidden)
+          ..didChangeAppLifecycleState(AppLifecycleState.resumed);
+        async.elapse(const Duration(minutes: 1));
+
+        expect(channel.connects, 0);
+        expect(l.status.value, WakeLinkStatus.off);
+        verifyNever(() => engine.sync());
+      });
+    });
+
+    test('found at a wake stops the listener without syncing', () {
+      fakeAsync((async) {
+        final l = listener(engineDefaults: true);
+        connect(async, l);
+        clearInteractions(engine);
+        when(() => engine.isDisposed).thenReturn(true);
+
+        channel.wake('todos');
+        async.elapse(_window);
+
+        expect(channel.open, isFalse);
+        expect(l.status.value, WakeLinkStatus.off);
+        verifyNever(
+          () => engine.sync(
+            pushKinds: any(named: 'pushKinds'),
+            pullKinds: any(named: 'pullKinds'),
+          ),
+        );
+      });
+    });
+  });
+
+  test('without an engine, onWake and catchUp are both required', () {
+    expect(
+      () => SocketWakeListener<GeneratedDatabase>.channel(
+        channel: channel,
+        onWake: (_) async {},
+      ),
+      throwsArgumentError,
+    );
+  });
+}

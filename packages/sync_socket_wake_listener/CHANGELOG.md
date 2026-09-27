@@ -5,6 +5,97 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`WakeChannel`: the wire, apart from the policy.** `SocketWakeListener`
+  keeps deciding when to connect, collecting wakes, retrying, following the
+  app lifecycle, catching up and telling the app; a channel only connects,
+  disconnects and reports what arrives. Two ship with the package:
+  `SocketIoWakeChannel` — the socket.io contract as before (`sync:wake` with
+  `{"kind"}`, a room per user, the auth payload of `authProvider`) — and
+  `WebSocketWakeChannel` for a plain WebSocket feed: the app's parser reads
+  the frames, credentials go in the query and, on dart:io, the headers, and
+  `pingInterval` notices a connection that died without a close. It speaks
+  the example backend's `GET /ws` as it is. `SocketWakeListener.channel(...)`
+  takes any channel; the default constructor is socket.io, as before.
+- `SocketWakeListener.status`: a `ValueListenable<WakeLinkStatus>` — `off`,
+  `connecting`, `connected`, `reconnecting` or `unauthorized`, with the reason
+  and the time to the next retry. Also `wake(kind)`, for a wake that arrives
+  some other way, and the `debounce`, `catchUp` and `randomizationFactor`
+  options.
+- `AppLifecycleSyncHandler.autoSyncInterval`; `onError` on
+  `AppLifecycleSyncHandler` and `NetworkSyncHandler`.
+- README and LICENSE.
+
+### Changed
+
+- **Wakes are collected.** Wakes are gathered for `debounce` (300 ms) after
+  the first one, then `onWake` runs once per kind: five writes in a burst are
+  one pull, not five. A kind never runs twice at once, and wakes that arrive
+  during its run cause exactly one more run after it — the engine joins a
+  caller to a run of that kind that is already going, and that run may have
+  pulled before the change.
+- `onWake` is optional; the default pushes and pulls the woken kind.
+- **`inactive` counts as on screen.** A glance at Control Center, the app
+  switcher or a system dialog used to drop the socket and cost a handshake, an
+  auth call and a full sync, twice with `AppLifecycleSyncHandler`. Now
+  `hidden`, `paused` and `detached` close the connection and showing the app
+  opens it; `AppLifecycleSyncHandler` calls `onResume` and `onPause` once per
+  show and hide.
+- **`AppLifecycleSyncHandler` leaves the app's automatic sync alone.** It set
+  the interval to 30 minutes on every resume. Without `autoSyncInterval` it
+  now only catches up; with it, it stops the timer while the app is hidden and
+  restarts it at that interval after the catch-up.
+- **No timer re-creates the socket any more.** The 60-second timer is gone
+  (`reconnectInterval` is deprecated and ignored); it also reset socket.io's
+  backoff on every tick. A dropped transport is socket.io's to retry; a kick,
+  a refusal, a failing auth provider and a closed WebSocket are retried by the
+  listener, from `reconnectionDelay` doubling to `reconnectionDelayMax` with
+  jitter, and back to the start once a connection has held.
+- The listener stops by itself when it finds its engine disposed. This uses
+  `SyncEngine.isDisposed`, so it needs the offline_first_sync_drift release
+  that adds it.
+- `SocketWakeListener` and `AppLifecycleSyncHandler` are `final class`;
+  `AppLifecycleSyncHandler` keeps state now and is no longer `@immutable` or
+  `const`. `NetworkSyncHandler.start()` returns a `Future` (it asks for the
+  current connectivity). `SocketErrorHandler` is an alias of the new
+  `WakeErrorHandler`.
+
+### Fixed
+
+- **A second listener for the same host connected with the first one's
+  credentials.** `socket_io_client` keeps one Manager per host and gave a new
+  socket for it the first socket's options — its path and its auth callback,
+  which could still hold the previous user's token — so after a switch of
+  user the socket could join the old user's room and miss the new user's
+  wakes. Every connection has a Manager of its own now.
+- Resuming while signed out opened a socket, asked for credentials and ran a
+  full sync; nothing happens now until a sign-in.
+- A `sync:wake` sent with an acknowledgement (or with several arguments) was
+  dropped as malformed. It is delivered and acknowledged.
+- A kick by the server and a refusal by its connection middleware were
+  recovered only by the 60-second timer, and a refusal was never reported.
+  Both are retried with backoff now; a refusal reads `unauthorized` in
+  `status` and reaches `onError` as a `WakeRefusedException`.
+- An auth provider that threw left a half-open socket: the transport up, the
+  namespace never connected, nothing retried. It is reported and retried.
+- Setting up the socket was not single-flight: sign-in events, resumes and
+  timer ticks that overlapped could leave a live socket nobody tracked, and a
+  `dispose()` during setup brought one back.
+- Retries and reconnects went on while the app was in the background.
+- `AppLifecycleSyncHandler` with a disposed engine armed a timer that fired
+  into it for as long as the app lived, and threw an unhandled error. Such an
+  engine is left alone now, and the handler detaches.
+- `start()` twice registered two observers (`AppLifecycleSyncHandler`) or
+  two subscriptions (`NetworkSyncHandler`), and `dispose()` removed one.
+- `NetworkSyncHandler` missed the first connection of an app that started
+  offline, when the stream did not report the initial state. It asks
+  `checkConnectivity()` on start.
+- A failing sync started by either handler was an unhandled asynchronous
+  error; it goes to `onError`.
+
 ## [0.2.0] - 2026-09-19
 
 ### Breaking

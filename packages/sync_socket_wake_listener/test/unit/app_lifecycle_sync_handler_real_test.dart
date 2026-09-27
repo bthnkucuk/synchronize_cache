@@ -1,11 +1,10 @@
 // Tests the real AppLifecycleSyncHandler against the Flutter
-// WidgetsBinding. Custom onResume/onPause callbacks are supplied so the
-// SyncEngine is never invoked — full engine wiring is exercised by the
-// integration tests in offline_first_sync_drift.
+// WidgetsBinding, with a mocked SyncEngine — full engine wiring is exercised
+// by the integration tests in offline_first_sync_drift.
 @TestOn('vm')
 library;
 
-import 'dart:ui' show AppLifecycleState;
+import 'dart:async';
 
 import 'package:drift/drift.dart' show GeneratedDatabase;
 import 'package:flutter/widgets.dart';
@@ -28,36 +27,66 @@ void main() {
 
   setUp(() {
     engine = _MockEngine();
+    when(() => engine.isDisposed).thenReturn(false);
+    when(() => engine.sync()).thenAnswer((_) async => const SyncStats());
+    when(() => engine.startAuto(interval: any(named: 'interval')))
+        .thenAnswer((_) {});
+    when(() => engine.stopAuto()).thenAnswer((_) {});
   });
 
   AppLifecycleSyncHandler<GeneratedDatabase> makeHandler({
     void Function()? onResume,
     void Function()? onPause,
+    Duration? autoSyncInterval,
+    void Function(Object error)? onError,
   }) => AppLifecycleSyncHandler<GeneratedDatabase>(
     engine: engine,
+    autoSyncInterval: autoSyncInterval,
     onResume: onResume,
     onPause: onPause,
+    onError: onError == null ? null : (error, _, [_]) => onError(error),
   );
 
   void deliver(AppLifecycleState state, AppLifecycleSyncHandler<dynamic> h) {
     h.didChangeAppLifecycleState(state);
   }
 
+  /// Hidden, and back on screen — the way a phone reports it.
+  void roundTrip(AppLifecycleSyncHandler<dynamic> h) {
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      deliver(state, h);
+    }
+  }
+
   group('lifecycle dispatch (custom callbacks)', () {
-    test('resumed → onResume; pause/detach/inactive/hidden → onPause', () {
+    test('hidden → onPause once; back on screen → onResume once; inactive '
+        'stays on screen', () {
       var resumed = 0;
       var paused = 0;
       final h = makeHandler(onResume: () => resumed++, onPause: () => paused++)
         ..start();
 
+      // A Control Center glance: inactive and back. Still on screen.
+      deliver(AppLifecycleState.inactive, h);
       deliver(AppLifecycleState.resumed, h);
+      expect((resumed, paused), (0, 0));
+
+      deliver(AppLifecycleState.hidden, h);
       deliver(AppLifecycleState.paused, h);
       deliver(AppLifecycleState.detached, h);
-      deliver(AppLifecycleState.inactive, h);
-      deliver(AppLifecycleState.hidden, h);
+      expect((resumed, paused), (0, 1));
 
-      expect(resumed, equals(1));
-      expect(paused, equals(4));
+      deliver(AppLifecycleState.hidden, h);
+      deliver(AppLifecycleState.inactive, h);
+      deliver(AppLifecycleState.resumed, h);
+      expect((resumed, paused), (1, 1));
       h.dispose();
     });
 
@@ -70,42 +99,111 @@ void main() {
       // No exception means start/dispose tolerated double invocation.
     });
 
+    test('start() twice, then dispose(): nothing is left registered with '
+        'the binding', () {
+      final h = makeHandler(onResume: () {}, onPause: () {})
+        ..start()
+        ..start()
+        ..dispose();
+
+      // removeObserver says whether it found one to remove.
+      expect(WidgetsBinding.instance.removeObserver(h), isFalse);
+    });
+
     test('callback errors propagate (Flutter binding catches them)', () {
       final h = makeHandler(
         onResume: () => throw StateError('boom'),
         onPause: () {},
       )..start();
 
+      deliver(AppLifecycleState.hidden, h);
       expect(() => deliver(AppLifecycleState.resumed, h), throwsStateError);
       h.dispose();
     });
   });
 
   group('default lifecycle paths (no custom callbacks)', () {
-    test('resumed calls engine.sync() then engine.startAuto(30 minutes)', () {
-      when(() => engine.sync()).thenAnswer((_) async => const SyncStats());
-      when(() => engine.startAuto(interval: any(named: 'interval')))
-          .thenAnswer((_) {});
-
+    test('back on screen: catches up, and leaves the app\'s automatic sync '
+        'alone', () async {
       final h = makeHandler()..start();
-      deliver(AppLifecycleState.resumed, h);
+      roundTrip(h);
+      await pumpEventQueue();
 
       verify(() => engine.sync()).called(1);
-      verify(() => engine.startAuto(interval: const Duration(minutes: 30)))
+      verifyNever(() => engine.startAuto(interval: any(named: 'interval')));
+      verifyNever(() => engine.stopAuto());
+      h.dispose();
+    });
+
+    test('with autoSyncInterval: hidden stops the automatic sync, and back '
+        'on screen it restarts at that interval after the catch-up', () async {
+      final h = makeHandler(autoSyncInterval: const Duration(minutes: 5))
+        ..start();
+
+      deliver(AppLifecycleState.hidden, h);
+      deliver(AppLifecycleState.paused, h);
+      verify(() => engine.stopAuto()).called(1);
+
+      deliver(AppLifecycleState.resumed, h);
+      await pumpEventQueue();
+      verifyInOrder([
+        () => engine.sync(),
+        () => engine.startAuto(interval: const Duration(minutes: 5)),
+      ]);
+      h.dispose();
+    });
+
+    test('a disposed engine is neither synced nor armed, and the handler '
+        'lets go of the binding', () async {
+      when(() => engine.isDisposed).thenReturn(true);
+      final h = makeHandler(autoSyncInterval: const Duration(minutes: 5))
+        ..start();
+
+      roundTrip(h);
+      await pumpEventQueue();
+      verifyNever(() => engine.sync());
+      verifyNever(() => engine.startAuto(interval: any(named: 'interval')));
+
+      clearInteractions(engine);
+      WidgetsBinding.instance
+        ..handleAppLifecycleStateChanged(AppLifecycleState.hidden)
+        ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await pumpEventQueue();
+      verifyNever(() => engine.stopAuto());
+      verifyNever(() => engine.sync());
+    });
+
+    test('a failing catch-up is reported to onError, not thrown, and the '
+        'timer is still armed', () async {
+      when(() => engine.sync()).thenAnswer((_) async => throw StateError('x'));
+      final errors = <Object>[];
+      final h = makeHandler(
+        autoSyncInterval: const Duration(minutes: 5),
+        onError: errors.add,
+      )..start();
+
+      roundTrip(h);
+      await pumpEventQueue();
+
+      expect(errors, [isA<StateError>()]);
+      verify(() => engine.startAuto(interval: const Duration(minutes: 5)))
           .called(1);
       h.dispose();
     });
 
-    test('paused/detached/inactive/hidden each call engine.stopAuto()', () {
-      when(() => engine.stopAuto()).thenAnswer((_) {});
+    test('a catch-up that ends after the app was hidden again arms no '
+        'timer', () async {
+      final running = Completer<SyncStats>();
+      when(() => engine.sync()).thenAnswer((_) => running.future);
+      final h = makeHandler(autoSyncInterval: const Duration(minutes: 5))
+        ..start();
 
-      final h = makeHandler()..start();
-      deliver(AppLifecycleState.paused, h);
-      deliver(AppLifecycleState.detached, h);
-      deliver(AppLifecycleState.inactive, h);
+      roundTrip(h);
       deliver(AppLifecycleState.hidden, h);
+      running.complete(const SyncStats());
+      await pumpEventQueue();
 
-      verify(() => engine.stopAuto()).called(4);
+      verifyNever(() => engine.startAuto(interval: any(named: 'interval')));
       h.dispose();
     });
   });

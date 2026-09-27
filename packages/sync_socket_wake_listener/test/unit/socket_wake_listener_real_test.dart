@@ -7,8 +7,9 @@
 // mocked and that connect attempt rejects with `Unsupported operation:
 // Mocked response`. We guard those tests with `runZonedGuarded` so the
 // expected connection failure does not crash the test — our assertions
-// fire *before* that async error surfaces. Actual socket connect /
-// `sync:wake` event flow is covered by the payload-parsing replica tests.
+// fire *before* that async error surfaces. The connection itself — connect,
+// catch-up, `sync:wake`, kicks, refusals — is driven against a real
+// socket.io server in socket_io_wake_channel_test.dart.
 @TestOn('vm')
 library;
 
@@ -34,6 +35,7 @@ void main() {
 
   setUp(() {
     engine = _MockEngine();
+    when(() => engine.isDisposed).thenReturn(false);
     authState = StreamController<bool>.broadcast();
     urlCalls = 0;
     pathCalls = 0;

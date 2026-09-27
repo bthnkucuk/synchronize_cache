@@ -1,0 +1,187 @@
+# sync_socket_wake_listener
+
+Wakes an [offline_first_sync_drift](https://pub.dev/packages/offline_first_sync_drift)
+`SyncEngine` when a sync is worth running:
+
+- **when the server says a kind changed** — over socket.io or a plain WebSocket;
+- **when the app comes back on screen**;
+- **when the network comes back.**
+
+Sync in offline_first_sync_drift is a pull: a change made on device A reaches
+device B at B's next sync. While the app is open, this package makes "next"
+mean "within about a second" — without carrying data over the socket. A wake
+says *which kind* changed; the engine's normal pull does the rest, so paging,
+tombstones and conflicts stay on the one code path that knows about them.
+
+## Installation
+
+```yaml
+dependencies:
+  sync_socket_wake_listener: ^0.2.0
+```
+
+## Live updates: `SocketWakeListener`
+
+The listener is the policy — when to connect, collecting wakes, retrying, the
+app lifecycle, the catch-up sync, telling the app. A `WakeChannel` is the
+wire. Two ship with the package.
+
+### Over socket.io (the default constructor)
+
+```dart
+final live = SocketWakeListener<AppDatabase>(
+  urlProvider: () async => 'https://api.example.com',
+  pathProvider: () async => '/realtime.io',
+  // Asked on every handshake, socket.io's own reconnects included.
+  authProvider: () async => {'Authorization': 'Bearer ${await tokens.current()}'},
+  // Must emit the current state to a new listener (FirebaseAuth's
+  // authStateChanges does); otherwise the listener waits for the next change.
+  authStateChanges: signedIn,
+  engine: engine,
+);
+await live.start();
+// …
+await live.dispose();
+```
+
+What the server does:
+
+- Checks the handshake's `auth` — whatever `authProvider` returned — in its
+  connection middleware, and refuses with `next(new Error('…'))`. The listener
+  reports `unauthorized` and retries with backoff, asking `authProvider` again.
+- Puts the socket in a room per user (`uid:{user_id}`) and, **after** a write is
+  committed, emits `sync:wake` with `{"kind": "<kind>"}` to that room. An
+  acknowledgement may be requested; the listener sends it on arrival.
+- Disconnects a socket (`socket.disconnect(true)`) to have it come back with
+  fresh credentials; the listener reconnects with backoff.
+- Does not replay what a disconnected client missed — nothing has to: the
+  listener catches up after every connect.
+
+```js
+io.use(async (socket, next) => {
+  const user = await verify(socket.handshake.auth.Authorization);
+  if (!user) return next(new Error('not authorized'));
+  socket.data.userId = user.id;
+  next();
+});
+io.on('connection', (socket) => socket.join(`uid:${socket.data.userId}`));
+
+// After a write of `userId`'s todos is committed:
+io.to(`uid:${userId}`).emit('sync:wake', { kind: 'todos' });
+```
+
+### Over a plain WebSocket
+
+```dart
+final live = SocketWakeListener<AppDatabase>.channel(
+  channel: WebSocketWakeChannel(
+    url: Uri.parse('wss://api.example.com/ws'),
+    authProvider: () async =>
+        WebSocketAuth(query: {'token': await tokens.current()}),
+    parse: (message) {
+      final frame = jsonDecode(message! as String) as Map<String, Object?>;
+      final kind = frame['kind'];
+      return frame['type'] == 'changed' && kind is String
+          ? WakeMessage(kind)
+          : null;
+    },
+    pingInterval: const Duration(seconds: 30),
+  ),
+  engine: engine,
+);
+```
+
+What the server does:
+
+- Sends frames in any format: `parse` turns a frame into a `WakeMessage`, or
+  into `null` for one that is not a wake. `channel.messages` carries every
+  frame as it arrived, for an app that shows more of the feed.
+- Reads the credentials from the query (`WebSocketAuth.query`, the one way a
+  browser can sign in a WebSocket) or, on dart:io, from the headers
+  (`WebSocketAuth.headers`).
+- Refuses by answering the upgrade with HTTP 401 or 403, or by closing with
+  1008 (policy violation), 4401 or 4403: `unauthorized`, retried with backoff.
+  Any other close is retried with backoff and followed by a catch-up.
+
+The example backend's `GET /ws` (`example/todo_advanced/backend/routes/ws.dart`)
+is such a feed: `{"type": "hello", "clients": 2}` when an app connects, then
+`{"type": "changed", "kind": "todos", "userId": "…", "id": "…", "at": "…"}` for
+every write. The example app follows it this way
+(`example/todo_advanced/frontend/lib/services/live_updates.dart`), reading the
+`hello` count from `channel.messages` on the same connection. `pingInterval`
+(dart:io only) lets the client notice a connection that died without a close;
+a browser keeps its connection alive by itself.
+
+### What the listener does
+
+| | |
+|---|---|
+| **Connects** | while started, signed in and on screen. `inactive` is on screen — a Control Center glance, the app switcher or a system dialog cost nothing. `hidden`, `paused` and `detached` close the connection; showing the app opens it again. A sign-in event opens a fresh connection even while one is up, so the handshake carries the new user's credentials. |
+| **Catches up** | after every connect and reconnect: `catchUp`, by default `engine.sync()`. A connection that flaps catches up once. |
+| **Wakes** | are collected for `debounce` (300 ms) after the first one, then `onWake` runs once per kind — by default `engine.sync(pushKinds: {kind}, pullKinds: {kind})`. A kind never runs twice at once; wakes that arrive during its run cause exactly one more run after it. The engine joins a caller to a run of the same kind that is already going, and that run may have pulled before the change. |
+| **Reconnects** | A dropped transport that socket.io retries is left to socket.io and its backoff. A kick, a refusal, an auth provider that throws and a closed WebSocket are retried by the listener: `reconnectionDelay`, doubling up to `reconnectionDelayMax`, with jitter; back to the start once a connection has held for `reconnectionDelayMax`. Nothing is retried while the app is not on screen. |
+| **Tells the app** | `status` — a `ValueListenable<WakeLinkStatus>`: `off`, `connecting`, `connected`, `reconnecting` or `unauthorized`, with the reason and the time to the next retry. `logger` gets a line per event; `onError` gets what the listener survived, a refusal as a `WakeRefusedException`. |
+| **Stops** | by itself when it finds its engine disposed. |
+
+`live.wake('todos')` feeds a wake that arrived some other way — a push
+message the app receives while in the foreground — into the same collection.
+
+### Another transport
+
+Implement `WakeChannel`: an `events` stream and `connect()` / `disconnect()`.
+Report `WakeChannelConnected`, `WakeReceived`, `WakeChannelError`, and
+`WakeChannelDisconnected(reason, retrying: …, refused: …)` — `retrying: true`
+only when the transport is already trying again by itself. Everything else is
+the listener's.
+
+## Back on screen: `AppLifecycleSyncHandler`
+
+```dart
+final lifecycle = AppLifecycleSyncHandler<AppDatabase>(
+  engine: engine,
+  autoSyncInterval: const Duration(minutes: 5),
+)..start();
+```
+
+When the app is shown again after being hidden, the handler runs
+`engine.sync()`. Given `autoSyncInterval`, it owns the engine's automatic sync:
+stopped while the app is hidden, restarted at that interval after the catch-up.
+Without it, the app's own `startAuto` is left alone. `onResume` / `onPause`
+replace the defaults; they run once per hide and once per show, and
+`inactive` is on screen here too. An engine that was disposed is left alone —
+the handler detaches instead of syncing or arming a timer.
+
+## Back online: `NetworkSyncHandler`
+
+```dart
+final network = NetworkSyncHandler<AppDatabase>(engine: engine)..start();
+```
+
+Runs `engine.sync()` (or `onReconnect`) when a connection appears after a
+period without one; whether the device starts offline is asked once, on
+`start()`. A connection type is a hint, not a promise that the server can be
+reached — a captive portal is Wi-Fi too — and the sync it starts finds out.
+
+## In the background
+
+A socket lives only while the app is on screen. iOS suspends an app a few
+seconds after it leaves the screen and may take its sockets away; Android
+stops telling background apps about connectivity and holds their network
+access in Doze. So the listener closes the connection when the app is hidden,
+and connects and catches up when it is shown.
+
+To sync an app that is not on screen, use what the platform offers: a silent
+push (an FCM data message, an APNs background notification — low priority,
+throttled, not guaranteed; a few an hour on iOS) or periodic work
+(WorkManager, BGTaskScheduler). Their handler calls `engine.sync()`. This
+package does not wrap them.
+
+## Also exported
+
+`serverManagedFields` and `stripServerManagedFields`: the fields a sync server
+owns (`id`, `user_id`, `created_at`, …) and a helper that leaves them out of a
+push payload.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

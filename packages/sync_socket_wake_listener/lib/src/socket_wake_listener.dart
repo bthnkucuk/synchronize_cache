@@ -1,112 +1,190 @@
-import 'dart:async' show StreamSubscription, Timer;
+import 'dart:async';
 import 'dart:ui' show AppLifecycleState;
 
 import 'package:drift/drift.dart' show GeneratedDatabase;
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:flutter/widgets.dart'
     show WidgetsBinding, WidgetsBindingObserver;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
     show SyncEngine;
-import 'package:socket_io_client/socket_io_client.dart' as io;
+import 'package:sync_socket_wake_listener/src/callbacks.dart';
+import 'package:sync_socket_wake_listener/src/internal/backoff.dart';
+import 'package:sync_socket_wake_listener/src/internal/foreground.dart';
+import 'package:sync_socket_wake_listener/src/internal/wake_coalescer.dart';
+import 'package:sync_socket_wake_listener/src/socket_io_wake_channel.dart';
+import 'package:sync_socket_wake_listener/src/wake_channel.dart';
+import 'package:sync_socket_wake_listener/src/wake_link_status.dart';
 
-/// Provides the socket.io server base URL.
-typedef SocketUrlProvider = Future<String> Function();
-
-/// Provides the socket.io path (e.g. `/realtime.io`).
-typedef SocketPathProvider = Future<String> Function();
-
-/// Provides the auth payload sent on socket handshake.
+/// Pulls when the server says a kind changed.
 ///
-/// The server's connect handler reads:
-///   `auth.get("X-Bundle-Identifier")` and `auth.get("Authorization")`.
-/// Include both keys in the returned map.
-typedef SocketAuthProvider = Future<Map<String, Object?>> Function();
-
-/// Hook called for non-fatal info / debug log lines.
-typedef SocketLog = void Function(String message);
-
-/// Hook called when an exception is caught inside the listener.
-typedef SocketErrorHandler = void Function(
-  Object error,
-  StackTrace stackTrace, [
-  String? context,
-]);
-
-/// Listens for `sync:wake` socket.io events and triggers a targeted pull sync.
+/// The policy half of this package; the wire is a [WakeChannel]:
 ///
-/// The server emits `sync:wake` with `{"kind": "<bare-kind-name>"}` to the
-/// room `uid:{user_id}` whenever a server-side write occurs that the client
-/// should pull.  This listener wires that signal to `engine.sync(pullKinds: {kind})`.
+/// - **When to connect.** While started, signed in ([authStateChanges]) and
+///   on screen. `inactive` counts as on screen — a Control Center glance or
+///   the app switcher must not cost a handshake and a sync; `hidden`,
+///   `paused` and `detached` close the connection, and showing the app opens
+///   it again. A sign-in event opens a fresh connection even while one is
+///   up, so the handshake carries a new user's credentials or a refreshed
+///   token.
+/// - **Catching up.** Every connect and reconnect runs `catchUp` (default
+///   `engine.sync()`): what was sent while the app was not connected is not
+///   sent again, by socket.io or by a plain WebSocket feed.
+/// - **Wakes.** Collected for [debounce] after the first one, then one
+///   `onWake` per kind (default: push and pull that kind). A kind never runs
+///   twice at once; wakes that arrive during its run cause one more run
+///   after it — the engine joins a caller to a run of that kind that is
+///   already going, and that run may have pulled before the change.
+/// - **Reconnecting.** A dropped transport that the channel retries by
+///   itself (socket.io) is left to it. A kick by the server, refused
+///   credentials, an auth provider that throws and a closed WebSocket are
+///   retried by the listener: from `reconnectionDelay`, doubling up to
+///   `reconnectionDelayMax`, with jitter, and back to the start once a
+///   connection has held for `reconnectionDelayMax`. In the background
+///   nothing is retried.
+/// - **Telling the app.** [status] — state, reason, next retry — the
+///   `logger`, and `onError`, where a refusal arrives as a
+///   [WakeRefusedException].
 ///
-/// Lifecycle is managed automatically via [WidgetsBindingObserver]:
-/// - App resumes → reconnect socket.
-/// - App pauses/detaches → disconnect socket.
+/// The listener stops by itself when it finds its engine disposed.
 ///
-/// Auth-state changes (sign-in / sign-out) are handled by [authStateChanges]:
-/// - `true` → open socket.
-/// - `false` → close socket.
-///
-/// Config-driven: every external dependency is injected via constructor
-/// callbacks so the class is reusable across apps and easy to fake in tests.
-class SocketWakeListener<DB extends GeneratedDatabase>
+/// The default constructor speaks socket.io, through [SocketIoWakeChannel]:
+/// `sync:wake` events carrying `{"kind": "<kind>"}`, typically emitted to a
+/// room per user such as `uid:{user_id}`. [SocketWakeListener.channel] takes
+/// any channel, such as a `WebSocketWakeChannel` for a plain WebSocket feed.
+final class SocketWakeListener<DB extends GeneratedDatabase>
     with WidgetsBindingObserver {
+  /// A listener on a socket.io server.
+  ///
+  /// [urlProvider] and [pathProvider] are asked before every connection,
+  /// [authProvider] on every handshake (socket.io's own reconnects included)
+  /// — include whatever your server's connection middleware reads. The
+  /// socket is open while [authStateChanges] last said `true`; give a stream
+  /// that emits the current state to a new listener, or the listener waits
+  /// for the next change. [onWake] defaults to a sync of that kind on
+  /// [engine]; `engine.sync()` is the catch-up after every connect.
+  ///
+  /// [reconnectionDelay] and [reconnectionDelayMax] bound socket.io's backoff
+  /// and the listener's own.
   SocketWakeListener({
-    required this.urlProvider,
-    required this.pathProvider,
-    required this.authProvider,
-    required this.authStateChanges,
-    required this.engine,
-    required this.onWake,
-    this.reconnectInterval = const Duration(minutes: 1),
-    this.reconnectionDelay = const Duration(seconds: 2),
-    this.reconnectionDelayMax = const Duration(seconds: 20),
-    this.transports = const ['websocket'],
+    required SocketUrlProvider urlProvider,
+    required SocketPathProvider pathProvider,
+    required SocketAuthProvider authProvider,
+    required Stream<bool> authStateChanges,
+    required SyncEngine<DB> engine,
+    Future<void> Function(String kind)? onWake,
+    // ignore: avoid_unused_constructor_parameters
+    @Deprecated(
+      'Not used: the listener no longer re-creates the socket on a timer; '
+      'it retries with backoff between reconnectionDelay and '
+      'reconnectionDelayMax.',
+    )
+    Duration? reconnectInterval,
+    Duration reconnectionDelay = const Duration(seconds: 2),
+    Duration reconnectionDelayMax = const Duration(seconds: 20),
+    List<String> transports = const ['websocket'],
+    Duration debounce = const Duration(milliseconds: 300),
     SocketLog? logger,
     SocketErrorHandler? onError,
-  }) : _log = logger ?? _noopLog,
-       _onError = onError ?? _noopError;
+  }) : this.channel(
+         channel: SocketIoWakeChannel(
+           urlProvider: urlProvider,
+           pathProvider: pathProvider,
+           authProvider: authProvider,
+           transports: transports,
+           reconnectionDelay: reconnectionDelay,
+           reconnectionDelayMax: reconnectionDelayMax,
+         ),
+         engine: engine,
+         authStateChanges: authStateChanges,
+         onWake: onWake,
+         debounce: debounce,
+         reconnectionDelay: reconnectionDelay,
+         reconnectionDelayMax: reconnectionDelayMax,
+         logger: logger,
+         onError: onError,
+       );
 
-  /// Resolves the socket.io server base URL each time the socket is set up.
-  final SocketUrlProvider urlProvider;
-
-  /// Resolves the socket.io path (e.g. `/realtime.io`).
-  final SocketPathProvider pathProvider;
-
-  /// Resolves the auth payload sent during the socket handshake.
-  final SocketAuthProvider authProvider;
-
-  /// Stream that emits `true` when an authenticated user is present and
-  /// `false` when the user signs out. The listener opens / tears down the
-  /// socket in lock-step with this stream.
-  final Stream<bool> authStateChanges;
-
-  /// The sync engine to drive when a wake signal arrives.
-  final SyncEngine<DB> engine;
-
-  /// Called with the bare kind name every time `sync:wake` fires.
+  /// A listener on any [channel].
   ///
-  /// Default implementation: `engine.sync(pullKinds: {kind})`.  Override to
-  /// add throttling, logging, or error handling around the sync call.
-  final Future<void> Function(String kind) onWake;
+  /// Without [authStateChanges] the listener counts as signed in: right for
+  /// an app that builds one listener per signed-in user. [onWake] runs for a
+  /// woken kind and [catchUp] after every connect; both default to syncs on
+  /// [engine], so without an engine both must be given. A wake that arrives
+  /// before the catch-up starts counts as part of it, so a [catchUp] of your
+  /// own should pull every kind. [randomizationFactor] spreads the
+  /// listener's retry delays, 0 to 1.
+  SocketWakeListener.channel({
+    required this.channel,
+    this.engine,
+    this.authStateChanges,
+    Future<void> Function(String kind)? onWake,
+    Future<void> Function()? catchUp,
+    this.debounce = const Duration(milliseconds: 300),
+    Duration reconnectionDelay = const Duration(seconds: 2),
+    Duration reconnectionDelayMax = const Duration(seconds: 20),
+    double randomizationFactor = 0.5,
+    SocketLog? logger,
+    SocketErrorHandler? onError,
+  }) : _onWake = onWake,
+       _catchUp = catchUp,
+       _log = logger ?? _noopLog,
+       _onError = onError ?? _noopError,
+       _stableAfter = reconnectionDelayMax,
+       _backoff = Backoff(
+         min: reconnectionDelay,
+         max: reconnectionDelayMax,
+         randomizationFactor: randomizationFactor,
+       ) {
+    if (engine == null && (onWake == null || catchUp == null)) {
+      throw ArgumentError(
+        'Without an engine both onWake and catchUp are needed: they are what '
+        'a wake and a reconnect run.',
+      );
+    }
+    _wakes = WakeCoalescer(
+      window: debounce,
+      runKind: _runKind,
+      runAll: _runAll,
+      onError: (error, stackTrace) =>
+          _onError(error, stackTrace, 'SocketWakeListener'),
+    );
+  }
 
-  /// How often to retry connecting after a transient drop.
-  final Duration reconnectInterval;
+  /// The connection this listener drives.
+  final WakeChannel channel;
 
-  /// Initial socket.io reconnection delay.
-  final Duration reconnectionDelay;
+  /// The sync engine a wake and a reconnect sync, unless `onWake` and
+  /// `catchUp` say otherwise.
+  final SyncEngine<DB>? engine;
 
-  /// Maximum socket.io reconnection delay.
-  final Duration reconnectionDelayMax;
+  /// Emits `true` when a user signs in and `false` when they sign out; the
+  /// connection is open only in between. `null`: always signed in.
+  final Stream<bool>? authStateChanges;
 
-  /// Allowed socket.io transports (defaults to `['websocket']`).
-  final List<String> transports;
+  /// How long wakes are collected before a run starts.
+  final Duration debounce;
 
+  final Future<void> Function(String kind)? _onWake;
+  final Future<void> Function()? _catchUp;
   final SocketLog _log;
   final SocketErrorHandler _onError;
+  final Backoff _backoff;
+  final Duration _stableAfter;
+  late final WakeCoalescer _wakes;
 
-  io.Socket? _socket;
-  StreamSubscription<bool>? _authSubscription;
-  Timer? _reconnectionTimer;
+  final _status = ValueNotifier<WakeLinkStatus>(WakeLinkStatus.off);
+
   bool _started = false;
+  bool _signedIn = false;
+  bool _visible = true;
+
+  /// Whether the channel was asked to connect and has not given up since.
+  bool _open = false;
+
+  StreamSubscription<bool>? _authSubscription;
+  StreamSubscription<WakeChannelEvent>? _channelSubscription;
+  Timer? _retryTimer;
+  Timer? _stableTimer;
 
   static void _noopLog(String msg) {}
   static void _noopError(Object err, StackTrace st, [String? ctx]) {}
@@ -115,19 +193,49 @@ class SocketWakeListener<DB extends GeneratedDatabase>
   // Public API
   // ---------------------------------------------------------------------------
 
-  /// Start the listener.  Safe to call multiple times.
+  /// Where the connection stands, for a status line.
+  ValueListenable<WakeLinkStatus> get status => _status;
+
+  /// Start the listener. Calling it again while started does nothing.
   Future<void> start() async {
     if (_started) return;
     _started = true;
+    _signedIn = authStateChanges == null;
+    _visible = isForeground(WidgetsBinding.instance.lifecycleState);
     WidgetsBinding.instance.addObserver(this);
-    await _setupAuthSubscription();
+    _channelSubscription = channel.events.listen(_onChannelEvent);
+    _authSubscription = authStateChanges?.listen(
+      _onAuthState,
+      onError: (Object error, StackTrace stackTrace) =>
+          _onError(error, stackTrace, 'SocketWakeListener authStateChanges'),
+    );
+    _reconcile();
   }
 
-  /// Dispose the listener and release all resources.
+  /// Handles [kind] as if the channel had woken it: for a wake that arrives
+  /// some other way, such as a push message the app receives in the
+  /// foreground. Ignored unless started and signed in.
+  void wake(String kind) {
+    if (_started && _signedIn) _wakes.wake(kind);
+  }
+
+  /// Stops the listener: the connection closes, timers and wakes that have
+  /// not run are dropped. [start] makes it listen again.
   Future<void> dispose() async {
-    WidgetsBinding.instance.removeObserver(this);
-    await _stop();
+    if (!_started) return;
     _started = false;
+    WidgetsBinding.instance.removeObserver(this);
+    // Everything is set going before the first await: a start() in the
+    // meantime must find nothing of this listener's left to undo.
+    final authCancelled = _authSubscription?.cancel();
+    final eventsCancelled = _channelSubscription?.cancel();
+    _authSubscription = null;
+    _channelSubscription = null;
+    _unlink();
+    final disconnected = channel.disconnect();
+    await authCancelled;
+    await eventsCancelled;
+    await disconnected;
   }
 
   // ---------------------------------------------------------------------------
@@ -136,120 +244,170 @@ class SocketWakeListener<DB extends GeneratedDatabase>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    switch (state) {
-      case AppLifecycleState.resumed:
-        _reconnect();
-      case AppLifecycleState.detached:
-      case AppLifecycleState.paused:
-      case AppLifecycleState.inactive:
-      case AppLifecycleState.hidden:
-        _disconnectSocket();
-    }
+    final visible = isForeground(state);
+    if (visible == _visible) return;
+    _visible = visible;
+    if (!_started) return;
+    _log('SocketWakeListener: app ${visible ? 'shown' : 'hidden'} ($state)');
+    _reconcile();
   }
 
   // ---------------------------------------------------------------------------
   // Internal
   // ---------------------------------------------------------------------------
 
-  Future<void> _setupAuthSubscription() async {
-    _authSubscription = authStateChanges.listen((isAuthenticated) async {
-      _clearTimer();
-      await _clearSocket();
-      if (isAuthenticated) {
-        await _setupSocket();
-        _reconnectionTimer = Timer.periodic(reconnectInterval, (_) async {
-          if (_socket?.connected ?? false) return;
-          await _setupSocket();
-        });
-      }
-    });
+  /// Brings the connection in line with what is wanted: open while signed
+  /// in and on screen, closed otherwise. Only ever called when one of those
+  /// changed, so a retry that is due waits for its timer.
+  void _reconcile() {
+    if (!_started) return;
+    final linked = _open || _retryTimer != null;
+    if (_signedIn && _visible) {
+      if (!linked) _connect();
+    } else if (linked) {
+      unawaited(_close());
+    }
   }
 
-  Future<void> _setupSocket() async {
-    await _clearSocket();
+  void _onAuthState(bool signedIn) {
+    if (!_started) return;
+    _signedIn = signedIn;
+    _log('SocketWakeListener: signed ${signedIn ? 'in' : 'out'}');
+    unawaited(signedIn ? _reopen() : _close());
+  }
 
-    final serverUrl = await urlProvider();
-    final realtimePath = await pathProvider();
+  /// A fresh connection, so the handshake carries what the auth provider
+  /// says now.
+  Future<void> _reopen() async {
+    if (_open || _retryTimer != null) await _close();
+    _reconcile();
+  }
 
-    _socket = io.io(
-      serverUrl,
-      io.OptionBuilder()
-          .setTransports(transports)
-          .setPath(realtimePath)
-          .enableAutoConnect()
-          .enableReconnection()
-          .setReconnectionAttempts(double.infinity)
-          .setReconnectionDelay(reconnectionDelay.inMilliseconds)
-          .setReconnectionDelayMax(reconnectionDelayMax.inMilliseconds)
-          .setAuthFn((callback) async {
-            final auth = await authProvider();
-            callback(auth);
-          })
-          .build(),
-    );
-
-    _socket!.onConnect((_) {
-      _log('SocketWakeListener: connected');
-      // Catch up changes that may have happened while disconnected.
-      _catchUpSync();
+  void _connect() {
+    if (_engineGone()) return;
+    _open = true;
+    final previous = _status.value;
+    _setStatus(switch (previous.state) {
+      // Still the reason it went down; the retry is now under way.
+      WakeLinkState.reconnecting || WakeLinkState.unauthorized =>
+        WakeLinkStatus(previous.state, reason: previous.reason),
+      _ => const WakeLinkStatus(WakeLinkState.connecting),
     });
-    _socket!.onDisconnect((_) => _log('SocketWakeListener: disconnected'));
-    _socket!.onConnectError(
-      (e) => _log('SocketWakeListener: connect error $e'),
+    unawaited(
+      channel.connect().catchError((Object error, StackTrace stackTrace) {
+        _onError(error, stackTrace, 'SocketWakeListener connect');
+        _onChannelEvent(WakeChannelDisconnected('$error'));
+      }),
     );
+  }
 
-    _socket!.on('sync:wake', (data) {
-      try {
-        final kind = (data as Map<dynamic, dynamic>?)?['kind'] as String?;
-        if (kind == null || kind.isEmpty) {
-          _log('SocketWakeListener: sync:wake missing kind field — $data');
+  Future<void> _close() async {
+    _unlink();
+    await channel.disconnect();
+  }
+
+  /// Everything of closing that happens at once.
+  void _unlink() {
+    _open = false;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _stableTimer?.cancel();
+    _stableTimer = null;
+    _backoff.reset();
+    _wakes.cancelPending();
+    _setStatus(WakeLinkStatus.off);
+  }
+
+  void _onChannelEvent(WakeChannelEvent event) {
+    // A late event of a connection this listener has closed.
+    if (!_open) return;
+    switch (event) {
+      case WakeChannelConnected():
+        _log('SocketWakeListener: connected');
+        _setStatus(const WakeLinkStatus(WakeLinkState.connected));
+        _stableTimer?.cancel();
+        // Only a connection that holds earns the short delays back: a
+        // server that kicks every client right after the handshake must not
+        // be asked again every [reconnectionDelay].
+        _stableTimer = Timer(_stableAfter, _backoff.reset);
+        // Catch up on what was sent while the app was not connected;
+        // collected like a wake, so a flapping connection catches up once.
+        _wakes.wakeAll();
+      case WakeReceived(:final message):
+        _log('SocketWakeListener: wake kind=${message.kind}');
+        _wakes.wake(message.kind);
+      case WakeChannelDisconnected(:final reason, :final retrying):
+        _stableTimer?.cancel();
+        _stableTimer = null;
+        final state = event.refused
+            ? WakeLinkState.unauthorized
+            : WakeLinkState.reconnecting;
+        if (event.refused) {
+          _onError(
+            WakeRefusedException(reason),
+            StackTrace.current,
+            'SocketWakeListener: the server refused the connection',
+          );
+        }
+        if (retrying) {
+          _log('SocketWakeListener: disconnected ($reason); reconnecting');
+          _setStatus(WakeLinkStatus(state, reason: reason));
           return;
         }
-        _log('SocketWakeListener: sync:wake kind=$kind');
-        onWake(kind).catchError((Object e, StackTrace st) {
-          _onError(e, st, 'SocketWakeListener onWake kind=$kind');
+        final delay = _backoff.next();
+        _log(
+          'SocketWakeListener: disconnected ($reason); retrying in '
+          '${delay.inMilliseconds} ms',
+        );
+        _open = false;
+        _retryTimer = Timer(delay, () {
+          _retryTimer = null;
+          if (_started && _signedIn && _visible) _connect();
         });
-      } catch (e, st) {
-        _onError(e, st, 'SocketWakeListener sync:wake handler data=$data');
-      }
-    });
+        _setStatus(WakeLinkStatus(state, reason: reason, retryIn: delay));
+      case WakeChannelError(:final error, :final stackTrace, :final context):
+        _onError(error, stackTrace, 'SocketWakeListener: $context');
+    }
   }
 
-  Future<void> _catchUpSync() async {
+  Future<void> _runKind(String kind) async {
+    if (_engineGone()) return;
     try {
-      await engine.sync();
-    } catch (e, st) {
-      _onError(e, st, 'SocketWakeListener onConnect catch-up sync');
+      final onWake = _onWake;
+      if (onWake != null) {
+        await onWake(kind);
+      } else {
+        await engine!.sync(pushKinds: {kind}, pullKinds: {kind});
+      }
+    } on Object catch (error, stackTrace) {
+      _onError(error, stackTrace, 'SocketWakeListener onWake kind=$kind');
     }
   }
 
-  Future<void> _clearSocket() async {
-    _socket?.dispose();
-    _socket = null;
-  }
-
-  void _clearTimer() {
-    _reconnectionTimer?.cancel();
-    _reconnectionTimer = null;
-  }
-
-  void _disconnectSocket() {
-    _socket?.disconnect();
-  }
-
-  void _reconnect() {
-    if (!(_socket?.connected ?? false)) {
-      _setupSocket().catchError(
-        (Object e, StackTrace st) =>
-            _onError(e, st, 'SocketWakeListener _reconnect'),
-      );
+  Future<void> _runAll() async {
+    if (_engineGone()) return;
+    try {
+      final catchUp = _catchUp;
+      if (catchUp != null) {
+        await catchUp();
+      } else {
+        await engine!.sync();
+      }
+    } on Object catch (error, stackTrace) {
+      _onError(error, stackTrace, 'SocketWakeListener catch-up sync');
     }
   }
 
-  Future<void> _stop() async {
-    await _authSubscription?.cancel();
-    _authSubscription = null;
-    _clearTimer();
-    await _clearSocket();
+  /// Whether the engine was disposed. It syncs nothing any more, and neither
+  /// does a listener built for it: the listener stops — no socket, no
+  /// retries.
+  bool _engineGone() {
+    final engine = this.engine;
+    if (engine == null || !engine.isDisposed) return false;
+    _log('SocketWakeListener: the engine was disposed; stopping');
+    unawaited(dispose());
+    return true;
   }
+
+  void _setStatus(WakeLinkStatus status) => _status.value = status;
 }

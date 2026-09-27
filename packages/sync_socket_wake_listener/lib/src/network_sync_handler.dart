@@ -1,23 +1,31 @@
-import 'dart:async' show StreamSubscription;
+import 'dart:async' show StreamSubscription, unawaited;
 
 import 'package:connectivity_plus/connectivity_plus.dart'
     show Connectivity, ConnectivityResult;
 import 'package:drift/drift.dart' show GeneratedDatabase;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
     show SyncEngine;
+import 'package:sync_socket_wake_listener/src/callbacks.dart';
 
 /// Triggers a full sync whenever the device regains network connectivity.
 ///
 /// Listens to `Connectivity.onConnectivityChanged` and calls [onReconnect]
 /// (default: full `engine.sync()`) whenever any non-none connectivity type
-/// appears after a period with no connectivity.
+/// appears after a period with no connectivity. Whether the device starts
+/// offline is asked once, on [start]: the stream need not say.
+///
+/// A connectivity type is a hint, not a promise that the server can be
+/// reached (a captive portal is Wi-Fi too); the sync it triggers finds out.
 ///
 /// Call [start] to begin listening and [dispose] to release resources.
 final class NetworkSyncHandler<DB extends GeneratedDatabase> {
+  /// A handler for [engine]; [onReconnect] replaces the default sync, and
+  /// [onError] hears about a sync that failed.
   NetworkSyncHandler({
     required this.engine,
     Connectivity? connectivity,
     this._onReconnect,
+    this._onError,
   }) : _connectivity = connectivity ?? Connectivity();
 
   /// The sync engine to trigger on reconnect.
@@ -25,17 +33,37 @@ final class NetworkSyncHandler<DB extends GeneratedDatabase> {
 
   final Connectivity _connectivity;
   final Future<void> Function()? _onReconnect;
+  final WakeErrorHandler? _onError;
 
   StreamSubscription<List<ConnectivityResult>>? _subscription;
   bool _wasOffline = false;
+
+  /// Whether the stream said anything since [start]: its word is newer than
+  /// the answer to the initial question.
+  bool _heard = false;
 
   // ---------------------------------------------------------------------------
   // Public API
   // ---------------------------------------------------------------------------
 
-  /// Start listening for connectivity changes.
-  void start() {
-    _subscription = _connectivity.onConnectivityChanged.listen(_onChanged);
+  /// Start listening for connectivity changes. Calling it again while
+  /// listening does nothing.
+  Future<void> start() async {
+    if (_subscription != null) return;
+    _heard = false;
+    _wasOffline = false;
+    final subscription = _connectivity.onConnectivityChanged.listen(_onChanged);
+    _subscription = subscription;
+    final List<ConnectivityResult> now;
+    try {
+      now = await _connectivity.checkConnectivity();
+    } on Object catch (error, stackTrace) {
+      _onError?.call(error, stackTrace, 'NetworkSyncHandler checkConnectivity');
+      return;
+    }
+    if (identical(_subscription, subscription) && !_heard) {
+      _wasOffline = _isOffline(now);
+    }
   }
 
   /// Stop listening and release resources.
@@ -49,21 +77,29 @@ final class NetworkSyncHandler<DB extends GeneratedDatabase> {
   // ---------------------------------------------------------------------------
 
   void _onChanged(List<ConnectivityResult> results) {
-    final isOnline = results.any((r) => r != ConnectivityResult.none);
-
-    if (!isOnline) {
+    _heard = true;
+    if (_isOffline(results)) {
       _wasOffline = true;
       return;
     }
+    if (!_wasOffline) return;
+    _wasOffline = false;
+    unawaited(_sync());
+  }
 
-    if (_wasOffline) {
-      _wasOffline = false;
-      final fn = _onReconnect;
-      if (fn != null) {
-        fn();
+  Future<void> _sync() async {
+    try {
+      final onReconnect = _onReconnect;
+      if (onReconnect != null) {
+        await onReconnect();
       } else {
-        engine.sync();
+        await engine.sync();
       }
+    } on Object catch (error, stackTrace) {
+      _onError?.call(error, stackTrace, 'NetworkSyncHandler sync');
     }
   }
+
+  static bool _isOffline(List<ConnectivityResult> results) =>
+      !results.any((r) => r != ConnectivityResult.none);
 }

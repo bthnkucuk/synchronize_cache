@@ -27,6 +27,9 @@ void main() {
     engine = _MockEngine();
     when(() => connectivity.onConnectivityChanged)
         .thenAnswer((_) => controller.stream);
+    // Online when asked at start, unless a test says otherwise.
+    when(() => connectivity.checkConnectivity())
+        .thenAnswer((_) async => const [ConnectivityResult.wifi]);
   });
 
   tearDown(() async {
@@ -41,10 +44,12 @@ void main() {
 
   NetworkSyncHandler<GeneratedDatabase> makeHandler({
     Future<void> Function()? onReconnect,
+    void Function(Object error)? onError,
   }) => NetworkSyncHandler<GeneratedDatabase>(
     engine: engine,
     connectivity: connectivity,
     onReconnect: onReconnect,
+    onError: onError == null ? null : (error, _, [_]) => onError(error),
   );
 
   test('does not call onReconnect on initial online event', () async {
@@ -150,6 +155,66 @@ void main() {
     await emit(const [ConnectivityResult.wifi]);
 
     verify(() => engine.sync()).called(1);
+    handler.dispose();
+  });
+
+  test('starting offline, the first connection syncs although the stream '
+      'never said the device was offline', () async {
+    when(() => connectivity.checkConnectivity())
+        .thenAnswer((_) async => const [ConnectivityResult.none]);
+    var calls = 0;
+    final handler = makeHandler(onReconnect: () async => calls++);
+    await handler.start();
+
+    await emit(const [ConnectivityResult.wifi]);
+
+    expect(calls, equals(1));
+    handler.dispose();
+  });
+
+  test('a change the stream reports before the initial check answers is '
+      'newer than that answer', () async {
+    final answer = Completer<List<ConnectivityResult>>();
+    when(() => connectivity.checkConnectivity())
+        .thenAnswer((_) => answer.future);
+    var calls = 0;
+    final handler = makeHandler(onReconnect: () async => calls++);
+    final started = handler.start();
+
+    await emit(const [ConnectivityResult.wifi]);
+    answer.complete(const [ConnectivityResult.none]);
+    await started;
+    await emit(const [ConnectivityResult.wifi]);
+
+    expect(calls, equals(0));
+    handler.dispose();
+  });
+
+  test(
+    'start() twice listens once: after dispose() nothing is heard',
+    () async {
+      var calls = 0;
+      makeHandler(onReconnect: () async => calls++)
+        ..start()
+        ..start()
+        ..dispose();
+
+      await emit(const [ConnectivityResult.none]);
+      await emit(const [ConnectivityResult.wifi]);
+
+      expect(calls, equals(0));
+    },
+  );
+
+  test('a sync that fails is reported to onError, not thrown', () async {
+    when(() => engine.sync()).thenAnswer((_) async => throw StateError('x'));
+    final errors = <Object>[];
+    final handler = makeHandler(onError: errors.add)..start();
+
+    await emit(const [ConnectivityResult.none]);
+    await emit(const [ConnectivityResult.wifi]);
+
+    expect(errors, [isA<StateError>()]);
     handler.dispose();
   });
 }

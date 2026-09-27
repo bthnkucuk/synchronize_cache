@@ -1,7 +1,8 @@
 name: sync_socket_wake_listener
 description: >
-  Flutter helpers that wake an offline_first_sync_drift SyncEngine in response
-  to socket.io `sync:wake` events, app lifecycle changes, and network reconnects.
+  Flutter helpers that wake an offline_first_sync_drift SyncEngine when the
+  server says data changed (socket.io or a plain WebSocket), when the app
+  comes back on screen, and when the network returns.
 version: 0.2.0
 repository: https://github.com/cherrypick-agency/synchronize_cache
 issue_tracker: https://github.com/cherrypick-agency/synchronize_cache/issues
@@ -10,6 +11,7 @@ resolution: workspace
 topics:
   - sync
   - socket-io
+  - websocket
   - drift
   - offline-first
 
@@ -25,8 +27,10 @@ dependencies:
   meta: ^1.16.0
   offline_first_sync_drift: ^0.2.0
   socket_io_client: ^3.1.6
+  web_socket_channel: ^3.0.3
 
 dev_dependencies:
+  fake_async: ^1.3.3
   flutter_test:
     sdk: flutter
   mocktail: ^1.0.5
