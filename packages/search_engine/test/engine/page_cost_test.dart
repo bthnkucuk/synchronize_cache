@@ -2,7 +2,7 @@
 // worst kind of query: three letters that match half of everything. The
 // assertions compare statement shapes and side-by-side timings, never a
 // number of milliseconds.
-import 'package:drift/drift.dart';
+import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:search_engine/search_engine.dart';
 import 'package:search_engine/src/internal/fts_query.dart';
 import 'package:search_engine/src/internal/query_folding.dart';
@@ -27,9 +27,10 @@ void main() {
   FtsQuery plan({SearchSort sort = SearchSort.relevance}) => FtsQuery(
     query: SearchQuery(text: 'ısı', sort: sort),
     userId: 'u1',
-    table: 'global_search__notes__g0',
     kind: 'notes',
-    generation: 0,
+    branches: const [
+      (table: 'global_search__notes__u7531__g0', generation: 0, scope: 'u1'),
+    ],
     terms: searchableTerms(
       const QueryFolding(foldings: {SearchFolding.turkish}),
       'ısı',
@@ -43,21 +44,17 @@ void main() {
     page.sql.indexOf(') m '),
   );
 
-  /// [page] as it was: the owner checked on the FTS5 `user_id` column inside
-  /// the match, not on the lookup row.
+  /// [page] with the owner checked on the FTS5 `user_id` column inside the
+  /// match — what a single table for every user had to do.
   Statement ownerInsideTheMatch(Statement page) => (
-    sql: page.sql
-        .replaceFirst(
-          'MATCH ?) m ',
-          "MATCH ? AND (user_id = ? OR user_id = '')) m ",
-        )
-        .replaceFirst(" AND l.user_id IN (?, '')", ''),
+    sql: page.sql.replaceFirst(
+      'MATCH ?) m ',
+      "MATCH ? AND (user_id = ? OR user_id = '')) m ",
+    ),
     variables: [
-      page.variables.first,
-      page.variables[3], // the user, moved up next to the match
-      page.variables[1],
-      page.variables[2],
-      ...page.variables.sublist(4),
+      ...page.variables.sublist(0, 3), // owner, generation, match
+      Variable.withString('u1'),
+      ...page.variables.sublist(3),
     ],
   );
 
@@ -80,19 +77,17 @@ void main() {
     expect(totalA, equals(totalB));
   }
 
-  test(
-    'the owner is checked on the lookup row, not on the FTS5 column',
-    () async {
-      final page = plan().page();
+  test("the owner is the table's, checked on the lookup row, never on the "
+      'FTS5 column', () async {
+    final page = plan().page();
 
-      expect(
-        matchOf(page),
-        isNot(contains('user_id')),
-        reason: 'a filter on an UNINDEXED column reads every matching row',
-      );
-      expect(page.sql, contains("l.user_id IN (?, '')"));
-    },
-  );
+    expect(
+      matchOf(page),
+      isNot(contains('user_id')),
+      reason: 'a filter on an UNINDEXED column reads every matching row',
+    );
+    expect(page.sql, contains('l.user_id = m.owner'));
+  });
 
   test('at $_rows documents a page costs less than with the owner checked '
       'inside the match, and answers the same', () async {
@@ -159,10 +154,10 @@ void main() {
   Statement fts5Highlights(FtsQuery plan, List<int> rowids) => (
     sql:
         'SELECT rowid AS fts_rowid, '
-        "highlight(${plan.table}, 2, '<', '>') AS title, "
-        "highlight(${plan.table}, 3, '<', '>') AS description, "
-        "snippet(${plan.table}, 4, '<', '>', '…', 32) AS snippet "
-        'FROM ${plan.table} WHERE ${plan.table} MATCH ? '
+        "highlight(${plan.branches.single.table}, 2, '<', '>') AS title, "
+        "highlight(${plan.branches.single.table}, 3, '<', '>') AS description, "
+        "snippet(${plan.branches.single.table}, 4, '<', '>', '…', 32) AS snippet "
+        'FROM ${plan.branches.single.table} WHERE ${plan.branches.single.table} MATCH ? '
         'AND rowid IN (${List.filled(rowids.length, '?').join(', ')})',
     variables: [
       Variable.withString(plan.match),
@@ -188,7 +183,7 @@ void main() {
           .customSelect(page.sql, variables: page.variables)
           .get();
       final rowids = [for (final row in rows) row.read<int>('fts_rowid')];
-      final texts = plan().texts(rowids);
+      final texts = plan().texts(plan().branches.single, rowids);
       expect(texts.sql, isNot(contains('MATCH')));
       // FTS5 says how it reads a virtual table in its index string: `=` is a
       // lookup by rowid, `M` would be a match.
@@ -208,7 +203,7 @@ void main() {
     final rowids = [for (final row in rows) row.read<int>('fts_rowid')];
     final variants = foldedVariants(plan0.terms);
     final theirs = fts5Highlights(plan0, rowids);
-    final texts = plan0.texts(rowids);
+    final texts = plan0.texts(plan0.branches.single, rowids);
 
     // The same words marked, row by row.
     final marked = {
@@ -266,5 +261,42 @@ void main() {
       '${now.inMicroseconds / 1000} ms, FTS5 highlight() '
       '${then.inMicroseconds / 1000} ms',
     );
+  });
+
+  group('one table per user', () {
+    test("a search reads the user's table and never another user's", () async {
+      final page = plan().page();
+
+      final steps = (await planOf(db, page)).join(' | ');
+      expect(steps, contains('global_search__notes__u7531__g0'));
+      expect(steps, isNot(contains('u7532')), reason: 'u2, had they a table');
+      expect(page.sql, isNot(contains('user_id = ?')));
+    });
+
+    test("at $_rows documents another user's $_rows documents cost a search "
+        'nothing', () async {
+      // The same index in a second database, plus a second user with as many
+      // documents of their own.
+      final crowded = openDatabase();
+      await fillIndex(crowded, rows: _rows);
+      await fillIndex(crowded, rows: _rows, userId: 'u2');
+      final page = plan().page();
+
+      final (alone, together) = await compareMedians(
+        () => run(db, page),
+        () => crowded.customSelect(page.sql, variables: page.variables).get(),
+      );
+
+      // Within noise: the other user's documents are in a table the search
+      // never opens. A filter on one shared table cost 17 ms of 65 here.
+      expect(together, lessThan(alone * 1.25));
+      // Information only.
+      // ignore: avoid_print
+      print(
+        'a page of "ısı" for u1 at ${(await read(page)).$2} matches: alone '
+        '${alone.inMicroseconds / 1000} ms, beside $_rows documents of u2 '
+        '${together.inMicroseconds / 1000} ms',
+      );
+    });
   });
 }

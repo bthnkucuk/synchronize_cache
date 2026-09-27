@@ -81,11 +81,13 @@ final class FtsTables {
     }
   }
 
-  /// Asks SQLite whether the tables of [kinds] are still sound, and returns
-  /// the kinds that are not.
-  Future<Set<String>> verify(Map<String, String> tables) async {
+  /// Asks SQLite whether [tables] are still sound, and returns the kinds
+  /// of those that are not.
+  Future<Set<String>> verify(
+    Iterable<({String kind, String table})> tables,
+  ) async {
     final broken = <String>{};
-    for (final MapEntry(key: kind, value: table) in tables.entries) {
+    for (final (:kind, :table) in tables) {
       try {
         await _db.customStatement(
           "INSERT INTO $table($table, rank) VALUES('integrity-check', 0)",
@@ -99,9 +101,10 @@ final class FtsTables {
     return broken;
   }
 
-  /// A document table of this package, as opposed to the shadow tables FTS5
-  /// keeps beside one (`…_data`, `…_idx`), which go with it when it is
-  /// dropped.
+  /// A document table of this package — of this release or of the one
+  /// before it, which had no user in the name — as opposed to the shadow
+  /// tables FTS5 keeps beside one (`…_data`, `…_idx`), which go with it when
+  /// it is dropped.
   static final RegExp _tablePattern = RegExp(
     r'^global_search__[A-Za-z0-9_]+__g\d+$',
   );

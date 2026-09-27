@@ -7,6 +7,7 @@ import 'package:search_engine/src/tables/search_index.dart' as i2;
 typedef $$SearchIndexTableCreateCompanionBuilder =
     i1.SearchIndexCompanion Function({
       required String kind,
+      required String userId,
       required int liveGeneration,
       i0.Value<int?> buildingGeneration,
       required int storageVersion,
@@ -15,6 +16,7 @@ typedef $$SearchIndexTableCreateCompanionBuilder =
 typedef $$SearchIndexTableUpdateCompanionBuilder =
     i1.SearchIndexCompanion Function({
       i0.Value<String> kind,
+      i0.Value<String> userId,
       i0.Value<int> liveGeneration,
       i0.Value<int?> buildingGeneration,
       i0.Value<int> storageVersion,
@@ -32,6 +34,11 @@ class $$SearchIndexTableFilterComposer
   });
   i0.ColumnFilters<String> get kind => $composableBuilder(
     column: $table.kind,
+    builder: (column) => i0.ColumnFilters(column),
+  );
+
+  i0.ColumnFilters<String> get userId => $composableBuilder(
+    column: $table.userId,
     builder: (column) => i0.ColumnFilters(column),
   );
 
@@ -65,6 +72,11 @@ class $$SearchIndexTableOrderingComposer
     builder: (column) => i0.ColumnOrderings(column),
   );
 
+  i0.ColumnOrderings<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => i0.ColumnOrderings(column),
+  );
+
   i0.ColumnOrderings<int> get liveGeneration => $composableBuilder(
     column: $table.liveGeneration,
     builder: (column) => i0.ColumnOrderings(column),
@@ -92,6 +104,9 @@ class $$SearchIndexTableAnnotationComposer
   });
   i0.GeneratedColumn<String> get kind =>
       $composableBuilder(column: $table.kind, builder: (column) => column);
+
+  i0.GeneratedColumn<String> get userId =>
+      $composableBuilder(column: $table.userId, builder: (column) => column);
 
   i0.GeneratedColumn<int> get liveGeneration => $composableBuilder(
     column: $table.liveGeneration,
@@ -147,12 +162,14 @@ class $$SearchIndexTableTableManager
           updateCompanionCallback:
               ({
                 i0.Value<String> kind = const i0.Value.absent(),
+                i0.Value<String> userId = const i0.Value.absent(),
                 i0.Value<int> liveGeneration = const i0.Value.absent(),
                 i0.Value<int?> buildingGeneration = const i0.Value.absent(),
                 i0.Value<int> storageVersion = const i0.Value.absent(),
                 i0.Value<int> rowid = const i0.Value.absent(),
               }) => i1.SearchIndexCompanion(
                 kind: kind,
+                userId: userId,
                 liveGeneration: liveGeneration,
                 buildingGeneration: buildingGeneration,
                 storageVersion: storageVersion,
@@ -161,12 +178,14 @@ class $$SearchIndexTableTableManager
           createCompanionCallback:
               ({
                 required String kind,
+                required String userId,
                 required int liveGeneration,
                 i0.Value<int?> buildingGeneration = const i0.Value.absent(),
                 required int storageVersion,
                 i0.Value<int> rowid = const i0.Value.absent(),
               }) => i1.SearchIndexCompanion.insert(
                 kind: kind,
+                userId: userId,
                 liveGeneration: liveGeneration,
                 buildingGeneration: buildingGeneration,
                 storageVersion: storageVersion,
@@ -228,6 +247,17 @@ class $SearchIndexTable extends i2.SearchIndex
     type: i0.DriftSqlType.string,
     requiredDuringInsert: true,
   );
+  static const i0.VerificationMeta _userIdMeta = const i0.VerificationMeta(
+    'userId',
+  );
+  @override
+  late final i0.GeneratedColumn<String> userId = i0.GeneratedColumn<String>(
+    'user_id',
+    aliasedName,
+    false,
+    type: i0.DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
   static const i0.VerificationMeta _liveGenerationMeta =
       const i0.VerificationMeta('liveGeneration');
   @override
@@ -262,6 +292,7 @@ class $SearchIndexTable extends i2.SearchIndex
   @override
   List<i0.GeneratedColumn> get $columns => [
     kind,
+    userId,
     liveGeneration,
     buildingGeneration,
     storageVersion,
@@ -285,6 +316,14 @@ class $SearchIndexTable extends i2.SearchIndex
       );
     } else if (isInserting) {
       context.missing(_kindMeta);
+    }
+    if (data.containsKey('user_id')) {
+      context.handle(
+        _userIdMeta,
+        userId.isAcceptableOrUnknown(data['user_id']!, _userIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_userIdMeta);
     }
     if (data.containsKey('live_generation')) {
       context.handle(
@@ -321,7 +360,7 @@ class $SearchIndexTable extends i2.SearchIndex
   }
 
   @override
-  Set<i0.GeneratedColumn> get $primaryKey => {kind};
+  Set<i0.GeneratedColumn> get $primaryKey => {kind, userId};
   @override
   i1.SearchIndexRow map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
@@ -329,6 +368,10 @@ class $SearchIndexTable extends i2.SearchIndex
       kind: attachedDatabase.typeMapping.read(
         i0.DriftSqlType.string,
         data['${effectivePrefix}kind'],
+      )!,
+      userId: attachedDatabase.typeMapping.read(
+        i0.DriftSqlType.string,
+        data['${effectivePrefix}user_id'],
       )!,
       liveGeneration: attachedDatabase.typeMapping.read(
         i0.DriftSqlType.int,
@@ -356,7 +399,10 @@ class SearchIndexRow extends i0.DataClass
   /// The registered kind.
   final String kind;
 
-  /// The generation queries read: `global_search__<kind>__g<n>`.
+  /// The user whose documents the table holds; `''` for the shared ones.
+  final String userId;
+
+  /// The generation queries read: `global_search__<kind>__<user>__g<n>`.
   final int liveGeneration;
 
   /// The generation a rebuild is filling, `null` when none is running. A
@@ -369,6 +415,7 @@ class SearchIndexRow extends i0.DataClass
   final int storageVersion;
   const SearchIndexRow({
     required this.kind,
+    required this.userId,
     required this.liveGeneration,
     this.buildingGeneration,
     required this.storageVersion,
@@ -377,6 +424,7 @@ class SearchIndexRow extends i0.DataClass
   Map<String, i0.Expression> toColumns(bool nullToAbsent) {
     final map = <String, i0.Expression>{};
     map['kind'] = i0.Variable<String>(kind);
+    map['user_id'] = i0.Variable<String>(userId);
     map['live_generation'] = i0.Variable<int>(liveGeneration);
     if (!nullToAbsent || buildingGeneration != null) {
       map['building_generation'] = i0.Variable<int>(buildingGeneration);
@@ -388,6 +436,7 @@ class SearchIndexRow extends i0.DataClass
   i1.SearchIndexCompanion toCompanion(bool nullToAbsent) {
     return i1.SearchIndexCompanion(
       kind: i0.Value(kind),
+      userId: i0.Value(userId),
       liveGeneration: i0.Value(liveGeneration),
       buildingGeneration: buildingGeneration == null && nullToAbsent
           ? const i0.Value.absent()
@@ -403,6 +452,7 @@ class SearchIndexRow extends i0.DataClass
     serializer ??= i0.driftRuntimeOptions.defaultSerializer;
     return SearchIndexRow(
       kind: serializer.fromJson<String>(json['kind']),
+      userId: serializer.fromJson<String>(json['userId']),
       liveGeneration: serializer.fromJson<int>(json['liveGeneration']),
       buildingGeneration: serializer.fromJson<int?>(json['buildingGeneration']),
       storageVersion: serializer.fromJson<int>(json['storageVersion']),
@@ -413,6 +463,7 @@ class SearchIndexRow extends i0.DataClass
     serializer ??= i0.driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
       'kind': serializer.toJson<String>(kind),
+      'userId': serializer.toJson<String>(userId),
       'liveGeneration': serializer.toJson<int>(liveGeneration),
       'buildingGeneration': serializer.toJson<int?>(buildingGeneration),
       'storageVersion': serializer.toJson<int>(storageVersion),
@@ -421,11 +472,13 @@ class SearchIndexRow extends i0.DataClass
 
   i1.SearchIndexRow copyWith({
     String? kind,
+    String? userId,
     int? liveGeneration,
     i0.Value<int?> buildingGeneration = const i0.Value.absent(),
     int? storageVersion,
   }) => i1.SearchIndexRow(
     kind: kind ?? this.kind,
+    userId: userId ?? this.userId,
     liveGeneration: liveGeneration ?? this.liveGeneration,
     buildingGeneration: buildingGeneration.present
         ? buildingGeneration.value
@@ -435,6 +488,7 @@ class SearchIndexRow extends i0.DataClass
   SearchIndexRow copyWithCompanion(i1.SearchIndexCompanion data) {
     return SearchIndexRow(
       kind: data.kind.present ? data.kind.value : this.kind,
+      userId: data.userId.present ? data.userId.value : this.userId,
       liveGeneration: data.liveGeneration.present
           ? data.liveGeneration.value
           : this.liveGeneration,
@@ -451,6 +505,7 @@ class SearchIndexRow extends i0.DataClass
   String toString() {
     return (StringBuffer('SearchIndexRow(')
           ..write('kind: $kind, ')
+          ..write('userId: $userId, ')
           ..write('liveGeneration: $liveGeneration, ')
           ..write('buildingGeneration: $buildingGeneration, ')
           ..write('storageVersion: $storageVersion')
@@ -459,13 +514,19 @@ class SearchIndexRow extends i0.DataClass
   }
 
   @override
-  int get hashCode =>
-      Object.hash(kind, liveGeneration, buildingGeneration, storageVersion);
+  int get hashCode => Object.hash(
+    kind,
+    userId,
+    liveGeneration,
+    buildingGeneration,
+    storageVersion,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is i1.SearchIndexRow &&
           other.kind == this.kind &&
+          other.userId == this.userId &&
           other.liveGeneration == this.liveGeneration &&
           other.buildingGeneration == this.buildingGeneration &&
           other.storageVersion == this.storageVersion);
@@ -473,12 +534,14 @@ class SearchIndexRow extends i0.DataClass
 
 class SearchIndexCompanion extends i0.UpdateCompanion<i1.SearchIndexRow> {
   final i0.Value<String> kind;
+  final i0.Value<String> userId;
   final i0.Value<int> liveGeneration;
   final i0.Value<int?> buildingGeneration;
   final i0.Value<int> storageVersion;
   final i0.Value<int> rowid;
   const SearchIndexCompanion({
     this.kind = const i0.Value.absent(),
+    this.userId = const i0.Value.absent(),
     this.liveGeneration = const i0.Value.absent(),
     this.buildingGeneration = const i0.Value.absent(),
     this.storageVersion = const i0.Value.absent(),
@@ -486,15 +549,18 @@ class SearchIndexCompanion extends i0.UpdateCompanion<i1.SearchIndexRow> {
   });
   SearchIndexCompanion.insert({
     required String kind,
+    required String userId,
     required int liveGeneration,
     this.buildingGeneration = const i0.Value.absent(),
     required int storageVersion,
     this.rowid = const i0.Value.absent(),
   }) : kind = i0.Value(kind),
+       userId = i0.Value(userId),
        liveGeneration = i0.Value(liveGeneration),
        storageVersion = i0.Value(storageVersion);
   static i0.Insertable<i1.SearchIndexRow> custom({
     i0.Expression<String>? kind,
+    i0.Expression<String>? userId,
     i0.Expression<int>? liveGeneration,
     i0.Expression<int>? buildingGeneration,
     i0.Expression<int>? storageVersion,
@@ -502,6 +568,7 @@ class SearchIndexCompanion extends i0.UpdateCompanion<i1.SearchIndexRow> {
   }) {
     return i0.RawValuesInsertable({
       if (kind != null) 'kind': kind,
+      if (userId != null) 'user_id': userId,
       if (liveGeneration != null) 'live_generation': liveGeneration,
       if (buildingGeneration != null) 'building_generation': buildingGeneration,
       if (storageVersion != null) 'storage_version': storageVersion,
@@ -511,6 +578,7 @@ class SearchIndexCompanion extends i0.UpdateCompanion<i1.SearchIndexRow> {
 
   i1.SearchIndexCompanion copyWith({
     i0.Value<String>? kind,
+    i0.Value<String>? userId,
     i0.Value<int>? liveGeneration,
     i0.Value<int?>? buildingGeneration,
     i0.Value<int>? storageVersion,
@@ -518,6 +586,7 @@ class SearchIndexCompanion extends i0.UpdateCompanion<i1.SearchIndexRow> {
   }) {
     return i1.SearchIndexCompanion(
       kind: kind ?? this.kind,
+      userId: userId ?? this.userId,
       liveGeneration: liveGeneration ?? this.liveGeneration,
       buildingGeneration: buildingGeneration ?? this.buildingGeneration,
       storageVersion: storageVersion ?? this.storageVersion,
@@ -530,6 +599,9 @@ class SearchIndexCompanion extends i0.UpdateCompanion<i1.SearchIndexRow> {
     final map = <String, i0.Expression>{};
     if (kind.present) {
       map['kind'] = i0.Variable<String>(kind.value);
+    }
+    if (userId.present) {
+      map['user_id'] = i0.Variable<String>(userId.value);
     }
     if (liveGeneration.present) {
       map['live_generation'] = i0.Variable<int>(liveGeneration.value);
@@ -550,6 +622,7 @@ class SearchIndexCompanion extends i0.UpdateCompanion<i1.SearchIndexRow> {
   String toString() {
     return (StringBuffer('SearchIndexCompanion(')
           ..write('kind: $kind, ')
+          ..write('userId: $userId, ')
           ..write('liveGeneration: $liveGeneration, ')
           ..write('buildingGeneration: $buildingGeneration, ')
           ..write('storageVersion: $storageVersion, ')

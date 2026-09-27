@@ -72,20 +72,65 @@ void main() {
   setUp(() async {
     db = openDatabase();
     index = DriftFtsSearchTransport(db);
-    await index.prepare({'notes', 'article'});
+    await index.prepare({'notes', 'article'}, userId: 'u');
   });
 
-  group('one table per kind', () {
-    test('every registered kind gets one, and nothing else does', () async {
-      final tables = await documentTables(db);
+  group('one table per kind and user', () {
+    test('a table appears with the first document of a kind and user, and '
+        'nothing else is created', () async {
+      expect(
+        await documentTables(db),
+        isEmpty,
+        reason: 'prepared, not written',
+      );
+
+      await index.upsert(document());
+      await index.upsert(document(id: 'a1', kind: 'article'));
+      await index.upsert(document(id: 'theirs', userId: 'other'));
 
       expect(
-        tables,
+        await documentTables(db),
         unorderedEquals(<String>[
-          'global_search__notes__g0',
-          'global_search__article__g0',
+          'global_search__notes__u75__g0',
+          'global_search__article__u75__g0',
+          // `other` in hex: an id may hold anything, an identifier may not.
+          'global_search__notes__u6f74686572__g0',
         ]),
       );
+    });
+
+    test('a search reads the tables of its user and the shared one, never '
+        "another user's", () async {
+      final counter = _Statements();
+      final watched = TestDatabase(
+        NativeDatabase.memory().interceptWith(counter),
+      );
+      addTearDown(watched.close);
+      final scoped = DriftFtsSearchTransport(watched);
+      await scoped.prepare({'notes', 'tags'}, userId: 'u');
+      await scoped.upsert(document(title: 'a note about foxes'));
+      await scoped.upsert(
+        document(id: 'theirs', userId: 'other', title: 'their foxes'),
+      );
+      await scoped.upsert(
+        document(id: 't1', kind: 'tags', userId: '', title: 'foxes tag'),
+      );
+      counter.reset();
+
+      final results = await scoped.search(
+        const SearchQuery(text: 'foxes'),
+        userId: 'u',
+        kinds: const ['notes', 'tags'],
+      );
+
+      expect(results.hits.map((hit) => hit.id), unorderedEquals(['r1', 't1']));
+      final documents = [
+        for (final statement in counter.selects)
+          if (statement.contains('global_search__')) statement,
+      ];
+      expect(documents.join(' '), isNot(contains('u6f74686572')));
+      expect(documents.join(' '), contains('global_search__notes__u75__g0'));
+      expect(documents.join(' '), contains('global_search__tags__shared__g0'));
     });
 
     test('a search of one kind reads that kind and no other', () async {
@@ -95,7 +140,7 @@ void main() {
       );
       addTearDown(watched.close);
       final scoped = DriftFtsSearchTransport(watched);
-      await scoped.prepare({'notes', 'article'});
+      await scoped.prepare({'notes', 'article'}, userId: 'u');
       await scoped.upsert(document(title: 'a note about foxes'));
       await scoped.upsert(
         document(id: 'a1', kind: 'article', title: 'an article about foxes'),
@@ -118,8 +163,8 @@ void main() {
       ];
       expect(documents, hasLength(2));
       for (final statement in documents) {
-        expect(statement, contains('global_search__notes__g0'));
-        expect(statement, isNot(contains('global_search__article__g0')));
+        expect(statement, contains('global_search__notes__u75__g0'));
+        expect(statement, isNot(contains('global_search__article__u75__g0')));
       }
       expect([
         for (final statement in counter.selects)
@@ -145,14 +190,21 @@ void main() {
       );
     });
 
-    test('a kind that is no longer registered loses its table and its '
+    test('a kind that is no longer registered loses its tables and its '
         'lookup rows', () async {
       await index.upsert(document(id: 'a1', kind: 'article', title: 'gone'));
+      await index.upsert(document(title: 'kept'));
 
-      await index.prepare({'notes'});
+      await index.prepare({'notes'}, userId: 'u');
 
-      expect(await documentTables(db), equals(['global_search__notes__g0']));
-      expect(await db.select(db.searchLookup).get(), isEmpty);
+      expect(
+        await documentTables(db),
+        equals(['global_search__notes__u75__g0']),
+      );
+      expect(
+        (await db.select(db.searchLookup).get()).map((row) => row.originalId),
+        equals(['r1']),
+      );
     });
   });
 
@@ -297,7 +349,7 @@ void main() {
         db,
         config: const SearchConfig(watchThrottle: Duration(milliseconds: 5)),
       );
-      await quick.prepare({'notes', 'article'});
+      await quick.prepare({'notes', 'article'}, userId: 'u');
       final pages = <int>[];
       final subscription = quick
           .watchSearch(
@@ -319,12 +371,16 @@ void main() {
   });
 
   group('a page and its total', () {
-    /// A kind with [rows] documents that all match "river".
+    /// A kind with [rows] documents of `u` that all match "river".
     Future<void> riverDocuments(int rows) async {
+      // One document creates the table of `u`; the rows are written straight
+      // into it, with rowids of their own, so it goes again.
+      await index.upsert(document(id: 'seed', title: 'river'));
+      await index.delete(originalId: 'seed', kind: 'notes', userId: 'u');
       await db.customStatement(
         'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n '
         'WHERE i < ?) '
-        'INSERT INTO global_search__notes__g0 (rowid, original_id, user_id, '
+        'INSERT INTO global_search__notes__u75__g0 (rowid, original_id, user_id, '
         "title, description, content) SELECT i, 'n' || i, 'u', "
         "'note ' || i || ' about the river', 'a description', '' FROM n",
         [rows],
@@ -342,9 +398,10 @@ void main() {
     FtsQuery river() => FtsQuery(
       query: const SearchQuery(text: 'river'),
       userId: 'u',
-      table: 'global_search__notes__g0',
       kind: 'notes',
-      generation: 0,
+      branches: const [
+        (table: 'global_search__notes__u75__g0', generation: 0, scope: 'u'),
+      ],
       terms: searchableTerms(const QueryFolding(), 'river'),
       config: const SearchConfig(),
     );

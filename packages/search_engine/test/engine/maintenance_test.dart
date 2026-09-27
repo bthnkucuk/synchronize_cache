@@ -92,6 +92,10 @@ void main() {
     test('optimize is there for an app that wants it', () async {
       final search = engineFor(watched, tables: [watched.notes]);
       await search.start(userId: 'u1');
+      // A table exists once a document was written into it; before that
+      // there is nothing to optimize.
+      await putNote(watched, id: 'n1', title: 'one note');
+      await search.indexNow();
 
       await search.optimize();
 
@@ -109,7 +113,7 @@ void main() {
       // What corruption looks like from the outside: the shadow table that
       // holds the postings is emptied behind SQLite's back.
       await watched.customStatement(
-        'DELETE FROM global_search__notes__g0_data',
+        'DELETE FROM global_search__notes__u7531__g0_data',
       );
 
       final broken = await search.verify();

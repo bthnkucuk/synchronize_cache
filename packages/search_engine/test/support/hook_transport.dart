@@ -59,7 +59,8 @@ final class HookTransport implements SearchTransport {
   }
 
   @override
-  Future<Set<String>> prepare(Set<String> kinds) => _inner.prepare(kinds);
+  Future<Set<String>> prepare(Set<String> kinds, {required String userId}) =>
+      _inner.prepare(kinds, userId: userId);
 
   @override
   Future<void> upsert(SearchDocument document) => _inner.upsert(document);
@@ -84,13 +85,16 @@ final class HookTransport implements SearchTransport {
       _inner.deleteUser(userId: userId);
 
   @override
-  Future<void> beginRebuild(String kind) => _inner.beginRebuild(kind);
+  Future<void> beginRebuild(String kind, {required String userId}) =>
+      _inner.beginRebuild(kind, userId: userId);
 
   @override
-  Future<void> finishRebuild(String kind) => _inner.finishRebuild(kind);
+  Future<void> finishRebuild(String kind, {required String userId}) =>
+      _inner.finishRebuild(kind, userId: userId);
 
   @override
-  bool isRebuilding(String kind) => _inner.isRebuilding(kind);
+  bool isRebuilding(String kind, {required String userId}) =>
+      _inner.isRebuilding(kind, userId: userId);
 
   @override
   Future<void> merge(Iterable<String> kinds) => _inner.merge(kinds);
@@ -99,7 +103,10 @@ final class HookTransport implements SearchTransport {
   Future<void> optimize(Iterable<String> kinds) => _inner.optimize(kinds);
 
   @override
-  Future<Set<String>> verify(Iterable<String> kinds) => _inner.verify(kinds);
+  Future<Set<String>> verify(
+    Iterable<String> kinds, {
+    required String userId,
+  }) => _inner.verify(kinds, userId: userId);
 
   @override
   Future<SearchResults> search(

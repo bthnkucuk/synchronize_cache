@@ -44,7 +44,7 @@ final class EngineLifecycle {
       _state.checkNotDisposed();
       await _detach();
       _announce(userId);
-      await _prepareStorage();
+      await _prepareStorage(userId);
       await _services.triggers.reconcile(_services.bindings.values);
       await _services.backfill.ensureUpToDate(
         userId,
@@ -85,7 +85,7 @@ final class EngineLifecycle {
         await _detach();
         _announce(null);
       }
-      await _prepareStorage();
+      await _prepareStorage(userId);
       await _services.backfill.clear(userId);
     });
   }
@@ -112,10 +112,13 @@ final class EngineLifecycle {
   /// [EngineState.storageRebuilt] until a backfill acts on it, so a [clear]
   /// that prepares the storage does not swallow what the next [start] has to
   /// know.
-  Future<void> _prepareStorage() async {
+  Future<void> _prepareStorage(String userId) async {
     _state.storageRebuilt |= await _db.healSearchStorage();
     _state.staleKinds.addAll(
-      await _services.transport.prepare(_services.bindings.keys.toSet()),
+      await _services.transport.prepare(
+        _services.bindings.keys.toSet(),
+        userId: userId,
+      ),
     );
   }
 

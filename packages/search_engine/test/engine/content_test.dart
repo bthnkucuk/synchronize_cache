@@ -500,7 +500,7 @@ void main() {
         reason: 'what is cut off is not found',
       );
       final stored = await db
-          .customSelect('SELECT content FROM global_search__notes__g0')
+          .customSelect('SELECT content FROM global_search__notes__u7531__g0')
           .getSingle();
       expect(stored.read<String>('content'), hasLength(40));
     });

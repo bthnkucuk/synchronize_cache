@@ -76,10 +76,10 @@ final class IndexStateService {
   /// plan and its numbers.
   ///
   /// The queue is read once, with a filtered count per number, where three
-  /// counts read it three times. A kind that is being rebuilt holds two
-  /// generations of lookup rows; only the live one is what a user can find,
-  /// so only it is counted — a status line that doubled its way through a
-  /// rebuild would be a bug report.
+  /// counts read it three times. A kind that is being rebuilt for a user
+  /// holds two generations of their lookup rows; only the live one is what
+  /// they can find, so only it is counted — a status line that doubled its
+  /// way through a rebuild would be a bug report.
   @visibleForTesting
   Statement stateStatement({required String userId, required int maxTryCount}) {
     final lookup = lookupTableOf(_db);
@@ -93,6 +93,7 @@ final class IndexStateService {
         'SELECT COUNT(*) FROM ${quoteIdentifier(lookup.actualTableName)} l '
         'JOIN ${quoteIdentifier(index.actualTableName)} i '
         'ON i.${_name(i.kind)} = l.${_name(l.kind)} '
+        'AND i.${_name(i.userId)} = l.${_name(l.userId)} '
         'AND i.${_name(i.liveGeneration)} = l.${_name(l.generation)} '
         'WHERE (l.${_name(l.userId)} = ? OR l.${_name(l.userId)} = ?)';
     return (

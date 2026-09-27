@@ -17,9 +17,10 @@ void main() {
     String matchOf(String text) => FtsQuery(
       query: SearchQuery(text: text),
       userId: 'u1',
-      table: 'global_search__notes__g0',
       kind: 'notes',
-      generation: 0,
+      branches: const [
+        (table: 'global_search__notes__u7531__g0', generation: 0, scope: 'u1'),
+      ],
       terms: searchableTerms(const QueryFolding(), text),
       config: const SearchConfig(),
     ).match;
@@ -123,7 +124,7 @@ void main() {
       SearchConfig config = const SearchConfig(),
     }) async {
       final index = DriftFtsSearchTransport(db, config: config);
-      await index.prepare({'notes'});
+      await index.prepare({'notes'}, userId: 'u1');
       for (final MapEntry(key: id, value: title) in titles.entries) {
         await index.upsert(
           SearchDocument(

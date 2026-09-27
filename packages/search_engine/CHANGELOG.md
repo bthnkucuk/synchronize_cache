@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking
 
+- **One FTS5 table per kind *and user*** (`global_search__<kind>__<user>__g<n>`,
+  the shared documents of tables without a user column under `shared`).
+  A search reads one user's postings of one kind and nothing else: the owner
+  filter is gone, and with it the content-row read FTS5 needed for it. On
+  100,000 documents with a three-letter query matching half of them, another
+  user's 100,000 documents cost a search nothing, where one table for
+  everybody cost 17 ms of 65 per kind. `clear(userId:)` drops the user's
+  tables instead of deleting their rows, and `rebuild()` builds the signed-in
+  user's documents again without touching anybody else's — the other users'
+  documents used to go with the swap. Storage version 3: a database of an
+  earlier release is repaired by the next `start()`, which builds the index
+  again from the rows (a one-time cost, like any storage change).
+  `SearchTransport` — the extension point — takes the user: `prepare(kinds,
+  userId:)`, `beginRebuild`/`finishRebuild`/`isRebuilding(kind, userId:)`,
+  `verify(kinds, userId:)`; `search_index` is keyed by `(kind, user_id)`.
 - `SearchConfig.debounce` is now `SearchConfig.indexDebounce`: it is the
   write-side delay before a pass. The search field's delay is
   `results(debounce:)`, which is unchanged.

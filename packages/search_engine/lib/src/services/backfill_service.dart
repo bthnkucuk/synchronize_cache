@@ -49,8 +49,8 @@ final class BackfillService {
   ///
   /// Everything but a first start is built beside the live index and swapped
   /// in once every row of it has been tried, so a kind never answers with
-  /// nothing — or with half of what it had — while it is rebuilt. Other users' documents of such a kind go with the swap; their
-  /// state is dropped here, so their next `start()` fills them in again.
+  /// nothing — or with half of what it had — while it is rebuilt. Other
+  /// users' documents live in tables of their own and are not touched.
   /// [storageRebuilt] says that the package's own tables were just created
   /// again, so every kind starts from nothing however long the app has been
   /// installed — what the app hears is why, not "first start".
@@ -88,7 +88,7 @@ final class BackfillService {
       if (reason == null) continue;
       reasons.putIfAbsent(reason, () => {}).add(binding.kind);
       // An empty table has no hole to avoid and nothing to swap.
-      if (!empty) await _beside(binding.kind);
+      if (!empty) await _beside(binding.kind, scope);
       await _queue.enqueueAll(binding: binding, userId: scope, now: now);
       await _state.writeState(
         userId: scope,
@@ -121,7 +121,7 @@ final class BackfillService {
 
     for (final binding in bindings) {
       final scope = binding.userScope(userId);
-      await _beside(binding.kind);
+      await _beside(binding.kind, scope);
       await _queue.enqueueAll(binding: binding, userId: scope, now: now);
       await _state.writeState(
         userId: scope,
@@ -132,13 +132,10 @@ final class BackfillService {
     }
   }
 
-  /// Starts a new generation of [kind] and forgets what every user had
-  /// indexed of it: the swap keeps only what was written into the new table,
-  /// so the others fill theirs in when they next sign in.
-  Future<void> _beside(String kind) async {
-    await _transport.beginRebuild(kind);
-    await _state.forgetKindEverywhere(kind);
-  }
+  /// Starts a new generation of [kind] for [scope] — one user's documents,
+  /// or the shared ones; nobody else's table is involved.
+  Future<void> _beside(String kind, String scope) =>
+      _transport.beginRebuild(kind, userId: scope);
 
   /// Removes everything that belongs to [userId]: documents, queued rows and
   /// what the engine remembers about them.

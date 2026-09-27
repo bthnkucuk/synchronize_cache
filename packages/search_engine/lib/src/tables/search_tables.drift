@@ -10,11 +10,12 @@
 -- `await resetSearchSchema(m);` — the index is derived data, and the engine
 -- rebuilds it from the source tables on the next `start()`.
 --
--- The documents themselves are NOT here: every kind gets its own FTS5 table
--- (`global_search__<kind>__g<n>`), which the engine creates, drops and swaps
--- at runtime, the way it does with its triggers. A search of one kind then
--- reads one kind's postings instead of filtering the whole corpus — the
--- difference between 15 ms and 0.4 ms on 20k documents.
+-- The documents themselves are NOT here: every kind and user gets an FTS5
+-- table of its own (`global_search__<kind>__<user>__g<n>`), which the engine
+-- creates, drops and swaps at runtime, the way it does with its triggers. A
+-- search then reads one user's postings of one kind instead of filtering the
+-- whole corpus — the difference between 15 ms and 0.4 ms on 20k documents,
+-- and no owner filter at all.
 
 import 'search_index.dart';
 import 'search_lookup.dart';

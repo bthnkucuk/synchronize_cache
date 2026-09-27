@@ -60,5 +60,5 @@ void checkSearchDatabase(GeneratedDatabase db) {
   );
 }
 
-/// A kind ends up in an SQL identifier (`global_search__<kind>__g0`).
+/// A kind ends up in an SQL identifier (`global_search__<kind>__<user>__g0`).
 final RegExp _kindPattern = RegExp(r'^[A-Za-z0-9_]+$');

@@ -341,7 +341,7 @@ void main() {
       "generation) SELECT 'n' || i, 'notes', 'u1', i, 0 FROM n",
       [rows],
     );
-    await DriftFtsSearchTransport(db).prepare({'notes'});
+    await DriftFtsSearchTransport(db).prepare({'notes'}, userId: 'u1');
     final onePass = IndexStateService(
       db,
       throttle: _throttle,

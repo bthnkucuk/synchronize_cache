@@ -17,11 +17,11 @@ import 'package:search_engine/src/models/search_results.dart';
 /// inside this package, next to the model it depends on.
 abstract interface class const SearchTransport() {
   /// Makes the backend ready for exactly these [kinds] and returns the ones
-  /// whose documents have to be written again — a rebuild that was
-  /// interrupted, or an index the package wrote in an older layout.
+  /// [userId] has to write again — a rebuild of theirs that was interrupted,
+  /// or an index the package wrote in an older layout.
   ///
   /// Called by `start()`, before anything is indexed.
-  Future<Set<String>> prepare(Set<String> kinds);
+  Future<Set<String>> prepare(Set<String> kinds, {required String userId});
 
   /// Insert (or replace) the whole [document], `content` included.
   Future<void> upsert(SearchDocument document);
@@ -63,23 +63,24 @@ abstract interface class const SearchTransport() {
   /// Remove every document of [userId], whatever kind it is — a sign-out
   /// that wipes the account, or the hand-off from an anonymous user to a
   /// real one. Other users, and the shared documents stored without a user,
-  /// stay.
+  /// stay. Cheap: a user's documents are tables of their own, which go.
   Future<void> deleteUser({required String userId});
 
-  /// Start writing [kind] somewhere new while the old documents keep
-  /// answering searches — all of them, until [finishRebuild] swaps the two.
+  /// Start writing [userId]'s documents of [kind] somewhere new while the
+  /// old ones keep answering searches — all of them, until [finishRebuild]
+  /// swaps the two. Nobody else's documents are touched.
   ///
   /// A backend that cannot do this should make [beginRebuild] throw
-  /// everything of that kind away instead — a hole in the results is the
-  /// price, and the engine fills it as fast as it can.
-  Future<void> beginRebuild(String kind);
+  /// everything of that kind and user away instead — a hole in the results
+  /// is the price, and the engine fills it as fast as it can.
+  Future<void> beginRebuild(String kind, {required String userId});
 
   /// See [beginRebuild]. Must be atomic: a search sees all of the old
   /// documents or all of the new ones.
-  Future<void> finishRebuild(String kind);
+  Future<void> finishRebuild(String kind, {required String userId});
 
-  /// Whether a rebuild of [kind] is under way.
-  bool isRebuilding(String kind);
+  /// Whether a rebuild of [kind] for [userId] is under way.
+  bool isRebuilding(String kind, {required String userId});
 
   /// Run [writes] — the writes of one whole batch — as a single unit of
   /// work. A backend with transactions should use one: a first sync writes
@@ -94,8 +95,9 @@ abstract interface class const SearchTransport() {
   /// while it runs.
   Future<void> optimize(Iterable<String> kinds);
 
-  /// Check the index of [kinds] and return those that are damaged.
-  Future<Set<String>> verify(Iterable<String> kinds);
+  /// Check what [userId] searches of [kinds] — their own documents and the
+  /// shared ones — and return the kinds that are damaged.
+  Future<Set<String>> verify(Iterable<String> kinds, {required String userId});
 
   /// Runs [query] over [kinds], in that order, for [userId].
   ///

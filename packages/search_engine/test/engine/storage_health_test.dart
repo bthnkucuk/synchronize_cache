@@ -5,6 +5,7 @@
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
 import 'package:search_engine/search_engine.dart';
+import 'package:search_engine/src/internal/fts_tables.dart';
 import 'package:test/test.dart';
 
 import '../support/harness.dart';
@@ -55,6 +56,24 @@ Future<void> degradeToPreviousLookup(TestDatabase db) async {
   ]) {
     await db.customStatement(statement);
   }
+}
+
+/// The `search_index` of the release before this one, keyed by kind alone,
+/// with the one FTS5 table per kind it described.
+Future<void> degradeToPreviousIndex(TestDatabase db) async {
+  for (final statement in [
+    'DROP TABLE search_index',
+    'CREATE TABLE search_index ('
+        '"kind" TEXT NOT NULL, '
+        '"live_generation" INTEGER NOT NULL, '
+        '"building_generation" INTEGER NULL, '
+        '"storage_version" INTEGER NOT NULL, '
+        'PRIMARY KEY ("kind"))',
+    "INSERT INTO search_index VALUES ('notes', 0, NULL, 2)",
+  ]) {
+    await db.customStatement(statement);
+  }
+  await FtsTables(db).create('global_search__notes__g0');
 }
 
 /// The columns of [table] that SQLite has in its primary key.
@@ -159,5 +178,24 @@ void main() {
       reason: 'nothing is dropped and nothing is created again',
     );
     expect(await hits(second, 'foxes'), equals(['n1']));
+  });
+
+  test('an index table of the previous release — one table per kind, keyed '
+      'by kind — is rebuilt as one per kind and user', () async {
+    await degradeToPreviousIndex(db);
+    await putNote(db, id: 'n1', title: 'a note about foxes');
+    final search = engineFor(db, tables: [db.notes]);
+
+    await search.start(userId: 'u1');
+    await search.indexNow();
+
+    expect(await keyOf(db, 'search_index'), equals({'kind', 'user_id'}));
+    expect(
+      await documentTables(db),
+      equals(['global_search__notes__u7531__g0']),
+      reason: 'the old table went with the repair',
+    );
+    expect(search.lastRebuild?.reason, equals(RebuildReason.storageVersion));
+    expect(await hits(search, 'foxes'), equals(['n1']));
   });
 }

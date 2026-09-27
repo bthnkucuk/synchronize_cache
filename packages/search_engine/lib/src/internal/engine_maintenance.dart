@@ -57,10 +57,11 @@ final class EngineMaintenance {
 
   /// `SearchEngine.verify`.
   Future<Set<String>> verify({Set<String>? kinds}) async {
-    final broken = await _services.transport.verify(kinds ?? _requireKinds());
-    if (broken.isNotEmpty && _state.userId != null) {
-      await rebuild(kinds: broken);
-    }
+    final broken = await _services.transport.verify(
+      kinds ?? _requireKinds(),
+      userId: _state.requireUser('verify()'),
+    );
+    if (broken.isNotEmpty) await rebuild(kinds: broken);
     return broken;
   }
 

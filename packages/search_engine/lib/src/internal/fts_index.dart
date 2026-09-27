@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:search_engine/src/internal/fts_tables.dart';
@@ -8,8 +10,6 @@ import 'package:search_engine/src/tables/search_index.dart';
 import 'package:search_engine/src/tables/search_index.drift.dart';
 import 'package:search_engine/src/tables/search_lookup.dart';
 import 'package:search_engine/src/tables/search_lookup.drift.dart';
-import 'package:search_engine/src/tables/search_state.dart';
-import 'package:search_engine/src/tables/search_state.drift.dart';
 
 /// What a document is made of in SQLite, in this order. `original_id` and
 /// `user_id` are stored but not tokenized: they are what a hit carries back,
@@ -27,44 +27,64 @@ const List<String> _columns = [
 /// is written again from the rows.
 ///
 /// 2: `generation` is part of the `search_lookup` key, so the two generations
-/// of a rebuild coexist. A database of an earlier version is repaired by
+/// of a rebuild coexist.
+/// 3: one table per kind *and user*, and `search_index` keyed by `(kind,
+/// user_id)`. A database of an earlier version is repaired by
 /// `SearchEngine.start()` itself.
 @internal
-const int searchStorageVersion = 2;
+const int searchStorageVersion = 3;
 
-/// The FTS5 tables — one per kind, generation by generation.
+/// One FTS5 table a search reads: its name, the generation its lookup rows
+/// carry, and whose documents it holds — a user id, or `''` for the shared
+/// ones.
+@internal
+typedef IndexTable = ({String table, int generation, String scope});
+
+/// A kind and whose documents: what one FTS5 table (per generation) holds.
+typedef _Slot = ({String kind, String scope});
+
+/// The FTS5 tables — one per kind and user, generation by generation.
 ///
 /// One table per kind is the difference between reading one kind's postings
 /// and reading the whole corpus before filtering it: 0.4 ms against 15 ms on
-/// 20k documents, and worse than that on the web. The tables are runtime
-/// objects like the triggers, so [reconcile] creates what the registration
-/// needs and drops what it does not.
+/// 20k documents, and worse than that on the web. One table per user on top
+/// of that is what makes the owner filter disappear: an `UNINDEXED` column
+/// is read from the content row, so a filter on it loaded the text of every
+/// matching document. The tables are runtime objects like the triggers, so
+/// [reconcile] creates what the rows of `search_index` say and drops what
+/// they do not, and a table is created the moment the first document of a
+/// kind and user is written.
 ///
 /// A kind is rebuilt beside its live table, in the next generation, and the
 /// two are swapped in one transaction once every row has had its turn. A
 /// search therefore never falls into a hole while a rebuild runs, and never
 /// into half an index either: the lookup rows of the two generations are
 /// rows of their own, so what the live one answers until the swap is exactly
-/// what it answered before, writes of the meantime included.
+/// what it answered before, writes of the meantime included. A rebuild is
+/// one user's: nobody else's table is touched.
 @internal
 final class FtsIndex {
   FtsIndex(this._db)
     : _tables = FtsTables(_db),
       _lookup = _db.searchLookupTable,
-      _index = searchIndexTable(_db),
-      _state = searchStateTable(_db);
+      _index = searchIndexTable(_db);
 
   final SearchDatabaseMixin _db;
   final FtsTables _tables;
   final TableInfo<SearchLookup, SearchLookupData> _lookup;
   final TableInfo<SearchIndex, SearchIndexRow> _index;
-  final TableInfo<SearchState, SearchStateRow> _state;
 
-  final Map<String, ({int live, int? building})> _generations = {};
+  final Map<_Slot, ({int live, int? building})> _generations = {};
 
-  /// The table name of one generation of [kind].
-  static String tableOf(String kind, int generation) =>
-      'global_search__${kind}__g$generation';
+  /// The table name of one generation of [kind] for [scope].
+  static String tableOf(String kind, String scope, int generation) =>
+      'global_search__${kind}__${scopeKey(scope)}__g$generation';
+
+  /// The user in a table name: `shared` for `''`, otherwise the bytes of the
+  /// id in hex — an id may hold anything, an identifier may not.
+  static String scopeKey(String scope) => scope.isEmpty
+      ? 'shared'
+      : 'u${utf8.encode(scope).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
 
   /// What a watch of [kind] listens to.
   ///
@@ -78,147 +98,123 @@ final class FtsIndex {
   void announce(String kind) =>
       _db.notifyUpdates({TableUpdate(channelOf(kind))});
 
-  /// Whether [kind] is being rebuilt right now.
-  bool isRebuilding(String kind) => _generations[kind]?.building != null;
+  /// Whether [kind] is being rebuilt for [userId] right now.
+  bool isRebuilding(String kind, {required String userId}) =>
+      _generations[(kind: kind, scope: userId)]?.building != null;
 
-  /// Every kind that has an index table.
-  Iterable<String> get kinds => _generations.keys;
-
-  /// The table a search reads for [kind].
-  String? readTable(String kind) => switch (_generations[kind]) {
-    final state? => tableOf(kind, state.live),
-    null => null,
+  /// Every kind that has an index table, for anybody.
+  Iterable<String> get kinds => {
+    for (final slot in _generations.keys) slot.kind,
   };
 
-  /// The generation a search of [kind] reads, for the lookup rows that
-  /// belong to it.
-  int? liveGeneration(String kind) => _generations[kind]?.live;
-
-  /// The table and generation a search of [kind] has to read, as the
-  /// database has them at this moment — `null` when the kind has no index.
+  /// The tables a search of [kind] reads for [userId] — the user's own and
+  /// the shared one, those that exist — as the database has them at this
+  /// moment. The user's own comes first.
   ///
-  /// Read from the row the swap flips, not from the map in this object: the
+  /// Read from the rows the swap flips, not from the map in this object: the
   /// map is updated after the swap's transaction has committed, so a search
   /// that took a generation from it can be left holding the name of a table
   /// that is already dropped. Called inside the transaction that then runs
   /// the search, which is what keeps the answer true until it commits.
-  Future<({String table, int generation})?> liveOf(String kind) async {
-    final row = await (_db.select(
+  Future<List<IndexTable>> liveOf(String kind, {required String userId}) async {
+    final rows = await (_db.select(
       _index,
-    )..where((t) => t.kind.equals(kind))).getSingleOrNull();
-    return switch (row) {
-      final row? => (
-        table: tableOf(kind, row.liveGeneration),
-        generation: row.liveGeneration,
-      ),
-      null => null,
-    };
+    )..where((t) => t.kind.equals(kind) & t.userId.isIn({userId, ''}))).get();
+    rows.sort(
+      (a, b) =>
+          (a.userId == userId ? 0 : 1).compareTo(b.userId == userId ? 0 : 1),
+    );
+    return [
+      for (final row in rows)
+        (
+          table: tableOf(kind, row.userId, row.liveGeneration),
+          generation: row.liveGeneration,
+          scope: row.userId,
+        ),
+    ];
   }
 
-  /// The table the engine writes [kind] into: the one being built while a
-  /// rebuild runs, the live one otherwise.
-  String? writeTable(String kind) => switch (_generations[kind]) {
-    final state? => tableOf(kind, state.building ?? state.live),
-    null => null,
-  };
-
-  int? _writeGeneration(String kind) => switch (_generations[kind]) {
-    final state? => state.building ?? state.live,
-    null => null,
-  };
-
-  /// Makes the database hold exactly the tables [kinds] need, and says which
-  /// of them have to be filled again: a rebuild that was interrupted, and a
-  /// kind whose tables were written by another [searchStorageVersion].
+  /// Makes the database hold the tables its `search_index` rows describe, of
+  /// [kinds] and nothing else, and says which kinds [userId] has to write
+  /// again: a rebuild of theirs — or of the shared documents — that was
+  /// interrupted, and tables written by another [searchStorageVersion].
   ///
   /// Everything else of this package's tables goes: the kinds an app no
   /// longer registers, the generations a swap did not get to drop, and the
-  /// lookup rows that belonged to them.
-  Future<Set<String>> reconcile(Set<String> kinds) async {
+  /// lookup rows that belonged to them. Another user's interrupted rebuild is
+  /// abandoned — their live table answers on — and their tables of an older
+  /// version wait for their next start.
+  Future<Set<String>> reconcile(
+    Set<String> kinds, {
+    required String userId,
+  }) async {
     _generations.clear();
-    final rows = {
-      for (final row in await _db.select(_index).get()) row.kind: row,
-    };
     final stale = <String>{};
+    final expected = <String>{};
 
-    for (final kind in kinds) {
-      final row = rows[kind];
-      if (row == null) {
-        // No table yet, so there is nothing to keep answering while one is
-        // filled: this is a first start, not a rebuild. What any user had
-        // indexed of this kind went with the table that is missing, so what
-        // the engine remembers about it goes too.
-        await _tables.create(tableOf(kind, 0));
-        await _db
-            .into(_index)
-            .insertOnConflictUpdate(
-              SearchIndexCompanion.insert(
-                kind: kind,
-                liveGeneration: 0,
-                storageVersion: searchStorageVersion,
-              ),
-            );
-        await _db.customStatement(
-          'DELETE FROM ${_state.actualTableName} WHERE kind = ?',
-          [kind],
-        );
-        _generations[kind] = (live: 0, building: null);
+    for (final row in await _db.select(_index).get()) {
+      if (!kinds.contains(row.kind)) {
+        await _dropRow(row);
         continue;
       }
-
-      _generations[kind] = (live: row.liveGeneration, building: null);
+      final slot = (kind: row.kind, scope: row.userId);
+      _generations[slot] = (live: row.liveGeneration, building: null);
       // A table a migration dropped, or one that was never created.
-      await _tables.create(tableOf(kind, row.liveGeneration));
-      if (row.buildingGeneration != null) {
+      final live = tableOf(row.kind, row.userId, row.liveGeneration);
+      await _tables.create(live);
+      expected.add(live);
+
+      final mine = row.userId == userId || row.userId.isEmpty;
+      if (row.buildingGeneration case final building?) {
         // A rebuild that did not finish. The live table still answers; throw
-        // the half-written one away and start over.
-        await _tables.drop(tableOf(kind, row.buildingGeneration!));
-        await _clearBuilding(kind);
-        stale.add(kind);
+        // the half-written one away and, for the user it belonged to, start
+        // over.
+        await _tables.drop(tableOf(row.kind, row.userId, building));
+        await _clearBuilding(slot);
+        if (mine) stale.add(row.kind);
       }
-      if (row.storageVersion != searchStorageVersion) stale.add(kind);
+      if (mine && row.storageVersion != searchStorageVersion) {
+        stale.add(row.kind);
+      }
     }
 
-    await _tables.dropUnexpected({
-      for (final kind in kinds)
-        for (final generation in _bothGenerations(kind))
-          tableOf(kind, generation),
-    });
-    for (final kind in rows.keys.where((kind) => !kinds.contains(kind))) {
-      await (_db.delete(_index)..where((t) => t.kind.equals(kind))).go();
-      await (_db.delete(_lookup)..where((t) => t.kind.equals(kind))).go();
-    }
-
+    await _tables.dropUnexpected(expected);
     return stale;
   }
 
-  /// Starts a rebuild of [kind]: an empty table beside the live one, which
-  /// keeps answering until [finishRebuild] swaps them.
-  Future<void> beginRebuild(String kind) async {
-    final state = _generations[kind];
+  /// Starts a rebuild of [kind] for [userId]: an empty table beside the live
+  /// one, which keeps answering until [finishRebuild] swaps them. Nothing to
+  /// do while the user has no table of the kind — there is no hole to avoid.
+  Future<void> beginRebuild(String kind, {required String userId}) async {
+    final slot = (kind: kind, scope: userId);
+    final state = _generations[slot];
     if (state == null || state.building != null) return;
     final building = state.live + 1;
-    await _tables.create(tableOf(kind, building));
-    await (_db.update(_index)..where((t) => t.kind.equals(kind))).write(
+    await _tables.create(tableOf(kind, userId, building));
+    await (_db.update(_index)..where((t) => _isSlot(t, slot))).write(
       SearchIndexCompanion(buildingGeneration: Value(building)),
     );
-    _generations[kind] = (live: state.live, building: building);
+    _generations[slot] = (live: state.live, building: building);
   }
 
   /// Swaps the new table in — in one transaction, so a search sees either
   /// all of the old documents or all of the new ones.
-  Future<void> finishRebuild(String kind) async {
+  Future<void> finishRebuild(String kind, {required String userId}) async {
     announce(kind);
-    final state = _generations[kind];
+    final slot = (kind: kind, scope: userId);
+    final state = _generations[slot];
     final building = state?.building;
     if (state == null || building == null) return;
     await _db.transaction(() async {
-      await _tables.drop(tableOf(kind, state.live));
+      await _tables.drop(tableOf(kind, userId, state.live));
       await (_db.delete(_lookup)..where(
-            (t) => t.kind.equals(kind) & t.generation.isNotValue(building),
+            (t) =>
+                t.kind.equals(kind) &
+                t.userId.equals(userId) &
+                t.generation.isNotValue(building),
           ))
           .go();
-      await (_db.update(_index)..where((t) => t.kind.equals(kind))).write(
+      await (_db.update(_index)..where((t) => _isSlot(t, slot))).write(
         SearchIndexCompanion(
           liveGeneration: Value(building),
           buildingGeneration: const Value(null),
@@ -226,7 +222,7 @@ final class FtsIndex {
         ),
       );
     });
-    _generations[kind] = (live: building, building: null);
+    _generations[slot] = (live: building, building: null);
   }
 
   /// Writes [document]. With [keepContent] the text the content pass found
@@ -236,16 +232,17 @@ final class FtsIndex {
     SearchDocument document, {
     required bool keepContent,
   }) async {
-    final table = writeTable(document.kind);
-    final generation = _writeGeneration(document.kind);
-    if (table == null || generation == null) return;
+    final (:table, :generation) = await _writeTarget((
+      kind: document.kind,
+      scope: document.userId,
+    ));
     final key = [
       Variable.withString(document.originalId),
       Variable.withString(document.kind),
       Variable.withString(document.userId),
       Variable.withInt(generation),
     ];
-    final previous = _rowidOf(table);
+    final previous = _rowidOf();
 
     final rowid = await _db.customInsert(
       'INSERT INTO $table (${_columns.join(', ')}) VALUES (?, ?, ?, ?, '
@@ -296,12 +293,13 @@ final class FtsIndex {
     required String content,
     int? ifQueuedSeq,
   }) async {
-    final table = writeTable(kind);
-    final generation = _writeGeneration(kind);
-    if (table == null || generation == null) return;
+    final slot = (kind: kind, scope: userId);
+    final generation = _writeGeneration(slot);
+    if (generation == null) return;
+    final table = tableOf(kind, userId, generation);
     announce(kind);
     await _db.customUpdate(
-      'UPDATE $table SET content = ? WHERE rowid IN (${_rowidOf(table)})'
+      'UPDATE $table SET content = ? WHERE rowid IN (${_rowidOf()})'
       '${ifQueuedSeq == null ? '' : ' AND EXISTS ($_queuedWithSeq)'}',
       variables: [
         Variable.withString(content),
@@ -335,11 +333,12 @@ final class FtsIndex {
     required String userId,
   }) async {
     announce(kind);
-    final table = writeTable(kind);
-    final generation = _writeGeneration(kind);
-    if (table == null || generation == null) return;
+    final slot = (kind: kind, scope: userId);
+    final generation = _writeGeneration(slot);
+    if (generation == null) return;
     await _db.customStatement(
-      'DELETE FROM $table WHERE rowid IN (${_rowidOf(table)})',
+      'DELETE FROM ${tableOf(kind, userId, generation)} '
+      'WHERE rowid IN (${_rowidOf()})',
       [originalId, kind, userId, generation],
     );
     await (_db.delete(_lookup)..where(
@@ -352,68 +351,134 @@ final class FtsIndex {
         .go();
   }
 
-  /// Removes every document of [userId] that belongs to [kind].
-  Future<void> removeKind({required String userId, required String kind}) {
+  /// Removes every document of [userId] that belongs to [kind]: the tables
+  /// go, which costs nothing however many documents they held.
+  Future<void> removeKind({
+    required String userId,
+    required String kind,
+  }) async {
     announce(kind);
-    return _removeWhere(
-      kind: kind,
-      filter: (t) => t.kind.equals(kind) & t.userId.equals(userId),
-      sql: 'user_id = ? AND kind = ?',
-      variables: [Variable.withString(userId), Variable.withString(kind)],
-    );
+    final slot = (kind: kind, scope: userId);
+    for (final generation in _bothGenerations(slot)) {
+      await _tables.drop(tableOf(kind, userId, generation));
+    }
+    _generations.remove(slot);
+    await (_db.delete(
+      _lookup,
+    )..where((t) => t.kind.equals(kind) & t.userId.equals(userId))).go();
+    await (_db.delete(_index)..where((t) => _isSlot(t, slot))).go();
   }
 
   /// Removes every document of [userId], of every kind.
   Future<void> removeUser({required String userId}) async {
-    for (final kind in _generations.keys.toList()) {
-      await removeKind(userId: userId, kind: kind);
+    for (final slot in _generations.keys.toList()) {
+      if (slot.scope == userId) {
+        await removeKind(userId: userId, kind: slot.kind);
+      }
     }
+    // Rows of tables this object never saw — another engine's, an older
+    // release's — go with them.
     await (_db.delete(_lookup)..where((t) => t.userId.equals(userId))).go();
+    await (_db.delete(_index)..where((t) => t.userId.equals(userId))).go();
   }
 
-  Future<void> _removeWhere({
-    required String kind,
-    required Expression<bool> Function(SearchLookup) filter,
-    required String sql,
-    required List<Variable<Object>> variables,
-  }) async {
-    for (final generation in _bothGenerations(kind)) {
-      await _db.customStatement(
-        'DELETE FROM ${tableOf(kind, generation)} WHERE rowid IN ('
-        'SELECT fts_rowid FROM ${_lookup.actualTableName} '
-        'WHERE $sql AND generation = ?)',
-        [...variables.map((v) => v.value), generation],
-      );
-    }
-    await (_db.delete(_lookup)..where(filter)).go();
-  }
-
-  List<int> _bothGenerations(String kind) => switch (_generations[kind]) {
-    final state? => [state.live, ?state.building],
-    null => const [],
-  };
-
-  /// Bounded merge steps on the tables of [kinds] — never the blocking
-  /// `optimize`, which holds the write lock while it runs.
+  /// Bounded merge steps on the tables of [kinds], everybody's — never the
+  /// blocking `optimize`, which holds the write lock while it runs.
   Future<void> merge(Iterable<String> kinds) =>
-      _tables.merge([for (final kind in kinds) ?writeTable(kind)]);
+      _tables.merge(_writeTables(kinds));
 
   /// Merges everything of [kinds] into one b-tree: the fastest searches, at
   /// the price of blocking writes while it runs.
   Future<void> optimize(Iterable<String> kinds) =>
-      _tables.optimize([for (final kind in kinds) ?writeTable(kind)]);
+      _tables.optimize(_writeTables(kinds));
 
-  /// Asks SQLite whether the tables of [kinds] are sound, and returns those
-  /// that are not.
-  Future<Set<String>> verify(Iterable<String> kinds) =>
-      _tables.verify({for (final kind in kinds) kind: ?readTable(kind)});
+  /// Asks SQLite whether the tables [userId] searches for [kinds] — their
+  /// own and the shared ones — are sound, and returns the kinds that are
+  /// not.
+  Future<Set<String>> verify(Iterable<String> kinds, {required String userId}) {
+    final wanted = kinds.toSet();
+    return _tables.verify([
+      for (final MapEntry(key: slot, value: state) in _generations.entries)
+        if (wanted.contains(slot.kind) &&
+            (slot.scope == userId || slot.scope.isEmpty))
+          (kind: slot.kind, table: tableOf(slot.kind, slot.scope, state.live)),
+    ]);
+  }
 
-  Future<void> _clearBuilding(String kind) =>
-      (_db.update(_index)..where((t) => t.kind.equals(kind))).write(
+  /// The table a document of [slot] is written into, created with its
+  /// `search_index` row when this is the first document of a kind and user.
+  Future<({String table, int generation})> _writeTarget(_Slot slot) async {
+    var state = _generations[slot];
+    if (state == null) {
+      final row = await (_db.select(
+        _index,
+      )..where((t) => _isSlot(t, slot))).getSingleOrNull();
+      if (row != null) {
+        state = (live: row.liveGeneration, building: row.buildingGeneration);
+      } else {
+        await _tables.create(tableOf(slot.kind, slot.scope, 0));
+        await _db
+            .into(_index)
+            .insert(
+              SearchIndexCompanion.insert(
+                kind: slot.kind,
+                userId: slot.scope,
+                liveGeneration: 0,
+                storageVersion: searchStorageVersion,
+              ),
+            );
+        state = (live: 0, building: null);
+      }
+      _generations[slot] = state;
+    }
+    final generation = state.building ?? state.live;
+    return (
+      table: tableOf(slot.kind, slot.scope, generation),
+      generation: generation,
+    );
+  }
+
+  int? _writeGeneration(_Slot slot) => switch (_generations[slot]) {
+    final state? => state.building ?? state.live,
+    null => null,
+  };
+
+  List<String> _writeTables(Iterable<String> kinds) {
+    final wanted = kinds.toSet();
+    return [
+      for (final MapEntry(key: slot, value: state) in _generations.entries)
+        if (wanted.contains(slot.kind))
+          tableOf(slot.kind, slot.scope, state.building ?? state.live),
+    ];
+  }
+
+  /// Drops what [row] describes: its tables, its lookup rows, the row.
+  Future<void> _dropRow(SearchIndexRow row) async {
+    for (final generation in [row.liveGeneration, ?row.buildingGeneration]) {
+      await _tables.drop(tableOf(row.kind, row.userId, generation));
+    }
+    await (_db.delete(_lookup)
+          ..where((t) => t.kind.equals(row.kind) & t.userId.equals(row.userId)))
+        .go();
+    await (_db.delete(_index)
+          ..where((t) => t.kind.equals(row.kind) & t.userId.equals(row.userId)))
+        .go();
+  }
+
+  List<int> _bothGenerations(_Slot slot) => switch (_generations[slot]) {
+    final state? => [state.live, ?state.building],
+    null => const [],
+  };
+
+  Future<void> _clearBuilding(_Slot slot) =>
+      (_db.update(_index)..where((t) => _isSlot(t, slot))).write(
         const SearchIndexCompanion(buildingGeneration: Value(null)),
       );
 
-  String _rowidOf(String table) =>
+  static Expression<bool> _isSlot(SearchIndex t, _Slot slot) =>
+      t.kind.equals(slot.kind) & t.userId.equals(slot.scope);
+
+  String _rowidOf() =>
       'SELECT fts_rowid FROM ${_lookup.actualTableName} '
       'WHERE original_id = ? AND kind = ? AND user_id = ? AND generation = ?';
 

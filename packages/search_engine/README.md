@@ -233,7 +233,7 @@ The old API is gone, not deprecated.
 | `db.watchSearchGlobal(query:, userId:, …)` | `engine.watch(SearchQuery(text: …))` / `results(stream)` |
 | `GlobalSearch` (hit, with `hl*` marker strings) | `SearchHit` with `List<SearchSegment>` |
 | `pending_search_items`, `search_index_cursors` | `search_queue`, `search_state`, `search_index` — `resetSearchSchema(m)` |
-| `global_search` (one FTS5 table) | one table per kind, created and swapped by the engine |
+| `global_search` (one FTS5 table) | one table per kind and user, created and swapped by the engine |
 
 ## Documentation
 

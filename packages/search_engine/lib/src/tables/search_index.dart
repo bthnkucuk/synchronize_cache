@@ -1,17 +1,25 @@
 import 'package:drift/drift.dart';
 
-/// Which FTS5 table answers for a kind, and which one is being built.
+/// Which FTS5 table answers for a kind and a user, and which one is being
+/// built.
 ///
-/// Every kind has its own index table, so a search of one kind never walks
-/// another kind's postings. The tables are runtime objects like the triggers
-/// — created, dropped and swapped by the engine — and this is where it
-/// remembers what it created.
+/// Every kind has one index table per user — and one, under the user `''`,
+/// for the documents of tables without a user column, which everybody can
+/// search. A search then reads the postings of one user and one kind and
+/// nothing else: no filter on an owner column, which FTS5 could only apply
+/// by loading the text of every matching document. The tables are runtime
+/// objects like the triggers — created when the first document of a user
+/// and kind is written, dropped and swapped by the engine — and this is
+/// where it remembers what it created.
 @DataClassName('SearchIndexRow')
 class SearchIndex extends Table {
   /// The registered kind.
   TextColumn get kind => text()();
 
-  /// The generation queries read: `global_search__<kind>__g<n>`.
+  /// The user whose documents the table holds; `''` for the shared ones.
+  TextColumn get userId => text()();
+
+  /// The generation queries read: `global_search__<kind>__<user>__g<n>`.
   IntColumn get liveGeneration => integer()();
 
   /// The generation a rebuild is filling, `null` when none is running. A
@@ -24,7 +32,7 @@ class SearchIndex extends Table {
   IntColumn get storageVersion => integer()();
 
   @override
-  Set<Column<Object>> get primaryKey => {kind};
+  Set<Column<Object>> get primaryKey => {kind, userId};
 
   @override
   String get tableName => 'search_index';

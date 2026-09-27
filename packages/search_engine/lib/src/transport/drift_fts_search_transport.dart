@@ -14,7 +14,7 @@ import 'package:search_engine/src/search_database.dart';
 import 'package:search_engine/src/transport/search_transport.dart';
 
 /// The default [SearchTransport]: SQLite FTS5 in the app's own database, one
-/// table per kind.
+/// table per kind and user.
 ///
 /// Diacritics are the tokenizer's business here
 /// (`trigram remove_diacritics 1`), so `sehir` finds `şehir` and the
@@ -43,7 +43,8 @@ final class DriftFtsSearchTransport implements SearchTransport {
   final SearchConfig _config;
 
   @override
-  Future<Set<String>> prepare(Set<String> kinds) => _index.reconcile(kinds);
+  Future<Set<String>> prepare(Set<String> kinds, {required String userId}) =>
+      _index.reconcile(kinds, userId: userId);
 
   @override
   Future<void> upsert(SearchDocument document) =>
@@ -88,13 +89,16 @@ final class DriftFtsSearchTransport implements SearchTransport {
       _db.writeSearch(() => _index.removeUser(userId: userId));
 
   @override
-  Future<void> beginRebuild(String kind) => _index.beginRebuild(kind);
+  Future<void> beginRebuild(String kind, {required String userId}) =>
+      _index.beginRebuild(kind, userId: userId);
 
   @override
-  Future<void> finishRebuild(String kind) => _index.finishRebuild(kind);
+  Future<void> finishRebuild(String kind, {required String userId}) =>
+      _index.finishRebuild(kind, userId: userId);
 
   @override
-  bool isRebuilding(String kind) => _index.isRebuilding(kind);
+  bool isRebuilding(String kind, {required String userId}) =>
+      _index.isRebuilding(kind, userId: userId);
 
   @override
   Future<void> writeBatch(Future<void> Function() writes) =>
@@ -107,7 +111,10 @@ final class DriftFtsSearchTransport implements SearchTransport {
   Future<void> optimize(Iterable<String> kinds) => _index.optimize(kinds);
 
   @override
-  Future<Set<String>> verify(Iterable<String> kinds) => _index.verify(kinds);
+  Future<Set<String>> verify(
+    Iterable<String> kinds, {
+    required String userId,
+  }) => _index.verify(kinds, userId: userId);
 
   @override
   Future<SearchResults> search(
@@ -136,8 +143,16 @@ final class DriftFtsSearchTransport implements SearchTransport {
       // the swap has just dropped — `no such table: global_search__…__g0`,
       // out of a search the app did nothing wrong to ask for.
       final found = await _db.transaction(() async {
-        final plan = await _planFor(query, terms, userId: userId, kind: kind);
-        if (plan == null) return null;
+        final branches = await _index.liveOf(kind, userId: userId);
+        if (branches.isEmpty) return null;
+        final plan = FtsQuery(
+          query: query,
+          userId: userId,
+          kind: kind,
+          branches: branches,
+          terms: terms,
+          config: _config,
+        );
         return (
           fallback: plan.needsFallback,
           group: plan.needsFallback
@@ -192,38 +207,27 @@ final class DriftFtsSearchTransport implements SearchTransport {
     tooShort: true,
   );
 
-  /// What to run for one kind, against the generation that is live right
-  /// now. Only ever called inside the searching transaction — see [search].
-  Future<FtsQuery?> _planFor(
-    SearchQuery query,
-    List<TermVariants> terms, {
-    required String userId,
-    required String kind,
-  }) async {
-    final live = await _index.liveOf(kind);
-    if (live == null) return null;
-    return FtsQuery(
-      query: query,
-      userId: userId,
-      table: live.table,
-      kind: kind,
-      generation: live.generation,
-      terms: terms,
-      config: _config,
-    );
-  }
-
   /// Two statements: the page, which carries the total, and the text of
   /// what is on it — marked here, not by FTS5 (see `markVariants`).
   Future<SearchGroup?> _group(FtsQuery plan, List<String> variants) async {
     final page = await _rows(plan.page());
     if (page.isEmpty) return null;
-    final texts = {
-      for (final row in await _rows(
-        plan.texts([for (final row in page) row.read<int>('fts_rowid')]),
-      ))
-        row.read<int>('fts_rowid'): row,
-    };
+    // The page's rowids, table by table: rowids of different tables collide,
+    // and every table's text is read with one statement of its own.
+    final rowidsByOwner = <String, List<int>>{};
+    for (final row in page) {
+      rowidsByOwner
+          .putIfAbsent(row.read<String>('owner'), () => [])
+          .add(row.read<int>('fts_rowid'));
+    }
+    final texts = <(String, int), QueryRow>{};
+    for (final branch in plan.branches) {
+      final rowids = rowidsByOwner[branch.scope];
+      if (rowids == null) continue;
+      for (final row in await _rows(plan.texts(branch, rowids))) {
+        texts[(branch.scope, row.read<int>('fts_rowid'))] = row;
+      }
+    }
     return SearchGroup(
       kind: plan.kind,
       total: page.first.read<int>('total'),
@@ -232,7 +236,8 @@ final class DriftFtsSearchTransport implements SearchTransport {
           _hitOf(
             plan.kind,
             row,
-            text: texts[row.read<int>('fts_rowid')],
+            text:
+                texts[(row.read<String>('owner'), row.read<int>('fts_rowid'))],
             variants: variants,
           ),
       ],

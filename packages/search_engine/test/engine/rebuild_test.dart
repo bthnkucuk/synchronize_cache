@@ -44,10 +44,12 @@ void main() {
     db = openDatabase();
   });
 
-  Future<int> liveGeneration(String kind) async {
+  /// The generation [kind] answers from for [userId] — `''` for a kind
+  /// without a user column, whose documents are everybody's.
+  Future<int> liveGeneration(String kind, {String userId = 'u1'}) async {
     final row = await (db.select(
       db.searchIndex,
-    )..where((t) => t.kind.equals(kind))).getSingle();
+    )..where((t) => t.kind.equals(kind) & t.userId.equals(userId))).getSingle();
     return row.liveGeneration;
   }
 
@@ -63,7 +65,7 @@ void main() {
       transport: HookTransport(
         DriftFtsSearchTransport(db),
         onUpsertText: (document) async {
-          if (!search.transport.isRebuilding('notes')) return;
+          if (!search.transport.isRebuilding('notes', userId: 'u1')) return;
           seenDuringRebuild.addAll(await hits(search, 'first version'));
         },
       ),
@@ -87,15 +89,15 @@ void main() {
     expect(await hits(search, 'first version'), equals(['t1']));
     expect(await liveGeneration('notes'), equals(1));
     expect(
-      await liveGeneration('tags'),
+      await liveGeneration('tags', userId: ''),
       isZero,
       reason: 'the other kind was not touched',
     );
     expect(
       await documentTables(db),
       unorderedEquals(<String>[
-        'global_search__notes__g1',
-        'global_search__tags__g0',
+        'global_search__notes__u7531__g1',
+        'global_search__tags__shared__g0',
       ]),
       reason: 'the old generation is gone',
     );
@@ -122,7 +124,7 @@ void main() {
         // After the write — which is the moment a document of the new
         // generation used to replace the lookup row of the live one.
         afterUpsertText: (document) async {
-          if (!search.transport.isRebuilding('notes')) return;
+          if (!search.transport.isRebuilding('notes', userId: 'u1')) return;
           liveDuringRebuild.add((await hits(search, 'marker')).length);
         },
       ),
@@ -158,7 +160,8 @@ void main() {
           // One batch into the rebuild, stop: the pass ends at the next batch
           // boundary, so the new generation is filled but never swapped.
           afterUpsertText: (document) async {
-            if (search.transport.isRebuilding('notes') && !search.isPaused) {
+            if (search.transport.isRebuilding('notes', userId: 'u1') &&
+                !search.isPaused) {
               search.pause();
             }
           },
@@ -177,7 +180,7 @@ void main() {
         equals(10),
         reason: 'one batch of the new generation is written',
       );
-      expect(search.transport.isRebuilding('notes'), isTrue);
+      expect(search.transport.isRebuilding('notes', userId: 'u1'), isTrue);
       expect((await hits(search, 'marker')).length, equals(60));
       expect(
         (await search.watchIndexState().first).documents,
@@ -212,7 +215,7 @@ void main() {
     await search.rebuild(kinds: const {'notes'});
 
     expect(
-      search.transport.isRebuilding('notes'),
+      search.transport.isRebuilding('notes', userId: 'u1'),
       isFalse,
       reason: 'the swap did not wait for the row that cannot be written',
     );
@@ -245,7 +248,8 @@ void main() {
         DriftFtsSearchTransport(watched),
         // Stop the rebuild with its new generation written but not swapped.
         afterUpsertText: (document) async {
-          if (search.transport.isRebuilding('notes') && !search.isPaused) {
+          if (search.transport.isRebuilding('notes', userId: 'u1') &&
+              !search.isPaused) {
             search.pause();
           }
         },
@@ -257,15 +261,16 @@ void main() {
     }
     await search.indexNow();
     await search.rebuild(kinds: const {'notes'});
-    expect(search.transport.isRebuilding('notes'), isTrue);
+    expect(search.transport.isRebuilding('notes', userId: 'u1'), isTrue);
 
     // The swap asks for the database in exactly the window a search has
     // between learning which generation is live and reading it.
     Future<void>? swap;
     // From the root zone: a swap is the drain's work, never something that
     // happens inside a search's own transaction.
-    interceptor.onIndexRead = () =>
-        swap = Zone.root.run(() => search.transport.finishRebuild('notes'));
+    interceptor.onIndexRead = () => swap = Zone.root.run(
+      () => search.transport.finishRebuild('notes', userId: 'u1'),
+    );
     final found = await hits(search, 'marker');
     await swap;
 
@@ -337,7 +342,7 @@ void main() {
     await first.indexNow();
 
     // A rebuild that gets as far as its new table and then stops.
-    await first.transport.beginRebuild('notes');
+    await first.transport.beginRebuild('notes', userId: 'u1');
     await putNote(db, id: 'n1', title: 'the second version');
     first.dispose();
 
@@ -354,7 +359,7 @@ void main() {
     expect(await hits(second, 'second version'), equals(['n1']));
     expect(
       await documentTables(db),
-      equals(['global_search__notes__g1']),
+      equals(['global_search__notes__u7531__g1']),
       reason:
           'one table is left: the half-written one was thrown away and '
           'the rebuild started over into that generation',
@@ -422,8 +427,8 @@ void main() {
     );
   });
 
-  test('another user has their documents built again when they come '
-      'back', () async {
+  test("a rebuild of one user leaves another user's documents where they "
+      'are', () async {
     final search = engineFor(db, tables: [db.notes]);
     await putNote(db, id: 'n2', userId: 'u2', title: 'a note of u2');
     await search.start(userId: 'u2');
@@ -433,15 +438,15 @@ void main() {
     await search.indexNow();
 
     await search.rebuild(kinds: const {'notes'});
+
+    expect(await liveGeneration('notes'), equals(1));
     expect(
-      await hits(search, 'note of u2', userId: 'u2'),
-      isEmpty,
-      reason: 'the swap keeps only what was written into the new table',
+      await liveGeneration('notes', userId: 'u2'),
+      isZero,
+      reason: 'their table is their own; nobody rebuilt it',
     );
-
+    expect(await hits(search, 'note of u2', userId: 'u2'), equals(['n2']));
     await search.start(userId: 'u2');
-    await search.indexNow();
-
     expect(await hits(search, 'note of u2'), equals(['n2']));
   });
 }

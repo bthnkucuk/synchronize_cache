@@ -49,12 +49,6 @@ final class SearchStateService {
         ),
       );
 
-  /// Forgets a kind for every user — what a rebuild does, because its swap
-  /// throws away the documents of the users that were not signed in.
-  Future<void> forgetKindEverywhere(String kind) async {
-    await (_db.delete(_state)..where((t) => t.kind.equals(kind))).go();
-  }
-
   /// Forgets everything about [userId].
   Future<void> forgetUser(String userId) async {
     await (_db.delete(_state)..where((t) => t.userId.equals(userId))).go();

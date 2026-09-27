@@ -31,12 +31,15 @@ final class AfterPass {
   /// generation until it stops failing, which may be never.
   Future<void> swapRebuiltKinds(String userId) async {
     for (final binding in bindings.values) {
-      if (!transport.isRebuilding(binding.kind)) continue;
+      final scope = binding.userScope(userId);
+      if (!transport.isRebuilding(binding.kind, userId: scope)) continue;
       final left = await queue.countUnattempted(
-        userId: binding.userScope(userId),
+        userId: scope,
         kind: binding.kind,
       );
-      if (left == 0) await transport.finishRebuild(binding.kind);
+      if (left == 0) {
+        await transport.finishRebuild(binding.kind, userId: scope);
+      }
     }
   }
 

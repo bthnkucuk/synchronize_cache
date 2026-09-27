@@ -11,7 +11,7 @@ retry budget, events, a configuration.
 
 - SQLite triggers queue every insert, update and delete of a registered table
 - a drain turns queued rows into FTS5 documents in batches, two passes each
-- one FTS5 table per kind, so a search of one kind reads one kind
+- one FTS5 table per kind and user, so a search of one kind reads one kind
 - failures are per document: one bad row never blocks the others
 - `search`, `watch` and `results(stream)` answer grouped, ranked, highlighted
 
@@ -87,7 +87,7 @@ disabled. The monolithic builder would generate the host its own copy of the
 package's row classes; the engine finds its tables by their generated types
 (`TableInfo<SearchLookup, SearchLookupData>`), so with two classes of that name
 it finds nothing and reports "table not found". No `sqlite: modules:` entry is
-needed — the FTS5 tables are created by the engine at runtime, one per kind, and
+needed — the FTS5 tables are created by the engine at runtime, one per kind and user, and
 the include declares only regular tables. `example/todo_advanced/frontend/
 build.yaml` is a complete configuration.
 
@@ -191,12 +191,16 @@ own migration, and is still the right call when coming from 0.2.x, where the
 host's own drift schema changes with it.
 
 An interrupted rebuild leaves the old index answering; the next `start()`
-throws the half-written table away and begins again. Documents of users who
-were not signed in go with the swap — their state is dropped, so their next
-`start()` fills them in.
+throws the half-written table away and begins again. A rebuild is one
+user's: it builds the signed-in user's documents again — and, for tables
+without a user column, the shared ones — in a table beside the live one.
+Other users' documents live in tables of their own and are not touched; an
+interrupted rebuild of theirs is abandoned at the next `start()`, their live
+table answering on.
 
 `clear(userId:)` removes one user's documents, queue rows and state (a sign-out
 that wipes the account, or the hand-off from an anonymous user to a real one).
+The documents go as tables, so it costs the same for a million as for ten.
 The shared documents of tables without a user column are indexed under `''` and
 belong to everybody, so they survive it; `clear(userId: '')` is what removes
 those, and the next `start()` indexes them again. It works on an engine that
@@ -338,8 +342,12 @@ after the last write; a pass starting or ending, and a pause, show at once.
   keep queueing, the drain waits, and one pass afterwards does the work once.
 - **Edits during a rebuild** land in the table being built and appear at the
   swap, not before.
-- **Tables without a user column** are indexed once, under `''`, and their
-  documents are searchable by everybody who uses the database.
+- **Tables without a user column** are indexed once, under `''`, into a
+  shared table per kind, and their documents are searchable by everybody who
+  uses the database. Every other document lives in a table of its kind *and
+  user*: a search reads the user's table and the shared one, never another
+  user's, so nobody's documents make anybody else's search slower and
+  `clear(userId:)` is a `DROP TABLE`.
 - **Marks follow the tokenizer's folding, with one gap.** The Dart-side
   marking folds text exactly as `trigram remove_diacritics 1` does (a test
   checks it against SQLite for every code point up to U+1FFF), except for

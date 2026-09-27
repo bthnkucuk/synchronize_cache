@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:search_engine/src/config.dart';
+import 'package:search_engine/src/internal/fts_index.dart';
 import 'package:search_engine/src/internal/query_folding.dart';
 import 'package:search_engine/src/internal/sql_statement.dart';
 import 'package:search_engine/src/models/search_query.dart';
@@ -43,31 +44,32 @@ List<TermVariants> searchableTerms(QueryFolding folding, String text) {
   return long.isEmpty ? all : long;
 }
 
-/// Builds the statements of a search over one kind's table.
+/// Builds the statements of a search over one kind's tables — the user's
+/// own and, when the kind has documents everybody may see, the shared one.
 ///
 /// A search runs in two stages, because only the first can use the index:
 /// FTS5 answers which rows match and how well, `search_lookup` — a regular,
 /// indexable table — answers where they belong and when they changed, and
-/// only the page that is actually shown is marked up.
+/// only the page that is actually shown is read in full and marked.
 @internal
 final class FtsQuery {
   const FtsQuery({
     required this.query,
     required this.userId,
-    required this.table,
     required this.kind,
-    required this.generation,
+    required this.branches,
     required this.terms,
     required this.config,
   });
 
   final SearchQuery query;
   final String userId;
-
-  /// The kind's live table, and the generation its lookup rows carry.
-  final String table;
   final String kind;
-  final int generation;
+
+  /// The tables this search reads, in the order their hits tie: the user's
+  /// own first. Never empty; a kind without a table for this user is not
+  /// searched at all.
+  final List<IndexTable> branches;
 
   /// The words of the query the index can match at all, each with its
   /// spellings — [searchableTerms], worked out once per search and handed
@@ -122,18 +124,15 @@ final class FtsQuery {
         : 'l.updated_at_ms DESC, m.rowid DESC';
     return (
       sql:
-          'SELECT m.rowid AS fts_rowid, l.original_id, l.user_id, l.scope, '
-          'l.updated_at_ms, COUNT(*) OVER () AS total '
+          'SELECT m.rowid AS fts_rowid, m.owner AS owner, l.original_id, '
+          'l.user_id, l.scope, l.updated_at_ms, COUNT(*) OVER () AS total '
           'FROM (${_matching(ranked: ranked)}) m '
-          'JOIN search_lookup l ON l.kind = ? AND l.generation = ? '
-          "AND l.fts_rowid = m.rowid AND l.user_id IN (?, '') "
+          '$_lookupJoin '
           '${_scopeFilter()}'
           'ORDER BY $order LIMIT ? OFFSET ?',
       variables: [
-        Variable.withString(match),
+        ..._matchingVariables(),
         Variable.withString(kind),
-        Variable.withInt(generation),
-        Variable.withString(userId),
         ?_scopeVariable(),
         Variable.withInt(query.limit),
         Variable.withInt(query.offset),
@@ -146,9 +145,10 @@ final class FtsQuery {
   /// asked to `highlight()` twenty rows, FTS5 walks the whole match again
   /// for each of them, which cost as much as the page. The marking is done
   /// in Dart on this text; see `markVariants`.
-  Statement texts(List<int> rowids) => (
+  Statement texts(IndexTable branch, List<int> rowids) => (
     sql:
-        'SELECT rowid AS fts_rowid, title, description, content FROM $table '
+        'SELECT rowid AS fts_rowid, title, description, content '
+        'FROM ${branch.table} '
         'WHERE rowid IN (${List.filled(rowids.length, '?').join(', ')})',
     variables: [for (final rowid in rowids) Variable.withInt(rowid)],
   );
@@ -165,37 +165,66 @@ final class FtsQuery {
   /// total riding along the way it does on [page].
   Statement fallbackPage() => (
     sql:
-        'SELECT f.rowid AS fts_rowid, l.original_id, l.user_id, l.scope, '
-        'l.updated_at_ms, f.title, f.description, COUNT(*) OVER () AS total '
-        'FROM $table f JOIN search_lookup l ON l.kind = ? AND l.generation = ? '
-        'AND l.fts_rowid = f.rowid '
-        'WHERE ${_owned('f')} AND ${_like()} ${_scopeFilter(join: 'AND')}'
-        'ORDER BY l.updated_at_ms DESC LIMIT ? OFFSET ?',
+        'SELECT m.rowid AS fts_rowid, m.owner AS owner, l.original_id, '
+        'l.user_id, l.scope, l.updated_at_ms, m.title, m.description, '
+        'COUNT(*) OVER () AS total '
+        'FROM (${_scanning()}) m '
+        '$_lookupJoin '
+        '${_scopeFilter()}'
+        'ORDER BY l.updated_at_ms DESC, m.rowid DESC LIMIT ? OFFSET ?',
     variables: [
+      ..._scanningVariables(),
       Variable.withString(kind),
-      Variable.withInt(generation),
-      Variable.withString(userId),
-      ..._likeVariables(),
       ?_scopeVariable(),
       Variable.withInt(query.limit),
       Variable.withInt(query.offset),
     ],
   );
 
-  /// What matched, with its rank when the page is ordered by it.
-  String _matching({required bool ranked}) => ranked
-      ? 'SELECT rowid, bm25($table, 0.0, 0.0, ${config.weights.$1}, '
-            '${config.weights.$2}, ${config.weights.$3}) AS rank '
-            'FROM $table WHERE $table MATCH ?'
-      : 'SELECT rowid FROM $table WHERE $table MATCH ?';
+  /// Every lookup row of a matched rowid: the kind's, of the table's owner,
+  /// in the generation the table is.
+  static const String _lookupJoin =
+      'JOIN search_lookup l ON l.kind = ? AND l.user_id = m.owner '
+      'AND l.generation = m.gen AND l.fts_rowid = m.rowid';
 
-  /// A user sees their own documents and the shared ones of tables that have
-  /// no user column. Only the fallback checks this on the FTS5 table, where
-  /// it reads the content row: the fallback reads every row anyway.
-  String _owned(String prefix) {
-    final column = prefix.isEmpty ? 'user_id' : '$prefix.user_id';
-    return "($column = ? OR $column = '')";
-  }
+  /// What matched in every table of this search, with its rank when the
+  /// page is ordered by it, and with the owner and generation of the table
+  /// it came from — what the lookup join needs, since rowids of different
+  /// tables collide.
+  String _matching({required bool ranked}) => [
+    for (final branch in branches)
+      ranked
+          ? 'SELECT rowid, bm25(${branch.table}, 0.0, 0.0, '
+                '${config.weights.$1}, ${config.weights.$2}, '
+                '${config.weights.$3}) AS rank, ? AS owner, ? AS gen '
+                'FROM ${branch.table} WHERE ${branch.table} MATCH ?'
+          : 'SELECT rowid, ? AS owner, ? AS gen '
+                'FROM ${branch.table} WHERE ${branch.table} MATCH ?',
+  ].join(' UNION ALL ');
+
+  List<Variable<Object>> _matchingVariables() => [
+    for (final branch in branches) ...[
+      Variable.withString(branch.scope),
+      Variable.withInt(branch.generation),
+      Variable.withString(match),
+    ],
+  ];
+
+  /// The fallback's scan of every table: the rows whose title or
+  /// description holds every word, with the text it matched on.
+  String _scanning() => [
+    for (final branch in branches)
+      'SELECT rowid, ? AS owner, ? AS gen, title, description '
+          'FROM ${branch.table} WHERE ${_like()}',
+  ].join(' UNION ALL ');
+
+  List<Variable<Object>> _scanningVariables() => [
+    for (final branch in branches) ...[
+      Variable.withString(branch.scope),
+      Variable.withInt(branch.generation),
+      ..._likeVariables(),
+    ],
+  ];
 
   String _scopeFilter({String join = 'WHERE'}) =>
       query.scope == null ? '' : '$join l.scope = ? ';
@@ -211,7 +240,7 @@ final class FtsQuery {
   /// declared, which SQLite does not assume.
   String _like() => [
     for (final term in terms)
-      '(${[for (final _ in term.variants) "(f.title LIKE ? ESCAPE '\\' OR f.description LIKE ? ESCAPE '\\')"].join(' OR ')})',
+      '(${[for (final _ in term.variants) "(title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\')"].join(' OR ')})',
   ].join(' AND ');
 
   List<Variable<Object>> _likeVariables() => [

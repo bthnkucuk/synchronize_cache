@@ -231,7 +231,7 @@ Future<List<String>> documentTables(TestDatabase db) async {
       .get();
   return [
     for (final row in rows)
-      if (RegExp(r'^global_search__[A-Za-z0-9_]+__g\d+$')
+      if (RegExp(r'^global_search__.+__g\d+$')
           .hasMatch(row.read<String>('name')))
         row.read<String>('name'),
   ];

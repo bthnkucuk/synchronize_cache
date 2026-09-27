@@ -35,6 +35,9 @@ Future<List<String>> documentTableNames(GeneratedDatabase db) async {
   ];
 }
 
+/// This release's `global_search__<kind>__<user>__g<n>` and the
+/// `global_search__<kind>__g<n>` of the release before it, which a repair
+/// drops along with everything else.
 final RegExp _documentTable = RegExp(r'^global_search__[A-Za-z0-9_]+__g\d+$');
 
 /// Prefix of every trigger the engine installs. `_` is a `LIKE` wildcard, so

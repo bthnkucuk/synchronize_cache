@@ -1,3 +1,4 @@
+import 'package:search_engine/src/internal/fts_index.dart';
 import 'package:search_engine/src/internal/fts_tables.dart';
 import 'package:search_engine/src/internal/sql_statement.dart';
 
@@ -82,8 +83,13 @@ Future<void> fillIndex(
   String kind = 'notes',
   String userId = 'u1',
 }) async {
-  final table = 'global_search__${kind}__g0';
+  final table = FtsIndex.tableOf(kind, userId, 0);
   await FtsTables(db).create(table);
+  await db.customStatement(
+    'INSERT INTO search_index (kind, user_id, live_generation, '
+    'building_generation, storage_version) VALUES (?, ?, 0, NULL, ?)',
+    [kind, userId, searchStorageVersion],
+  );
   await db.customStatement(
     'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n '
     'WHERE i < ?) '
