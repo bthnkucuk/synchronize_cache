@@ -246,7 +246,7 @@ final class FtsIndex {
 
     final rowid = await _db.customInsert(
       'INSERT INTO $table (${_columns.join(', ')}) VALUES (?, ?, ?, ?, '
-      '${keepContent ? 'COALESCE((SELECT content FROM $table WHERE rowid IN ($previous)), ?)' : '?'})',
+      '${keepContent ? 'COALESCE((SELECT content FROM $table WHERE rowid = ($previous)), ?)' : '?'})',
       variables: [
         Variable.withString(document.originalId),
         Variable.withString(document.userId),
@@ -256,7 +256,7 @@ final class FtsIndex {
         Variable.withString(keepContent ? '' : document.content),
       ],
     );
-    await _db.customStatement('DELETE FROM $table WHERE rowid IN ($previous)', [
+    await _db.customStatement('DELETE FROM $table WHERE rowid = ($previous)', [
       document.originalId,
       document.kind,
       document.userId,
@@ -299,7 +299,7 @@ final class FtsIndex {
     final table = tableOf(kind, userId, generation);
     announce(kind);
     await _db.customUpdate(
-      'UPDATE $table SET content = ? WHERE rowid IN (${_rowidOf()})'
+      'UPDATE $table SET content = ? WHERE rowid = (${_rowidOf()})'
       '${ifQueuedSeq == null ? '' : ' AND EXISTS ($_queuedWithSeq)'}',
       variables: [
         Variable.withString(content),
@@ -338,7 +338,7 @@ final class FtsIndex {
     if (generation == null) return;
     await _db.customStatement(
       'DELETE FROM ${tableOf(kind, userId, generation)} '
-      'WHERE rowid IN (${_rowidOf()})',
+      'WHERE rowid = (${_rowidOf()})',
       [originalId, kind, userId, generation],
     );
     await (_db.delete(_lookup)..where(
@@ -478,6 +478,16 @@ final class FtsIndex {
   static Expression<bool> _isSlot(SearchIndex t, _Slot slot) =>
       t.kind.equals(slot.kind) & t.userId.equals(slot.scope);
 
+  /// The rowid a document has in its FTS5 table, as a scalar subquery — at
+  /// most one row, since these four columns are the lookup's key.
+  ///
+  /// Always `rowid = (…)`, never `rowid IN (…)`: SQLite treats a write to a
+  /// virtual table with an `IN` as one that may touch several rows and opens
+  /// a statement savepoint for it, and FTS5 answers a savepoint by flushing
+  /// its pending terms into a new segment. With `IN`, a batch of 200
+  /// documents left 200 segments behind — even when the DELETE removed
+  /// nothing — and a first index of 100,000 documents spent a third of its
+  /// time on that. With `=`, one segment per batch.
   String _rowidOf() =>
       'SELECT fts_rowid FROM ${_lookup.actualTableName} '
       'WHERE original_id = ? AND kind = ? AND user_id = ? AND generation = ?';

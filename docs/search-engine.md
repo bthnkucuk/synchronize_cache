@@ -130,6 +130,27 @@ one `INSERT … SELECT` per kind.
 
 ---
 
+### Bulk imports
+
+Writing tens of thousands of rows is work for a background isolate. drift's
+`computeWithDatabase` runs a function on a short-lived isolate with a second
+instance of your database class on the same connection; that is what a
+constructor like the example's `AppDatabase([QueryExecutor? executor])` is
+for:
+
+```dart
+await search.withoutIndexing(() => db.computeWithDatabase(
+  connect: AppDatabase.new,
+  computation: (db) => db.batch((b) => b.insertAll(db.notes, rows)),
+));
+```
+
+The triggers queue every row the isolate writes, and the engine indexes them
+in one pass once `withoutIndexing` returns. The web has no isolates: there,
+write a few hundred rows per transaction and `await Future<void>.delayed(
+Duration.zero)` between batches, as the Search lab does, so the page keeps
+drawing.
+
 ## Failures and stuck documents
 
 | What failed | Cost | Event |
