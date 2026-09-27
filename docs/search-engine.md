@@ -228,6 +228,11 @@ for (final group in results.groups) {
   and then `updated_at` desc. `SearchSort.recency` orders by `updated_at`.
 - **Segments**: `hit.title`, `hit.description` and `hit.snippet` are
   `List<SearchSegment>` — text and `isMatch`. No markup to escape or parse.
+  The marks are made in Dart on the page's text, folded the way the
+  tokenizer folds it, not by FTS5's `highlight()`: asked about twenty rows,
+  FTS5 walks the whole match again for each of them. The snippet is a window
+  of about `snippetTokens` characters around the first match in the content,
+  empty when the content did not match.
 - **`rowsOf(hits)`** reads the rows behind a page with one query per kind;
   `rowOf(hit)` is the single-hit version.
 - **`watch(query)`** re-runs when the index changes for the queried kinds,
@@ -296,7 +301,7 @@ after the last write; a pass starting or ending, and a pause, show at once.
 | `contentWriteChunk` | 20 | `content` texts written per transaction, as they arrive |
 | `maxContentLength` | `null` | Longest `content` kept, in UTF-16 code units; longer texts are cut before they are written. The knob that bounds the index when attachments are big |
 | `isTransient` | `null` | Which errors of a callback cost no attempt |
-| `snippetTokens` | 32 | How much of the content a snippet shows (FTS5 allows at most 64) |
+| `snippetTokens` | 32 | How much of the content a snippet shows around its first match, in trigram tokens — about as many characters, plus two |
 | `minQueryLength` | 3 | The shortest word worth searching for; below it a query is not run (`tooShort`). Lower it for CJK, which turns the `LIKE` fallback on |
 | `weights` | `(10, 4, 1)` | What a match is worth in title, description, content |
 | `watchThrottle` | 300 ms | How often a `watch` or `watchIndexState()` may re-run while the index is written |
@@ -335,6 +340,12 @@ after the last write; a pass starting or ending, and a pause, show at once.
   swap, not before.
 - **Tables without a user column** are indexed once, under `''`, and their
   documents are searchable by everybody who uses the database.
+- **Marks follow the tokenizer's folding, with one gap.** The Dart-side
+  marking folds text exactly as `trigram remove_diacritics 1` does (a test
+  checks it against SQLite for every code point up to U+1FFF), except for
+  accents written as separate combining marks (U+0300–U+036F), which the
+  tokenizer drops and the marking keeps: such a word is found, but may not be
+  marked.
 - **SQLite 3.45 or newer** is required for `tokenize = 'trigram
   remove_diacritics 1'`. The pinned `sqlite3` package and the `sqlite3.wasm`
   this workspace ships are 3.53.4; a host that supplies its own older SQLite

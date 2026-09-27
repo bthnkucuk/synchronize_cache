@@ -30,6 +30,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Hits are marked in Dart, not by FTS5.** `highlight()` and `snippet()`
+  are auxiliary functions of a `MATCH`: asked about the twenty rows of a
+  page, FTS5 walked the whole match again for each of them — on a
+  three-letter query over 100,000 documents, 19 ms per kind, as much as the
+  page itself. The page's text is now read by rowid and marked on its
+  folded form, the way the tokenizer folded it when it indexed the text
+  (`trigram remove_diacritics 1`; a test checks the folding against SQLite
+  for every code point up to U+1FFF): 0.24 ms per page, the same words
+  marked. The snippet is a window of about `snippetTokens` characters around
+  the first match, where FTS5 chose the busiest window. Private-use
+  characters in a document are stored as they are; they used to be stripped
+  because the marks were made of them.
+- **A query is expanded once per search, not once per kind.** Folding a
+  word runs every configured folding and the app's `queryVariants` hook;
+  a search over five kinds did it about seven times per kind.
 - **A page of results costs less on a query that matches a lot.** The
   owner of a document is now checked on its `search_lookup` row instead of
   on the FTS5 table's `user_id` column: an `UNINDEXED` column is read from

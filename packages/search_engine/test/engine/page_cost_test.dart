@@ -2,9 +2,11 @@
 // worst kind of query: three letters that match half of everything. The
 // assertions compare statement shapes and side-by-side timings, never a
 // number of milliseconds.
+import 'package:drift/drift.dart';
 import 'package:search_engine/search_engine.dart';
 import 'package:search_engine/src/internal/fts_query.dart';
 import 'package:search_engine/src/internal/query_folding.dart';
+import 'package:search_engine/src/internal/segments.dart';
 import 'package:search_engine/src/internal/sql_statement.dart';
 import 'package:test/test.dart';
 
@@ -28,7 +30,10 @@ void main() {
     table: 'global_search__notes__g0',
     kind: 'notes',
     generation: 0,
-    folding: const QueryFolding(foldings: {SearchFolding.turkish}),
+    terms: searchableTerms(
+      const QueryFolding(foldings: {SearchFolding.turkish}),
+      'ısı',
+    ),
     config: const SearchConfig(foldings: {SearchFolding.turkish}),
   );
 
@@ -144,6 +149,121 @@ void main() {
     print(
       'a page by recency at ${(await read(page)).$2} matches: without a rank '
       '${now.inMicroseconds / 1000} ms, ranked for the tiebreaker '
+      '${then.inMicroseconds / 1000} ms',
+    );
+  });
+
+  /// FTS5's own marking of the page — what the package ran before it marked
+  /// in Dart: `highlight()` and `snippet()` under the same MATCH, which walk
+  /// the whole match again for every rowid they are asked about.
+  Statement fts5Highlights(FtsQuery plan, List<int> rowids) => (
+    sql:
+        'SELECT rowid AS fts_rowid, '
+        "highlight(${plan.table}, 2, '<', '>') AS title, "
+        "highlight(${plan.table}, 3, '<', '>') AS description, "
+        "snippet(${plan.table}, 4, '<', '>', '…', 32) AS snippet "
+        'FROM ${plan.table} WHERE ${plan.table} MATCH ? '
+        'AND rowid IN (${List.filled(rowids.length, '?').join(', ')})',
+    variables: [
+      Variable.withString(plan.match),
+      for (final rowid in rowids) Variable.withInt(rowid),
+    ],
+  );
+
+  /// The marked words of a `<`/`>` marked-up string.
+  List<String> markedIn(String marked) => [
+    for (final m in RegExp('<([^>]*)>').allMatches(marked)) m.group(1)!,
+  ];
+
+  List<String> markedOf(List<SearchSegment> segments) => [
+    for (final segment in segments)
+      if (segment.isMatch) segment.text,
+  ];
+
+  test(
+    'the page is marked from its text, read by rowid without a match',
+    () async {
+      final page = plan().page();
+      final rows = await db
+          .customSelect(page.sql, variables: page.variables)
+          .get();
+      final rowids = [for (final row in rows) row.read<int>('fts_rowid')];
+      final texts = plan().texts(rowids);
+      expect(texts.sql, isNot(contains('MATCH')));
+      // FTS5 says how it reads a virtual table in its index string: `=` is a
+      // lookup by rowid, `M` would be a match.
+      final steps = (await planOf(db, texts)).join(' | ');
+      expect(steps, contains('INDEX 0:='));
+      expect(steps, isNot(contains(':M')));
+    },
+  );
+
+  test('at $_rows documents marking a page in Dart costs a fraction of '
+      "FTS5's highlight, and marks the same words", () async {
+    final plan0 = plan();
+    final page = plan0.page();
+    final rows = await db
+        .customSelect(page.sql, variables: page.variables)
+        .get();
+    final rowids = [for (final row in rows) row.read<int>('fts_rowid')];
+    final variants = foldedVariants(plan0.terms);
+    final theirs = fts5Highlights(plan0, rowids);
+    final texts = plan0.texts(rowids);
+
+    // The same words marked, row by row.
+    final marked = {
+      for (final row
+          in await db
+              .customSelect(theirs.sql, variables: theirs.variables)
+              .get())
+        row.read<int>('fts_rowid'): row,
+    };
+    final text = {
+      for (final row
+          in await db.customSelect(texts.sql, variables: texts.variables).get())
+        row.read<int>('fts_rowid'): row,
+    };
+    for (final rowid in rowids) {
+      for (final column in ['title', 'description']) {
+        expect(
+          markedOf(markVariants(text[rowid]!.read<String>(column), variants)),
+          equals(markedIn(marked[rowid]!.read<String>(column))),
+          reason: '$column of rowid $rowid',
+        );
+      }
+      // The snippet's window is chosen differently (the first match instead
+      // of the busiest one); the words it marks are the query's either way.
+      final theirsSnippet = markedIn(marked[rowid]!.read<String>('snippet'));
+      final ours = markedOf(
+        snippetOf(text[rowid]!.read<String>('content'), variants, tokens: 32),
+      );
+      expect(
+        ours.isEmpty,
+        equals(theirsSnippet.isEmpty),
+        reason: 'rowid $rowid',
+      );
+      for (final word in ours) {
+        expect(variants, contains(word.toLowerCase()), reason: 'rowid $rowid');
+      }
+    }
+
+    final (now, then) = await compareMedians(() async {
+      final rows = await db
+          .customSelect(texts.sql, variables: texts.variables)
+          .get();
+      for (final row in rows) {
+        markVariants(row.read<String>('title'), variants);
+        markVariants(row.read<String>('description'), variants);
+        snippetOf(row.read<String>('content'), variants, tokens: 32);
+      }
+    }, () => run(db, theirs));
+
+    expect(now * 5, lessThan(then));
+    // Information only.
+    // ignore: avoid_print
+    print(
+      'marking a page of 20 at ${(await read(page)).$2} matches: in Dart '
+      '${now.inMicroseconds / 1000} ms, FTS5 highlight() '
       '${then.inMicroseconds / 1000} ms',
     );
   });

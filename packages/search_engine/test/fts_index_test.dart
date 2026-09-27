@@ -339,14 +339,14 @@ void main() {
       );
     }
 
-    FtsQuery river() => const FtsQuery(
-      query: SearchQuery(text: 'river'),
+    FtsQuery river() => FtsQuery(
+      query: const SearchQuery(text: 'river'),
       userId: 'u',
       table: 'global_search__notes__g0',
       kind: 'notes',
       generation: 0,
-      folding: QueryFolding(),
-      config: SearchConfig(),
+      terms: searchableTerms(const QueryFolding(), 'river'),
+      config: const SearchConfig(),
     );
 
     test('the page reads the match once and carries the total', () async {

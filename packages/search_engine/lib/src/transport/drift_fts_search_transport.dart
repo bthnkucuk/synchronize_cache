@@ -119,6 +119,13 @@ final class DriftFtsSearchTransport implements SearchTransport {
     // Nothing long enough to look up: the answer is "too short", and no
     // statement is worth running for it.
     if (isTooShort(query.text, _config.minQueryLength)) return _tooShort(query);
+    // The query's words and their spellings, once for every kind.
+    final terms = searchableTerms(_folding, query.text);
+    if (terms.isEmpty) {
+      return SearchResults(query: query, groups: const [], took: took.elapsed);
+    }
+    // What the hits are marked with, folded like the text once per search.
+    final variants = foldedVariants(terms);
     final groups = <SearchGroup>[];
     var usedFallback = false;
     for (final kind in kinds) {
@@ -129,13 +136,13 @@ final class DriftFtsSearchTransport implements SearchTransport {
       // the swap has just dropped — `no such table: global_search__…__g0`,
       // out of a search the app did nothing wrong to ask for.
       final found = await _db.transaction(() async {
-        final plan = await _planFor(query, userId: userId, kind: kind);
+        final plan = await _planFor(query, terms, userId: userId, kind: kind);
         if (plan == null) return null;
         return (
           fallback: plan.needsFallback,
           group: plan.needsFallback
-              ? await _fallbackGroup(plan)
-              : await _group(plan),
+              ? await _fallbackGroup(plan, variants)
+              : await _group(plan, variants),
         );
       });
       if (found == null) continue;
@@ -188,32 +195,32 @@ final class DriftFtsSearchTransport implements SearchTransport {
   /// What to run for one kind, against the generation that is live right
   /// now. Only ever called inside the searching transaction — see [search].
   Future<FtsQuery?> _planFor(
-    SearchQuery query, {
+    SearchQuery query,
+    List<TermVariants> terms, {
     required String userId,
     required String kind,
   }) async {
     final live = await _index.liveOf(kind);
     if (live == null) return null;
-    final plan = FtsQuery(
+    return FtsQuery(
       query: query,
       userId: userId,
       table: live.table,
       kind: kind,
       generation: live.generation,
-      folding: _folding,
+      terms: terms,
       config: _config,
     );
-    return plan.terms.isEmpty ? null : plan;
   }
 
-  /// Two statements: the page, which carries the total, and the highlights
-  /// of what is on it.
-  Future<SearchGroup?> _group(FtsQuery plan) async {
+  /// Two statements: the page, which carries the total, and the text of
+  /// what is on it — marked here, not by FTS5 (see `markVariants`).
+  Future<SearchGroup?> _group(FtsQuery plan, List<String> variants) async {
     final page = await _rows(plan.page());
     if (page.isEmpty) return null;
-    final marked = {
+    final texts = {
       for (final row in await _rows(
-        plan.highlights([for (final row in page) row.read<int>('fts_rowid')]),
+        plan.texts([for (final row in page) row.read<int>('fts_rowid')]),
       ))
         row.read<int>('fts_rowid'): row,
     };
@@ -222,51 +229,42 @@ final class DriftFtsSearchTransport implements SearchTransport {
       total: page.first.read<int>('total'),
       hits: [
         for (final row in page)
-          _hit(plan.kind, row, marked[row.read<int>('fts_rowid')]),
-      ],
-    );
-  }
-
-  Future<SearchGroup?> _fallbackGroup(FtsQuery plan) async {
-    final page = await _rows(plan.fallbackPage());
-    if (page.isEmpty) return null;
-    final variants = [
-      for (final term in plan.terms)
-        for (final variant in term.variants) variant,
-    ];
-    return SearchGroup(
-      kind: plan.kind,
-      total: page.first.read<int>('total'),
-      hits: [
-        for (final row in page)
           _hitOf(
             plan.kind,
             row,
-            title: markVariants(row.read<String>('title'), variants),
-            description: markVariants(
-              row.read<String>('description'),
-              variants,
-            ),
-            snippet: const [],
+            text: texts[row.read<int>('fts_rowid')],
+            variants: variants,
           ),
       ],
     );
   }
 
-  SearchHit _hit(String kind, QueryRow row, QueryRow? marked) => _hitOf(
-    kind,
-    row,
-    title: segmentsOf(marked?.read<String>('title')),
-    description: segmentsOf(marked?.read<String>('description')),
-    snippet: segmentsOf(marked?.read<String>('snippet')),
-  );
+  /// The fallback reads the titles and descriptions it matched on along
+  /// with the page; it never looks at the content, so there is no snippet.
+  Future<SearchGroup?> _fallbackGroup(
+    FtsQuery plan,
+    List<String> variants,
+  ) async {
+    final page = await _rows(plan.fallbackPage());
+    if (page.isEmpty) return null;
+    return SearchGroup(
+      kind: plan.kind,
+      total: page.first.read<int>('total'),
+      hits: [
+        for (final row in page)
+          _hitOf(plan.kind, row, text: row, variants: variants, content: false),
+      ],
+    );
+  }
 
+  /// A hit from a page row and the text it was built from. A row whose text
+  /// is gone — deleted between the two statements — is a hit without marks.
   SearchHit _hitOf(
     String kind,
     QueryRow row, {
-    required List<SearchSegment> title,
-    required List<SearchSegment> description,
-    required List<SearchSegment> snippet,
+    required QueryRow? text,
+    required List<String> variants,
+    bool content = true,
   }) => SearchHit(
     kind: kind,
     id: row.read<String>('original_id'),
@@ -276,11 +274,18 @@ final class DriftFtsSearchTransport implements SearchTransport {
       final ms? => DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true),
       null => null,
     },
-    title: title,
-    description: description,
-    // A snippet of a document without a content match is the start of the
-    // content, which says nothing; FTS5 marks nothing in it.
-    snippet: snippet.any((segment) => segment.isMatch) ? snippet : const [],
+    title: markVariants(text?.read<String>('title') ?? '', variants),
+    description: markVariants(
+      text?.read<String>('description') ?? '',
+      variants,
+    ),
+    snippet: content
+        ? snippetOf(
+            text?.read<String>('content') ?? '',
+            variants,
+            tokens: _config.snippetTokens,
+          )
+        : const [],
   );
 
   Future<List<QueryRow>> _rows(Statement statement) =>

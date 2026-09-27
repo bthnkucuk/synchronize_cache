@@ -20,7 +20,7 @@ void main() {
       table: 'global_search__notes__g0',
       kind: 'notes',
       generation: 0,
-      folding: const QueryFolding(),
+      terms: searchableTerms(const QueryFolding(), text),
       config: const SearchConfig(),
     ).match;
 

@@ -1,80 +1,111 @@
 import 'package:meta/meta.dart';
+import 'package:search_engine/src/internal/fold.dart';
+import 'package:search_engine/src/internal/query_folding.dart';
 import 'package:search_engine/src/models/search_results.dart';
 
-/// What `highlight()` and `snippet()` put around a match.
+/// Marks what a search matched in the text it came from — in Dart, on the
+/// folded text, never through FTS5's `highlight()` and `snippet()`.
 ///
-/// Private-use characters, not markup: a document is somebody's text, and
-/// `<b>` or `[[` in it would be indistinguishable from what SQLite added.
-/// They are also stripped from every document that is written, so the two
-/// can never be confused even if a document holds one.
-@internal
-const String matchStart = '';
+/// Those two are auxiliary functions of a `MATCH`: asked for the twenty rows
+/// of a page, FTS5 walks the whole match again for every one of them, which
+/// on a three-letter query over a hundred thousand documents cost as much as
+/// the page itself. The page's text is read by rowid instead, and the
+/// spellings of the query are looked for in its [fold] — the same folding
+/// the tokenizer applied when it indexed the text, so what is marked is what
+/// matched, with the glyphs it was written with.
+///
+/// Segments instead of markup: the UI decides what a match looks like, and
+/// nothing has to be escaped, parsed or trusted on the way.
 
-/// See [matchStart].
+/// The spellings of [terms] as the index folds them: what [markVariants] and
+/// [snippetOf] look for. Worked out once per search.
 @internal
-const String matchEnd = '';
+List<String> foldedVariants(List<TermVariants> terms) => {
+  for (final term in terms)
+    for (final variant in term.variants)
+      if (variant.isNotEmpty) fold(variant),
+}.toList();
 
-/// Takes the sentinels out of text that is about to be indexed.
+/// [text] cut into segments, every occurrence of any of [variants] marked.
+///
+/// A trigram index matches inside words and across spaces, so an occurrence
+/// is any substring of the folded text; overlapping ones merge into one
+/// mark, as FTS5 merges the tokens they share.
 @internal
-String withoutSentinels(String text) =>
-    text.contains(matchStart) || text.contains(matchEnd)
-    ? text.replaceAll(matchStart, '').replaceAll(matchEnd, '')
-    : text;
-
-/// Splits what SQLite marked up into the segments a UI renders.
-@internal
-List<SearchSegment> segmentsOf(String? marked) {
-  if (marked == null || marked.isEmpty) return const [];
-  final segments = <SearchSegment>[];
-  var index = 0;
-  while (index < marked.length) {
-    final start = marked.indexOf(matchStart, index);
-    if (start < 0) break;
-    final end = marked.indexOf(matchEnd, start);
-    if (end < 0) break;
-    if (start > index) {
-      segments.add(SearchSegment(marked.substring(index, start)));
-    }
-    segments.add(
-      SearchSegment(
-        marked.substring(start + matchStart.length, end),
-        isMatch: true,
-      ),
-    );
-    index = end + matchEnd.length;
-  }
-  if (index < marked.length) {
-    segments.add(SearchSegment(marked.substring(index)));
-  }
-  return segments;
+List<SearchSegment> markVariants(String text, List<String> variants) {
+  if (text.isEmpty) return const [];
+  final matched = _matches(fold(text), variants);
+  if (matched == null) return [SearchSegment(text)];
+  return _segments(text, matched, 0, text.length);
 }
 
-/// Marks [variants] in [text] the way SQLite would have, for the fallback
-/// that answers queries the index cannot match.
+/// A piece of [content] around its first match — about [tokens] trigrams
+/// of it, which is about as many characters — cut with an ellipsis at the
+/// ends that are not the content's own. Empty when nothing in the content
+/// matched: the start of a document says nothing about why it is a hit.
 @internal
-List<SearchSegment> markVariants(String text, Iterable<String> variants) {
-  if (text.isEmpty) return const [];
-  final lower = text.toLowerCase();
-  final matched = List<bool>.filled(text.length, false);
+List<SearchSegment> snippetOf(
+  String content,
+  List<String> variants, {
+  required int tokens,
+}) {
+  if (content.isEmpty) return const [];
+  final matched = _matches(fold(content), variants);
+  if (matched == null) return const [];
+  // A trigram covers three characters, so n tokens span n + 2 of them.
+  final width = tokens + 2;
+  if (content.length <= width) {
+    return _segments(content, matched, 0, content.length);
+  }
+  // The match a third of the way into the window, with what led up to it.
+  var start = matched.indexOf(true) - width ~/ 3;
+  if (start < 0) start = 0;
+  var end = start + width;
+  if (end > content.length) {
+    end = content.length;
+    start = end - width;
+  }
+  return [
+    if (start > 0) const SearchSegment('…'),
+    ..._segments(content, matched, start, end),
+    if (end < content.length) const SearchSegment('…'),
+  ];
+}
+
+/// Which code units of [folded] any of [variants] covers, or `null` when
+/// none does — the common case for a field, and not worth a list.
+List<bool>? _matches(String folded, List<String> variants) {
+  List<bool>? matched;
   for (final variant in variants) {
-    if (variant.isEmpty) continue;
     var from = 0;
     while (true) {
-      final at = lower.indexOf(variant, from);
+      final at = folded.indexOf(variant, from);
       if (at < 0) break;
-      matched.fillRange(at, at + variant.length, true);
-      from = at + variant.length;
+      (matched ??= List<bool>.filled(
+        folded.length,
+        false,
+      )).fillRange(at, at + variant.length, true);
+      from = at + 1;
     }
   }
+  return matched;
+}
 
+/// [text] between [start] and [end], cut wherever [matched] changes.
+List<SearchSegment> _segments(
+  String text,
+  List<bool> matched,
+  int start,
+  int end,
+) {
   final segments = <SearchSegment>[];
-  var start = 0;
-  for (var index = 1; index <= text.length; index++) {
-    if (index < text.length && matched[index] == matched[start]) continue;
+  var from = start;
+  for (var i = start + 1; i <= end; i++) {
+    if (i < end && matched[i] == matched[from]) continue;
     segments.add(
-      SearchSegment(text.substring(start, index), isMatch: matched[start]),
+      SearchSegment(text.substring(from, i), isMatch: matched[from]),
     );
-    start = index;
+    from = i;
   }
   return segments;
 }

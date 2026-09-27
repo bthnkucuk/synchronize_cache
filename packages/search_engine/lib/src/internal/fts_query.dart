@@ -2,7 +2,6 @@ import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:search_engine/src/config.dart';
 import 'package:search_engine/src/internal/query_folding.dart';
-import 'package:search_engine/src/internal/segments.dart';
 import 'package:search_engine/src/internal/sql_statement.dart';
 import 'package:search_engine/src/models/search_query.dart';
 
@@ -26,10 +25,23 @@ bool isTooShort(String text, int minLength) {
 
 final RegExp _whitespace = RegExp(r'\s+');
 
-/// Where the text of a document sits in its FTS5 table.
-const int _titleColumn = 2;
-const int _descriptionColumn = 3;
-const int _contentColumn = 4;
+/// The words of [text] that the index can match, each with its spellings.
+///
+/// Worked out once per search, not once per kind: expanding a query runs
+/// the foldings and the app's `queryVariants` hook for every word, and a
+/// search over five kinds used to do that about seven times per kind.
+///
+/// "a meeting" is a search for "meeting"; only when every word is shorter
+/// than a trigram does the fallback take over with all of them.
+@internal
+List<TermVariants> searchableTerms(QueryFolding folding, String text) {
+  final all = folding.terms(text);
+  final long = [
+    for (final term in all)
+      if (term.term.length >= shortestIndexedWord) term,
+  ];
+  return long.isEmpty ? all : long;
+}
 
 /// Builds the statements of a search over one kind's table.
 ///
@@ -45,7 +57,7 @@ final class FtsQuery {
     required this.table,
     required this.kind,
     required this.generation,
-    required this.folding,
+    required this.terms,
     required this.config,
   });
 
@@ -57,20 +69,11 @@ final class FtsQuery {
   final String kind;
   final int generation;
 
-  final QueryFolding folding;
+  /// The words of the query the index can match at all, each with its
+  /// spellings — [searchableTerms], worked out once per search and handed
+  /// to the plan of every kind.
+  final List<TermVariants> terms;
   final SearchConfig config;
-
-  /// The words of the query that the index can match at all.
-  List<TermVariants> get terms {
-    final all = folding.terms(query.text);
-    final long = [
-      for (final term in all)
-        if (term.term.length >= shortestIndexedWord) term,
-    ];
-    // "a meeting" is a search for "meeting"; only when every word is that
-    // short does the fallback take over.
-    return long.isEmpty ? all : long;
-  }
 
   /// Whether the index cannot answer this query and [fallbackPage] has to.
   bool get needsFallback =>
@@ -138,28 +141,16 @@ final class FtsQuery {
     );
   }
 
-  /// The marked-up text of the rows on the page — the only ones a reader
-  /// will see, and the only ones worth the work.
-  Statement highlights(List<int> rowids) => (
+  /// The text of the rows on the page — the only ones a reader will see,
+  /// and the only ones worth marking. Read by rowid, without a `MATCH`:
+  /// asked to `highlight()` twenty rows, FTS5 walks the whole match again
+  /// for each of them, which cost as much as the page. The marking is done
+  /// in Dart on this text; see `markVariants`.
+  Statement texts(List<int> rowids) => (
     sql:
-        'SELECT rowid AS fts_rowid, '
-        'highlight($table, $_titleColumn, ?, ?) AS title, '
-        'highlight($table, $_descriptionColumn, ?, ?) AS description, '
-        'snippet($table, $_contentColumn, ?, ?, ?, ?) AS snippet '
-        'FROM $table WHERE $table MATCH ? '
-        'AND rowid IN (${List.filled(rowids.length, '?').join(', ')})',
-    variables: [
-      for (var i = 0; i < 2; i++) ...[
-        Variable.withString(matchStart),
-        Variable.withString(matchEnd),
-      ],
-      Variable.withString(matchStart),
-      Variable.withString(matchEnd),
-      Variable.withString('…'),
-      Variable.withInt(config.snippetTokens),
-      Variable.withString(match),
-      for (final rowid in rowids) Variable.withInt(rowid),
-    ],
+        'SELECT rowid AS fts_rowid, title, description, content FROM $table '
+        'WHERE rowid IN (${List.filled(rowids.length, '?').join(', ')})',
+    variables: [for (final rowid in rowids) Variable.withInt(rowid)],
   );
 
   /// What answers a query the index cannot match, for an app that asked for

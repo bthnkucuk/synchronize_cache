@@ -272,17 +272,23 @@ void main() {
       expect(matched(hit.title), equals(['Iğdır']));
     });
 
-    test('sentinel characters in the text cannot fake a match', () async {
-      await putNote(db, id: 'n1', title: 'foxes everywhere');
-      await search.indexNow();
+    test(
+      'private-use characters in the text are kept and mark nothing',
+      () async {
+        // What the marks used to be made of, before they were made in Dart:
+        // a document holding them is stored as it is and matched on its
+        // letters alone.
+        await putNote(db, id: 'n1', title: 'foxes \uE000everywhere\uE001');
+        await search.indexNow();
 
-      final hit = (await search.search(const SearchQuery(text: 'foxes')))
-          .hits
-          .single;
+        final hit = (await search.search(const SearchQuery(text: 'foxes')))
+            .hits
+            .single;
 
-      expect(matched(hit.title), equals(['foxes']));
-      expect(hit.plainTitle, equals('foxes everywhere'));
-    });
+        expect(matched(hit.title), equals(['foxes']));
+        expect(hit.plainTitle, equals('foxes \uE000everywhere\uE001'));
+      },
+    );
 
     test('a snippet crops the content around the match', () async {
       final engine = engineFor(
@@ -514,6 +520,32 @@ void main() {
           .single;
 
       expect((await search.rowOf<Note>(hit))?.id, equals('n1'));
+    });
+  });
+
+  group('what a search costs before it reads anything', () {
+    test('the query is expanded once, not once per kind', () async {
+      var expansions = 0;
+      search = engineFor(
+        db,
+        tables: allTables(db),
+        config: quiet.copyWith(
+          queryVariants: (term) {
+            expansions++;
+            return const [];
+          },
+        ),
+      );
+      await search.start(userId: 'u1');
+      await putNote(db, id: 'n1', title: 'rhubarb pie');
+      await search.indexNow();
+
+      await search.search(const SearchQuery(text: 'rhubarb pie'));
+
+      // One expansion per word of the query, whatever the number of kinds:
+      // folding a word runs every configured folding and this hook, which
+      // an app may have made expensive.
+      expect(expansions, equals(2));
     });
   });
 

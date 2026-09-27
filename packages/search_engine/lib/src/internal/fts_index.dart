@@ -2,7 +2,6 @@ import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:search_engine/src/internal/fts_tables.dart';
 import 'package:search_engine/src/internal/search_schema.dart';
-import 'package:search_engine/src/internal/segments.dart';
 import 'package:search_engine/src/models/search_document.dart';
 import 'package:search_engine/src/search_database.dart';
 import 'package:search_engine/src/tables/search_index.dart';
@@ -254,12 +253,10 @@ final class FtsIndex {
       variables: [
         Variable.withString(document.originalId),
         Variable.withString(document.userId),
-        Variable.withString(withoutSentinels(document.title)),
-        Variable.withString(withoutSentinels(document.description)),
+        Variable.withString(document.title),
+        Variable.withString(document.description),
         if (keepContent) ...key,
-        Variable.withString(
-          keepContent ? '' : withoutSentinels(document.content),
-        ),
+        Variable.withString(keepContent ? '' : document.content),
       ],
     );
     await _db.customStatement('DELETE FROM $table WHERE rowid IN ($previous)', [
@@ -307,7 +304,7 @@ final class FtsIndex {
       'UPDATE $table SET content = ? WHERE rowid IN (${_rowidOf(table)})'
       '${ifQueuedSeq == null ? '' : ' AND EXISTS ($_queuedWithSeq)'}',
       variables: [
-        Variable.withString(withoutSentinels(content)),
+        Variable.withString(content),
         Variable.withString(originalId),
         Variable.withString(kind),
         Variable.withString(userId),

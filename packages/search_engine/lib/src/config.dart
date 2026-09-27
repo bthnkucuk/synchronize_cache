@@ -99,8 +99,8 @@ final class const SearchConfig({
   /// descriptions are never cut.
   final int? maxContentLength,
 
-  /// How much of the content a snippet shows, in tokens. FTS5 accepts at
-  /// most 64.
+  /// How much of the content a snippet shows around its first match, in
+  /// trigram tokens — about as many characters, plus two.
   final int snippetTokens = 32,
 
   /// The shortest word worth searching for. A query whose every word is
