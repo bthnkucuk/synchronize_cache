@@ -30,6 +30,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `SearchResults.hits`, `totalsByKind` and `total` are worked out once, on
+  first read, instead of on every read — a UI reads them on every build, and
+  `hits` sorts for `SearchSort.recency`. `hits` and `totalsByKind` can no
+  longer be modified: code that sorted `hits` in place copies it first
+  (`[...results.hits]`).
+- The `SearchResults` constructor is no longer `const`: its views are `late`,
+  which a const constructor cannot have. Breaking only for code that wrote
+  `const SearchResults(…)`; results are built at runtime.
+
 Bookkeeping that grew with the size of the queue on every batch — O(n²/batch)
 over a backfill — is now per batch or per interval. Measured at 100,000
 queued rows (native SQLite, medians, both variants in the same test):

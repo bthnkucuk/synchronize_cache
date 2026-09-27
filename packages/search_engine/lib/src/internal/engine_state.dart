@@ -1,0 +1,99 @@
+import 'dart:async';
+
+import 'package:meta/meta.dart';
+import 'package:search_engine/src/internal/pause_switch.dart';
+import 'package:search_engine/src/search_events.dart';
+import 'package:synchronized/synchronized.dart';
+
+/// What the parts of a `SearchEngine` share and change: who it works for,
+/// whether it is still alive, what a pass is doing, and the locks that keep
+/// them from running into each other.
+///
+/// One object, handed to every part, so that "which user" and "was it
+/// disposed" have exactly one answer however the work is divided — the parts
+/// are split by what they do, not by what they know.
+@internal
+final class EngineState {
+  /// The signed-in user whose rows are being indexed, `null` while stopped.
+  String? userId;
+
+  /// Set once by `dispose`; every entry point checks it.
+  bool isDisposed = false;
+
+  /// Whether a pass is running — engine state, not a row anywhere, so the
+  /// streams that show it are told through [stateChanges].
+  bool isIndexing = false;
+
+  /// The last rebuild this engine started, `null` when it has started none.
+  RebuildStarted? lastRebuild;
+
+  /// What the last storage preparation found and the next backfill has to
+  /// act on: kinds whose documents are of an older shape, and whether the
+  /// package's own tables had to be built again. Kept until a backfill acts
+  /// on it, so a `clear` that prepares the storage does not swallow what the
+  /// next `start` has to know.
+  final Set<String> staleKinds = {};
+
+  /// Whether the package's own tables had to be built again; kept like
+  /// [staleKinds].
+  bool storageRebuilt = false;
+
+  /// Serializes `start`, `stop` and `clear`: two sign-ins that overlap end
+  /// with the user of the last one attached, not with half of each.
+  final Lock lifecycleLock = Lock();
+
+  /// One indexing pass at a time, whoever asked for it.
+  final Lock drainLock = Lock();
+
+  /// Counted pauses; flipping it is a state change the streams are told of.
+  late final PauseSwitch pause = PauseSwitch(onChanged: stateChanged);
+
+  /// What the engine is doing, for `SearchEngine.events`.
+  final StreamController<SearchEvent> events =
+      StreamController<SearchEvent>.broadcast();
+
+  /// The user the engine was attached to or detached from, as it happens.
+  final StreamController<String?> userChanges =
+      StreamController<String?>.broadcast();
+
+  /// "A pass started", "a pass is over", "paused", "resumed": engine state
+  /// that no table holds, told to the streams that show it.
+  final StreamController<void> stateChanges =
+      StreamController<void>.broadcast();
+
+  /// Tells the streams that show engine state to read it again.
+  void stateChanged() {
+    if (!stateChanges.isClosed) stateChanges.add(null);
+  }
+
+  /// Ends the three streams — `dispose`, and nothing else, calls it.
+  void closeStreams() {
+    unawaited(userChanges.close());
+    unawaited(stateChanges.close());
+    unawaited(events.close());
+  }
+
+  /// Throws once the engine is disposed — the first thing every entry
+  /// point does.
+  void checkNotDisposed() {
+    if (isDisposed) {
+      throw StateError(
+        'This SearchEngine was disposed; create a new one to keep indexing.',
+      );
+    }
+  }
+
+  /// The attached user, for [call] — which names the public method in the
+  /// message, so an app is told what it called too early.
+  String requireUser(String call) {
+    checkNotDisposed();
+    final userId = this.userId;
+    if (userId == null) {
+      throw StateError(
+        'SearchEngine.$call has no user to work for. Call '
+        'start(userId: …) first — or start() in an app without accounts.',
+      );
+    }
+    return userId;
+  }
+}

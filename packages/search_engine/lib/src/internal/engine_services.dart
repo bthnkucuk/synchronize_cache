@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:search_engine/src/config.dart';
+import 'package:search_engine/src/internal/after_pass.dart';
+import 'package:search_engine/src/internal/row_reader.dart';
 import 'package:search_engine/src/internal/source_binding.dart';
 import 'package:search_engine/src/search_events.dart';
 import 'package:search_engine/src/services/backfill_service.dart';
@@ -17,6 +19,10 @@ import 'package:search_engine/src/transport/search_transport.dart';
 
 /// The parts an engine is made of, wired together in one place so the engine
 /// itself is about what it does rather than about who it is built from.
+///
+/// It carries what they were built with as well — the transport, the
+/// configuration, the registered tables, the clock — because the engine's
+/// own parts need exactly those too.
 @internal
 final class SearchServices {
   factory SearchServices({
@@ -37,6 +43,10 @@ final class SearchServices {
       clock: clock,
     );
     return SearchServices._(
+      transport: transport,
+      config: config,
+      bindings: bindings,
+      clock: clock,
       queue: queue,
       state: state,
       indexState: IndexStateService(db, throttle: config.watchThrottle),
@@ -62,10 +72,21 @@ final class SearchServices {
         clock: clock,
       ),
       stuck: StuckDocumentsService(db: db, config: config),
+      afterPass: AfterPass(
+        queue: queue,
+        transport: transport,
+        config: config,
+        bindings: bindings,
+      ),
+      rows: RowReader(db: db, bindings: bindings),
     );
   }
 
   SearchServices._({
+    required this.transport,
+    required this.config,
+    required this.bindings,
+    required this.clock,
     required this.queue,
     required this.state,
     required this.indexState,
@@ -73,7 +94,21 @@ final class SearchServices {
     required this.index,
     required this.backfill,
     required this.stuck,
+    required this.afterPass,
+    required this.rows,
   });
+
+  /// Where documents are written and searched.
+  final SearchTransport transport;
+
+  /// What the engine was configured with.
+  final SearchConfig config;
+
+  /// The registered tables by kind, in the order they were registered.
+  final Map<String, SourceBinding> bindings;
+
+  /// Where the time is read: `DateTime.now`, or a test's own clock.
+  final DateTime Function() clock;
 
   /// The durable queue.
   final SearchQueueService queue;
@@ -95,4 +130,10 @@ final class SearchServices {
 
   /// What an app can do about documents that gave up.
   final StuckDocumentsService stuck;
+
+  /// What happens once a pass is over: swaps, merges, the next wake-up.
+  final AfterPass afterPass;
+
+  /// The rows behind a page of hits.
+  final RowReader rows;
 }

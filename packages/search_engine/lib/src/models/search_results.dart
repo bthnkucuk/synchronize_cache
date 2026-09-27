@@ -91,7 +91,9 @@ final class const SearchGroup({
 
 /// What a search answered.
 @immutable
-final class const SearchResults({
+// Not `const`: its views are `late`, which a const constructor cannot have.
+// ignore: prefer_const_constructors_in_immutables
+final class SearchResults({
   /// The query these are the results of.
   required final SearchQuery query,
 
@@ -119,24 +121,29 @@ final class const SearchResults({
 }) {
   /// Every hit, grouped kind by kind for [SearchSort.relevance] and newest
   /// first across kinds for [SearchSort.recency].
-  List<SearchHit> get hits {
-    final all = [for (final group in groups) ...group.hits];
-    if (query.sort == SearchSort.recency) {
-      all.sort((a, b) => _byRecency(a.updatedAt, b.updatedAt));
-    }
-    return all;
-  }
+  ///
+  /// The same list on every read, so reading it in `build` costs nothing. It
+  /// cannot be changed: copy it (`[...results.hits]`) to order it your way.
+  late final List<SearchHit> hits = _hitsOf(groups, query.sort);
 
-  /// How many matches each kind has.
-  Map<String, int> get totalsByKind => {
+  /// How many matches each kind has. Cannot be changed, like [hits].
+  late final Map<String, int> totalsByKind = Map.unmodifiable({
     for (final group in groups) group.kind: group.total,
-  };
+  });
 
   /// How many matches there are over all kinds.
-  int get total => groups.fold(0, (sum, group) => sum + group.total);
+  late final int total = groups.fold(0, (sum, group) => sum + group.total);
 
   /// Whether nothing was found.
   bool get isEmpty => groups.isEmpty;
+
+  static List<SearchHit> _hitsOf(List<SearchGroup> groups, SearchSort sort) {
+    final all = [for (final group in groups) ...group.hits];
+    if (sort == SearchSort.recency) {
+      all.sort((a, b) => _byRecency(a.updatedAt, b.updatedAt));
+    }
+    return List.unmodifiable(all);
+  }
 
   static int _byRecency(DateTime? a, DateTime? b) => switch ((a, b)) {
     (null, null) => 0,

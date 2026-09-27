@@ -1,0 +1,96 @@
+import 'dart:async';
+
+import 'package:meta/meta.dart';
+import 'package:search_engine/src/internal/engine_services.dart';
+import 'package:search_engine/src/internal/engine_state.dart';
+import 'package:search_engine/src/internal/event_emitter.dart';
+import 'package:search_engine/src/internal/wake_ups.dart';
+import 'package:search_engine/src/models/index_stats.dart';
+import 'package:search_engine/src/search_events.dart';
+
+/// Runs the indexing passes of an engine, one at a time: when an app asks
+/// for one, when a rebuild needs one, and when the wake-ups say a write or a
+/// backoff that ran out calls for one.
+///
+/// A pass works for the user that is attached when it starts, and ends at
+/// the next batch once that stops being true — a sign-out, a switch to
+/// another user, a pause, a dispose.
+@internal
+final class EngineDrain {
+  EngineDrain({required this._state, required this._services});
+
+  final EngineState _state;
+  final SearchServices _services;
+
+  /// When a pass runs without being asked for: after a write to an indexed
+  /// table, and when a backoff runs out. The lifecycle says what they
+  /// listen to, and for how long.
+  late final WakeUps wakeUps = WakeUps(
+    debounce: _services.config.indexDebounce,
+    onWake: runInBackground,
+  );
+
+  /// `SearchEngine.indexNow`: a pass right now, for a caller who wants to
+  /// know what it did.
+  Future<IndexStats> indexNow() {
+    _state.requireUser('indexNow()');
+    if (_state.pause.isPaused) {
+      throw StateError(
+        'SearchEngine.indexNow() was called while indexing is paused. Call '
+        'resume() first, or do the work inside withoutIndexing(…).',
+      );
+    }
+    return run();
+  }
+
+  /// A pass for a wake-up, which has nobody to report to: what went wrong
+  /// is on the queue row, or was announced as an [IndexingErrorEvent] by
+  /// the pass itself.
+  void runInBackground() =>
+      unawaited(run().catchError((Object _) => const IndexStats()));
+
+  /// One pass, after the one that is running, if any.
+  Future<IndexStats> run() => _state.drainLock.synchronized(() async {
+    final userId = _state.userId;
+    if (userId == null || _state.isDisposed || _state.pause.isPaused) {
+      return const IndexStats();
+    }
+    _setIndexing(indexing: true);
+    try {
+      final stats = await _services.index.drain(
+        userId: userId,
+        // `dispose` cannot wait for a pass that is running; this is how the
+        // pass notices, at the next batch, that nobody is listening any more.
+        shouldContinue: () =>
+            !_state.isDisposed &&
+            !_state.pause.isPaused &&
+            _state.userId == userId,
+      );
+      await _services.afterPass.swapRebuiltKinds(userId);
+      await _services.afterPass.maintain(stats);
+      await _armRetry(userId);
+      return stats;
+    } catch (error, stackTrace) {
+      _state.events.emit(IndexingErrorEvent(error, stackTrace));
+      rethrow;
+    } finally {
+      _setIndexing(indexing: false);
+    }
+  });
+
+  /// "A pass is running" is engine state, not a row anywhere, so the streams
+  /// that show it have to be told.
+  void _setIndexing({required bool indexing}) {
+    if (_state.isIndexing == indexing || _state.isDisposed) return;
+    _state.isIndexing = indexing;
+    _state.stateChanged();
+  }
+
+  /// Schedules the next pass for the earliest document that is waiting out a
+  /// backoff.
+  Future<void> _armRetry(String userId) async {
+    final due = await _services.afterPass.nextWakeUp(userId);
+    if (due == null || _state.isDisposed || _state.userId != userId) return;
+    wakeUps.afterBackoff(due.difference(_services.clock()));
+  }
+}

@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
@@ -26,7 +27,9 @@ final class ChunkedWriter<T> {
   final int _size;
   final Future<void> Function(List<T> chunk) _write;
 
-  final List<T> _waiting = [];
+  // A deque, because chunks leave from the front: a list would move every
+  // item behind a chunk, for every chunk, while callbacks keep adding more.
+  final ListQueue<T> _waiting = ListQueue<T>();
   final Lock _lock = Lock();
   (Object, StackTrace)? _failure;
 
@@ -52,8 +55,10 @@ final class ChunkedWriter<T> {
 
   Future<void> _writeWhile(bool Function() more) async {
     while (!hasFailed && more()) {
-      final chunk = _waiting.sublist(0, math.min(_size, _waiting.length));
-      _waiting.removeRange(0, chunk.length);
+      final chunk = List<T>.generate(
+        math.min(_size, _waiting.length),
+        (_) => _waiting.removeFirst(),
+      );
       try {
         await _write(chunk);
       } catch (error, stackTrace) {
