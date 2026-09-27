@@ -165,15 +165,24 @@ class SyncEngine<DB extends GeneratedDatabase>({
   /// Service for managing sync cursors.
   CursorService get cursors => _cursorService;
 
-  /// Return operations that reached stuck threshold.
-  Future<List<Op>> getStuckOperations({Set<String>? kinds}) =>
-      _stuckOperations.getStuck(kinds: kinds);
+  /// Operations that used up their retry budget
+  /// ([SyncConfig.maxOutboxTryCount]) and are no longer sent, oldest first —
+  /// of [kinds] when given.
+  ///
+  /// Without [limit] you get all of them. That is fine to load at once: an
+  /// operation only gets stuck after the server turned it down that many
+  /// times (failures that are not its fault, such as no connection, do not
+  /// count), so their number is bounded by what failed, not by the size of
+  /// the outbox. With [limit], the oldest [limit] of them.
+  Future<List<Op>> getStuckOperations({Set<String>? kinds, int? limit}) =>
+      _stuckOperations.getStuck(kinds: kinds, limit: limit);
 
-  /// Reset retry counters for stuck operations.
+  /// Gives every stuck operation — of [kinds] when given — a new retry
+  /// budget, so that the next sync sends it again.
   Future<void> retryStuckOperations({Set<String>? kinds}) =>
       _stuckOperations.retry(kinds: kinds);
 
-  /// Drop stuck operations from outbox.
+  /// Drops every stuck operation — of [kinds] when given — from the outbox.
   ///
   /// A dropped operation was never applied by the server, but its effect is
   /// still in the local row: the edit that was given up, a row that was
@@ -184,6 +193,11 @@ class SyncEngine<DB extends GeneratedDatabase>({
   /// have it). An operation whose row cannot be fetched right now — no
   /// connection — is **kept**, so that "no operation queued" keeps meaning
   /// "same as the server"; a [SyncErrorEvent] reports it.
+  ///
+  /// Every stuck row is handled, however many there are: one after the
+  /// other, with only a page of them in memory at a time. A row whose fetch
+  /// failed is not asked about again by the same call; call this again once
+  /// the server can be reached.
   ///
   /// Three cases leave the row as it is: newer operations of the same row
   /// are still queued (the row is theirs, also when they were enqueued while

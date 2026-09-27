@@ -318,6 +318,37 @@ void main() {
       });
     });
 
+    group('resetStuck', () {
+      test('forwards minTryCount and kinds and returns the count', () async {
+        when(
+          () => db.resetStuckOutbox(
+            minTryCount: any(named: 'minTryCount'),
+            kinds: any(named: 'kinds'),
+          ),
+        ).thenAnswer((_) async => 7);
+
+        final n = await service.resetStuck(minTryCount: 5, kinds: {'items'});
+
+        expect(n, 7);
+        verify(() => db.resetStuckOutbox(minTryCount: 5, kinds: {'items'}))
+            .called(1);
+      });
+
+      test('wraps db error in DatabaseException', () async {
+        when(
+          () => db.resetStuckOutbox(
+            minTryCount: any(named: 'minTryCount'),
+            kinds: any(named: 'kinds'),
+          ),
+        ).thenThrow(Exception('boom'));
+
+        expect(
+          () => service.resetStuck(minTryCount: 5),
+          throwsA(isA<DatabaseException>()),
+        );
+      });
+    });
+
     group('getStuck', () {
       test('forwards minTryCount, limit and kinds', () async {
         final ops = [_upsert('1')];
@@ -341,7 +372,7 @@ void main() {
         ).called(1);
       });
 
-      test('defaults limit to 100', () async {
+      test('asks for all of them unless given a limit', () async {
         when(
           () => db.getStuckOutbox(
             minTryCount: any(named: 'minTryCount'),
@@ -352,8 +383,9 @@ void main() {
 
         await service.getStuck(minTryCount: 5);
 
-        verify(() => db.getStuckOutbox(minTryCount: 5, limit: 100, kinds: null))
-            .called(1);
+        verify(
+          () => db.getStuckOutbox(minTryCount: 5, limit: null, kinds: null),
+        ).called(1);
       });
 
       test('wraps db error in DatabaseException', () async {

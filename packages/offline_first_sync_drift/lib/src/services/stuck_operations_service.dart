@@ -33,37 +33,126 @@ final class StuckOperationsService<DB extends GeneratedDatabase> {
   final SyncConfig _config;
   final StreamController<SyncEvent> _events;
 
-  /// Operations that reached the stuck threshold.
-  Future<List<Op>> getStuck({Set<String>? kinds}) =>
-      _outbox.getStuck(minTryCount: _config.maxOutboxTryCount, kinds: kinds);
+  /// How many stuck rows [drop] reads at a time.
+  static const _dropPageSize = 100;
 
-  /// Gives the stuck operations a new retry budget.
-  Future<void> retry({Set<String>? kinds}) async {
-    final stuck = await getStuck(kinds: kinds);
-    await _outbox.resetTryCount(stuck.map((op) => op.opId));
-  }
+  /// Operations that reached the stuck threshold, oldest first: all of them,
+  /// or with [limit] the oldest [limit].
+  Future<List<Op>> getStuck({Set<String>? kinds, int? limit}) =>
+      _outbox.getStuck(
+        minTryCount: _config.maxOutboxTryCount,
+        limit: limit,
+        kinds: kinds,
+      );
+
+  /// Gives every stuck operation a new retry budget, in one statement.
+  Future<void> retry({Set<String>? kinds}) =>
+      _outbox.resetStuck(minTryCount: _config.maxOutboxTryCount, kinds: kinds);
 
   /// Drops the stuck operations and restores their rows from the server; see
   /// `SyncEngine.dropStuckOperations`.
+  ///
+  /// There is no telling how many rows that is, and each of them waits for
+  /// the server, so they are read a page at a time, in `(kind, entity id)`
+  /// order, each page starting after the last row of the one before. That
+  /// cursor only moves forward: a row the server cannot be asked about right
+  /// now keeps its operations, still stuck, and is passed over instead of
+  /// coming back on every page, and no row is settled twice. A page names
+  /// rows, not operations, so the operations of one row are never split
+  /// between two pages.
   Future<void> drop({Set<String>? kinds}) async {
-    final stuck = await getStuck(kinds: kinds);
-
-    final byEntity = <(String, String), List<String>>{};
-    for (final op in stuck) {
-      byEntity.putIfAbsent((op.kind, op.id), () => []).add(op.opId);
-    }
-
-    // Row by row, each one settled on its own: a row that cannot be restored
-    // (or an error while trying) does not keep the others.
-    for (final MapEntry(key: (kind, id), value: opIds) in byEntity.entries) {
-      if (await _hasLiveOps(kind, id)) {
-        // Newer edits of the same row that are still on their way keep their
-        // say: the row is theirs until they are pushed.
-        await _outbox.ack(opIds);
-      } else {
-        await _discard(kind, id, opIds);
+    (String, String)? after;
+    while (true) {
+      final page = await _stuckRows(kinds: kinds, after: after);
+      // Row by row, each one settled on its own: a row that cannot be
+      // restored (or an error while trying) does not keep the others.
+      for (final (kind, id) in page) {
+        await _settle(kind, id);
       }
+      if (page.length < _dropPageSize) return;
+      after = page.last;
     }
+  }
+
+  /// Up to [_dropPageSize] `(kind, entity id)`s that have stuck operations,
+  /// in that order: from the first one, or from the one after [after].
+  Future<List<(String, String)>> _stuckRows({
+    required Set<String>? kinds,
+    required (String, String)? after,
+  }) async {
+    if (kinds != null && kinds.isEmpty) return const [];
+
+    final where = ['${TableColumns.tryCount} >= ?'];
+    final variables = <Variable<Object>>[
+      Variable.withInt(_config.maxOutboxTryCount),
+    ];
+    if (kinds != null) {
+      final kindList = kinds.toList()..sort();
+      final placeholders = List.filled(kindList.length, '?').join(', ');
+      where.add('${TableColumns.kind} IN ($placeholders)');
+      variables.addAll(kindList.map(Variable.withString));
+    }
+    if (after case (final kind, final id)) {
+      // A row value lets the index seek straight to the cursor. It needs
+      // SQLite 3.15; the upserts this package writes already need 3.24.
+      where.add('(${TableColumns.kind}, ${TableColumns.entityId}) > (?, ?)');
+      variables
+        ..add(Variable.withString(kind))
+        ..add(Variable.withString(id));
+    }
+    variables.add(Variable.withInt(_dropPageSize));
+
+    // `idx_sync_outbox_kind_entity` delivers the rows in this order: a page
+    // costs one walk along it from the cursor, and nothing is sorted.
+    final rows = await _db
+        .customSelect(
+          'SELECT ${TableColumns.kind}, ${TableColumns.entityId} '
+          'FROM ${TableNames.syncOutbox} '
+          'WHERE ${where.join(' AND ')} '
+          'GROUP BY ${TableColumns.kind}, ${TableColumns.entityId} '
+          'ORDER BY ${TableColumns.kind}, ${TableColumns.entityId} '
+          'LIMIT ?',
+          variables: variables,
+        )
+        .get();
+    return [
+      for (final row in rows)
+        (
+          row.read<String>(TableColumns.kind),
+          row.read<String>(TableColumns.entityId),
+        ),
+    ];
+  }
+
+  /// Drops the stuck operations of `(kind, [id])`, as they are now.
+  Future<void> _settle(String kind, String id) async {
+    final opIds = await _stuckOpIds(kind, id);
+    // Retried or dropped since its page was read: nothing left to do.
+    if (opIds.isEmpty) return;
+    if (await _hasLiveOps(kind, id)) {
+      // Newer edits of the same row that are still on their way keep their
+      // say: the row is theirs until they are pushed.
+      await _outbox.ack(opIds);
+    } else {
+      await _discard(kind, id, opIds);
+    }
+  }
+
+  /// The ids of the stuck operations of `(kind, [id])`.
+  Future<List<String>> _stuckOpIds(String kind, String id) async {
+    final rows = await _db
+        .customSelect(
+          'SELECT ${TableColumns.opId} FROM ${TableNames.syncOutbox} '
+          'WHERE ${TableColumns.kind} = ? AND ${TableColumns.entityId} = ? '
+          'AND ${TableColumns.tryCount} >= ?',
+          variables: [
+            Variable.withString(kind),
+            Variable.withString(id),
+            Variable.withInt(_config.maxOutboxTryCount),
+          ],
+        )
+        .get();
+    return [for (final row in rows) row.read<String>(TableColumns.opId)];
   }
 
   /// Whether `(kind, id)` has operations queued that are not stuck.

@@ -145,10 +145,22 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
     }
   }
 
-  /// Get operations treated as stuck.
+  /// Gives every operation with at least [minTryCount] attempts — of [kinds]
+  /// when given — a new retry budget, in one statement; returns how many
+  /// there were. See [SyncDatabaseMixin.resetStuckOutbox].
+  Future<int> resetStuck({required int minTryCount, Set<String>? kinds}) async {
+    try {
+      return await _db.resetStuckOutbox(minTryCount: minTryCount, kinds: kinds);
+    } catch (e, st) {
+      throw DatabaseException.fromError(e, st);
+    }
+  }
+
+  /// Operations with at least [minTryCount] attempts — of [kinds] when given
+  /// — oldest first: all of them, or with [limit] the oldest [limit].
   Future<List<Op>> getStuck({
     required int minTryCount,
-    int limit = 100,
+    int? limit,
     Set<String>? kinds,
   }) async {
     try {

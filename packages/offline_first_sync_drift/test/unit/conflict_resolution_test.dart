@@ -1,12 +1,37 @@
 import 'dart:convert';
 
 import 'package:offline_first_sync_drift/src/conflict_resolution.dart';
+import 'package:offline_first_sync_drift/src/constants.dart';
+import 'package:offline_first_sync_drift/src/internal/deep_equals.dart';
 import 'package:test/test.dart';
 
 /// A separately allocated, structurally equal copy — what both sides hold
 /// after a JSON round trip.
 List<Object?> _decodedCopy(List<Object?> value) =>
     jsonDecode(jsonEncode(value)) as List<Object?>;
+
+/// How `preservingMerge` merged two lists before it became linear: every
+/// local item was looked for in the whole server list. The yardstick of the
+/// cost test below.
+List<Object?> _quadraticMergeLists(List<Object?> local, List<Object?> server) {
+  final result = List<Object?>.from(server);
+
+  for (final item in local) {
+    if (item is Map && item.containsKey(SyncFields.id)) {
+      final itemId = item[SyncFields.id];
+      final exists = server.any((s) => s is Map && s[SyncFields.id] == itemId);
+      if (!exists) {
+        result.add(item);
+      }
+    } else {
+      if (!server.any((s) => deepEquals(s, item))) {
+        result.add(item);
+      }
+    }
+  }
+
+  return result;
+}
 
 void main() {
   group('ConflictStrategy', () {
@@ -507,6 +532,136 @@ void main() {
       expect(items, hasLength(3));
       final ids = items.map((i) => (i as Map)['id']).toSet();
       expect(ids, equals({'1', '2', '3'}));
+    });
+
+    test('equal nested items decoded separately are not duplicated, '
+        'whatever their key order', () {
+      final local = jsonDecode(
+        '{"checklist": [{"text": "milk", '
+        '"meta": {"qty": 2, "tags": ["a", "b"]}}, 1]}',
+      ) as Map<String, Object?>;
+      final server = jsonDecode(
+        '{"checklist": [{"meta": {"tags": ["a", "b"], "qty": 2.0}, '
+        '"text": "milk"}, 1.0]}',
+      ) as Map<String, Object?>;
+
+      final result = ConflictUtils.preservingMerge(local, server);
+
+      expect(result.data['checklist'], server['checklist']);
+    });
+
+    test('in a mixed list items with an id match by id and the others by '
+        'value: the server list, then what only the local one has', () {
+      final result = ConflictUtils.preservingMerge(
+        {
+          'items': _decodedCopy([
+            {'id': '1', 'value': 'local edit'},
+            {'text': 'on both'},
+            'plain',
+            {'id': '3', 'value': 'local only'},
+            {'text': 'local only'},
+          ]),
+        },
+        {
+          'items': _decodedCopy([
+            {'text': 'on both'},
+            {'id': '1', 'value': 'server'},
+            {'id': '2', 'value': 'server only'},
+            'plain',
+          ]),
+        },
+      );
+
+      expect(result.data['items'], [
+        {'text': 'on both'},
+        {'id': '1', 'value': 'server'},
+        {'id': '2', 'value': 'server only'},
+        'plain',
+        {'id': '3', 'value': 'local only'},
+        {'text': 'local only'},
+      ]);
+    });
+
+    test('a local item whose id is null is kept next to server items without '
+        'an id', () {
+      // A null id identifies nothing. It used to match every server map
+      // without an id, and the local item disappeared from the merge.
+      final result = ConflictUtils.preservingMerge(
+        {
+          'items': [
+            {'id': null, 'text': 'added offline'},
+          ],
+        },
+        {
+          'items': [
+            {'text': 'on the server'},
+            {'id': null, 'text': 'also on the server'},
+          ],
+        },
+      );
+
+      expect(result.data['items'], [
+        {'text': 'on the server'},
+        {'id': null, 'text': 'also on the server'},
+        {'id': null, 'text': 'added offline'},
+      ]);
+    });
+
+    test('an item whose id is null is not added twice either', () {
+      final result = ConflictUtils.preservingMerge(
+        {
+          'items': _decodedCopy([
+            {'id': null, 'text': 'same'},
+          ]),
+        },
+        {
+          'items': _decodedCopy([
+            {'id': null, 'text': 'same'},
+          ]),
+        },
+      );
+
+      expect(result.data['items'], [
+        {'id': null, 'text': 'same'},
+      ]);
+    });
+
+    test('merging long lists of items without an id takes linear time', () {
+      // 3,000 × 3,000 maps without an id, half of them on both sides.
+      final server = _decodedCopy([
+        for (var i = 0; i < 3000; i++) {'n': i, 'text': 'item $i'},
+      ]);
+      final local = _decodedCopy([
+        for (var i = 1500; i < 4500; i++) {'n': i, 'text': 'item $i'},
+      ]);
+
+      final quadratic = Stopwatch()..start();
+      final expected = _quadraticMergeLists(local, server);
+      quadratic.stop();
+
+      // The fastest of three runs: a GC pause or a busy machine during a few
+      // milliseconds must not decide this test.
+      Object? merged;
+      var linear = const Duration(days: 1);
+      for (var run = 0; run < 3; run++) {
+        final stopwatch = Stopwatch()..start();
+        merged = ConflictUtils.preservingMerge(
+          {'items': local},
+          {'items': server},
+        ).data['items'];
+        stopwatch.stop();
+        if (stopwatch.elapsed < linear) linear = stopwatch.elapsed;
+      }
+
+      expect(merged, expected);
+      expect(merged, hasLength(4500));
+      expect(
+        quadratic.elapsedMicroseconds,
+        greaterThanOrEqualTo(5 * linear.inMicroseconds),
+        reason:
+            'the quadratic merge took ${quadratic.elapsed}, '
+            'preservingMerge $linear',
+      );
     });
 
     test('nested maps are merged recursively', () {

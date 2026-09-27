@@ -7,6 +7,7 @@ import 'package:offline_first_sync_drift/src/config.dart';
 import 'package:offline_first_sync_drift/src/conflict_resolution.dart';
 import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/exceptions.dart';
+import 'package:offline_first_sync_drift/src/internal/base_precision.dart';
 import 'package:offline_first_sync_drift/src/internal/event_emitter.dart';
 import 'package:offline_first_sync_drift/src/op.dart';
 import 'package:offline_first_sync_drift/src/server_timestamp.dart';
@@ -88,7 +89,10 @@ final class PushService {
         // the next pass, after the server version the earlier one produced
         // has been written into their base (see the re-base below). Sent in
         // the same batch they would all carry the same, by then stale, base.
-        final ops = await _withPreciseBases(_firstOpPerEntity(outboxOps));
+        final ops = await BasePrecisionRecovery(
+          _db,
+          _tables,
+        ).withPreciseBases(_firstOpPerEntity(outboxOps));
 
         final result = await _pushBatch(ops);
 
@@ -345,56 +349,6 @@ final class PushService {
     ];
   }
 
-  /// False on the web, where `DateTime` stops at milliseconds: the local row
-  /// cannot hold more digits than the op, so there is nothing to read.
-  static final bool _keepsMicroseconds =
-      DateTime.fromMicrosecondsSinceEpoch(1, isUtc: true).microsecond == 1;
-
-  Future<List<Op>> _withPreciseBases(List<Op> ops) async => [
-    for (final op in ops) await _recoverBasePrecision(op),
-  ];
-
-  /// Restores sub-millisecond digits of a base that lost them.
-  ///
-  /// An op's base is the version the app edited, exactly as the app passed
-  /// it. It is NOT replaced by the local row's `updated_at`: that column
-  /// belongs to the app (many bump it on every edit, which used to turn each
-  /// edit into a conflict), and a pull may have stored another client's
-  /// write there — using it would push over that write without the conflict
-  /// the server must report.
-  ///
-  /// The one thing the local row is good for: ops enqueued before the outbox
-  /// stored microseconds carry a millisecond base. When the row still holds
-  /// that same version, its full-precision value is what the server has.
-  Future<Op> _recoverBasePrecision(Op op) async {
-    if (!_keepsMicroseconds) return op;
-    final base = _baseOf(op);
-    if (base == null || base.microsecond != 0) return op;
-
-    final tableConfig = _tables[op.kind];
-    if (tableConfig == null) return op;
-
-    final local = await _readLocalUpdatedAt(tableConfig, op.id);
-    if (local == null || local.microsecond == 0) return op;
-    if (local.millisecondsSinceEpoch != base.millisecondsSinceEpoch) return op;
-
-    return switch (op) {
-      UpsertOp() => op.copyWith(baseUpdatedAt: local),
-      DeleteOp() => DeleteOp(
-        opId: op.opId,
-        kind: op.kind,
-        id: op.id,
-        localTimestamp: op.localTimestamp,
-        baseUpdatedAt: local,
-      ),
-    };
-  }
-
-  DateTime? _baseOf(Op op) => switch (op) {
-    UpsertOp(:final baseUpdatedAt) => baseUpdatedAt,
-    DeleteOp(:final baseUpdatedAt) => baseUpdatedAt,
-  };
-
   /// Records the version carried by a canonical row the server returned.
   void _noteServerVersion(
     Map<(String, String), DateTime> versions,
@@ -409,39 +363,6 @@ final class PushService {
       versions[(op.kind, op.id)] = parseServerTimestamp(raw);
     } on FormatException {
       // No usable version: queued ops keep their own base.
-    }
-  }
-
-  /// Read the local row's `updated_at` for `(kind, id)` via a generic SELECT
-  /// keyed on the column that holds the entity id
-  /// ([SyncableTable.entityIdColumn]). Returns `null` if the row is absent or
-  /// the table has no such column (defensive — keep the op's existing
-  /// `baseUpdatedAt` rather than guess).
-  Future<DateTime?> _readLocalUpdatedAt(
-    SyncableTable<dynamic> tableConfig,
-    String id,
-  ) async {
-    final idColumn = tableConfig.entityIdColumn;
-    if (idColumn == null) return null;
-
-    final tableName = tableConfig.table.actualTableName;
-
-    final rows = await _db
-        .customSelect(
-          'SELECT * FROM "$tableName" WHERE "${idColumn.name}" = ? LIMIT 1',
-          variables: [Variable.withString(id)],
-          readsFrom: {tableConfig.table},
-        )
-        .get();
-    if (rows.isEmpty) return null;
-
-    final entity = tableConfig.table.map(rows.first.data);
-    try {
-      return tableConfig.updatedAtOf(entity).toUtc();
-    } catch (_) {
-      // SyncableTable.updatedAtOf throws StateError if it can't find a
-      // timestamp; defensively fall back to leaving the op's base alone.
-      return null;
     }
   }
 

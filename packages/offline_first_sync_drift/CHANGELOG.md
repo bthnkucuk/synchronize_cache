@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   this library keys operations on — the single primary-key column when there
   is one, otherwise the column named `id`, and null when the table has
   neither.
+- `SyncEngine.getStuckOperations(limit: …)`: the oldest `limit` stuck
+  operations. Without it you get all of them, as the method now does by
+  default.
+- `SyncDatabaseMixin.resetStuckOutbox` / `OutboxService.resetStuck`: give
+  every stuck operation (of the given kinds) a new retry budget in one
+  statement and return how many there were.
 
 ### Fixed
 
@@ -37,6 +43,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a server that compares versions for equality rejected it as stale. That
   lookup now uses `SyncableTable.entityIdColumn` too, and quotes the
   identifiers it interpolates.
+- **Stuck operations beyond the oldest 100 are no longer left out.**
+  `getStuckOperations()` listed, `retryStuckOperations()` reset and
+  `dropStuckOperations()` settled at most the 100 oldest, without a word:
+  with 250 stuck operations the list looked complete and a retry or a drop
+  had to be repeated until nothing was left. All three now cover every stuck
+  operation. The drop reads the stuck rows a page at a time, fetches each of
+  them once, and ends when some cannot be fetched — those keep their
+  operations and are reported, as before.
+- **`ConflictUtils.preservingMerge` no longer drops a list item whose `id` is
+  null.** Such an item matched every server item without an id, so it
+  vanished from the merged list whenever the server list held one. A null id
+  identifies nothing: the item is now compared by value, like an item without
+  an id.
+
+### Changed
+
+- `SyncDatabaseMixin.getStuckOutbox` and `OutboxService.getStuck` take an
+  `int? limit` whose default, null, returns every stuck operation; it used to
+  be 100. Pass `limit: 100` if you relied on that.
+- `retryStuckOperations()` is one `UPDATE`, whatever the number of stuck
+  operations, and reads none of them.
+- `ConflictUtils.preservingMerge` merges lists in O(n + m) instead of
+  O(n · m): every local item used to be looked for in the whole server list,
+  a pause on every conflict for lists of a few thousand items.
+- The push reads the local rows it restores sub-millisecond base digits from
+  with one `SELECT` per kind (and per 500 ids) instead of one per operation,
+  and none for operations whose base needs nothing. Internal: that recovery
+  moved out of `PushService` into its own class; no API change.
 
 ## [0.2.4] - 2026-09-21
 

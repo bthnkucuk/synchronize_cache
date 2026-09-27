@@ -1,3 +1,6 @@
+import 'dart:collection';
+
+import 'package:collection/collection.dart' show DeepCollectionEquality;
 import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/internal/deep_equals.dart';
 
@@ -287,30 +290,53 @@ abstract final class ConflictUtils {
     );
   }
 
-  /// Merge lists.
+  /// Merge lists: the server's items, then the local items the server does
+  /// not have, in local order.
+  ///
+  /// An item with an id ([_listItemId]) is the server's item with the same
+  /// id; any other item is one the server has when it holds an equal one.
   static List<Object?> _mergeLists(List<Object?> local, List<Object?> server) {
-    final result = List<Object?>.from(server);
-
-    for (final item in local) {
-      if (item is Map && item.containsKey(SyncFields.id)) {
-        final itemId = item[SyncFields.id];
-        final exists = server.any(
-          (s) => s is Map && s[SyncFields.id] == itemId,
-        );
-        if (!exists) {
-          result.add(item);
-        }
+    // Looking every local item up in the server list one by one cost
+    // O(n·m), which lists of a few thousand items turned into a pause on
+    // every conflict. The server list is indexed once instead.
+    final serverIds = <Object?>{};
+    // A plain `Set` compares maps and lists by identity and would take an
+    // equal, separately decoded item for a new one on every conflict.
+    // `DeepCollectionEquality.hash` agrees with `deepEquals` on JSON values:
+    // maps hash alike whatever their key order, lists element by element,
+    // numbers that are `==` (1 and 1.0) alike. NaN, the one value
+    // `deepEquals` treats specially, cannot come out of JSON.
+    final serverValues = HashSet<Object?>(
+      equals: deepEquals,
+      hashCode: const DeepCollectionEquality().hash,
+    );
+    for (final item in server) {
+      if (_listItemId(item) case final Object id) {
+        serverIds.add(id);
       } else {
-        // `contains` would compare maps and lists by identity and append an
-        // equal, separately decoded item again on every conflict.
-        if (!server.any((s) => deepEquals(s, item))) {
-          result.add(item);
-        }
+        serverValues.add(item);
       }
     }
 
+    final result = List<Object?>.from(server);
+    for (final item in local) {
+      final onServer = switch (_listItemId(item)) {
+        final Object id => serverIds.contains(id),
+        null => serverValues.contains(item),
+      };
+      if (!onServer) result.add(item);
+    }
     return result;
   }
+
+  /// The id of a list item: the `id` of a map, unless it is null.
+  ///
+  /// A null id identifies nothing, so such an item is compared by value like
+  /// one without an id. It used to be the same item as every server map
+  /// without an id, and the local item — data this merge promises to keep —
+  /// vanished whenever the server list held one.
+  static Object? _listItemId(Object? item) =>
+      item is Map ? item[SyncFields.id] : null;
 
   /// Extract timestamp from JSON data.
   static DateTime? extractTimestamp(Map<String, Object?> data) {
