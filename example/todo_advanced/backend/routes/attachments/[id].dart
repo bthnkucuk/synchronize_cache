@@ -1,0 +1,45 @@
+import 'package:dart_frog/dart_frog.dart';
+import 'package:todo_advanced_backend/repositories/attachment_store.dart';
+import 'package:todo_advanced_backend/services/simulation_service.dart';
+
+/// `GET /attachments/{id}` — the text a note's `attachment_url` points at.
+///
+/// Plain text, not JSON: this is the example's *document*, content that does
+/// not travel with the record pointing at it. A client has to fetch it on its
+/// own, which is where everything can go wrong — and where
+/// `POST /simulate/fail_attachments` and `POST /simulate/delay` with
+/// `{"target": "attachments"}` come in. The CORS headers that let the web app
+/// read this from another origin are added for every route in
+/// `routes/_middleware.dart`.
+///
+/// `404` when nothing was attached under that id: a URL that points at a
+/// document which is not there (yet) is an ordinary thing on the web, and a
+/// client has to survive it without losing the note.
+Response onRequest(RequestContext context, String id) {
+  if (context.request.method != HttpMethod.get) {
+    return Response(statusCode: 405);
+  }
+
+  // Armed via `POST /simulate/fail_attachments`, and taken before the lookup
+  // so an armed outage covers every download, not only the ones that exist.
+  final failure = context.read<SimulationService>().takeAttachmentFailure();
+  if (failure != null) {
+    return Response.json(
+      statusCode: failure,
+      body: {'error': 'simulated $failure'},
+    );
+  }
+
+  final text = context.read<AttachmentStore>().get(id);
+  if (text == null) {
+    return Response.json(
+      statusCode: 404,
+      body: {'error': 'Attachment not found'},
+    );
+  }
+
+  return Response(
+    body: text,
+    headers: {'Content-Type': 'text/plain; charset=utf-8'},
+  );
+}

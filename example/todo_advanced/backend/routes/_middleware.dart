@@ -1,4 +1,5 @@
 import 'package:dart_frog/dart_frog.dart';
+import 'package:todo_advanced_backend/repositories/attachment_store.dart';
 import 'package:todo_advanced_backend/repositories/note_repository.dart';
 import 'package:todo_advanced_backend/repositories/todo_repository.dart';
 import 'package:todo_advanced_backend/services/change_hub.dart';
@@ -16,7 +17,14 @@ final _changeHub = ChangeHub();
 // same repositories as a client push.
 final _todoRepository = TodoRepository(onChanged: _changeHub.recordChanged);
 final _noteRepository = NoteRepository(onChanged: _changeHub.recordChanged);
-final _simulationService = SimulationService(_todoRepository, _noteRepository);
+// The attachment texts live beside the records, not inside them: a note
+// carries only the URL of its attachment (see `routes/attachments/[id].dart`).
+final _attachmentStore = AttachmentStore();
+final _simulationService = SimulationService(
+  _todoRepository,
+  _noteRepository,
+  _attachmentStore,
+);
 
 Handler middleware(Handler handler) {
   return handler
@@ -26,6 +34,7 @@ Handler middleware(Handler handler) {
       .use(_requestLogger())
       .use(provider<TodoRepository>((_) => _todoRepository))
       .use(provider<NoteRepository>((_) => _noteRepository))
+      .use(provider<AttachmentStore>((_) => _attachmentStore))
       .use(provider<ChangeHub>((_) => _changeHub))
       .use(provider<SimulationService>((_) => _simulationService));
 }
@@ -40,12 +49,16 @@ Handler middleware(Handler handler) {
 /// `/ws` is skipped — an armed delay is meant for one API call, and eating
 /// it with a socket handshake that happens to reconnect at the same moment
 /// would make the experiment unrepeatable.
+///
+/// `/attachments` is not skipped but scoped: it has its own [DelayTarget], so
+/// a delay armed the old way (no `target`) never slows a download, and one
+/// armed with `{"target": "attachments"}` slows nothing else.
 Middleware _delayMiddleware() {
   return (handler) {
     return (context) async {
       final path = context.request.uri.path;
       if (!path.startsWith('/simulate') && path != '/ws') {
-        final delay = _simulationService.takeDelay();
+        final delay = _simulationService.takeDelay(DelayTarget.ofPath(path));
         if (delay > Duration.zero) {
           await Future<void>.delayed(delay);
         }

@@ -6,14 +6,19 @@ import 'package:mocktail/mocktail.dart';
 import 'package:test/test.dart';
 import 'package:todo_advanced_backend/models/note.dart';
 import 'package:todo_advanced_backend/models/todo.dart';
+import 'package:todo_advanced_backend/repositories/attachment_store.dart';
 import 'package:todo_advanced_backend/repositories/note_repository.dart';
 import 'package:todo_advanced_backend/repositories/todo_repository.dart';
 import 'package:todo_advanced_backend/services/simulation_service.dart';
 
+import '../../routes/simulate/attach.dart' as simulate_attach;
 import '../../routes/simulate/bare_conflict.dart' as simulate_bare_conflict;
 import '../../routes/simulate/complete.dart' as simulate_complete;
+import '../../routes/simulate/delay.dart' as simulate_delay;
 import '../../routes/simulate/edit_note.dart' as simulate_edit_note;
 import '../../routes/simulate/empty_page.dart' as simulate_empty_page;
+import '../../routes/simulate/fail_attachments.dart'
+    as simulate_fail_attachments;
 import '../../routes/simulate/fail_writes.dart' as simulate_fail_writes;
 import '../../routes/simulate/prioritize.dart' as simulate_prioritize;
 import '../../routes/simulate/reminder.dart' as simulate_reminder;
@@ -23,13 +28,19 @@ class _MockRequestContext extends Mock implements RequestContext {}
 void main() {
   late TodoRepository repository;
   late NoteRepository noteRepository;
+  late AttachmentStore attachments;
   late SimulationService simulationService;
   late _MockRequestContext context;
 
   setUp(() {
     repository = TodoRepository();
     noteRepository = NoteRepository();
-    simulationService = SimulationService(repository, noteRepository);
+    attachments = AttachmentStore();
+    simulationService = SimulationService(
+      repository,
+      noteRepository,
+      attachments,
+    );
     context = _MockRequestContext();
     when(() => context.read<SimulationService>()).thenReturn(simulationService);
   });
@@ -37,6 +48,7 @@ void main() {
   tearDown(() {
     repository.clear();
     noteRepository.clear();
+    attachments.clear();
   });
 
   group('POST /simulate/reminder', () {
@@ -549,6 +561,336 @@ void main() {
       );
 
       expect((await simulate_edit_note.onRequest(context)).statusCode, 405);
+    });
+  });
+
+  group('POST /simulate/attach', () {
+    Future<Response> attach(
+      Object? body, {
+      String origin = 'http://localhost',
+    }) {
+      when(() => context.request).thenReturn(
+        Request.post(
+          Uri.parse('$origin/simulate/attach'),
+          body: jsonEncode(body),
+        ),
+      );
+      return simulate_attach.onRequest(context);
+    }
+
+    void givenNote({DateTime? updatedAt}) {
+      noteRepository.create(
+        Note(
+          id: 'note-1',
+          title: 'Interview',
+          updatedAt: updatedAt ?? DateTime.now().toUtc(),
+        ),
+      );
+    }
+
+    test('stores the text and points the note at it', () async {
+      givenNote();
+
+      final response = await attach({
+        'id': 'note-1',
+        'text': 'The transcript of the interview.',
+      });
+
+      expect(response.statusCode, HttpStatus.ok);
+
+      final body = jsonDecode(await response.body()) as Map<String, dynamic>;
+      expect(body['message'], 'Attachment stored');
+      expect(
+        body['note']['attachment_url'],
+        'http://localhost/attachments/note-1',
+      );
+      expect(
+        noteRepository.get('note-1')!.attachmentUrl,
+        'http://localhost/attachments/note-1',
+      );
+      // The text is the one thing that does NOT travel with the note.
+      expect(body['note'].containsKey('text'), isFalse);
+      expect(attachments.get('note-1'), 'The transcript of the interview.');
+    });
+
+    test('the address names the host the caller reached', () async {
+      givenNote();
+
+      final response = await attach({
+        'id': 'note-1',
+        'text': 'The transcript.',
+      }, origin: 'http://192.168.1.5:8080');
+
+      final body = jsonDecode(await response.body()) as Map<String, dynamic>;
+      expect(
+        body['note']['attachment_url'],
+        'http://192.168.1.5:8080/attachments/note-1',
+      );
+    });
+
+    test('bumps the version so the next pull carries the address', () async {
+      final before = DateTime.utc(2024);
+      givenNote(updatedAt: before);
+
+      await attach({'id': 'note-1', 'text': 'The transcript.'});
+
+      expect(noteRepository.get('note-1')!.updatedAt.isAfter(before), isTrue);
+    });
+
+    test('announces the change, like every other write', () async {
+      final announced = <String>[];
+      final notes =
+          NoteRepository(
+            onChanged: ({required kind, required id, required at}) =>
+                announced.add('$kind/$id'),
+          )..create(
+            Note(
+              id: 'note-1',
+              title: 'Interview',
+              updatedAt: DateTime.utc(2024),
+            ),
+          );
+      announced.clear();
+      when(() => context.read<SimulationService>())
+          .thenReturn(SimulationService(repository, notes, attachments));
+
+      await attach({'id': 'note-1', 'text': 'The transcript.'});
+
+      expect(announced, ['notes/note-1']);
+    });
+
+    test('a second attachment replaces the text behind the same '
+        'address', () async {
+      givenNote();
+
+      await attach({'id': 'note-1', 'text': 'First pass.'});
+      final response = await attach({'id': 'note-1', 'text': 'Corrected.'});
+
+      final body = jsonDecode(await response.body()) as Map<String, dynamic>;
+      expect(
+        body['note']['attachment_url'],
+        'http://localhost/attachments/note-1',
+      );
+      expect(attachments.get('note-1'), 'Corrected.');
+    });
+
+    test('returns 404 for a note that does not exist, and stores '
+        'nothing', () async {
+      final response = await attach({'id': 'nope', 'text': 'The transcript.'});
+
+      expect(response.statusCode, HttpStatus.notFound);
+
+      final body = jsonDecode(await response.body()) as Map<String, dynamic>;
+      expect(body['error'], 'Note not found');
+      expect(attachments.get('nope'), isNull);
+    });
+
+    test('returns 404 for a deleted note', () async {
+      givenNote();
+      noteRepository.delete('note-1');
+
+      final response = await attach({
+        'id': 'note-1',
+        'text': 'The transcript.',
+      });
+
+      expect(response.statusCode, HttpStatus.notFound);
+      expect(attachments.get('note-1'), isNull);
+    });
+
+    test('returns 400 when the id is missing', () async {
+      final response = await attach({'text': 'The transcript.'});
+
+      expect(response.statusCode, HttpStatus.badRequest);
+
+      final body = jsonDecode(await response.body()) as Map<String, dynamic>;
+      expect(body['error'], contains('Missing required field'));
+    });
+
+    test('returns 400 when there is no text to attach', () async {
+      givenNote();
+
+      for (final body in [
+        const <String, Object?>{'id': 'note-1'},
+        const {'id': 'note-1', 'text': ''},
+        const {'id': 'note-1', 'text': 42},
+      ]) {
+        final response = await attach(body);
+
+        expect(response.statusCode, HttpStatus.badRequest);
+        expect(noteRepository.get('note-1')!.attachmentUrl, isNull);
+      }
+    });
+
+    test('returns 405 for non-POST methods', () async {
+      when(
+        () => context.request,
+      ).thenReturn(Request.get(Uri.parse('http://localhost/simulate/attach')));
+
+      expect((await simulate_attach.onRequest(context)).statusCode, 405);
+    });
+  });
+
+  group('POST /simulate/fail_attachments', () {
+    Future<Response> arm(Object? body) {
+      when(() => context.request).thenReturn(
+        Request.post(
+          Uri.parse('http://localhost/simulate/fail_attachments'),
+          body: jsonEncode(body),
+        ),
+      );
+      return simulate_fail_attachments.onRequest(context);
+    }
+
+    test('arms exactly the requested number of downloads', () async {
+      final response = await arm({'requests': 2, 'status': 503});
+
+      expect(response.statusCode, HttpStatus.ok);
+      expect(simulationService.takeAttachmentFailure(), 503);
+      expect(simulationService.takeAttachmentFailure(), 503);
+      expect(simulationService.takeAttachmentFailure(), isNull);
+    });
+
+    test('defaults to one 503 and disarms with requests: 0', () async {
+      expect((await arm(const <String, Object?>{})).statusCode, HttpStatus.ok);
+      expect(simulationService.takeAttachmentFailure(), 503);
+      expect(simulationService.takeAttachmentFailure(), isNull);
+
+      await arm({'requests': 5, 'status': 404});
+      expect((await arm({'requests': 0})).statusCode, HttpStatus.ok);
+      expect(simulationService.takeAttachmentFailure(), isNull);
+    });
+
+    test('rejects a status that is not a failure', () async {
+      final response = await arm({'status': 200});
+
+      expect(response.statusCode, HttpStatus.badRequest);
+
+      final body = jsonDecode(await response.body()) as Map<String, dynamic>;
+      expect(body['error'], contains('status 400-599'));
+      expect(simulationService.takeAttachmentFailure(), isNull);
+    });
+
+    // The whole point of a separate simulation: the note keeps syncing while
+    // its document cannot be fetched, so neither experiment may eat the
+    // other's slots.
+    test('nothing else consumes the armed downloads', () async {
+      await arm({'requests': 1, 'status': 503});
+
+      expect(simulationService.takeWriteFailure('note-1'), isNull);
+      expect(simulationService.takeListFailure(), isNull);
+      expect(simulationService.takeEmptyPage('notes'), isFalse);
+      expect(simulationService.takeDelay(DelayTarget.api), Duration.zero);
+      expect(simulationService.takeBareConflict(), isFalse);
+
+      expect(simulationService.takeAttachmentFailure(), 503);
+    });
+
+    test('arming it leaves the sync API simulations alone', () async {
+      simulationService
+        ..failNextWrites(status: 401)
+        ..failListsAfter(after: 0);
+
+      await arm({'requests': 1, 'status': 503});
+
+      expect(simulationService.takeWriteFailure(), 401);
+      expect(simulationService.takeListFailure(), 503);
+    });
+
+    test('returns 405 for non-POST methods', () async {
+      when(() => context.request).thenReturn(
+        Request.get(Uri.parse('http://localhost/simulate/fail_attachments')),
+      );
+
+      expect(
+        (await simulate_fail_attachments.onRequest(context)).statusCode,
+        405,
+      );
+    });
+  });
+
+  group('POST /simulate/delay', () {
+    Future<Response> arm(Object? body) {
+      when(() => context.request).thenReturn(
+        Request.post(
+          Uri.parse('http://localhost/simulate/delay'),
+          body: jsonEncode(body),
+        ),
+      );
+      return simulate_delay.onRequest(context);
+    }
+
+    test('without a target it stalls the sync API, never a '
+        'download', () async {
+      final response = await arm({'milliseconds': 6000, 'requests': 1});
+
+      expect(response.statusCode, HttpStatus.ok);
+
+      final body = jsonDecode(await response.body()) as Map<String, dynamic>;
+      expect(body['target'], 'api');
+
+      expect(
+        simulationService.takeDelay(DelayTarget.attachments),
+        Duration.zero,
+      );
+      expect(
+        simulationService.takeDelay(DelayTarget.api),
+        const Duration(milliseconds: 6000),
+      );
+    });
+
+    test('target attachments stalls the downloads only', () async {
+      await arm({'milliseconds': 6000, 'requests': 2, 'target': 'attachments'});
+
+      expect(simulationService.takeDelay(DelayTarget.api), Duration.zero);
+      expect(
+        simulationService.takeDelay(DelayTarget.attachments),
+        const Duration(milliseconds: 6000),
+      );
+      expect(
+        simulationService.takeDelay(DelayTarget.attachments),
+        const Duration(milliseconds: 6000),
+      );
+      expect(
+        simulationService.takeDelay(DelayTarget.attachments),
+        Duration.zero,
+      );
+    });
+
+    test('rejects a target nobody can serve', () async {
+      final response = await arm({
+        'milliseconds': 6000,
+        'target': 'attachment',
+      });
+
+      expect(response.statusCode, HttpStatus.badRequest);
+
+      final body = jsonDecode(await response.body()) as Map<String, dynamic>;
+      expect(body['error'], contains('api, attachments'));
+      expect(simulationService.takeDelay(DelayTarget.api), Duration.zero);
+      expect(
+        simulationService.takeDelay(DelayTarget.attachments),
+        Duration.zero,
+      );
+    });
+
+    test('rejects a delay that is not a duration a demo survives', () async {
+      expect(
+        (await arm({'milliseconds': 60001})).statusCode,
+        HttpStatus.badRequest,
+      );
+      expect(
+        (await arm(const <String, Object?>{})).statusCode,
+        HttpStatus.badRequest,
+      );
+    });
+
+    test('returns 405 for non-POST methods', () async {
+      when(
+        () => context.request,
+      ).thenReturn(Request.get(Uri.parse('http://localhost/simulate/delay')));
+
+      expect((await simulate_delay.onRequest(context)).statusCode, 405);
     });
   });
 }

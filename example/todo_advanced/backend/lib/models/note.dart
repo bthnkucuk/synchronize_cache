@@ -17,6 +17,7 @@ class Note implements SyncRecord {
     required this.title,
     this.body,
     this.pinned = false,
+    this.attachmentUrl,
     required this.updatedAt,
     this.deletedAt,
   });
@@ -28,6 +29,20 @@ class Note implements SyncRecord {
   final String title;
   final String? body;
   final bool pinned;
+
+  /// Where the note's attachment can be downloaded, or `null` when the note
+  /// has none.
+  ///
+  /// The attachment — a transcript, a scanned page, anything longer than the
+  /// note itself — deliberately does not travel with this row: only its
+  /// address does, and whoever wants the text fetches it from
+  /// `GET /attachments/{id}`. That is what makes the example realistic for a
+  /// client that has to index text it does not own: the document can arrive
+  /// long after the note, fail, or never show up at all.
+  ///
+  /// Set by `POST /simulate/attach`, and kept by any write that does not
+  /// mention `attachment_url`.
+  final String? attachmentUrl;
   @override
   final DateTime updatedAt;
   @override
@@ -41,6 +56,7 @@ class Note implements SyncRecord {
     String? title,
     String? body,
     bool? pinned,
+    String? attachmentUrl,
     DateTime? updatedAt,
     DateTime? deletedAt,
   }) {
@@ -49,6 +65,7 @@ class Note implements SyncRecord {
       title: title ?? this.title,
       body: body ?? this.body,
       pinned: pinned ?? this.pinned,
+      attachmentUrl: attachmentUrl ?? this.attachmentUrl,
       updatedAt: updatedAt ?? this.updatedAt,
       deletedAt: deletedAt ?? this.deletedAt,
     );

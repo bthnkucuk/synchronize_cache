@@ -1,8 +1,14 @@
 import 'package:todo_advanced_backend/models/note.dart';
 import 'package:todo_advanced_backend/models/todo.dart';
+import 'package:todo_advanced_backend/repositories/attachment_store.dart';
 import 'package:todo_advanced_backend/repositories/note_repository.dart';
 import 'package:todo_advanced_backend/repositories/todo_repository.dart';
+import 'package:todo_advanced_backend/services/delay_target.dart';
 import 'package:todo_advanced_backend/utils/server_clock.dart';
+
+// Whoever arms a simulation needs to name its scope, so the target comes
+// along with this service instead of being a second import everywhere.
+export 'package:todo_advanced_backend/services/delay_target.dart';
 
 /// Service for simulating what a real server does to a client's data:
 /// other devices editing the same records, outages, slow links and the
@@ -11,28 +17,59 @@ import 'package:todo_advanced_backend/utils/server_clock.dart';
 /// Each simulation is *armed* for a number of requests and then consumed, so
 /// a demo can set one up and watch exactly one sync run hit it.
 class SimulationService {
-  SimulationService(this._todos, this._notes);
+  SimulationService(this._todos, this._notes, this._attachments);
 
   final TodoRepository _todos;
   final NoteRepository _notes;
+  final AttachmentStore _attachments;
 
   Duration _pendingDelay = Duration.zero;
   int _delayedRequests = 0;
+  DelayTarget _delayTarget = DelayTarget.api;
 
-  /// Makes the next [count] API requests respond only after [delay].
+  /// Makes the next [count] requests to [target] respond only after [delay].
   ///
   /// Simulates a stalled connection (captive portal, overloaded server) so
-  /// clients can demonstrate their request timeout handling.
-  void delayNextRequests(Duration delay, {int count = 1}) {
+  /// clients can demonstrate their request timeout handling. [target] says
+  /// whether that connection stalls the sync API or the attachment
+  /// downloads — never both, so one scenario cannot use up the other's slots.
+  void delayNextRequests(
+    Duration delay, {
+    int count = 1,
+    DelayTarget target = DelayTarget.api,
+  }) {
     _pendingDelay = delay;
     _delayedRequests = count;
+    _delayTarget = target;
   }
 
-  /// Returns the delay to apply to the current request and consumes one slot.
-  Duration takeDelay() {
-    if (_delayedRequests <= 0) return Duration.zero;
+  /// Returns the delay to apply to the current request to [target] and
+  /// consumes one slot. A delay armed for the other target is left alone.
+  Duration takeDelay(DelayTarget target) {
+    if (_delayedRequests <= 0 || _delayTarget != target) return Duration.zero;
     _delayedRequests--;
     return _pendingDelay;
+  }
+
+  int _failingAttachments = 0;
+  int _attachmentFailureStatus = 503;
+
+  /// Makes the next [count] attachment downloads fail with [status].
+  ///
+  /// The note keeps syncing normally while the text behind it cannot be
+  /// fetched: exactly the situation a client that indexes remote content has
+  /// to retry its way out of. Only `GET /attachments/{id}` consumes these
+  /// slots, and it consumes nobody else's. `count: 0` disarms it.
+  void failNextAttachments({required int status, int count = 1}) {
+    _attachmentFailureStatus = status;
+    _failingAttachments = count;
+  }
+
+  /// The status the current attachment download must fail with, or `null`.
+  int? takeAttachmentFailure() {
+    if (_failingAttachments <= 0) return null;
+    _failingAttachments--;
+    return _attachmentFailureStatus;
   }
 
   int _bareConflicts = 0;
@@ -258,6 +295,33 @@ class SimulationService {
     final updated = current.copyWith(
       title: title,
       body: body,
+      updatedAt: serverNow(),
+    );
+
+    final result = _notes.update(id, updated, forceUpdate: true);
+    if (result is OperationSuccess<Note>) {
+      return result.record;
+    }
+    return null;
+  }
+
+  /// Attaches [text] to a note as if another device had uploaded it, and
+  /// points the note's `attachment_url` at [url].
+  ///
+  /// Only the address ends up in the record; the text stays behind
+  /// `GET /attachments/{id}`. A client therefore learns *that* there is a
+  /// document at its next pull and has to fetch it separately — late, or
+  /// after a few failures, or not at all.
+  ///
+  /// The note gets a fresh `updated_at` so the pull actually carries it.
+  /// Returns the updated note, or null if not found.
+  Note? attachToNote(String id, {required String text, required Uri url}) {
+    final current = _notes.get(id);
+    if (current == null || current.deletedAt != null) return null;
+
+    _attachments.put(id, text);
+    final updated = current.copyWith(
+      attachmentUrl: url.toString(),
       updatedAt: serverNow(),
     );
 

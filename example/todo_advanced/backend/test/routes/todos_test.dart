@@ -5,6 +5,7 @@ import 'package:dart_frog/dart_frog.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:test/test.dart';
 import 'package:todo_advanced_backend/models/todo.dart';
+import 'package:todo_advanced_backend/repositories/attachment_store.dart';
 import 'package:todo_advanced_backend/repositories/note_repository.dart';
 import 'package:todo_advanced_backend/repositories/todo_repository.dart';
 import 'package:todo_advanced_backend/services/simulation_service.dart';
@@ -21,7 +22,11 @@ void main() {
 
   setUp(() {
     repository = TodoRepository();
-    simulationService = SimulationService(repository, NoteRepository());
+    simulationService = SimulationService(
+      repository,
+      NoteRepository(),
+      AttachmentStore(),
+    );
     context = _MockRequestContext();
     when(() => context.read<TodoRepository>()).thenReturn(repository);
     when(() => context.read<SimulationService>()).thenReturn(simulationService);

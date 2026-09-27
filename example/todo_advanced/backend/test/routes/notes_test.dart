@@ -5,6 +5,7 @@ import 'package:dart_frog/dart_frog.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:test/test.dart';
 import 'package:todo_advanced_backend/models/note.dart';
+import 'package:todo_advanced_backend/repositories/attachment_store.dart';
 import 'package:todo_advanced_backend/repositories/note_repository.dart';
 import 'package:todo_advanced_backend/repositories/todo_repository.dart';
 import 'package:todo_advanced_backend/services/simulation_service.dart';
@@ -21,7 +22,11 @@ void main() {
 
   setUp(() {
     repository = NoteRepository();
-    simulationService = SimulationService(TodoRepository(), repository);
+    simulationService = SimulationService(
+      TodoRepository(),
+      repository,
+      AttachmentStore(),
+    );
     context = _MockRequestContext();
     when(() => context.read<NoteRepository>()).thenReturn(repository);
     when(() => context.read<SimulationService>()).thenReturn(simulationService);
@@ -366,6 +371,149 @@ void main() {
 
       expect(response.statusCode, HttpStatus.conflict);
       expect(repository.get('note-1')!.deletedAt, isNull);
+    });
+  });
+
+  // The text behind `attachment_url` never travels with the note; the address
+  // does, on every payload a client sees. The app does not own it — it is
+  // written by `POST /simulate/attach` — so an ordinary write must not lose
+  // it, or every edit of a title would orphan the document.
+  group('attachment_url', () {
+    const url = 'http://localhost/attachments/note-1';
+
+    test('a create carries the address the client sent', () async {
+      when(() => context.request).thenReturn(
+        Request.post(
+          Uri.parse('http://localhost/notes'),
+          body: jsonEncode({
+            'id': 'note-1',
+            'title': 'Interview',
+            'attachment_url': url,
+          }),
+        ),
+      );
+
+      final response = await notes_index.onRequest(context);
+
+      final body = jsonDecode(await response.body()) as Map<String, dynamic>;
+      expect(body['attachment_url'], url);
+      expect(repository.get('note-1')!.attachmentUrl, url);
+    });
+
+    test('a note without an attachment reports null', () async {
+      when(() => context.request).thenReturn(
+        Request.post(
+          Uri.parse('http://localhost/notes'),
+          body: jsonEncode({'title': 'Plain'}),
+        ),
+      );
+
+      final body = jsonDecode(
+        await (await notes_index.onRequest(context)).body(),
+      ) as Map<String, dynamic>;
+      expect(body.containsKey('attachment_url'), isTrue);
+      expect(body['attachment_url'], isNull);
+    });
+
+    test('a pull carries it', () async {
+      repository.create(
+        Note(
+          id: 'note-1',
+          title: 'Interview',
+          attachmentUrl: url,
+          updatedAt: DateTime.now().toUtc(),
+        ),
+      );
+
+      when(() => context.request)
+          .thenReturn(Request.get(Uri.parse('http://localhost/notes')));
+
+      final body = jsonDecode(
+        await (await notes_index.onRequest(context)).body(),
+      ) as Map<String, dynamic>;
+      final items = (body['items'] as List).cast<Map<String, dynamic>>();
+      expect(items.single['attachment_url'], url);
+    });
+
+    test('an update that does not mention it keeps it', () async {
+      repository.create(
+        Note(
+          id: 'note-1',
+          title: 'Interview',
+          attachmentUrl: url,
+          updatedAt: DateTime.now().toUtc(),
+        ),
+      );
+
+      when(() => context.request).thenReturn(
+        Request.put(
+          Uri.parse('http://localhost/notes/note-1'),
+          body: jsonEncode({'title': 'Interview with Ada'}),
+          headers: {},
+        ),
+      );
+
+      final response = await notes_id.onRequest(context, 'note-1');
+
+      final body = jsonDecode(await response.body()) as Map<String, dynamic>;
+      expect(body['title'], 'Interview with Ada');
+      expect(body['attachment_url'], url);
+      expect(repository.get('note-1')!.attachmentUrl, url);
+    });
+
+    test('an update that sends it as null drops it', () async {
+      repository.create(
+        Note(
+          id: 'note-1',
+          title: 'Interview',
+          attachmentUrl: url,
+          updatedAt: DateTime.now().toUtc(),
+        ),
+      );
+
+      when(() => context.request).thenReturn(
+        Request.put(
+          Uri.parse('http://localhost/notes/note-1'),
+          body: jsonEncode({'title': 'Interview', 'attachment_url': null}),
+          headers: {},
+        ),
+      );
+
+      await notes_id.onRequest(context, 'note-1');
+
+      expect(repository.get('note-1')!.attachmentUrl, isNull);
+    });
+
+    test('a conflict reports the address the server holds', () async {
+      final now = DateTime.now().toUtc();
+      repository.create(
+        Note(
+          id: 'note-1',
+          title: 'Interview',
+          attachmentUrl: url,
+          updatedAt: now,
+        ),
+      );
+
+      when(() => context.request).thenReturn(
+        Request.put(
+          Uri.parse('http://localhost/notes/note-1'),
+          body: jsonEncode({
+            'title': 'Edited here',
+            '_baseUpdatedAt': now
+                .subtract(const Duration(hours: 1))
+                .toIso8601String(),
+          }),
+          headers: {},
+        ),
+      );
+
+      final response = await notes_id.onRequest(context, 'note-1');
+
+      expect(response.statusCode, HttpStatus.conflict);
+
+      final body = jsonDecode(await response.body()) as Map<String, dynamic>;
+      expect(body['current']['attachment_url'], url);
     });
   });
 
