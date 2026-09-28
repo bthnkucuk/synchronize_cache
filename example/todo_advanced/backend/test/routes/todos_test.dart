@@ -228,6 +228,40 @@ void main() {
       expect(nextBody['items'], hasLength(1));
       expect(nextBody.containsKey('nextPageToken'), isFalse);
     });
+
+    test('rows written in the same millisecond as the last one of a page '
+        'are served by the next page: updatedSince with afterId is a keyset, '
+        'updatedSince alone is exclusive', () async {
+      final at = DateTime.utc(2026, 9, 28, 12, 0, 0, 500);
+      for (final id in ['a', 'b', 'c']) {
+        repository.create(
+          Todo(id: 'todo-$id', userId: 'alice', title: id, updatedAt: at),
+        );
+      }
+      final since = Uri.encodeQueryComponent(at.toIso8601String());
+
+      when(() => context.request).thenReturn(
+        Request.get(
+          Uri.parse(
+            'http://localhost/todos?updatedSince=$since&afterId=todo-b',
+          ),
+        ),
+      );
+      final next = await todos_index.onRequest(context);
+      final nextBody = jsonDecode(await next.body()) as Map<String, dynamic>;
+      expect(
+        [for (final item in nextBody['items'] as List) item['id']],
+        ['todo-c'],
+      );
+
+      when(() => context.request).thenReturn(
+        Request.get(Uri.parse('http://localhost/todos?updatedSince=$since')),
+      );
+      final exclusive = await todos_index.onRequest(context);
+      final exclusiveBody =
+          jsonDecode(await exclusive.body()) as Map<String, dynamic>;
+      expect(exclusiveBody['items'], isEmpty);
+    });
   });
 
   group('GET /todos/:id', () {

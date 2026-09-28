@@ -120,7 +120,7 @@ void main() {
   /// backend.
   group('the sync probes', () {
     final probes = syncScenarios.where(
-      (s) => s.id.startsWith('P') && !demoBackendFindings.containsKey(s.id),
+      (s) => s.id.startsWith('P') && !probesOfTheRealBackend.contains(s.id),
     );
     for (final probe in probes) {
       final finding = probeFindings.containsKey(probe.id);

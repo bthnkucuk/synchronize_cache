@@ -149,6 +149,8 @@ class SyncApi<T extends SyncRecord> {
 
     final limit = (int.tryParse(params['limit'] ?? '') ?? 500).clamp(1, 1000);
     final pageToken = params['pageToken'];
+    // The sync client's cursor beside `updatedSince`: the last id it stored.
+    final afterId = params['afterId'];
 
     // Armed via `POST /simulate/fail_lists` — by this user: the connection
     // drops mid-download.
@@ -180,6 +182,7 @@ class SyncApi<T extends SyncRecord> {
       updatedSince: updatedSince,
       limit: limit + 1,
       pageToken: pageToken,
+      afterId: afterId,
       includeDeleted: includeDeleted,
     );
 

@@ -17,15 +17,15 @@ const probeFindings = {
   'P12': 'A row deleted here came back',
 };
 
-/// The probes that fail against the demo's backend
-/// (`example/todo_advanced/backend`) — findings of that server, not of the
-/// packages — with what their evidence says. Against the backend in memory
-/// they are not run: it stamps its writes a second apart, and nothing of
-/// what they look for can happen there.
-const demoBackendFindings = {
-  // It serves a page by `updatedSince` alone and ignores `afterId`.
-  'P19': 'The server serves a page by updatedSince alone and ignores afterId',
-};
+/// The probes that only the demo's backend (`example/todo_advanced/backend`)
+/// can exercise: against the backend in memory they are not run — it stamps
+/// its writes a second apart, and nothing of what they look for can happen
+/// there. `test/e2e/lab_probes_e2e_test.dart` runs them.
+///
+/// P19 found that backend paging by `updatedSince` alone, skipping rows
+/// written in the same millisecond as a page's last row; it pages by
+/// `(updatedSince, afterId)` since, and P19 passes against it.
+const probesOfTheRealBackend = {'P19'};
 
 /// [outcome] is what [probe] must come to: a pass, or — for one of
 /// [findings] — the failure that finding is.

@@ -103,6 +103,13 @@ class SyncRepository<T extends SyncRecord> {
   /// user's id, a record that is gone) starts from the top, which is what a
   /// client that sent a stale token needs.
   ///
+  /// [afterId] is the sync client's cursor beside [updatedSince]: the id of
+  /// the last record it stored, whose `updated_at` is [updatedSince]. With
+  /// it the page starts at `(updated_at, id)` after that record, so records
+  /// written in the same millisecond as the last one of a page are served
+  /// by the next page instead of being skipped for good. Without it,
+  /// [updatedSince] alone is exclusive.
+  ///
   /// With [includeDeleted] the soft-deleted records are part of the result,
   /// as tombstones (`deleted_at` set). A sync client needs them: they are the
   /// only way it learns that another device deleted something.
@@ -111,6 +118,7 @@ class SyncRepository<T extends SyncRecord> {
     DateTime? updatedSince,
     int limit = 500,
     String? pageToken,
+    String? afterId,
     bool includeDeleted = false,
   }) {
     var records = _records.values.where(
@@ -118,7 +126,13 @@ class SyncRepository<T extends SyncRecord> {
     );
 
     if (updatedSince != null) {
-      records = records.where((r) => r.updatedAt.isAfter(updatedSince));
+      records = records.where(
+        (r) =>
+            r.updatedAt.isAfter(updatedSince) ||
+            (afterId != null &&
+                r.updatedAt.isAtSameMomentAs(updatedSince) &&
+                r.id.compareTo(afterId) > 0),
+      );
     }
 
     var sorted = records.toList()

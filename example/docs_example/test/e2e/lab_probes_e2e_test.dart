@@ -55,7 +55,7 @@ void main() {
     await scratch.close();
   });
 
-  const findings = {...probeFindings, ...demoBackendFindings};
+  const findings = probeFindings;
   for (final probe in syncScenarios.where((s) => s.id.startsWith('P'))) {
     final finding = findings.containsKey(probe.id);
     test('${probe.id} ${finding ? 'fails as the finding it is' : 'passes'}: '
