@@ -21,6 +21,7 @@ exhaustive pattern matching in `switch`.
 
 | Class                    | Purpose                                    |
 |--------------------------|--------------------------------------------|
+| `SyncRunStarted`        | A run of one kind, or a full resync, started |
 | `FullResyncStarted`     | Full resync started                        |
 | `SyncStarted`           | Phase started (push or pull)               |
 | `SyncProgress`          | Current phase progress                     |
@@ -33,6 +34,11 @@ exhaustive pattern matching in `switch`.
 | `CacheUpdateEvent`      | Local cache updated                        |
 | `OperationPushedEvent`  | Operation successfully pushed to server    |
 | `OperationFailedEvent`  | Operation failed                           |
+| `PullPageProcessedEvent` | A pulled page was stored                  |
+| `PushBatchProcessedEvent` | A pushed batch was settled               |
+
+A `switch` statement over a `SyncEvent` names every case or ends with
+`default` / `_` — a new subtype is a compile error in an exhaustive one.
 
 ---
 
@@ -119,16 +125,43 @@ class SyncProgress implements SyncEvent {
 
 ---
 
+### SyncRunStarted
+
+Emitted when a run starts: a sync of one kind, or a full resync. A
+`sync()` of several kinds is one run per kind.
+
+```dart
+final class SyncRunStarted implements SyncEvent {
+  final int runId;           // the SyncCompleted that ends it has the same
+  final Set<String> kinds;   // what it syncs
+  final bool push;           // whether it pushes
+  final bool pull;           // whether it pulls
+  final SyncTrigger trigger; // what started it
+}
+```
+
+A call for a kind whose run covers what it asks (a push while a push runs, a
+pull while a pull runs) joins that run and gets no event of its own; one
+that asks for more waits for the run and then starts one for the rest.
+
+---
+
 ### SyncCompleted
 
-Emitted when sync completes successfully.
+Emitted when a run completes successfully.
 
 ```dart
 class SyncCompleted implements SyncEvent {
-  SyncCompleted(this.took, this.at, {this.stats});
+  SyncCompleted(this.took, this.at, {this.stats, this.runId, this.kinds,
+      this.push, this.pull, this.trigger});
   final Duration took;
   final DateTime at;
   final SyncStats? stats;
+  final int? runId;
+  final Set<String>? kinds;
+  final bool? push;
+  final bool? pull;
+  final SyncTrigger? trigger;
 }
 ```
 
@@ -136,12 +169,14 @@ class SyncCompleted implements SyncEvent {
 
 | Field   | Type         | Description                              |
 |---------|--------------|------------------------------------------|
-| `took`  | `Duration`   | Sync duration                            |
-| `at`    | `DateTime`   | Completion time                          |
+| `took`  | `Duration`   | Run duration (by `SyncConfig.clock`)     |
+| `at`    | `DateTime`   | Completion time (by `SyncConfig.clock`)  |
 | `stats` | `SyncStats?` | Sync statistics (may be null)            |
+| `runId`, `kinds`, `push`, `pull`, `trigger` | | The same as the `SyncRunStarted` of this run; null only for an event made by hand |
 
 **When emitted:**
-- After successful completion of `sync()` or `fullResync()`, one event per entire cycle.
+- After successful completion of each run — one per kind of a `sync()`, one
+  for a `fullResync()`.
 
 ---
 
@@ -279,7 +314,7 @@ class DataMergedEvent implements SyncEvent {
 | `kind`         | `String`                | Entity type                          |
 | `entityId`     | `String`                | Entity ID                            |
 | `localFields`  | `Set<String>`           | Fields taken from local data         |
-| `serverFields` | `Set<String>`           | Fields taken from server             |
+| `serverFields` | `Set<String>`           | Fields taken from the server that differ from the local ones — system fields (`updated_at`, a tombstone's `deleted_at`) included |
 | `mergedData`   | `Map<String, Object?>`  | Final merged data                    |
 
 **When emitted:**
@@ -379,6 +414,24 @@ class OperationFailedEvent implements SyncEvent {
 
 **When emitted:**
 - When a `PushError` is received from the server for an operation.
+
+---
+
+## SyncTrigger enum
+
+What started a run, on `SyncRunStarted` and `SyncCompleted`.
+
+```dart
+enum SyncTrigger { manual, auto, enqueue, wake, retry }
+```
+
+| Value     | Started by                                                        |
+|-----------|-------------------------------------------------------------------|
+| `manual`  | A call of the app's own (the default of `sync(trigger:)`)         |
+| `auto`    | The timer of `startAuto`; the lifecycle and network handlers of `sync_socket_wake_listener` |
+| `enqueue` | The debounced push after a local write (`SyncConfig.pushOnEnqueue`) |
+| `wake`    | A wake from the server (`SocketWakeListener`)                     |
+| `retry`   | A retry the engine scheduled after a push that failed for want of a connection or a server (`pushOnEnqueue` on) |
 
 ---
 

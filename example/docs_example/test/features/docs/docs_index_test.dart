@@ -38,19 +38,20 @@ void main() {
     final index = await started(AssetDocsSource(bundle: bundle));
 
     expect(index.value.phase, DocsIndexPhase.ready);
-    expect(index.value.pages, 16);
-    expect(index.value.written, 16);
-    expect(await db.select(db.docs).get(), hasLength(16));
+    expect(index.value.pages, 17);
+    expect(index.value.written, 17);
+    expect(await db.select(db.docs).get(), hasLength(17));
 
-    // "IndexedDB" is in the last fifth of the sync engine's page, in no
-    // title or first paragraph: only the body can have found it.
-    final results = await index.search('indexeddb');
+    // "Flushing" is in the sync engine's "Users" section, deep in the
+    // page, in no title or first paragraph, and on no other page: only the
+    // body can have found it.
+    final results = await index.search('flushing');
     expect(results.hits.map((hit) => hit.id), ['sync-engine']);
     final hit = results.hits.single;
     // The snippet marks the word where it was found.
     expect(
       hit.snippet.where((s) => s.isMatch).map((s) => s.text.toLowerCase()),
-      contains('indexeddb'),
+      contains('flushing'),
     );
 
     final library = DocsLibrary(AssetDocsSource(bundle: bundle));
@@ -63,7 +64,7 @@ void main() {
     );
 
     // Typed with a dotless ı, as a Turkish keyboard would: the same page.
-    expect((await index.search('ındexeddb')).hits.map((hit) => hit.id), [
+    expect((await index.search('flushıng')).hits.map((hit) => hit.id), [
       'sync-engine',
     ]);
 
@@ -93,12 +94,12 @@ void main() {
     );
     final again = await started(edited);
 
-    expect(again.value.pages, 15);
+    expect(again.value.pages, 16);
     expect(again.value.written, 1);
     final hits = (await again.search('quokka')).hits;
     expect(hits.map((hit) => hit.id), ['testing']);
     expect((await again.search('compression')).hits, isEmpty);
-    expect(await db.select(db.docs).get(), hasLength(15));
+    expect(await db.select(db.docs).get(), hasLength(16));
 
     // One of each, in the singular (QA 2026-09-28 #12).
     final lines = [for (final line in talker.history) line.message ?? ''];
@@ -121,7 +122,7 @@ void main() {
     addTearDown(index.close);
     await index.start();
     final route = SearchRoute.withSearch(
-      const DocsSearchQuery(text: 'indexeddb', sort: SearchSort.recency),
+      const DocsSearchQuery(text: 'flushing', sort: SearchSort.recency),
     );
     final cubit = DocsSearchCubit(
       queries: route.queryNotifier,
@@ -132,7 +133,7 @@ void main() {
     addTearDown(cubit.close);
 
     final answered = await _answered(cubit);
-    expect(answered.query.text, 'indexeddb');
+    expect(answered.query.text, 'flushing');
     expect(answered.query.sort, SearchSort.recency);
     expect(answered.hits.single.slug, 'sync-engine');
     expect(answered.hits.single.anchor, 'users');

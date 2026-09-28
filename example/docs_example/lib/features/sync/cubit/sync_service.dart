@@ -4,6 +4,7 @@ import 'package:bloc_signals/bloc_signals.dart';
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/core/message/message.dart';
 import 'package:docs_example/database/database.dart';
+import 'package:docs_example/features/cases/data/case_sync.dart';
 import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
 import 'package:docs_example/features/sync/cubit/live_updates.dart';
 import 'package:docs_example/features/sync/cubit/network_switch.dart';
@@ -174,7 +175,9 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   /// client of its own. [userId] is whose `/ws` frames wake this sync; with
   /// [liveUpdates] false the feed stays off whatever the settings say, and
   /// [connectLiveFeed] opens its socket (a fake, in tests). [settings] keeps
-  /// the panel's switches; `null` in tests that do not care.
+  /// the panel's switches; `null` in tests that do not care. [extraTables]
+  /// are synced beside the todos and the notes, each settling a conflict as
+  /// [extraConflictConfigs] says — the conflict-strategy cases' kinds.
   new({
     required this._db,
     required this._backendUrl,
@@ -193,6 +196,8 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     this._maxPushRetries = 5,
     this._requestTimeout = const Duration(seconds: 10),
     DateTime Function()? clock,
+    this._extraTables = const [],
+    this._extraConflictConfigs = const {},
   }) : network = network ?? NetworkSwitch(),
        _ownsNetwork = network == null,
        _liveUpdatesAllowed = liveUpdates,
@@ -219,8 +224,9 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     });
   }
 
-  /// The kinds this app syncs.
-  static const kinds = {'todos', 'notes'};
+  /// The kinds this app syncs: the todos, the notes, and the kinds of the
+  /// conflict-strategy cases.
+  static const kinds = {'todos', 'notes', ...CaseKinds.all};
 
   /// What the runs the buttons start are called — in the state's
   /// [SyncServiceState.running], in the last run's summary, in the log.
@@ -244,6 +250,8 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   final DateTime Function() _now;
   final bool _liveUpdatesAllowed;
   final bool _ownsNetwork;
+  final List<SyncableTable<dynamic>> _extraTables;
+  final Map<String, TableConflictConfig> _extraConflictConfigs;
 
   /// The engine's table of todos — the repository writes through it.
   final SyncableTable<Todo> todoTable;
@@ -453,12 +461,14 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     Set<String>? pushKinds,
     Set<String>? pullKinds,
     bool announce = true,
+    SyncTrigger trigger = SyncTrigger.manual,
   }) async {
     _beginAndEmit(what, announce: announce);
     try {
       final result = await _engine.syncRun(
         pushKinds: pushKinds,
         pullKinds: pullKinds,
+        trigger: trigger,
       );
       _finishAndEmit(
         what,
@@ -572,7 +582,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
       base: _backendUrl,
       token: _token,
       client: _client,
-      tables: [todoTable, noteTable],
+      tables: [todoTable, noteTable, ..._extraTables],
       // An interactive app must answer "Send now" quickly, also when it
       // cannot get through. RestTransport's defaults (5 retries backing off
       // 1 s → 16 s) are meant for unattended background syncs: a tap
@@ -591,6 +601,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
         pushOnEnqueue: value.pushOnChange,
       ),
       tableConflictConfigs: {
+        ..._extraConflictConfigs,
         // `manual` with an automatic resolver rather than `autoPreserve`,
         // which cannot resolve a conflicting delete — see
         // `resolveNoteConflict`.
@@ -661,11 +672,13 @@ final class SyncService extends CubitSignal<SyncServiceState> {
       await idle.future;
     }
     if (_closed) return;
+    // Named as the run a wake starts: the sync log calls it a live update.
     await _run(
       'Live update',
       pushKinds: const {},
       pullKinds: pull,
       announce: false,
+      trigger: SyncTrigger.wake,
     );
   }
 

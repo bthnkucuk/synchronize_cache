@@ -17,6 +17,7 @@ final class Todo {
   const new({
     required this.id,
     this.userId,
+    this.deviceId,
     required this.title,
     this.description,
     this.completed = false,
@@ -43,6 +44,13 @@ final class Todo {
   /// it in for the rows it creates, so the search index files them under the
   /// signed-in user.
   final String? userId;
+
+  /// The device that wrote this version (`device_id` on the wire): this
+  /// device stamps every local write with its own id (`Device.id`), and the
+  /// server stamps what it stores with the device that sent it. A pulled
+  /// row says which device the change came from; a conflict says whose
+  /// version the server holds — what the sync log's pages tell.
+  final String? deviceId;
 
   /// 1 to [maxTitleLength] characters.
   final String title;
@@ -78,6 +86,7 @@ final class Todo {
   Todo copyWith({
     String? id,
     Value<String?> userId = const Value.absent(),
+    Value<String?> deviceId = const Value.absent(),
     String? title,
     Value<String?> description = const Value.absent(),
     bool? completed,
@@ -89,6 +98,7 @@ final class Todo {
   }) => Todo(
     id: id ?? this.id,
     userId: userId.present ? userId.value : this.userId,
+    deviceId: deviceId.present ? deviceId.value : this.deviceId,
     title: title ?? this.title,
     description: description.present ? description.value : this.description,
     completed: completed ?? this.completed,
@@ -107,6 +117,7 @@ final class Todo {
       other is Todo &&
           other.id == id &&
           other.userId == userId &&
+          other.deviceId == deviceId &&
           other.title == title &&
           other.description == description &&
           other.completed == completed &&
@@ -120,6 +131,7 @@ final class Todo {
   int get hashCode => Object.hash(
     id,
     userId,
+    deviceId,
     title,
     description,
     completed,

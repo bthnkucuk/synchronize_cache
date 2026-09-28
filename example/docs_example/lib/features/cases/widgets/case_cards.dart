@@ -1,0 +1,440 @@
+import 'dart:async';
+
+import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
+import 'package:docs_example/config/di.dart';
+import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/cases/cubit/cases_cubit.dart';
+import 'package:docs_example/features/cases/data/case_catalogue.dart';
+import 'package:docs_example/features/cases/views/case_preferences_sheet_view.dart';
+import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
+import 'package:docs_example/features/docs/model/doc_page.dart';
+import 'package:docs_example/features/docs/views/docs_page_view.dart';
+import 'package:docs_example/features/lab/data/lab_actions.dart';
+import 'package:docs_example/features/lab/views/lab_view.dart';
+import 'package:docs_example/features/lab/views/search_lab_view.dart';
+import 'package:docs_example/features/lab/views/sync_lab_view.dart';
+import 'package:docs_example/features/lab/views/users_lab_view.dart';
+import 'package:docs_example/features/lab/widgets/experiment_card.dart';
+import 'package:docs_example/features/search/views/search_tab_view.dart';
+import 'package:docs_example/features/session/data/session.dart';
+import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
+import 'package:docs_example/features/sync_log/cubit/sync_run_log.dart';
+import 'package:docs_example/features/sync_log/views/sync_run_sheet_view.dart';
+import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+
+/// A button of a case: its own work in place, blocked while another
+/// button's runs — the lab's buttons ([AppBusyButton]).
+Widget caseButton(
+  BuildContext context,
+  Future<void> Function() action,
+  String label, {
+  bool filled = false,
+}) {
+  final busy = context.select<CasesCubit, bool>((cubit) => cubit.value.busy);
+  return AppBusyButton(
+    key: ValueKey(label),
+    onPressed: action,
+    blocked: busy,
+    builder: (context, onPressed, busy) {
+      final child = AppButtonProgress(busy: busy, child: Text(label));
+      return filled
+          ? FilledButton(onPressed: onPressed, child: child)
+          : OutlinedButton(onPressed: onPressed, child: child);
+    },
+  );
+}
+
+/// Opens the docs at [sync]'s entry of `docs/cases.md`.
+Future<void> openCaseDocs(SyncCase sync) => DI.coordinator.openLink(
+  DocsPageRoute(slug: 'cases', anchor: HeadingSlugger.slugOf(sync.heading)),
+);
+
+/// A case that runs on the Cases page: what it shows, its current value,
+/// its buttons, what the sync log will say — and the way to the last run,
+/// where it says it, and to its entry in the docs.
+final class CaseCard extends StatelessWidget {
+  const new({
+    super.key,
+    required this.sync,
+    required this.session,
+    required this.controls,
+    this.value,
+    this.strategy,
+  });
+
+  final SyncCase sync;
+  final Session session;
+
+  /// The records as this device has them now.
+  final Widget? value;
+
+  /// The buttons.
+  final List<Widget> controls;
+
+  /// The table's strategy, stamped.
+  final String? strategy;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = AppColors.of(context);
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: .stretch,
+        children: [
+          Row(
+            children: [
+              AppStamp(sync.id, tone: AppTone.accent),
+              const SizedBox(width: AppTokens.spaceSm),
+              Expanded(
+                child: Text(sync.title, style: theme.textTheme.titleMedium),
+              ),
+              if (strategy case final strategy?) ...[
+                const SizedBox(width: AppTokens.spaceSm),
+                Flexible(
+                  child: AppStamp(
+                    strategy,
+                    icon: LucideIcons.gitMerge,
+                    tone: AppTone.conflict,
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: AppTokens.spaceSm),
+          Text(sync.feature, style: theme.textTheme.bodyMedium),
+          const SizedBox(height: AppTokens.spaceXs),
+          Text(
+            sync.api,
+            style: AppTypography.of(context).data
+                .copyWith(color: colors.inkMuted),
+          ),
+          if (value case final value?) ...[
+            const SizedBox(height: AppTokens.spaceSmPlus),
+            value,
+          ],
+          const SizedBox(height: AppTokens.spaceSmPlus),
+          LabButtons(children: controls),
+          const SizedBox(height: AppTokens.spaceSmPlus),
+          Text(
+            'The sync log says: ${sync.log}',
+            style: theme.textTheme.bodySmall?.copyWith(color: colors.inkMuted),
+          ),
+          const SizedBox(height: AppTokens.spaceXs),
+          Wrap(
+            spacing: AppTokens.spaceSm,
+            children: [
+              LastRunButton(session: session),
+              TextButton.icon(
+                onPressed: () => unawaited(openCaseDocs(sync)),
+                icon: const Icon(LucideIcons.bookOpen),
+                label: const Text('In the docs'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Opens the sheet of the sync log's latest run — where a case's outcome is
+/// told. Disabled while the log has none.
+final class LastRunButton extends StatelessWidget {
+  const new({super.key, required this.session});
+
+  final Session session;
+
+  @override
+  Widget build(BuildContext context) =>
+      BlocSignalBuilder<SyncRunLog, SyncRunLogState>(
+        bloc: session.sync.runs,
+        buildWhen: (previous, current) =>
+            previous.runs.firstOrNull?.id != current.runs.firstOrNull?.id,
+        builder: (context, state) {
+          final latest = state.runs.firstOrNull;
+          return TextButton.icon(
+            onPressed: latest == null
+                ? null
+                : () => unawaited(
+                    DI.coordinator.push(SyncRunSheetRoute(runId: latest.id)),
+                  ),
+            icon: const Icon(LucideIcons.history),
+            label: const Text('Open the last run'),
+          );
+        },
+      );
+}
+
+/// A case that runs somewhere else in the demo — an experiment, a
+/// scenario, a lab — or that has no case yet, and why.
+final class CaseRow extends StatelessWidget {
+  const new({super.key, required this.sync});
+
+  final SyncCase sync;
+
+  /// Where [sync] runs, and how to get there; `null` for nowhere.
+  static (String, Future<void> Function())? placeOf(SyncCase sync) =>
+      switch (sync.place) {
+        CasePlace.experiment => (
+          'Lab · experiment ${sync.at}',
+          () => DemoTabs.open(LabTab()),
+        ),
+        CasePlace.syncScenarios => (
+          'Sync scenarios · ${sync.at}',
+          () => DemoTabs.open(SyncLabRoute()),
+        ),
+        CasePlace.usersLab => (
+          'Users lab',
+          () => DemoTabs.open(UsersLabRoute()),
+        ),
+        CasePlace.searchLab => (
+          'Search lab',
+          () => DemoTabs.open(SearchLabRoute()),
+        ),
+        CasePlace.searchTab => ('Search', () => DemoTabs.open(SearchTab())),
+        CasePlace.syncPanel => (
+          'Sync panel',
+          () => DI.coordinator.push(SyncPanelSheetRoute()),
+        ),
+        CasePlace.here || CasePlace.nowhere => null,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = AppColors.of(context);
+    final place = placeOf(sync);
+    return AppCard(
+      raised: false,
+      child: Column(
+        crossAxisAlignment: .stretch,
+        children: [
+          Row(
+            crossAxisAlignment: .start,
+            children: [
+              AppStamp(sync.id),
+              const SizedBox(width: AppTokens.spaceSm),
+              Expanded(
+                child: Text(sync.title, style: theme.textTheme.titleSmall),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppTokens.spaceXs),
+          Text(sync.feature, style: theme.textTheme.bodySmall),
+          const SizedBox(height: AppTokens.spaceXs),
+          Text(
+            sync.api,
+            style: AppTypography.of(context).data
+                .copyWith(color: colors.inkMuted),
+          ),
+          if (sync.place != CasePlace.nowhere) ...[
+            const SizedBox(height: AppTokens.spaceXs),
+            Text('Run it: ${sync.steps}', style: theme.textTheme.bodySmall),
+            Text(
+              'The sync log says: ${sync.log}',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.inkMuted,
+              ),
+            ),
+          ],
+          const SizedBox(height: AppTokens.spaceXs),
+          Wrap(
+            spacing: AppTokens.spaceSm,
+            children: [
+              if (place != null)
+                TextButton.icon(
+                  onPressed: () => unawaited(place.$2()),
+                  icon: const Icon(LucideIcons.arrowUpRight),
+                  label: Text(place.$1),
+                ),
+              TextButton.icon(
+                onPressed: () => unawaited(openCaseDocs(sync)),
+                icon: const Icon(LucideIcons.bookOpen),
+                label: const Text('In the docs'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The runnable cases' own cards, by case id; `null` for a case that runs
+/// elsewhere.
+Widget? runnableCase(BuildContext context, SyncCase sync, Session session) {
+  final cubit = context.read<CasesCubit>();
+  final theme = Theme.of(context);
+  Widget line(String text) => Text(text, style: theme.textTheme.bodyMedium);
+  return switch (sync.id) {
+    'C3' => BlocSignalBuilder<CasesCubit, CasesState>(
+      builder: (context, state) {
+        final tag = cubit.caseTag;
+        final others = state.tags.length - (tag == null ? 0 : 1);
+        return CaseCard(
+          sync: sync,
+          session: session,
+          strategy: 'serverWins',
+          value: tag == null
+              ? line('Set the cases up first.')
+              : line(
+                  'The case\'s tag: “${tag.name}”'
+                  '${others > 0 ? ', and ${counted(others, 'other tag')}' : ''}.',
+                ),
+          controls: [
+            caseButton(context, cubit.renameTagHere, 'Rename here'),
+            caseButton(
+              context,
+              cubit.renameTagElsewhere,
+              'Another device renames it',
+            ),
+            caseButton(context, cubit.sendNow, 'Send now', filled: true),
+          ],
+        );
+      },
+    ),
+    'C4' => BlocSignalBuilder<CasesCubit, CasesState>(
+      builder: (context, state) {
+        final preference = state.preference;
+        return CaseCard(
+          sync: sync,
+          session: session,
+          strategy: 'clientWins',
+          value: preference == null
+              ? line('Set the cases up first.')
+              : line(
+                  'This device: theme ${preference.theme}, compact '
+                  '${preference.compact ? 'on' : 'off'}, notifications '
+                  '${preference.notifications ? 'on' : 'off'}.',
+                ),
+          controls: [
+            OutlinedButton.icon(
+              onPressed: preference == null
+                  ? null
+                  : () => unawaited(
+                      DI.coordinator.push(CasePreferencesSheetRoute()),
+                    ),
+              icon: const Icon(LucideIcons.slidersHorizontal),
+              label: const Text('Edit here'),
+            ),
+            caseButton(
+              context,
+              cubit.changePreferencesElsewhere,
+              'Another device changes them',
+            ),
+            caseButton(context, cubit.sendNow, 'Send now', filled: true),
+          ],
+        );
+      },
+    ),
+    'C5' => BlocSignalBuilder<CasesCubit, CasesState>(
+      builder: (context, state) {
+        final progress = state.progress;
+        return CaseCard(
+          sync: sync,
+          session: session,
+          strategy: 'lastWriteWins',
+          value: Column(
+            crossAxisAlignment: .stretch,
+            children: [
+              line(
+                progress == null
+                    ? 'Set the cases up first.'
+                    : '${progress.title}: page ${progress.page} of '
+                          '${progress.pages}.',
+              ),
+              const SizedBox(height: AppTokens.spaceSm),
+              Text("This device's clock", style: theme.textTheme.labelLarge),
+              const SizedBox(height: AppTokens.spaceXs),
+              SegmentedButton<Duration>(
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(
+                    value: Duration(hours: -2),
+                    label: Text('2 h behind'),
+                  ),
+                  ButtonSegment(value: Duration.zero, label: Text('On time')),
+                  ButtonSegment(
+                    value: Duration(hours: 2),
+                    label: Text('2 h ahead'),
+                  ),
+                ],
+                selected: {state.skew},
+                onSelectionChanged: (picked) => cubit.setSkew(picked.first),
+              ),
+            ],
+          ),
+          controls: [
+            caseButton(context, cubit.readHere, 'Read 10 pages here'),
+            caseButton(
+              context,
+              cubit.readElsewhere,
+              'Another device turns 25 pages',
+            ),
+            caseButton(context, cubit.sendNow, 'Send now', filled: true),
+          ],
+        );
+      },
+    ),
+    'C6' => BlocSignalBuilder<CasesCubit, CasesState>(
+      builder: (context, state) {
+        final counter = state.counter;
+        return CaseCard(
+          sync: sync,
+          session: session,
+          strategy: 'merge',
+          value: line(
+            counter == null
+                ? 'Set the cases up first.'
+                : '${counter.name}: ${counter.total} — '
+                      '${[for (final MapEntry(:key, :value) in counter.counts.entries) '${key == LabActions.device ? 'the Lab' : 'device $key'} $value'].join(' · ')}.',
+          ),
+          controls: [
+            caseButton(context, cubit.incrementHere, '+1 here'),
+            caseButton(context, cubit.incrementElsewhere, 'Another device +2'),
+            caseButton(context, cubit.sendNow, 'Send now', filled: true),
+          ],
+        );
+      },
+    ),
+    'P1' => CaseCard(
+      sync: sync,
+      session: session,
+      value: line(
+        'The engine pulls at most 500 rows a page (SyncConfig.pageSize): '
+        '${counted(CasesCubit.manyRows, 'tag')} are three pages. For P2, arm '
+        'the cut first: the first Get changes stops after a page, and the '
+        'second goes on from its cursor.',
+      ),
+      controls: [
+        caseButton(
+          context,
+          cubit.addManyElsewhere,
+          'Another device adds 1,200 tags',
+        ),
+        caseButton(context, cubit.cutAfterFirstPage, 'Cut after one page'),
+        caseButton(context, cubit.getChanges, 'Get changes', filled: true),
+      ],
+    ),
+    'L2' => CaseCard(
+      sync: sync,
+      session: session,
+      value: line(
+        'Live updates must be on (the sync panel). Five writes elsewhere are '
+        'five frames on /ws; the listener collects them for 300 ms and runs '
+        'one pull of the kind.',
+      ),
+      controls: [
+        caseButton(
+          context,
+          cubit.burstElsewhere,
+          'Another device makes 5 changes',
+          filled: true,
+        ),
+      ],
+    ),
+    _ => null,
+  };
+}

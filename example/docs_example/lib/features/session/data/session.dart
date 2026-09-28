@@ -1,6 +1,7 @@
 import 'package:docs_example/core/device.dart';
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/database/database.dart';
+import 'package:docs_example/features/cases/data/case_repository.dart';
 import 'package:docs_example/features/lab/cubit/search_lab_runner.dart';
 import 'package:docs_example/features/lab/data/lab_actions.dart';
 import 'package:docs_example/features/lab/data/search_lab_data.dart';
@@ -111,6 +112,7 @@ final class Session {
     required this.db,
     required this.todos,
     required this.notes,
+    required this.cases,
     required this.search,
     required this.labData,
     required this.labRunner,
@@ -153,6 +155,7 @@ final class Session {
       settings: SyncSettings(db),
       liveUpdates: environment.liveUpdates,
       connectLiveFeed: environment.connectLiveFeed,
+      device: environment.device.id,
     );
     // An attachment is as private as its note, and its download is this
     // device's request: the user's token, and the device's network switch.
@@ -165,8 +168,23 @@ final class Session {
       databaseName: databaseName,
       credentials: credentials,
       db: db,
-      todos: TodoRepository(db, sync.todoTable, userId: userId),
-      notes: NoteRepository(db, sync.noteTable, userId: userId),
+      todos: TodoRepository(
+        db,
+        sync.todoTable,
+        userId: userId,
+        deviceId: environment.device.id,
+      ),
+      notes: NoteRepository(
+        db,
+        sync.noteTable,
+        userId: userId,
+        deviceId: environment.device.id,
+      ),
+      cases: CaseRepository(
+        db,
+        userId: userId,
+        deviceId: environment.device.id,
+      ),
       search: search,
       labData: labData,
       labRunner: SearchLabRunner(data: labData, search: search),
@@ -215,6 +233,10 @@ final class Session {
 
   /// The user's notes.
   final NoteRepository notes;
+
+  /// The user's records of the conflict-strategy cases: tags, this device's
+  /// preferences, a reading position, a tally.
+  final CaseRepository cases;
 
   /// The user's search index: the todos, the notes with their attachments,
   /// and the Search lab's kinds.

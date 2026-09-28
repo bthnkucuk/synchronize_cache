@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:dart_frog/dart_frog.dart';
+import 'package:todo_advanced_backend/api/sync_api.dart' show deviceOf;
 import 'package:todo_advanced_backend/auth/authentication.dart';
 import 'package:todo_advanced_backend/services/simulation_service.dart';
 
@@ -32,7 +33,12 @@ Future<Response> onRequest(RequestContext context) async {
       );
     }
 
-    final todo = simulationService.addReminder(id, text, user: user);
+    final todo = simulationService.addReminder(
+      id,
+      text,
+      user: user,
+      device: deviceOf(context.request, json['device']),
+    );
 
     if (todo == null) {
       return Response(

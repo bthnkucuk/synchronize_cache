@@ -65,6 +65,14 @@ final class ArmedSimulations {
 final class LabActions {
   new({required this.backendUrl, required this.user, required this._client});
 
+  /// The device the pretend other device says it is (`X-Device-Id`): what
+  /// it writes is stamped with it, and the sync log names it when it tells
+  /// where a change came from.
+  static const device = 'LAB';
+
+  /// What every request of the pretend device carries.
+  static const _as = {'X-Device-Id': device};
+
   final Uri backendUrl;
 
   /// The signed-in user the pretend other device belongs to.
@@ -107,7 +115,7 @@ final class LabActions {
   /// tab.
   Future<ArmedSimulations> armed() async {
     final response = await _send(
-      () => _client.get(backendUrl.resolve('/simulate/state')),
+      () => _client.get(backendUrl.resolve('/simulate/state'), headers: _as),
     );
     if (response.statusCode != 200) {
       throw StateError(
@@ -168,12 +176,54 @@ final class LabActions {
         'user': user,
       });
 
+  /// Another device changes [fields] of the record [id] of a kind of the
+  /// conflict-strategy cases (`/simulate/edit`) — only those.
+  Future<void> editElsewhere(
+    String kind,
+    String id,
+    Map<String, Object?> fields,
+  ) => _post('/simulate/edit', {
+    'kind': kind,
+    'id': id,
+    'fields': fields,
+    'user': user,
+  });
+
+  /// Another device writes [count] records of a case kind at once
+  /// (`/simulate/seed`): ids `{prefix}-1` … `{prefix}-{count}`.
+  Future<void> seed(String kind, int count, {String prefix = 'seed'}) => _post(
+    '/simulate/seed',
+    {'kind': kind, 'count': count, 'prefix': prefix, 'user': user},
+  );
+
+  /// Lets the next [after] pulls through, then fails the next one: a
+  /// connection that drops in the middle of a long pull.
+  Future<void> failListsAfter({int after = 1, int requests = 1}) => _post(
+    '/simulate/fail_lists',
+    {'after': after, 'requests': requests, 'status': 503},
+  );
+
+  /// The record [id] of [kind] as the server has it, or `null` when it has
+  /// none.
+  Future<Map<String, Object?>?> fetch(String kind, String id) async {
+    final response = await _send(
+      () => _client.get(backendUrl.resolve('/$kind/$id'), headers: _as),
+    );
+    if (response.statusCode == 404) return null;
+    if (response.statusCode != 200) {
+      throw StateError(
+        'GET /$kind/$id failed: ${response.statusCode} ${response.body}',
+      );
+    }
+    return (jsonDecode(response.body) as Map).cast<String, Object?>();
+  }
+
   /// Another device deletes a record for good.
   Future<void> deleteElsewhere(String kind, String id) async {
     final response = await _send(
       () => _client.delete(
         backendUrl.resolve('/$kind/$id'),
-        headers: {'X-Force-Delete': 'true'},
+        headers: {'X-Force-Delete': 'true', ..._as},
       ),
     );
     if (response.statusCode >= 300 && response.statusCode != 404) {
@@ -187,7 +237,7 @@ final class LabActions {
     final response = await _send(
       () => _client.post(
         backendUrl.resolve(path),
-        headers: {'Content-Type': 'application/json'},
+        headers: {'Content-Type': 'application/json', ..._as},
         body: jsonEncode(body),
       ),
     );

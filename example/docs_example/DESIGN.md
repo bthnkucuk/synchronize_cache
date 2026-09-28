@@ -693,6 +693,18 @@ Every component is in `DesignGallery`; states are listed as they appear.
   RUNNING is settled: a quick run goes from one verdict to the next, its
   evidence kept meanwhile; the verdict keeps the room of the widest. A
   screen reader, and a test, hear "S3 result: PASS".
+- **Pager** (`AppPager`) — pages with one on screen at a time: the records
+  of a sync run, a page each. A bar over the page: the previous and next
+  arrows (`IconButton`s with tooltips, disabled at the ends), a small ink
+  square per page up to twelve (the current one filled) and `2 of 4` in
+  `data` style; past twelve only the words. The page turns with the arrows,
+  a swipe, ← and → (Home, End) while the pager has the focus — it shows the
+  focus ring around the squares; it can take the focus when it appears. The
+  next page slides in a little from its side and fades over `base`, at once
+  with reduced motion; the surface around follows its height
+  (`AppAnimatedBody`). The page on screen is the caller's — a route's query
+  in the app (`?op=`), so a link or a refresh opens it. A screen reader hears
+  one control that increases and decreases: "Operation, 2 of 4".
 - **Choices** (`AppChoiceCard`) — one of a few options with what it holds:
   "LOCAL" / "SERVER" in the merge editor, a user on the sign-in screen.
   Selected is the yellow sticker with a checked square and a 2 px shadow;
@@ -732,7 +744,7 @@ Every component is in `DesignGallery`; states are listed as they appear.
 | Scenario runners | A summary line, a "Run all" `FilledButton`, then `AppResultRow`s. |
 | Search | The search `TextField`, kinds as `ChoiceChip`s, sort as a `SegmentedButton`, channels as `FilterChip`s, the result line in `data` style, hits as `AppListRow` with `AppSearchMark`, groups under dense `AppSectionHeader`s with their counts. |
 | Sign-in | `AppLogo`, a `headlineSmall` question, the users as `AppChoiceCard`s ("data on this device" as the value), "Another name" `TextField`, "Sign in" `FilledButton`; a failure as a negative `AppCallout`. |
-| Sync log | `AppListRow(dense: true)` per entry, the level as a leading icon in its tone's text color (info / caution / negative), the time in `data` style; `AppEmptyState` when empty. |
+| Sync log | A dense `AppListRow` per run, newest first: what started it as the leading icon and the title ("Sync", "Live update", …), the counts as the subtitle, the time and how long it took in `data` style (a running run: `AppLoadingStamp`, settled), stamps for a failure and conflicts; `AppEmptyState` when empty. A `SegmentedButton` switches to every line (the level as a leading icon in its tone's text color). A run opens a sheet route: stamps and a sentence for what started it, then an `AppPager` of its records — a verdict stamp, the story in plain words, and a row per field with a winner stamp (Yours, Server, Merged, Same, Arrived) and why. |
 
 ## Accessibility
 

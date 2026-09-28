@@ -9,6 +9,7 @@ import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/core/message/message_toast.dart';
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/cases/views/cases_lab_view.dart';
 import 'package:docs_example/features/demo/model/demo_section.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/lab/cubit/lab_cubit.dart';
@@ -96,6 +97,7 @@ final class const LabView({super.key}) extends StatelessWidget {
                   'Arm an experiment, then use the app normally and watch the '
                   'chips on each row and the sync panel.',
             ),
+            const _Cases(),
             const _Automated(),
             const AppSectionHeader(
               title: 'Experiments',
@@ -117,6 +119,54 @@ final class const LabView({super.key}) extends StatelessWidget {
             itemBuilder: (context, index) => rows[index],
           );
         },
+      ),
+    );
+  }
+}
+
+/// The catalogue of cases: every feature of the sync packages, one runnable
+/// example each — what `docs/cases.md` walks through — in a tab of its
+/// own.
+class _Cases extends StatelessWidget {
+  const new();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = AppColors.of(context);
+    return AppCard(
+      tone: AppTone.accent,
+      onTap: () => unawaited(DemoTabs.open(CasesLabRoute())),
+      semanticLabel: 'Open the cases',
+      child: Row(
+        crossAxisAlignment: .start,
+        children: [
+          const Icon(LucideIcons.libraryBig),
+          const SizedBox(width: AppTokens.spaceSmPlus),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: .start,
+              children: [
+                Text(
+                  'Cases — every feature, one runnable example',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: colors.stickerInk,
+                  ),
+                ),
+                const SizedBox(height: AppTokens.space2xs),
+                Text(
+                  'One table per conflict strategy, paging, retries, live '
+                  'updates, search: each case runs here, and the sync log '
+                  'tells what happened, field by field.',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: colors.stickerInk,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const Icon(LucideIcons.chevronRight),
+        ],
       ),
     );
   }

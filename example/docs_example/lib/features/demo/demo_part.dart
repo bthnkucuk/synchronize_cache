@@ -31,6 +31,10 @@ import 'package:docs_example/features/todos/views/todos_view.dart';
 import 'package:flutter/widgets.dart';
 import 'package:zenrouter/zenrouter.dart';
 
+export 'package:docs_example/features/cases/views/case_preferences_sheet_view.dart'
+    show CasePreferencesSheetRoute;
+export 'package:docs_example/features/cases/views/cases_lab_view.dart'
+    show CasesLabRoute;
 export 'package:docs_example/features/demo/views/close_tab_dialog_view.dart'
     show CloseTabDialogRoute;
 export 'package:docs_example/features/lab/views/lab_new_item_sheet_view.dart'
@@ -72,6 +76,8 @@ export 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart'
     show SyncPanelSheetRoute;
 export 'package:docs_example/features/sync_log/views/sync_log_view.dart'
     show SyncLogTab;
+export 'package:docs_example/features/sync_log/views/sync_run_sheet_view.dart'
+    show SyncRunSheetRoute;
 export 'package:docs_example/features/todos/views/todo_conflict_dialog_view.dart'
     show TodoConflictDialogRoute;
 export 'package:docs_example/features/todos/views/todo_delete_dialog_view.dart'

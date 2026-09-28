@@ -93,6 +93,11 @@ class _DesignGalleryState extends State<DesignGallery> {
                     ),
                     const _Section('Callouts and choices', null, _Callouts()),
                     const _Section(
+                      'Pager',
+                      'One page at a time: the arrows, a swipe, ← and →',
+                      _Pager(),
+                    ),
+                    const _Section(
                       'Scenario results',
                       'PASS / FAIL / running',
                       _Results(),
@@ -1130,6 +1135,58 @@ class _EmptyStates extends StatelessWidget {
 
 /// The rule of transient states, to try: work and reads that end within the
 /// delay, and ones that last; a card that grows.
+/// `AppPager` with four pages of different heights — the pages of a sync
+/// run's sheet, one record each.
+class _Pager extends StatefulWidget {
+  const new();
+
+  @override
+  State<_Pager> createState() => _PagerState();
+}
+
+class _PagerState extends State<_Pager> {
+  int _index = 0;
+
+  static const _pages = [
+    ('Sent', 'Created on the server', 'This device created it and sent it.'),
+    (
+      'Settled',
+      'Conflict — the other device\'s version kept',
+      'serverWins keeps the server\'s version, every field of it: the edit '
+          'made here is dropped, and the row reads as the other device wrote '
+          'it.',
+    ),
+    ('Changed', 'Changed by device B', 'Device B changed title and priority.'),
+    ('Deleted', 'Deleted by device B', 'The pull brought its tombstone.'),
+  ];
+
+  @override
+  Widget build(BuildContext context) => AppCard(
+    child: AppPager(
+      count: _pages.length,
+      index: _index,
+      itemLabel: 'Operation',
+      onChanged: (index) => setState(() => _index = index),
+      itemBuilder: (context, index) {
+        final (verdict, headline, story) = _pages[index];
+        return Column(
+          crossAxisAlignment: .stretch,
+          children: [
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: AppStamp(verdict, tone: AppTone.info),
+            ),
+            const SizedBox(height: AppTokens.spaceSm),
+            Text(headline, style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: AppTokens.spaceXs),
+            Text(story),
+          ],
+        );
+      },
+    ),
+  );
+}
+
 class _Transients extends StatefulWidget {
   const new();
 

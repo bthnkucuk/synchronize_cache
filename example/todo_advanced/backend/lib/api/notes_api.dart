@@ -43,9 +43,11 @@ Note parseNote(
   DateTime now, {
   Note? current,
 }) {
+  final deviceId = json['device_id'];
   return Note(
     id: id,
     userId: userId,
+    deviceId: deviceId is String ? deviceId : null,
     title: requiredTitle(json),
     body: json['body'] as String?,
     pinned: json['pinned'] as bool? ?? false,

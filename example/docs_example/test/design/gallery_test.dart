@@ -15,6 +15,7 @@ const _sections = [
   'Cards',
   'Lists',
   'Callouts and choices',
+  'Pager',
   'Scenario results',
   'Empty and error states',
   'Transient states',

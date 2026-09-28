@@ -49,6 +49,7 @@ export 'src/components/empty_state.dart' show AppEmptyState;
 export 'src/components/list_row.dart' show AppListRow;
 export 'src/components/logo.dart' show AppLogo;
 export 'src/components/masthead_action.dart' show AppMastheadAction;
+export 'src/components/pager.dart' show AppPager;
 export 'src/components/palette.dart'
     show
         AppKeyHint,

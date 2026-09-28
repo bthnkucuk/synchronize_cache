@@ -17,6 +17,7 @@ class NoteRepository extends SyncRepository<Note> {
   NoteRepository({super.onChanged})
     : super(
         kind: 'notes',
-        tombstone: (note, at) => note.copyWith(updatedAt: at, deletedAt: at),
+        tombstone: (note, at, device) =>
+            note.copyWith(updatedAt: at, deletedAt: at, deviceId: device),
       );
 }

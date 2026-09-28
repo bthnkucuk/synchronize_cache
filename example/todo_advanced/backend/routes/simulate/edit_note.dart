@@ -53,6 +53,7 @@ Future<Response> onRequest(RequestContext context) async {
       title: title,
       body: body,
       user: user,
+      device: deviceOf(context.request, json['device']),
     );
 
     if (note == null) {

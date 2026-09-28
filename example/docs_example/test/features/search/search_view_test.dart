@@ -350,10 +350,10 @@ void main() {
     final route = app.coordinator.root.activeRoute! as SearchRoute;
     final reports = reported(tester);
 
-    await type(tester, app, 'index');
-    await type(tester, app, 'indexeddb');
+    await type(tester, app, 'flush');
+    await type(tester, app, 'flushing');
 
-    expect(app.location.toString(), '/search?q=indexeddb');
+    expect(app.location.toString(), '/search?q=flushing');
     expect(identical(app.coordinator.root.activeRoute, route), isTrue);
     expect(app.coordinator.root.stack, hasLength(2));
     expect(reports, isNotEmpty);
@@ -407,7 +407,7 @@ void main() {
     await tester.pump();
     expect(palette.value, 0, reason: 'the first answer is as far as it goes');
 
-    await type(tester, app, 'indexeddb');
+    await type(tester, app, 'flushing');
     final reports = reported(tester);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await app.settle(tester);
@@ -424,7 +424,7 @@ void main() {
     expect(reports, [('/docs/sync-engine#users', true)]);
     // The search that led somewhere is remembered.
     expect(await TestApp.drive(tester, app.settings.recentSearches()), [
-      'indexeddb',
+      'flushing',
     ]);
 
     await app.close(tester);
@@ -500,7 +500,7 @@ void main() {
     ]);
     await tester.tap(find.byTooltip('Search the docs'));
     await app.settle(tester);
-    await type(tester, app, 'indexeddb');
+    await type(tester, app, 'flushing');
     await tester.tap(find.textContaining(' › Users', findRichText: true));
     await app.settle(tester);
     await tester.pump(const Duration(seconds: 1));
@@ -516,16 +516,16 @@ void main() {
 
   testWidgets('a link to /search?q= opens the landing page with the palette '
       'over it, showing that search', (tester) async {
-    final app = await opened(tester, location: '/search?q=indexeddb');
+    final app = await opened(tester, location: '/search?q=flushing');
 
-    expect(app.location.toString(), '/search?q=indexeddb');
+    expect(app.location.toString(), '/search?q=flushing');
     expect(paletteOpen(app), isTrue);
     expect(app.coordinator.root.stack.first, isA<SiteShellLayout>());
     expect(app.coordinator.module.homePath.stack, [LandingRoute()]);
     expect(find.byType(LandingView, skipOffstage: false), findsOneWidget);
     expect(
       tester.widget<TextField>(paletteField()).controller!.text,
-      'indexeddb',
+      'flushing',
     );
     expect(find.textContaining(' › Users', findRichText: true), findsOneWidget);
 

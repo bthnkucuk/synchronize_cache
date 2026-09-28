@@ -12,6 +12,7 @@ typedef $$NotesTableCreateCompanionBuilder = i2.NotesCompanion Function({
   i0.Value<DateTime?> deletedAtLocal,
   required String id,
   i0.Value<String?> userId,
+  i0.Value<String?> deviceId,
   required String title,
   i0.Value<String?> body,
   i0.Value<bool> pinned,
@@ -24,6 +25,7 @@ typedef $$NotesTableUpdateCompanionBuilder = i2.NotesCompanion Function({
   i0.Value<DateTime?> deletedAtLocal,
   i0.Value<String> id,
   i0.Value<String?> userId,
+  i0.Value<String?> deviceId,
   i0.Value<String> title,
   i0.Value<String?> body,
   i0.Value<bool> pinned,
@@ -62,6 +64,11 @@ class $$NotesTableFilterComposer
 
   i0.ColumnFilters<String> get userId => $composableBuilder(
     column: $table.userId,
+    builder: (column) => i0.ColumnFilters(column),
+  );
+
+  i0.ColumnFilters<String> get deviceId => $composableBuilder(
+    column: $table.deviceId,
     builder: (column) => i0.ColumnFilters(column),
   );
 
@@ -120,6 +127,11 @@ class $$NotesTableOrderingComposer
     builder: (column) => i0.ColumnOrderings(column),
   );
 
+  i0.ColumnOrderings<String> get deviceId => $composableBuilder(
+    column: $table.deviceId,
+    builder: (column) => i0.ColumnOrderings(column),
+  );
+
   i0.ColumnOrderings<String> get title => $composableBuilder(
     column: $table.title,
     builder: (column) => i0.ColumnOrderings(column),
@@ -166,6 +178,9 @@ class $$NotesTableAnnotationComposer
 
   i0.GeneratedColumn<String> get userId =>
       $composableBuilder(column: $table.userId, builder: (column) => column);
+
+  i0.GeneratedColumn<String> get deviceId =>
+      $composableBuilder(column: $table.deviceId, builder: (column) => column);
 
   i0.GeneratedColumn<String> get title =>
       $composableBuilder(column: $table.title, builder: (column) => column);
@@ -218,6 +233,7 @@ class $$NotesTableTableManager
                 i0.Value<DateTime?> deletedAtLocal = const i0.Value.absent(),
                 i0.Value<String> id = const i0.Value.absent(),
                 i0.Value<String?> userId = const i0.Value.absent(),
+                i0.Value<String?> deviceId = const i0.Value.absent(),
                 i0.Value<String> title = const i0.Value.absent(),
                 i0.Value<String?> body = const i0.Value.absent(),
                 i0.Value<bool> pinned = const i0.Value.absent(),
@@ -229,6 +245,7 @@ class $$NotesTableTableManager
                 deletedAtLocal: deletedAtLocal,
                 id: id,
                 userId: userId,
+                deviceId: deviceId,
                 title: title,
                 body: body,
                 pinned: pinned,
@@ -242,6 +259,7 @@ class $$NotesTableTableManager
                 i0.Value<DateTime?> deletedAtLocal = const i0.Value.absent(),
                 required String id,
                 i0.Value<String?> userId = const i0.Value.absent(),
+                i0.Value<String?> deviceId = const i0.Value.absent(),
                 required String title,
                 i0.Value<String?> body = const i0.Value.absent(),
                 i0.Value<bool> pinned = const i0.Value.absent(),
@@ -253,6 +271,7 @@ class $$NotesTableTableManager
                 deletedAtLocal: deletedAtLocal,
                 id: id,
                 userId: userId,
+                deviceId: deviceId,
                 title: title,
                 body: body,
                 pinned: pinned,
@@ -354,6 +373,17 @@ class $NotesTable extends i3.Notes with i0.TableInfo<$NotesTable, i1.Note> {
     type: i0.DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const i0.VerificationMeta _deviceIdMeta = const i0.VerificationMeta(
+    'deviceId',
+  );
+  @override
+  late final i0.GeneratedColumn<String> deviceId = i0.GeneratedColumn<String>(
+    'device_id',
+    aliasedName,
+    true,
+    type: i0.DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const i0.VerificationMeta _titleMeta = const i0.VerificationMeta(
     'title',
   );
@@ -413,6 +443,7 @@ class $NotesTable extends i3.Notes with i0.TableInfo<$NotesTable, i1.Note> {
     deletedAtLocal,
     id,
     userId,
+    deviceId,
     title,
     body,
     pinned,
@@ -464,6 +495,12 @@ class $NotesTable extends i3.Notes with i0.TableInfo<$NotesTable, i1.Note> {
         userId.isAcceptableOrUnknown(data['user_id']!, _userIdMeta),
       );
     }
+    if (data.containsKey('device_id')) {
+      context.handle(
+        _deviceIdMeta,
+        deviceId.isAcceptableOrUnknown(data['device_id']!, _deviceIdMeta),
+      );
+    }
     if (data.containsKey('title')) {
       context.handle(
         _titleMeta,
@@ -510,6 +547,10 @@ class $NotesTable extends i3.Notes with i0.TableInfo<$NotesTable, i1.Note> {
         i0.DriftSqlType.string,
         data['${effectivePrefix}user_id'],
       ),
+      deviceId: attachedDatabase.typeMapping.read(
+        i0.DriftSqlType.string,
+        data['${effectivePrefix}device_id'],
+      ),
       title: attachedDatabase.typeMapping.read(
         i0.DriftSqlType.string,
         data['${effectivePrefix}title'],
@@ -553,6 +594,7 @@ class NotesCompanion extends i0.UpdateCompanion<i1.Note> {
   final i0.Value<DateTime?> deletedAtLocal;
   final i0.Value<String> id;
   final i0.Value<String?> userId;
+  final i0.Value<String?> deviceId;
   final i0.Value<String> title;
   final i0.Value<String?> body;
   final i0.Value<bool> pinned;
@@ -564,6 +606,7 @@ class NotesCompanion extends i0.UpdateCompanion<i1.Note> {
     this.deletedAtLocal = const i0.Value.absent(),
     this.id = const i0.Value.absent(),
     this.userId = const i0.Value.absent(),
+    this.deviceId = const i0.Value.absent(),
     this.title = const i0.Value.absent(),
     this.body = const i0.Value.absent(),
     this.pinned = const i0.Value.absent(),
@@ -576,6 +619,7 @@ class NotesCompanion extends i0.UpdateCompanion<i1.Note> {
     this.deletedAtLocal = const i0.Value.absent(),
     required String id,
     this.userId = const i0.Value.absent(),
+    this.deviceId = const i0.Value.absent(),
     required String title,
     this.body = const i0.Value.absent(),
     this.pinned = const i0.Value.absent(),
@@ -590,6 +634,7 @@ class NotesCompanion extends i0.UpdateCompanion<i1.Note> {
     i0.Expression<DateTime>? deletedAtLocal,
     i0.Expression<String>? id,
     i0.Expression<String>? userId,
+    i0.Expression<String>? deviceId,
     i0.Expression<String>? title,
     i0.Expression<String>? body,
     i0.Expression<bool>? pinned,
@@ -602,6 +647,7 @@ class NotesCompanion extends i0.UpdateCompanion<i1.Note> {
       if (deletedAtLocal != null) 'deleted_at_local': deletedAtLocal,
       if (id != null) 'id': id,
       if (userId != null) 'user_id': userId,
+      if (deviceId != null) 'device_id': deviceId,
       if (title != null) 'title': title,
       if (body != null) 'body': body,
       if (pinned != null) 'pinned': pinned,
@@ -616,6 +662,7 @@ class NotesCompanion extends i0.UpdateCompanion<i1.Note> {
     i0.Value<DateTime?>? deletedAtLocal,
     i0.Value<String>? id,
     i0.Value<String?>? userId,
+    i0.Value<String?>? deviceId,
     i0.Value<String>? title,
     i0.Value<String?>? body,
     i0.Value<bool>? pinned,
@@ -628,6 +675,7 @@ class NotesCompanion extends i0.UpdateCompanion<i1.Note> {
       deletedAtLocal: deletedAtLocal ?? this.deletedAtLocal,
       id: id ?? this.id,
       userId: userId ?? this.userId,
+      deviceId: deviceId ?? this.deviceId,
       title: title ?? this.title,
       body: body ?? this.body,
       pinned: pinned ?? this.pinned,
@@ -653,6 +701,9 @@ class NotesCompanion extends i0.UpdateCompanion<i1.Note> {
     }
     if (userId.present) {
       map['user_id'] = i0.Variable<String>(userId.value);
+    }
+    if (deviceId.present) {
+      map['device_id'] = i0.Variable<String>(deviceId.value);
     }
     if (title.present) {
       map['title'] = i0.Variable<String>(title.value);
@@ -680,6 +731,7 @@ class NotesCompanion extends i0.UpdateCompanion<i1.Note> {
           ..write('deletedAtLocal: $deletedAtLocal, ')
           ..write('id: $id, ')
           ..write('userId: $userId, ')
+          ..write('deviceId: $deviceId, ')
           ..write('title: $title, ')
           ..write('body: $body, ')
           ..write('pinned: $pinned, ')
@@ -701,6 +753,7 @@ class _$NoteInsertable implements i0.Insertable<i1.Note> {
       deletedAtLocal: i0.Value(_object.deletedAtLocal),
       id: i0.Value(_object.id),
       userId: i0.Value(_object.userId),
+      deviceId: i0.Value(_object.deviceId),
       title: i0.Value(_object.title),
       body: i0.Value(_object.body),
       pinned: i0.Value(_object.pinned),

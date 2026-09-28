@@ -5,9 +5,9 @@
 /// eat the delay a scenario armed for the next sync request, and a stalled
 /// sync run must not eat the one armed for a download.
 enum DelayTarget {
-  /// Everything except the attachment downloads: `/todos`, `/notes` and
-  /// `/health`. The default, so the scenarios written before attachments
-  /// existed behave exactly as they did.
+  /// Everything except the attachment downloads: `/todos`, `/notes`, the
+  /// cases' kinds and `/health`. The default, so the scenarios written
+  /// before attachments existed behave exactly as they did.
   api,
 
   /// Only `GET /attachments/{id}`.
@@ -19,7 +19,13 @@ enum DelayTarget {
   /// Used by the delay middleware, which sees paths rather than routes.
   static DelayTarget? ofPath(String path) =>
       switch (Uri(path: path).pathSegments.firstOrNull) {
-        'todos' || 'notes' || 'health' => api,
+        'todos' ||
+        'notes' ||
+        'tags' ||
+        'preferences' ||
+        'progress' ||
+        'counters' ||
+        'health' => api,
         'attachments' => attachments,
         _ => null,
       };

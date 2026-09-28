@@ -222,7 +222,8 @@ After changing the structure of a synced table, it is recommended to call `fullR
 
 ## 10. Multiple Databases / Multiple SyncEngines
 
-Each DB has its own `sync_outbox` / `sync_cursors`. They are isolated.
+Each DB has its own `sync_outbox` / `sync_cursors`. They are isolated. (Two
+engines over **one** database are something else: see §11.)
 
 ```dart
 // Two independent DBs:
@@ -238,7 +239,78 @@ For a single DB with different servers — use one SyncEngine with a custom `Tra
 
 ---
 
-## 11. Memory Issues
+## 11. Two Engines on One Database (Web Tabs, Isolates)
+
+§10 is about separate databases. One database with **two engines** is what
+you get, often without meaning to, when:
+
+- **the app is open in two browser tabs.** With drift's shared-worker storage
+  both tabs use the same database, but each tab builds its own `SyncEngine`
+  (and its own live-updates connection);
+- **a background isolate** (WorkManager, a `compute` that syncs) builds an
+  engine over the database the UI isolate also syncs.
+
+What happens then:
+
+- **Both push the same outbox.** Each engine takes the queued operations
+  without knowing the other has them: an operation can go out twice. The
+  second copy carries the same `X-Idempotency-Key`, so a server that honours
+  it answers without applying it again; one that does not may answer `409`
+  — a conflict with your own write, resolved by the strategy, or put before
+  the user by a `manual` resolver.
+- **Both pull**, every wake twice, and the same conflict may be asked about
+  in both tabs.
+- **Writes in one tab do not start a push in the other.** `pushOnEnqueue`
+  hears only its own tab's writes; the other tab's engine sends them at its
+  next sync.
+- **Coalescing stays safe.** An operation a push has taken is marked in the
+  database, so no tab folds an edit into an operation another tab's engine
+  is sending.
+- **With `unsafeIndexedDb` (no shared worker) the tabs can overwrite each
+  other's writes** — drift cannot serialize them. See
+  [On the Web](./flutter-integration.md#11-on-the-web-where-the-database-lives).
+
+What to do: **let one engine sync a database.**
+
+- **Web:** elect one syncing tab. The Web Locks API does it without a server:
+  the tab that holds the lock `sync:<database>` builds the engine and the
+  live-updates listener; the others only read and write the database, which
+  they share. When the syncing tab closes, the lock passes to a waiting tab.
+
+  ```dart
+  import 'dart:async';
+  import 'dart:js_interop';
+
+  import 'package:web/web.dart' as web;
+
+  /// Calls [lead] once this tab holds the lock, and holds it for as long as
+  /// the tab lives.
+  void whenSyncingTab(String database, void Function() lead) {
+    web.window.navigator.locks.request(
+      'sync:$database',
+      ((web.Lock? lock) {
+        lead();
+        return Completer<void>().future.toJS;
+      }).toJS,
+    );
+  }
+  ```
+
+  The syncing tab does not hear the other tabs' writes, so let it follow the
+  outbox rather than rely on `pushOnEnqueue`: `SyncCoordinator(engine: engine,
+  pushOnOutboxChanges: true)` pushes when the pending count changes, whoever
+  wrote. The other tabs can show "syncing in another tab" and the outbox
+  state (`watchOutboxEntries` works on any tab, with or without an engine —
+  `SyncDatabaseMixin.watchOutboxEntries`).
+- **Isolates:** keep the engine in one isolate and share the database with
+  the others through one connection (`DriftIsolate` / drift's
+  `computeWithDatabase`), so every write goes through the same SQLite
+  connection. A background task that must sync on its own (the app is not
+  running) builds its engine only while no other isolate has one.
+
+---
+
+## 12. Memory Issues
 
 **Large pageSize:** Each pull page is loaded entirely into memory and inserted as a batch.
 

@@ -52,11 +52,12 @@ class SyncRepository<T extends SyncRecord> {
   /// The wire name of this kind (`todos`, `notes`), used in change frames.
   final String kind;
 
-  /// Turns a record into its soft-deleted version, stamped at the given time.
+  /// Turns a record into its soft-deleted version, stamped at the given time
+  /// and with the device that deleted it (`null` when it did not say).
   ///
   /// The only thing this class cannot do generically: a tombstone is still a
   /// record of its kind, so the kind has to build it.
-  final T Function(T record, DateTime at) tombstone;
+  final T Function(T record, DateTime at, String? deviceId) tombstone;
 
   /// Notified after every write that changed something. Optional so tests can
   /// use a repository without a live change feed.
@@ -219,7 +220,8 @@ class SyncRepository<T extends SyncRecord> {
     return OperationSuccess<T>(updated);
   }
 
-  /// Soft-deletes [userId]'s record [id] with conflict detection.
+  /// Soft-deletes [userId]'s record [id] with conflict detection; the
+  /// tombstone names [deviceId] as the device that deleted it.
   ///
   /// If [baseUpdatedAt] is provided, checks that current.updatedAt matches.
   /// Returns [OperationConflict] if there's a mismatch.
@@ -231,6 +233,7 @@ class SyncRepository<T extends SyncRecord> {
     DateTime? baseUpdatedAt,
     bool forceDelete = false,
     String? idempotencyKey,
+    String? deviceId,
   }) {
     if (idempotencyKey != null &&
         _processedIdempotencyKeys.contains(
@@ -250,7 +253,7 @@ class SyncRepository<T extends SyncRecord> {
       }
     }
 
-    final deleted = tombstone(current, serverNow());
+    final deleted = tombstone(current, serverNow(), deviceId);
     _records[id] = deleted;
     if (idempotencyKey != null) {
       _addIdempotencyKey(userId, idempotencyKey);

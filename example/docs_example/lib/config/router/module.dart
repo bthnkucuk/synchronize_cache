@@ -98,6 +98,14 @@ enum DemoRouteId implements RouteId {
   labNewItem,
   usersLab,
   syncLog,
+
+  /// One run of the sync log, as a sheet over it.
+  syncRun,
+
+  /// The catalogue of cases, a tab opened from the lab, and the
+  /// preferences of its clientWins case, a sheet over it.
+  casesLab,
+  casePreferences,
 }
 
 /// `/logs`, a line of it as a sheet (`/logs/:id`), the confirm that
@@ -314,6 +322,7 @@ final class AppRouteModule extends RouteModule<AppRoute>
         (DemoRouteId.syncLab, '/app/lab/sync', DemoRouteId.tabs),
         (DemoRouteId.searchLab, '/app/lab/search', DemoRouteId.tabs),
         (DemoRouteId.usersLab, '/app/lab/users', DemoRouteId.tabs),
+        (DemoRouteId.casesLab, '/app/lab/cases', DemoRouteId.tabs),
         (DemoRouteId.todoNew, '/app/todos/new', DemoRouteId.layout),
         (DemoRouteId.todoEdit, '/app/todos/:id/edit', DemoRouteId.layout),
         (
@@ -337,6 +346,12 @@ final class AppRouteModule extends RouteModule<AppRoute>
           DemoRouteId.layout,
         ),
         (DemoRouteId.labNewItem, '/app/lab/search/new', DemoRouteId.layout),
+        (DemoRouteId.syncRun, '/app/sync-log/:runId', DemoRouteId.layout),
+        (
+          DemoRouteId.casePreferences,
+          '/app/lab/cases/preferences',
+          DemoRouteId.layout,
+        ),
       ])
         RouteManifestRoute<RouteId>(id: id, path: path, parentId: parent),
     ],
@@ -511,7 +526,19 @@ final class AppRouteModule extends RouteModule<AppRoute>
       _inDemo(DemoRouteId.searchLab, (_) => demo_part.SearchLabRoute()),
       _inDemo(DemoRouteId.labNewItem, (_) => demo_part.LabNewItemSheetRoute()),
       _inDemo(DemoRouteId.usersLab, (_) => demo_part.UsersLabRoute()),
+      _inDemo(DemoRouteId.casesLab, (_) => demo_part.CasesLabRoute()),
+      _inDemo(
+        DemoRouteId.casePreferences,
+        (_) => demo_part.CasePreferencesSheetRoute(),
+      ),
       _inDemo(DemoRouteId.syncLog, (_) => demo_part.SyncLogTab()),
+      _inDemo(
+        DemoRouteId.syncRun,
+        (match) => demo_part.SyncRunSheetRoute(
+          runId: match.pathParameters['runId']!,
+          queries: StickyQuery.strip(match.uri.queryParameters),
+        ),
+      ),
       _inLogs(
         LogsRouteId.logs,
         (match) => logs_part.LogsRoute(queries: match.uri.queryParameters),
@@ -859,7 +886,18 @@ final class AppLocations {
 
   Uri get usersLab => appLocation(DemoRouteId.usersLab);
 
+  Uri get casesLab => appLocation(DemoRouteId.casesLab);
+
+  Uri get casePreferences => appLocation(DemoRouteId.casePreferences);
+
   Uri get syncLog => appLocation(DemoRouteId.syncLog);
+
+  /// One run of the sync log, on record [op] (1-based) when given.
+  Uri syncRun(String id, {int? op}) => appLocation(
+    DemoRouteId.syncRun,
+    pathParameters: {'runId': id},
+    query: {if (op != null && op > 1) 'op': '$op'},
+  );
 
   Uri get logs => appLocation(LogsRouteId.logs);
 

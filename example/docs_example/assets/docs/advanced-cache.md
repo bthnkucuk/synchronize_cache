@@ -205,6 +205,14 @@ print(result.localFields);  // {'title'} -- fields taken from local data
 print(result.serverFields); // {'priority', 'status'} -- fields from server
 ```
 
+`serverFields` names only the fields whose merged value is the server's **and
+differs from the local one** — a field both sides hold alike is in neither
+set (unless the edit changed it: `localFields`). System fields are named too
+when the server's value was taken over a different local one: `updated_at`
+almost always, and `deleted_at` when the server row is a tombstone — the
+merge keeps the deletion, and now says so. For a list of the fields a user
+would call "theirs", leave out `ConflictUtils.systemFields`.
+
 ---
 
 ## Per-Table Configuration
@@ -278,8 +286,23 @@ class Conflict {
   final DateTime serverTimestamp;         // Server change time
   final String? serverVersion;            // Server version (ETag)
   final Set<String>? changedFields;       // Fields changed by client
+  final String operationType;             // OpType.upsert or OpType.delete
+
+  bool get isDelete;                      // deleted here, changed elsewhere
+  bool get isServerDeleted;               // the server row is a tombstone
+  DateTime? get serverDeletedAt;          // its deleted_at, when readable
 }
 ```
+
+`isDelete` and `isServerDeleted` tell the four cases apart without guessing
+from `localData` (which is empty for a delete):
+
+| `isDelete` | `isServerDeleted` | What happened |
+|---|---|---|
+| `false` | `false` | Edited here and elsewhere |
+| `false` | `true` | Edited here, deleted elsewhere — see [An edit against a tombstone](./conflict-resolution.md#an-edit-against-a-tombstone) |
+| `true` | `false` | Deleted here, edited elsewhere |
+| `true` | `true` | Deleted on both sides (a delete of an already deleted row) |
 
 ### Full Example: Conflict Resolution UI
 

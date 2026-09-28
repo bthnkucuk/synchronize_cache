@@ -29,11 +29,38 @@ class InvalidRecord implements Exception {
 /// forms stop at the same length, and never send one.
 const maxTitleLength = 255;
 
+/// The request header that names the device a request comes from.
+const deviceHeader = 'x-device-id';
+
+/// The longest device id a record keeps; a longer one is cut.
+const maxDeviceIdLength = 64;
+
+/// The device [request] says it comes from — its `X-Device-Id` header — or
+/// else [named] (a `device_id` in its body, a `device` a hook was given),
+/// cut to [maxDeviceIdLength]; `null` when neither says.
+///
+/// The header wins: it is what the device that sent this request says of
+/// itself, where a body can carry a `device_id` it was handed — a merge of
+/// another device's version, an edit queued before a resolution. The server
+/// keeps it as the record's `device_id`, so a pull says which device a
+/// change came from.
+String? deviceOf(Request request, [Object? named]) {
+  final header = request.headers[deviceHeader]?.trim();
+  final device = header != null && header.isNotEmpty
+      ? header
+      : (named is String && named.trim().isNotEmpty ? named.trim() : null);
+  if (device == null) return null;
+  return device.length <= maxDeviceIdLength
+      ? device
+      : device.substring(0, maxDeviceIdLength);
+}
+
 /// Builds the record a write wants to store, or throws [InvalidRecord].
 ///
 /// [id] comes from the URL (`PUT /todos/{id}`) or from the body / a fresh
 /// uuid (`POST /todos`), [userId] is the caller — never a `user_id` the body
-/// names — and [now] is the version the server stamps on it.
+/// names — and [now] is the version the server stamps on it. The body's
+/// `device_id` is already the one [deviceOf] says.
 typedef RecordParser<T extends SyncRecord> = T Function(
   String id,
   String userId,
@@ -185,7 +212,7 @@ class SyncApi<T extends SyncRecord> {
 
   Future<Response> _create(Request request) async {
     try {
-      final json = await _decode(request);
+      final json = _stamped(request, await _decode(request));
       // The client normally generates the id itself and uses PUT; POST is
       // here for the rare client that lets the server name the record.
       final id = json['id'] as String? ?? _uuid.v4();
@@ -219,7 +246,7 @@ class SyncApi<T extends SyncRecord> {
     final forceUpdate = headers['x-force-update']?.toLowerCase() == 'true';
 
     try {
-      final json = await _decode(request);
+      final json = _stamped(request, await _decode(request));
       final incoming = parse(id, userId, json, serverNow());
 
       // RestTransport sends the version it edited as `_baseUpdatedAt`
@@ -268,6 +295,7 @@ class SyncApi<T extends SyncRecord> {
       baseUpdatedAt: baseUpdatedAt,
       forceDelete: forceDelete,
       idempotencyKey: idempotencyKey,
+      deviceId: deviceOf(request),
     );
 
     return switch (result) {
@@ -318,4 +346,11 @@ class SyncApi<T extends SyncRecord> {
   Future<Map<String, dynamic>> _decode(Request request) async {
     return jsonDecode(await request.body()) as Map<String, dynamic>;
   }
+
+  /// [json] with the `device_id` the record is stored with: [deviceOf] the
+  /// request.
+  static Map<String, dynamic> _stamped(
+    Request request,
+    Map<String, dynamic> json,
+  ) => {...json, 'device_id': deviceOf(request, json['device_id'])};
 }

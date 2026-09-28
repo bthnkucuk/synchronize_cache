@@ -18,6 +18,9 @@ class Notes extends Table with SyncColumns, Searchable {
   /// The user the row belongs to, stamped by the server — see `Todos.userId`.
   TextColumn get userId => text().nullable()();
 
+  /// The device that wrote this version — see `Todos.deviceId`.
+  TextColumn get deviceId => text().nullable()();
+
   /// `Note.maxTitleLength` is this limit.
   TextColumn get title => text().withLength(min: 1, max: 255)();
 

@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/core/deferred_part.dart';
+import 'package:docs_example/features/cases/views/case_preferences_sheet_view.dart';
+import 'package:docs_example/features/cases/views/cases_lab_view.dart';
 import 'package:docs_example/features/demo/views/close_tab_dialog_view.dart';
 import 'package:docs_example/features/design/views/design_discard_dialog_view.dart';
 import 'package:docs_example/features/design/views/design_sheet_view.dart';
@@ -34,6 +36,7 @@ import 'package:docs_example/features/sync/views/item_sync_sheet_view.dart';
 import 'package:docs_example/features/sync/views/sync_discard_dialog_view.dart';
 import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
 import 'package:docs_example/features/sync_log/views/sync_log_view.dart';
+import 'package:docs_example/features/sync_log/views/sync_run_sheet_view.dart';
 import 'package:docs_example/features/todos/views/todo_conflict_dialog_view.dart';
 import 'package:docs_example/features/todos/views/todo_delete_dialog_view.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
@@ -243,6 +246,21 @@ final demoPartRoutes = <RouteId, PartRoute>{
   DemoRouteId.syncLog: (
     url: '/app/sync-log',
     route: SyncLogTab(),
+    signedIn: true,
+  ),
+  DemoRouteId.casesLab: (
+    url: '/app/lab/cases',
+    route: CasesLabRoute(),
+    signedIn: true,
+  ),
+  DemoRouteId.casePreferences: (
+    url: '/app/lab/cases/preferences',
+    route: CasePreferencesSheetRoute(),
+    signedIn: true,
+  ),
+  DemoRouteId.syncRun: (
+    url: '/app/sync-log/0192f0c4-7b1e-7cc3-9a52-1c2d3e4f5a6b',
+    route: SyncRunSheetRoute(runId: '0192f0c4-7b1e-7cc3-9a52-1c2d3e4f5a6b'),
     signedIn: true,
   ),
 };

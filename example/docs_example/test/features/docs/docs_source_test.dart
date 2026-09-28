@@ -19,7 +19,7 @@ void main() {
       // page missing from the assets list fails here.
       final source = AssetDocsSource();
       final manifest = await source.manifest();
-      expect(manifest.pages, hasLength(16));
+      expect(manifest.pages, hasLength(17));
       expect(manifest.pages.first.slug, 'quick-start');
       for (final entry in manifest.pages) {
         final page = await source.read(entry.slug);
@@ -90,7 +90,7 @@ void main() {
       final manifest = await source.manifest();
       final page = await source.read('sync-engine');
 
-      expect(manifest.pages, hasLength(16));
+      expect(manifest.pages, hasLength(17));
       expect(page, contains('# SyncEngine'));
       expect(requested.map((url) => url.toString()), [
         'https://cdn.test/app/assets/docs/manifest.json',

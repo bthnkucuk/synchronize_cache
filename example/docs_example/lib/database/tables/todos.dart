@@ -29,6 +29,10 @@ class Todos extends Table with SyncColumns, Searchable {
   /// which files a row under its `user_id`.
   TextColumn get userId => text().nullable()();
 
+  /// The device that wrote this version (`Todo.deviceId`): this device on a
+  /// local write, whichever device the server says on a pulled one.
+  TextColumn get deviceId => text().nullable()();
+
   /// `Todo.maxTitleLength` is this limit: the form and the backend stop
   /// there, so no device is ever sent a title it cannot store.
   TextColumn get title => text().withLength(min: 1, max: 255)();

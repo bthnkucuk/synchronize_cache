@@ -1,7 +1,11 @@
+import 'package:todo_advanced_backend/api/cases_api.dart'
+    show validateCaseRecord;
+import 'package:todo_advanced_backend/models/case_record.dart';
 import 'package:todo_advanced_backend/models/note.dart';
 import 'package:todo_advanced_backend/models/sync_record.dart';
 import 'package:todo_advanced_backend/models/todo.dart';
 import 'package:todo_advanced_backend/repositories/attachment_store.dart';
+import 'package:todo_advanced_backend/repositories/case_record_repository.dart';
 import 'package:todo_advanced_backend/repositories/note_repository.dart';
 import 'package:todo_advanced_backend/repositories/sync_repository.dart';
 import 'package:todo_advanced_backend/repositories/todo_repository.dart';
@@ -29,11 +33,26 @@ export 'package:todo_advanced_backend/services/delay_target.dart';
 /// `user` narrows them to that user's records, so a record of anybody else
 /// is not found — the same answer the sync API gives.
 class SimulationService {
-  SimulationService(this._todos, this._notes, this._attachments);
+  /// [cases] are the conflict-strategy cases' records; without them, a set
+  /// of its own (the tests of the other hooks do not need them).
+  SimulationService(
+    this._todos,
+    this._notes,
+    this._attachments, [
+    CaseRecords? cases,
+  ]) : _cases = cases ?? CaseRecords();
+
+  /// The `device_id` a change of the server's own is stamped with — a job,
+  /// or a hook that was not told which device it pretends to be.
+  static const serverDevice = 'SERVER';
 
   final TodoRepository _todos;
   final NoteRepository _notes;
   final AttachmentStore _attachments;
+  final CaseRecords _cases;
+
+  /// The most records [seedCaseRecords] writes at once.
+  static const maxSeed = 2000;
 
   /// What each user has armed, by user id.
   final Map<String, _Armed> _armed = {};
@@ -284,7 +303,12 @@ class SimulationService {
   ///
   /// Simulates a server-side process that adds a reminder notice.
   /// Returns the updated todo or null if not found (or not [user]'s).
-  Todo? addReminder(String id, String reminderText, {String? user}) {
+  Todo? addReminder(
+    String id,
+    String reminderText, {
+    String? user,
+    String? device,
+  }) {
     final current = _live(_todos, id, user);
     if (current == null) return null;
 
@@ -296,6 +320,7 @@ class SimulationService {
     final updated = current.copyWith(
       description: newDescription,
       updatedAt: now,
+      deviceId: device ?? serverDevice,
     );
 
     final result = _todos.update(id, updated, forceUpdate: true);
@@ -309,7 +334,7 @@ class SimulationService {
   ///
   /// Simulates a server-side cron job that marks overdue incomplete todos.
   /// Returns list of todos that were auto-completed.
-  List<Todo> autoCompleteOverdue({required String user}) {
+  List<Todo> autoCompleteOverdue({required String user, String? device}) {
     final now = serverNow();
     final completed = <Todo>[];
 
@@ -324,6 +349,7 @@ class SimulationService {
               ? '${todo.description}\n\n⏰ Auto-completed (overdue)'
               : '⏰ Auto-completed (overdue)',
           updatedAt: now,
+          deviceId: device ?? serverDevice,
         );
 
         final result = _todos.update(todo.id, updated, forceUpdate: true);
@@ -340,12 +366,21 @@ class SimulationService {
   ///
   /// Simulates a server-side priority adjustment.
   /// Returns the updated todo or null if not found (or not [user]'s).
-  Todo? changePriority(String id, int newPriority, {String? user}) {
+  Todo? changePriority(
+    String id,
+    int newPriority, {
+    String? user,
+    String? device,
+  }) {
     final current = _live(_todos, id, user);
     if (current == null) return null;
 
     final now = serverNow();
-    final updated = current.copyWith(priority: newPriority, updatedAt: now);
+    final updated = current.copyWith(
+      priority: newPriority,
+      updatedAt: now,
+      deviceId: device ?? serverDevice,
+    );
 
     final result = _todos.update(id, updated, forceUpdate: true);
     if (result is OperationSuccess<Todo>) {
@@ -361,7 +396,13 @@ class SimulationService {
   /// changes only the body — which is what makes the automatic field-level
   /// merge of the notes strategy visible.
   /// Returns the updated note or null if not found (or not [user]'s).
-  Note? editNote(String id, {String? title, String? body, String? user}) {
+  Note? editNote(
+    String id, {
+    String? title,
+    String? body,
+    String? user,
+    String? device,
+  }) {
     final current = _live(_notes, id, user);
     if (current == null) return null;
 
@@ -369,6 +410,7 @@ class SimulationService {
       title: title,
       body: body,
       updatedAt: serverNow(),
+      deviceId: device ?? serverDevice,
     );
 
     final result = _notes.update(id, updated, forceUpdate: true);
@@ -376,6 +418,79 @@ class SimulationService {
       return result.record;
     }
     return null;
+  }
+
+  /// Another device changes [fields] of the record [id] of a case [kind] —
+  /// only those: the others keep what the record has. Stamped with the
+  /// [device] it says it is, else as the server's own change. Throws an
+  /// `InvalidRecord` when the result is not a record its clients can
+  /// store. Returns the record, or `null` when there is none (or it is not
+  /// [user]'s, or a tombstone).
+  CaseRecord? editCaseRecord(
+    String kind,
+    String id,
+    Map<String, dynamic> fields, {
+    String? user,
+    String? device,
+  }) {
+    final records = _cases[kind];
+    if (records == null) return null;
+    final current = _live(records, id, user);
+    if (current == null) return null;
+    final changed = {
+      ...current.fields,
+      for (final MapEntry(:key, :value) in fields.entries)
+        if (!CaseRecord.serverFields.contains(key)) key: value,
+    };
+    validateCaseRecord(kind, changed);
+    final result = records.update(
+      id,
+      current.copyWith(
+        fields: changed,
+        updatedAt: serverNow(),
+        deviceId: device ?? serverDevice,
+      ),
+      forceUpdate: true,
+    );
+    return result is OperationSuccess<CaseRecord> ? result.record : null;
+  }
+
+  /// Another device writes [count] records of a case [kind] at once — ids
+  /// `{prefix}-1` to `{prefix}-{count}`, each named after its number —
+  /// over [fields]: a pull of many pages, and a burst of `/ws` frames.
+  /// Returns what it wrote; `null` for a kind that is not a case's.
+  List<CaseRecord>? seedCaseRecords(
+    String kind,
+    int count, {
+    required String user,
+    String prefix = 'seed',
+    Map<String, dynamic> fields = const {},
+    String? device,
+  }) {
+    final records = _cases[kind];
+    if (records == null) return null;
+    final named = kind == 'progress' ? 'title' : 'name';
+    final written = <CaseRecord>[];
+    for (var i = 1; i <= count; i++) {
+      final record = CaseRecord(
+        id: '$prefix-$i',
+        userId: user,
+        fields: {
+          ...fields,
+          named: '${fields[named] ?? prefix} $i',
+          if (kind == 'counters') 'counts': fields['counts'] ?? const {},
+        },
+        updatedAt: serverNow(),
+        deviceId: device ?? serverDevice,
+      );
+      validateCaseRecord(kind, record.fields);
+      if (records.create(record) case OperationSuccess<CaseRecord>(
+        :final record?,
+      )) {
+        written.add(record);
+      }
+    }
+    return written;
   }
 
   /// Attaches [text] to a note as if another device had uploaded it, and
@@ -393,6 +508,7 @@ class SimulationService {
     required String text,
     required Uri url,
     String? user,
+    String? device,
   }) {
     final current = _live(_notes, id, user);
     if (current == null) return null;
@@ -401,6 +517,7 @@ class SimulationService {
     final updated = current.copyWith(
       attachmentUrl: url.toString(),
       updatedAt: serverNow(),
+      deviceId: device ?? serverDevice,
     );
 
     final result = _notes.update(id, updated, forceUpdate: true);

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dart_frog/dart_frog.dart';
 import 'package:todo_advanced_backend/auth/authentication.dart';
 import 'package:todo_advanced_backend/repositories/attachment_store.dart';
+import 'package:todo_advanced_backend/repositories/case_record_repository.dart';
 import 'package:todo_advanced_backend/repositories/note_repository.dart';
 import 'package:todo_advanced_backend/repositories/todo_repository.dart';
 import 'package:todo_advanced_backend/services/simulation_service.dart';
@@ -12,8 +13,9 @@ import 'package:todo_advanced_backend/services/simulation_service.dart';
 ///
 /// `POST /reset` — body (optional): `{"user": "alice"}`.
 ///
-/// Clears the caller's data, and nobody else's: their todos and notes,
-/// tombstones included; the attachment texts their notes pointed at — a
+/// Clears the caller's data, and nobody else's: their todos, notes and
+/// records of the conflict-strategy cases (`cases`: how many), tombstones
+/// included; the attachment texts their notes pointed at — a
 /// document whose note is gone would only make the next demo confusing; and
 /// whatever they armed under `/simulate/*`. The caller is the user of the
 /// token the request carries, or else the `user` it names — one of the two
@@ -39,6 +41,7 @@ Future<Response> onRequest(RequestContext context) async {
 
     final todos = context.read<TodoRepository>().clearUser(user);
     final notes = context.read<NoteRepository>().clearUser(user);
+    final cases = context.read<CaseRecords>().clearUser(user);
     final attachments = context.read<AttachmentStore>();
     for (final note in notes) {
       attachments.remove(note.id);
@@ -51,6 +54,7 @@ Future<Response> onRequest(RequestContext context) async {
         'user': user,
         'todos': todos.length,
         'notes': notes.length,
+        'cases': cases,
       },
     );
   } on CallerRefused catch (e) {

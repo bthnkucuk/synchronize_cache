@@ -20,7 +20,17 @@ final class const AuthenticatedUser(
 /// and the reset act for the user whose token they carry, or for the one
 /// their body names — see [actsForCaller].
 bool requiresSignIn(Uri uri) => switch (uri.pathSegments) {
-  ['todos' || 'notes' || 'attachments', ...] => true,
+  [
+    'todos' ||
+        'notes' ||
+        'tags' ||
+        'preferences' ||
+        'progress' ||
+        'counters' ||
+        'attachments',
+    ...,
+  ] =>
+    true,
   ['auth', 'me' || 'logout'] => true,
   _ => false,
 };
