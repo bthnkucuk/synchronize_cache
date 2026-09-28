@@ -282,4 +282,62 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Edit todo'), findsNothing);
   });
+
+  testWidgets('a sheet takes the width its navigator is given, not the '
+      'screen\'s: in a column narrower than the screen it is as wide as the '
+      'column holds, centered in it', (tester) async {
+    // A desktop screen, and a navigator in a column capped at 880 — as the
+    // site's shell once capped a section while another was on screen.
+    await pumpDesign(
+      tester,
+      Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 880),
+          child: _Host(sheet: (_) => const Text('Sheet content')),
+        ),
+      ),
+      size: desktop,
+    );
+    await _open(tester);
+
+    expect(tester.takeException(), isNull);
+    final column = tester.getRect(find.byType(Navigator).last);
+    final surface = tester.getRect(find.byType(AppSheetSurface));
+    expect(column.width, 880);
+    // Centered by the screen's 1440 it would be 32 wide; it is the
+    // column's.
+    expect(surface.width, AppTokens.sheetMaxWidth);
+    expect(
+      surface.left - column.left,
+      moreOrLessEquals(column.right - surface.right),
+    );
+    expect(
+      tester.widget<AppSheetSurface>(find.byType(AppSheetSurface)).floating,
+      isTrue,
+    );
+  });
+
+  testWidgets('a column narrower than a tablet gets the phone\'s edge to '
+      'edge sheet, whatever the screen', (tester) async {
+    await pumpDesign(
+      tester,
+      Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: _Host(sheet: (_) => const Text('Sheet content')),
+        ),
+      ),
+      size: desktop,
+    );
+    await _open(tester);
+
+    expect(tester.takeException(), isNull);
+    expect(tester.getRect(find.byType(AppSheetSurface)).width, 480);
+    expect(
+      tester.widget<AppSheetSurface>(find.byType(AppSheetSurface)).floating,
+      isFalse,
+    );
+  });
 }

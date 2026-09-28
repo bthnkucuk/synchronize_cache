@@ -1,6 +1,8 @@
 import 'package:docs_example/core/device.dart';
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/database/database.dart';
+import 'package:docs_example/features/lab/cubit/search_lab_runner.dart';
+import 'package:docs_example/features/lab/data/lab_actions.dart';
 import 'package:docs_example/features/lab/data/search_lab_data.dart';
 import 'package:docs_example/features/notes/data/note_repository.dart';
 import 'package:docs_example/features/search/data/app_search.dart';
@@ -102,6 +104,7 @@ final class SessionEnvironment {
 /// `search`, `sync` — and are built again for the next session.
 final class Session {
   new _({
+    required this.environment,
     required this.userId,
     required this.databaseName,
     required this.credentials,
@@ -110,6 +113,8 @@ final class Session {
     required this.notes,
     required this.search,
     required this.labData,
+    required this.labRunner,
+    required this.labActions,
     required this.sync,
     required this.downloads,
     required this._client,
@@ -152,15 +157,26 @@ final class Session {
     // An attachment is as private as its note, and its download is this
     // device's request: the user's token, and the device's network switch.
     final downloads = SwitchableClient(environment.network, inner: client);
+    final search = AppSearch(db, client: downloads);
+    final labData = SearchLabData(db);
     final session = Session._(
+      environment: environment,
       userId: userId,
       databaseName: databaseName,
       credentials: credentials,
       db: db,
       todos: TodoRepository(db, sync.todoTable, userId: userId),
       notes: NoteRepository(db, sync.noteTable, userId: userId),
-      search: AppSearch(db, client: downloads),
-      labData: SearchLabData(db),
+      search: search,
+      labData: labData,
+      labRunner: SearchLabRunner(data: labData, search: search),
+      // The pretend other device: the user's token, and not the device's
+      // network switch — the lab arms its experiments while offline too.
+      labActions: LabActions(
+        backendUrl: environment.backendUrl,
+        user: userId,
+        client: client,
+      ),
       sync: sync,
       downloads: downloads,
       client: client,
@@ -177,6 +193,11 @@ final class Session {
     log(LogTopic.session, '$userId has $databaseName open');
     return session;
   }
+
+  /// What the session was opened with: the backend, the device, how a
+  /// database is opened — what the lab's scenarios run their made-up users
+  /// against, beside this user.
+  final SessionEnvironment environment;
 
   /// Who this session belongs to.
   final String userId;
@@ -202,6 +223,13 @@ final class Session {
   /// The Search lab's generated rows.
   final SearchLabData labData;
 
+  /// The Search lab's generator: one run at a time, whichever page started
+  /// it, and it goes on while another page is on screen.
+  final SearchLabRunner labRunner;
+
+  /// What the Sync lab does to the server, as another device of this user.
+  final LabActions labActions;
+
   /// The sync, and what is around it: conflicts, the chips, the log.
   final SessionSync sync;
 
@@ -224,6 +252,8 @@ final class Session {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    // A generator run stops after the batch it is writing.
+    await labRunner.close();
     await sync.close();
     // The pass under way stops at its next batch, and its content callbacks
     // are not waited for. Bounded all the same — a sign-out or a switch of

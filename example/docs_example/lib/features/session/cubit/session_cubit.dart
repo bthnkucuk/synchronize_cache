@@ -10,6 +10,7 @@ import 'package:docs_example/features/session/failures/session_failure.dart';
 import 'package:docs_example/features/session/model/user_names.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:signals_core/signals_core.dart' show SignalOptions;
 
 /// A name nobody can sign in with — see [normalizeUserName].
 final class const InvalidUserName(final String name) implements Exception {
@@ -90,7 +91,10 @@ final class SessionCubit extends CubitSignal<SessionState> {
     Future<void> Function()? releaseScreens,
   }) : _deleteDatabase = deleteDatabase ?? deleteDatabaseNamed,
        _releaseScreens = releaseScreens ?? _nextFrame,
-       super(initialState: const SessionState());
+       super(
+         initialState: const SessionState(),
+         options: const SignalOptions(name: 'SessionCubit'),
+       );
 
   /// Which device this is. The user databases are named after it.
   final Device device;

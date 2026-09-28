@@ -1,5 +1,6 @@
 import 'package:bloc_signals/bloc_signals.dart';
 import 'package:flutter/foundation.dart' show immutable;
+import 'package:signals_core/signals_core.dart' show SignalOptions;
 
 /// Something that is read once and shown: still loading, there, or failed.
 @immutable
@@ -35,7 +36,12 @@ final class const LoadFailed<T>(final Object error) extends Loadable<T> {
 /// The screens' readers — a page, the list of pages — are this, with the
 /// read as their only knowledge of where the value comes from.
 class LoadCubit<T> extends CubitSignal<Loadable<T>> {
-  new(this._read) : super(initialState: Loading<T>());
+  /// [name] is its name in the log: say what it reads.
+  new(this._read, {String name = 'LoadCubit'})
+    : super(
+        initialState: Loading<T>(),
+        options: SignalOptions(name: name),
+      );
 
   final Future<T> Function() _read;
 

@@ -1,21 +1,32 @@
+import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
+import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
-import 'package:docs_example/config/router/stacked_route.dart';
-import 'package:docs_example/features/demo/model/demo_feature.dart';
-import 'package:docs_example/features/demo/views/demo_view.dart';
-import 'package:docs_example/features/demo/widgets/coming_next_view.dart';
-import 'package:docs_example/features/lab/views/lab_view.dart';
-import 'package:flutter/widgets.dart';
+import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/model/demo_section.dart';
+import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
+import 'package:docs_example/features/demo/widgets/demo_page_header.dart';
+import 'package:docs_example/features/lab/cubit/scenarios_cubit.dart';
+import 'package:docs_example/features/lab/data/scenarios/user_scenarios.dart';
+import 'package:docs_example/features/lab/widgets/scenario_rows.dart';
+import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:super_sliver_list/super_sliver_list.dart';
 
-/// `/app/lab/users`: two users on one device, pushed over the lab tab.
-final class UsersLabRoute extends AppRoute with RequiresSignIn, StackedRoute {
+/// `/app/lab/users`: several users on one device, in a tab of its own in
+/// the demo's window — opened from the lab.
+final class UsersLabRoute extends AppRoute
+    with RequiresSignIn, DemoTab, DemoItemTab {
   @override
-  AppRoute get parent => LabTab();
+  DemoSection get section => DemoSection.lab;
 
   @override
-  Type? get layout => DemoLayout;
+  IconData get tabIcon => LucideIcons.users;
+
+  @override
+  String get tabLabel => 'Users lab';
 
   @override
   Uri toUri() => appLocation(DemoRouteId.usersLab);
@@ -25,10 +36,62 @@ final class UsersLabRoute extends AppRoute with RequiresSignIn, StackedRoute {
       const UsersLabView();
 }
 
-/// What the page will be — ported from todo_advanced in the next phase; for
-/// now it says so.
+/// What users must be able to rely on when they share a device, each
+/// checked by switching between made-up users through the app's own
+/// session switch, against the demo's backend: todo_advanced's "User
+/// scenarios".
 final class const UsersLabView({super.key}) extends StatelessWidget {
   @override
-  Widget build(BuildContext context) =>
-      const ComingNextView(feature: DemoFeature.usersLab);
+  Widget build(BuildContext context) {
+    final session = DI.session.value.session;
+    if (session == null) return const SizedBox.shrink();
+    return BlocSignalProvider<ScenariosCubit>(
+      create: (_) => ScenariosCubit.of(
+        session,
+        scratch: 'users',
+        scenarios: userScenarios(),
+        // They open sessions of made-up users on a device of their own;
+        // the scratch database is not theirs.
+        wipe: (_) async {},
+      ),
+      child: Column(
+        crossAxisAlignment: .stretch,
+        children: [
+          const DemoPageHeader(title: 'Users lab', section: DemoSection.lab),
+          Expanded(
+            child: BlocSignalBuilder<ScenariosCubit, ScenariosState>(
+              builder: (context, state) {
+                final rows = [
+                  Text(
+                    'One device, several users. Each user has a database of '
+                    'their own here, and switching closes one and opens the '
+                    'other. These scenarios switch between users made up for '
+                    'the run — through the same session switch the user '
+                    'sheet uses — on a device of their own called SCENARIO, '
+                    'so nothing of ${session.userId}\'s is touched; when a '
+                    'run ends its users are forgotten and their databases '
+                    'deleted.',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                  ...ScenarioRows.of(context, state),
+                ];
+                return SuperListView.separated(
+                  padding: const .fromLTRB(
+                    AppTokens.spaceMd,
+                    AppTokens.spaceMd,
+                    AppTokens.spaceMd,
+                    AppTokens.space2xl,
+                  ),
+                  itemCount: rows.length,
+                  separatorBuilder: (_, _) =>
+                      const SizedBox(height: AppTokens.spaceMd),
+                  itemBuilder: (context, index) => rows[index],
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

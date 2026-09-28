@@ -54,8 +54,18 @@ class AppDatabase extends $AppDatabase
   /// The name keeps users and devices apart (`Device.databaseNameFor`):
   /// each user has a database of their own on each device, which shares
   /// nothing with any other except the server.
-  static AppDatabase open({required String name}) =>
-      AppDatabase(driftDatabase(name: name, web: webDatabaseOptions));
+  ///
+  /// [interceptor] sees every statement sent to it; the sync scenarios use
+  /// one to count transactions and to read query plans.
+  static AppDatabase open({
+    required String name,
+    QueryInterceptor? interceptor,
+  }) {
+    final connection = driftDatabase(name: name, web: webDatabaseOptions);
+    return AppDatabase(
+      interceptor == null ? connection : connection.interceptWith(interceptor),
+    );
+  }
 
   /// 1: phase 1 of the demo — the settings, the outbox and the search
   /// engine's tables. 2: the demo's kinds.

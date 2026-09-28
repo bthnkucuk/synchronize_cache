@@ -1,0 +1,304 @@
+import 'dart:async';
+
+import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
+import 'package:docs_example/config/di.dart';
+import 'package:docs_example/config/router/app_route.dart';
+import 'package:docs_example/config/router/coordinator.dart';
+import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
+import 'package:docs_example/config/router/stacked_route.dart';
+import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/cubit/demo_messages.dart';
+import 'package:docs_example/features/demo/views/demo_view.dart';
+import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
+import 'package:docs_example/features/todos/cubit/conflict_cubit.dart';
+import 'package:docs_example/features/todos/failures/todo_message.dart';
+import 'package:docs_example/features/todos/model/todo.dart';
+import 'package:docs_example/features/todos/views/todo_detail_view.dart';
+import 'package:docs_example/features/todos/widgets/diff_viewer.dart';
+import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+
+/// `/app/todos/:id/conflict`: the todo changed here and on another device,
+/// and the sync waits for a decision — a dialog route over the window that
+/// no tap outside and no back gesture closes: only an answer does.
+///
+/// The window opens it by itself when a conflict becomes the current one
+/// and the demo is on screen (`DemoConflictCubit`). Its answers — the
+/// server's version, this device's, or a merge — tell the session's
+/// `ConflictHandler`, then close the dialog: the next conflict, if there is
+/// one, is asked about once this dialog is gone, in a dialog of its own.
+final class TodoConflictDialogRoute extends AppRoute
+    with RequiresSignIn, StackedRoute, RouteDialog {
+  new({required this.id});
+
+  final String id;
+
+  @override
+  List<Object?> get props => [id];
+
+  @override
+  String get dialogName => 'TodoConflictDialog';
+
+  @override
+  bool get dismissible => false;
+
+  /// Opened by its URL, over the todo's tab.
+  @override
+  AppRoute get parent => TodoDetailRoute(id: id);
+
+  /// Over the window, on the demo's stack.
+  @override
+  Type? get layout => DemoLayout;
+
+  @override
+  Uri toUri() =>
+      appLocation(DemoRouteId.todoConflict, pathParameters: {'id': id});
+
+  /// Answers the conflict with [answer], closes the dialog, and says [how]
+  /// it was settled.
+  ///
+  /// The answer comes first: while this dialog is open, the window does not
+  /// ask about the next conflict, and once it is closed the conflict it
+  /// asked about is no longer the current one — it is never asked twice.
+  Future<void> settle(
+    AppCoordinator coordinator,
+    String title,
+    String how,
+    void Function(ConflictHandler conflicts) answer,
+  ) async {
+    final conflicts = DI.session.value.session?.sync.conflicts;
+    if (conflicts != null) answer(conflicts);
+    await coordinator.pop();
+    if (conflicts != null) {
+      DemoMessages.send(ConflictSettledMessage(title, how: how));
+    }
+  }
+
+  /// Closes the dialog without an answer — only when there is nothing to
+  /// decide here.
+  Future<void> leave(AppCoordinator coordinator) => coordinator.pop();
+
+  @override
+  Widget build(covariant AppCoordinator coordinator, BuildContext context) {
+    final conflicts = DI.session.value.session?.sync.conflicts;
+    if (conflicts == null) return const SizedBox.shrink();
+    return BlocSignalProvider<ConflictCubit>(
+      create: (_) => ConflictCubit(conflicts, id: id),
+      child: TodoConflictView(route: this),
+    );
+  }
+}
+
+/// The two versions side by side, the fields that differ stamped; a merge
+/// editor on request; and the answers. A deleted-here conflict asks one
+/// question: delete anyway, or keep the other device's version.
+final class TodoConflictView extends StatelessWidget {
+  const new({super.key, required this.route});
+
+  final TodoConflictDialogRoute route;
+
+  @override
+  Widget build(BuildContext context) =>
+      BlocSignalBuilder<ConflictCubit, ConflictViewState>(
+        builder: (context, state) {
+          final conflict = state.conflict;
+          if (conflict == null) return _Nothing(route: route);
+          if (conflict.isDelete) {
+            return _DeleteConflict(route: route, conflict: conflict);
+          }
+          return _EditConflict(route: route, state: state, conflict: conflict);
+        },
+      );
+}
+
+/// No conflict of this todo waits: decided already, or never there.
+class _Nothing extends StatelessWidget {
+  const new({required this.route});
+
+  final TodoConflictDialogRoute route;
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Nothing to decide'),
+    content: const Text(
+      'This todo has no conflict waiting for you: it was settled, or it '
+      'never had one on this device.',
+    ),
+    actions: [
+      FilledButton(
+        onPressed: () => unawaited(route.leave(DI.coordinator)),
+        child: const Text('Close'),
+      ),
+    ],
+  );
+}
+
+class _EditConflict extends StatelessWidget {
+  const new({required this.route, required this.state, required this.conflict});
+
+  final TodoConflictDialogRoute route;
+  final ConflictViewState state;
+  final ConflictInfo conflict;
+
+  @override
+  Widget build(BuildContext context) {
+    final local = conflict.localTodo;
+    final server = conflict.serverTodo;
+    final merged = state.merged ?? local;
+    final cubit = context.read<ConflictCubit>();
+    final coordinator = DI.coordinator;
+    return AlertDialog(
+      scrollable: true,
+      icon: const Icon(LucideIcons.gitMerge),
+      title: const Text('Changed here and elsewhere'),
+      content: Column(
+        crossAxisAlignment: .stretch,
+        mainAxisSize: .min,
+        children: [
+          Text(
+            '“${local.title}” was changed on this device and, meanwhile, '
+            'on another one. Nothing is lost while you decide.',
+          ),
+          const SizedBox(height: AppTokens.spaceMd),
+          DiffViewer(local: local, server: server),
+          if (state.merging) ...[
+            const SizedBox(height: AppTokens.spaceMd),
+            MergeEditor(
+              local: local,
+              server: server,
+              merged: merged,
+              onChanged: cubit.pick,
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        OutlinedButton.icon(
+          onPressed: () => unawaited(
+            route.settle(
+              coordinator,
+              server.title,
+              "The other device's version was kept.",
+              (conflicts) => conflicts.resolveWithServer(),
+            ),
+          ),
+          icon: const Icon(LucideIcons.cloudDownload),
+          label: const Text('Use server'),
+        ),
+        if (state.merging)
+          FilledButton.icon(
+            onPressed: () => unawaited(
+              route.settle(
+                coordinator,
+                merged.title,
+                'The merge goes out at this sync.',
+                (conflicts) => conflicts.resolveWithMerged(merged),
+              ),
+            ),
+            icon: const Icon(LucideIcons.check),
+            label: const Text('Apply merge'),
+          )
+        else
+          OutlinedButton.icon(
+            onPressed: cubit.startMerge,
+            icon: const Icon(LucideIcons.gitMerge),
+            label: const Text('Merge'),
+          ),
+        if (!state.merging)
+          FilledButton.icon(
+            onPressed: () => unawaited(
+              route.settle(
+                coordinator,
+                local.title,
+                "This device's version goes out at this sync.",
+                (conflicts) => conflicts.resolveWithLocal(),
+              ),
+            ),
+            icon: const Icon(LucideIcons.smartphone),
+            label: const Text('Use local'),
+          ),
+      ],
+    );
+  }
+}
+
+class _DeleteConflict extends StatelessWidget {
+  const new({required this.route, required this.conflict});
+
+  final TodoConflictDialogRoute route;
+  final ConflictInfo conflict;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final Todo server = conflict.serverTodo;
+    final description = server.description;
+    final coordinator = DI.coordinator;
+    return AlertDialog(
+      scrollable: true,
+      icon: const Icon(LucideIcons.triangleAlert),
+      title: const Text('Deleted here, changed elsewhere'),
+      content: Column(
+        crossAxisAlignment: .stretch,
+        mainAxisSize: .min,
+        children: [
+          Text(
+            'You deleted “${server.title}” on this device. Another device '
+            'changed it before your delete got through.',
+          ),
+          const SizedBox(height: AppTokens.spaceMd),
+          AppCallout(
+            title: 'What the other device has now',
+            child: Column(
+              crossAxisAlignment: .start,
+              children: [
+                Text(server.title, style: theme.textTheme.titleSmall),
+                if (description != null && description.isNotEmpty)
+                  Text(description, style: theme.textTheme.bodySmall),
+                Text(
+                  'Priority ${server.priority}'
+                  '${server.completed ? ' · done' : ''}',
+                  style: theme.textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppTokens.spaceSmPlus),
+          Text(
+            'Nothing is lost while you decide — the delete stays queued on '
+            'this device.',
+            style: theme.textTheme.bodySmall,
+          ),
+        ],
+      ),
+      actions: [
+        OutlinedButton.icon(
+          onPressed: () => unawaited(
+            route.settle(
+              coordinator,
+              server.title,
+              "The other device's version was kept; the delete was dropped.",
+              (conflicts) => conflicts.resolveWithServer(),
+            ),
+          ),
+          icon: const Icon(LucideIcons.undo2),
+          label: const Text('Keep their version'),
+        ),
+        FilledButton.icon(
+          style: AppButtonStyles.danger(context),
+          onPressed: () => unawaited(
+            route.settle(
+              coordinator,
+              server.title,
+              'The delete goes out at this sync.',
+              (conflicts) => conflicts.resolveWithLocal(),
+            ),
+          ),
+          icon: const Icon(LucideIcons.trash2),
+          label: const Text('Delete anyway'),
+        ),
+      ],
+    );
+  }
+}

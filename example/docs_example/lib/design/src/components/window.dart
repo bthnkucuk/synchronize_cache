@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/components/chrome_scroll.dart';
+import 'package:docs_example/design/src/components/masthead_action.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/toast.dart';
 import 'package:docs_example/design/src/tokens.dart';
@@ -22,7 +23,11 @@ import 'package:zentoast/zentoast.dart';
 ///   the two window buttons a web page can honor: maximize/restore
 ///   ([onMaximizedChanged]) and close ([onClose]). A button whose callback
 ///   is null is not drawn. A double click on the title bar's empty part
-///   maximizes and restores, as on a desktop.
+///   maximizes and restores, as on a desktop. Its pills are laid out like
+///   the site masthead's actions: each in an [AppMastheadAction] — one
+///   height and one style whatever it is, hit [AppTokens.minTarget] tall —
+///   [AppTokens.mastheadGap] from one outline to the next, a pill with
+///   nothing to show taking no gap. A pill adds no padding of its own.
 /// - [tabStrip] — an `AppTabStrip` — over [body].
 /// - [sidebar] — an `AppSidebar` — at the start, from
 ///   [AppTokens.compactBreakpoint] on; on a phone [bottomBar] — an
@@ -564,21 +569,19 @@ class _TitleBarLayout extends MultiChildLayoutDelegate {
       oldDelegate.textDirection != textDirection;
 }
 
-/// The pills of a slot in a row, [AppTokens.spaceSm] apart.
+/// The pills of a slot in a row, each an [AppMastheadAction],
+/// [AppTokens.mastheadGap] from one outline to the next.
 class _Pills extends StatelessWidget {
   const new({required this.children});
 
   final List<Widget> children;
 
   @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      for (final (index, child) in children.indexed) ...[
-        if (index > 0) const SizedBox(width: AppTokens.spaceSm),
-        child,
-      ],
-    ],
+  Widget build(BuildContext context) => AppMastheadActionRow(
+    // From hit area to hit area: each is hit this much beyond its outline
+    // on either side.
+    gap: AppTokens.mastheadGap - 2 * mastheadActionSlack,
+    children: [for (final child in children) AppMastheadAction(child: child)],
   );
 }
 

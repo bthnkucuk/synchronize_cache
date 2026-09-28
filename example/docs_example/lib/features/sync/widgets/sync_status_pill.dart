@@ -1,19 +1,20 @@
 import 'dart:async';
 
 import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
+import 'package:docs_example/config/di.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/sync/cubit/sync_status_cubit.dart';
+import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
 import 'package:flutter/material.dart';
 
-/// The masthead's word on sync — Online, Offline, Syncing or "Sync failed",
-/// and how many changes wait — as the design's status pill, with the reason
-/// in its tooltip. A tap syncs now; how it went is a toast, sent by the
-/// cubit and shown by the app's toast chrome.
+/// The demo window's word on sync — Online, Offline, Syncing or "Sync
+/// failed", and how many changes wait — as the design's status pill, with
+/// the reason in its tooltip. A tap opens the sync panel
+/// ([SyncPanelSheetRoute]): what is queued, when it goes, and the buttons
+/// that send it now.
 ///
-/// Every pill has its own [SyncStatusCubit] over the session's sync, so a
-/// screen pushed over the tabs shows the same status without sharing a
-/// provider with them.
+/// It has its own [SyncStatusCubit] over the session's sync.
 final class SyncStatusPill extends StatelessWidget {
   const new({super.key, required this.session});
 
@@ -34,7 +35,7 @@ final class SyncStatusPill extends StatelessWidget {
             SyncHealth.error => AppConnection.error,
           },
           pending: status.queued,
-          onTap: () => unawaited(context.read<SyncStatusCubit>().syncNow()),
+          onTap: () => unawaited(DI.coordinator.push(SyncPanelSheetRoute())),
         ),
       ),
     ),

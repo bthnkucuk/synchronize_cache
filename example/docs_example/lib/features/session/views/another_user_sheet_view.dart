@@ -13,7 +13,7 @@ import 'package:docs_example/features/session/cubit/user_name_field_cubit.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
 import 'package:flutter/material.dart';
 
-/// `/app/users/new`: "Another user…" from the user menu — any name, in a
+/// `/app/users/new`: "Another user…" from the user sheet — any name, in a
 /// sheet over the demo. ire's sheet route with a typed result: it pops the
 /// name it signs in, or `null` when it was closed.
 ///

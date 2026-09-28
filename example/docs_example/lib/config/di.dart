@@ -4,6 +4,8 @@ import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/theme/theme_mode_cubit.dart';
 import 'package:docs_example/core/device.dart';
 import 'package:docs_example/database/device_database.dart';
+import 'package:docs_example/features/demo/cubit/demo_drafts.dart';
+import 'package:docs_example/features/demo/cubit/demo_window_cubit.dart';
 import 'package:docs_example/features/docs/cubit/docs_index.dart';
 import 'package:docs_example/features/docs/data/docs_library.dart';
 import 'package:docs_example/features/docs/data/docs_source.dart';
@@ -79,6 +81,11 @@ void registerDependencies({
     ..registerSingleton<SessionCubit>(session)
     ..registerSingleton<DocsLibrary>(docs)
     ..registerSingleton<DocsIndex>(docsIndex)
+    // The demo's window, and the unsaved edits of its tabs: they outlive
+    // the window's screens and are read by the site's frame and the sheets
+    // over the window.
+    ..registerSingleton<DemoWindowCubit>(DemoWindowCubit())
+    ..registerSingleton<DemoDrafts>(DemoDrafts())
     ..registerSingleton<AppCoordinator>(AppCoordinator());
 }
 
@@ -95,8 +102,12 @@ Future<void> closeDependencies() async {
   await DI.session.close();
   await DI.docsIndex.close();
   await DI.themeMode.close();
+  await DI.demoWindow.close();
+  await DI.drafts.close();
   await DI<DeviceDatabase>().close();
   await DI.unregister<AppCoordinator>();
+  await DI.unregister<DemoDrafts>();
+  await DI.unregister<DemoWindowCubit>();
   await DI.unregister<DocsIndex>();
   await DI.unregister<DocsLibrary>();
   await DI.unregister<SessionCubit>();
@@ -115,4 +126,6 @@ extension GetItX on GetIt {
   SessionCubit get session => get<SessionCubit>();
   DocsLibrary get docs => get<DocsLibrary>();
   DocsIndex get docsIndex => get<DocsIndex>();
+  DemoWindowCubit get demoWindow => get<DemoWindowCubit>();
+  DemoDrafts get drafts => get<DemoDrafts>();
 }
