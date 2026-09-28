@@ -223,8 +223,8 @@ sync(pushKinds, pullKinds, trigger)
       ├─ PULL phase (SyncStarted(SyncPhase.pull))
       │   ├─ cursorService.get(kind) — get current cursor
       │   ├─ transport.pull(kind, updatedSince, pageSize)
-      │   ├─ upsert the page into the local table
-      │   ├─ cursorService.set(kind, newCursor)
+      │   ├─ upsert the page into the local table and
+      │   │  cursorService.set(kind, newCursor) — in one transaction
       │   └─ loop while nextPageToken exists or items.length == pageSize
       │
       └─ SyncCompleted(took, at, stats, runId, …)
@@ -341,15 +341,15 @@ fullResync()
   ├─ PUSH: send all operations from outbox
   │   (to avoid losing local changes)
   │
-  ├─ cursorService.resetAll(allKinds)
-  │   (reset all cursors for tables)
-  │
-  ├─ If clearData == true:
-  │   └─ clearSyncableTables(tableNames)
+  ├─ one transaction: cursorService.resetAll(allKinds),
+  │   clearSyncableTables(tableNames) if clearData == true,
+  │   and the in-progress mark set
   │
   ├─ PULL: load all data with updatedSince = epoch(0)
+  │   (each page with its cursor, in one transaction)
   │
-  ├─ cursorService.setLastFullResync(DateTime.now())
+  ├─ one transaction: cursorService.setLastFullResync(DateTime.now())
+  │   and the in-progress mark removed
   │
   └─ SyncCompleted(took, at, stats)
 ```

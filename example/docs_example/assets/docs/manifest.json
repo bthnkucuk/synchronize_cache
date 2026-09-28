@@ -89,7 +89,7 @@
       "label": "Cases",
       "group": "Guides",
       "order": 9,
-      "hash": "0ba2ab4beab55460"
+      "hash": "df77fb643ec8daaf"
     },
     {
       "slug": "sync-engine",
@@ -98,7 +98,7 @@
       "label": "SyncEngine Lifecycle",
       "group": "Deep Dive",
       "order": 10,
-      "hash": "9afb52f39a88efe0"
+      "hash": "2027a5ef611d8f0b"
     },
     {
       "slug": "events-exceptions",

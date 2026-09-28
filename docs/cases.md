@@ -435,3 +435,30 @@ to change.
 | Giving up on old edits | `OutboxService.purgeOlderThan` | destructive |
 | Kinds that failed to search, short queries | `SearchResults.failedKinds`, `SearchConfig.minQueryLength` | not shown yet |
 | `412` / `428`, `If-Match` | `RestTransport(sendIfMatch:)` | the example backend compares `_baseUpdatedAt` |
+
+## Probes
+
+A probe is a scenario that *measures* an invariant of the stack — statements, transactions,
+requests, timings, event counts — and prints every number it saw, PASS or FAIL. They run from
+the Sync scenarios page (`/app/lab/sync`, or `/app/lab/sync?run=P4,P5`), and from
+`test/e2e/lab_probes_e2e_test.dart` against the real backend. Three of them fail by design
+today: they are findings, and their tests go red once each is fixed.
+
+- P1 — the outbox is read through its indexes, also on a database created before them.
+- P3 — a pushed batch costs two commits: marked as taken, written back.
+- P4 — a pull page is one transaction (rows + cursor); a table watch fires once per page.
+- P5 — 5 edits of one row are 1 op and 1 PUT; `coalesce: false` is 5 ops, 5 PUTs in 5 batches.
+- P6 — writes inside the debounce push themselves as one run (`enqueue`), also from inside the caller's transaction.
+- P7 — an edit made while its row is in flight is its own op, sent next, and shown all along *(finding: the row reverts for a round trip)*.
+- P8 — a 422 costs one attempt per sync until stuck; a 503 is retried on the backoff at no cost; times come from `SyncConfig.clock`.
+- P9 — an expired token costs one renewal and one request; a refused renewal fails the sync as `SyncException`, outbox intact.
+- P10 — 412/428 are conflicts resolved by the table's strategy: one PUT and one forced PUT.
+- P11 — a full resync pages once, commits page by page, bookkeeping in transactions, last-resync time written once.
+- P12 — a delete is one DELETE and the row stays hidden, also after a push-only sync *(finding: a row created and deleted before a push comes back)*.
+- P13 — a whole `sync()` writes nothing outside a transaction.
+- P14 — every run is started and completed once under its runId; batch and conflict events match the counters.
+- P15 — watches fire at most once per commit during a 25-op push.
+- P16 — a `sync()` during a `sync()` joins it: one run's requests, the same stats.
+- P17 — a 25-op push stays within 25 + 15 statements.
+- P18 — search: 1000 documents in one transaction, the MATCH uses the FTS index, 10 000 rows searched in under 50 ms.
+- P19 — rows written in the same millisecond all arrive through small pages *(finding: the demo backend ignores `afterId`)*.
