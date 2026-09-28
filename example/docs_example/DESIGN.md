@@ -163,6 +163,8 @@ or loops for decoration.
 | curves | `enter` easeOutCubic, `exit` easeInCubic, `move` easeInOutCubic | |
 | sheets | Cupertino smooth spring, 400 ms | `AppSheetPage.defaultMotion` |
 | toasts | zentoast's springs, then 5 s on screen | `AppToastLayer.duration` |
+| `AppMotion.pendingDelay` | 200 ms | how long something on its way goes unshown (below) |
+| `AppMotion.pendingMinimum` | 400 ms | how long an indicator stays once it shows |
 
 What animates: a press sinks the face onto its shadow (buttons do it at once,
 cards over `fast`); hover lifts a chip's shadow; the bottom bar's indicator
@@ -170,8 +172,10 @@ cards over `fast`); hover lifts a chip's shadow; the bottom bar's indicator
 never be left under a section that is no longer selected);
 pages fade in and rise 2 %; sheets and toasts slide; the tab strip scrolling
 the active tab into view (`base`, `move`; a jump with reduced motion); the
-syncing spinner in the status pill and on a running scenario; the hero
-diagram.
+syncing spinner in the status pill, on a running scenario and in a busy
+button; a loader and what it loaded cross-fading (`base`), and a surface's
+edge following a content that changed height (`base`, `enter`) — "Transient
+states" below; the hero diagram.
 
 What never animates: list rows reordering or appearing during a sync, a chip
 changing state (it swaps), counts (no counting up), text size or color in
@@ -183,6 +187,76 @@ transitions stop (iOS keeps its slide, which carries the swipe back), cards
 and chips change without a tween, sheets use a 120 ms plain slide, the spinners
 become still icons, the hero diagram stands still with its packets parked
 halfway. zentoast's own entrance is the one thing it cannot switch off.
+
+## Transient states
+
+What is on its way — a list, a page, a sheet's content, a download of a
+part of the app, a sync, the work a button started — is shown by five rules,
+and by the widgets of `lib/design/src/components/pending.dart`, never by a
+screen's own spinner or timer. A naked `CircularProgressIndicator` or
+`LinearProgressIndicator` has no place in a screen.
+
+1. **An indicator is never shown for a state that resolves quickly.** For
+   the first `AppMotion.pendingDelay` (200 ms) nothing is shown; then the
+   indicator; and once shown it stays at least `AppMotion.pendingMinimum`
+   (400 ms), however soon what it waited for arrives — it never flickers.
+   - A region that is read (a list, a page, a sheet's content):
+     `AppPending(pending:, label:, builder:)` — the loading stamp saying
+     `label` ("Loading the todos"), or a `placeholder` of its own;
+     `LoadableView` (`lib/core/loadable_view.dart`) for a `Loadable`.
+   - A value with a transient state — the status pill's "Syncing", a
+     scenario's RUNNING, "Searching…", "Reading the log…", a part's
+     loading stamp: `AppSettled(value:, isPending:, builder:)`. A state that
+     flips and flips back within the delay is never seen; two flips in a
+     row are one settled state.
+   - A button that awaits its work: `AppPendingBuilder` (or `AppBusyButton`,
+     which follows its own press) gives the button its busy look after the
+     delay — disabled, with `AppButtonProgress` in its icon or label: its
+     own progress, **in place**. Never a spinner, a bar or a callout under
+     it or beside it. The press was the acknowledgement: work that ends
+     within the delay leaves the button as it was. The work ignores a
+     second press while it runs (the cubit's guard), since the button
+     does not look busy yet.
+2. **A transient state never moves layout.** A placeholder keeps its room
+   from the first frame (`AppPending` lays it out, unseen, during the
+   delay). A busy button keeps its size and its words ("Save", never
+   "Saving…"). A slot that changes keeps the room of its widest state: the
+   pill's width, a verdict stamp's (`AppResultRow`), a button that is always
+   there and only disabled (the generator's Stop, a result row's Run). A
+   status line that says "Syncing…" or "Running …" is always there, saying
+   what ran last otherwise. Toasts lie over the page; they never push it.
+   Switching from a loader to what it loaded cross-fades over
+   `AppMotion.base`; contents with keys of their own (an empty state, a
+   list) cross-fade as well.
+3. **Empty → loaded.** What is read within the delay is simply there, with
+   no intermediate frame; an empty state is only ever what a *finished*
+   read found. Read again, what is there stays through the delay. Parts
+   read together (the docs index's pages and their paragraphs, a page and
+   its renderer) wait for each other, so a row never grows when its second
+   half comes.
+4. **Feedback after a tap** (create, save, sync now, resolve, run, copy):
+   the control acknowledges at once — its face sinks — and shows its work
+   in place if the work lasts (rule 1); the result is a state change or a
+   toast. The two never race: **a toast never comes while a sheet, a dialog
+   or a palette is closing** (`AppOverPage`, mixed into every sheet,
+   dialog and palette route); it waits until that is out of sight, and the
+   demo's toasts wait while anything covers the window.
+5. **A surface never jumps in size; its content changes animate.** A
+   sheet, the palette's answers, a card, a dialog whose content changes
+   (the conflict dialog's merge editor), a block of a page that swaps
+   states (the note's attachment, the docs sidebar's outline, the search
+   tab's controls, the Search lab's indexing line): their height follows
+   the content over `AppMotion.base` (`AppAnimatedBody` — built into
+   `AppSheetSurface`, `AppPalette`'s body and `AppCard`). What changes
+   the room — a resize, the keyboard — is followed at once, and every
+   change is at once under reduced motion.
+
+Tested with the fake clock (`test/design/pending_test.dart` and the
+screens' tests): a load of 30 ms renders no indicator at any frame; one of
+2 s shows it after the delay and keeps it at least the minimum; the pill
+flipping twice within 100 ms shows one settled state; a sheet's height
+mid-animation is between its two heights; a toast sent as a sheet closes
+comes once the sheet is out of sight.
 
 ## Layout
 
@@ -490,7 +564,9 @@ Every component is in `DesignGallery`; states are listed as they appear.
   that starts or ends, a change queued: nothing beside it moves. `compact`
   (a phone's masthead, which also holds the search) keeps the lamp and the
   count; the words, and "N waiting", stay in what a screen reader hears and
-  in the tooltip.
+  in the tooltip. "Syncing" is settled (`AppSettled`): a sync shorter than
+  the pending delay never shows, one that shows stays the minimum; its
+  `tooltip`, the reason, is settled with it.
 - **Count stickers** (`AppCountSticker`, `AppIconBadge`) — a count on a
   small sticker of a tone, mono, at least 18 square, "99+" past 99: the
   rail's most urgent count, the filters a button has on (`AppIconBadge`
@@ -501,9 +577,11 @@ Every component is in `DesignGallery`; states are listed as they appear.
   sticker: PASS, FAIL, ARMED, CHANGED, DART, `#channel`, "P1", "Due today".
   Something on its way is the loading stamp (`AppLoadingStamp`): sky, with a
   small spinner — a still icon where motion is reduced — a running
-  scenario's verdict, and a part of the app downloading on the web (the
+  scenario's verdict, a region being read (`AppPending`'s placeholder:
+  "Loading the todos"), and a part of the app downloading on the web (the
   first visit to the demo, the log or this gallery: the stamp stands at the
-  top of the window, over the page being left).
+  top of the window, over the page being left). Always after the pending
+  delay, never for a part the browser has cached ("Transient states").
 - **Chips** — `ChoiceChip` / `FilterChip`: a sheet with an ink outline;
   selected is the yellow sticker with a 2 px shadow (no checkmark). Focus ring,
   disabled faded.
@@ -513,7 +591,8 @@ Every component is in `DesignGallery`; states are listed as they appear.
   when focused. Disabled: faded outline. Checkbox: square, 2 px ink, filled
   ink with a paper check. Switch: yellow track with an ink outline when on.
   `SegmentedButton`: outlined, the selected segment yellow. Progress: ink on a
-  wash track, 6 px.
+  wash track, 6 px — shown in a screen only through the transient-state
+  widgets; a button's progress is `AppButtonProgress`, in its icon or label.
 - **Toasts** (`AppToast.show`) — a sticker in the kind's tone, 2 px sticker-ink
   outline, 6 px hard shadow, radius 10: an icon in a small white box, the
   message in Space Grotesk 15 bold, the detail in Inter 13.5 (3 lines), a close
@@ -522,7 +601,8 @@ Every component is in `DesignGallery`; states are listed as they appear.
   full width, swipe up to dismiss. Wider: the bottom-right corner, 380 wide,
   stacked. Each stays 5 s; hover or touch holds the stack. Toasts are for
   results nobody has to act on; a problem that needs action is a callout or a
-  sheet.
+  sheet. A toast shown while a sheet, a dialog or a palette closes waits
+  until it is out of sight (`AppOverPage`).
 - **Sheets** (`AppSheet`) — a sheet of paper that slides up: 2 px ink outline,
   radius 10 on top, a drag handle, never under the status bar and always with a
   strip of the page above it. Phone: edge to edge, clear of the home
@@ -535,7 +615,10 @@ Every component is in `DesignGallery`; states are listed as they appear.
   `dismissible: false` ignores the barrier and back and springs back when
   dragged; its content must offer the way out.
   `AppSheetLayout(title:, body:, actions:)` gives a sheet a header with a
-  close button, a scrolling body and actions pinned under a 2 px rule.
+  close button, a scrolling body and actions pinned under a 2 px rule. A
+  content that changes height moves the sheet's edge over `base`
+  (`AppAnimatedBody`, in `AppSheetSurface`); a content that is read shows
+  through `AppPending`.
 - **Dialogs** (`AppDialog.page` from the router + `AlertDialog`, themed) — a
   route as well, popped with the decision; a sheet, 2 px outline, 6 px shadow,
   radius 6, ≤ 560 wide; title in `headlineSmall`; actions `TextButton` (way
@@ -605,11 +688,15 @@ Every component is in `DesignGallery`; states are listed as they appear.
 - **Scenario results** (`AppResultRow`) — a card per scenario: the id in mono,
   the title, a stamp with the verdict (NOT RUN putty, RUNNING sky with a
   spinner, PASS lime, FAIL tomato), "Expected: …", the evidence in mono on a
-  wash with a 4 px bar (tomato for a fail), and "Run S3" (disabled while it
-  runs). A screen reader, and a test, hear "S3 result: PASS".
+  wash with a 4 px bar (tomato for a fail), and "Run S3" — always there,
+  disabled while it or another runs, with its own spinner while it runs.
+  RUNNING is settled: a quick run goes from one verdict to the next, its
+  evidence kept meanwhile; the verdict keeps the room of the widest. A
+  screen reader, and a test, hear "S3 result: PASS".
 - **Choices** (`AppChoiceCard`) — one of a few options with what it holds:
   "LOCAL" / "SERVER" in the merge editor, a user on the sign-in screen.
-  Selected is the yellow sticker with a checked square and a 2 px shadow.
+  Selected is the yellow sticker with a checked square and a 2 px shadow;
+  `busy`, the work it started showing, a spinner in its square.
 - **Logo** (`AppLogo`) — the mark (two sheets, the yellow copy drifted) and the
   package name in JetBrains Mono Bold, "sync_drift" under the highlighter.
   `AppLogo()` stacks the name for the masthead, `AppLogo.hero()` prints it on
@@ -733,7 +820,12 @@ MaterialApp.router(
       goes — or its room is kept (a transparent outline, a hidden keycap
       that keeps its size). Nothing next to it moves.
 - [ ] Loading, empty and error states exist (`AppEmptyState`,
-      `AppEmptyState.error`).
+      `AppEmptyState.error`), and loading goes through the transient-state
+      widgets: `AppPending` / `LoadableView` for what is read, `AppSettled`
+      for a transient word, `AppPendingBuilder` or `AppBusyButton` with
+      `AppButtonProgress` for a button that waits. No spinner of the
+      screen's own, nothing under or beside a button, no "…ing" label that
+      changes a button's width; a surface that changes height animates.
 - [ ] Item sync state is an `AppStatusChip`, connection state the
       `AppStatusPill`, verdicts `AppStamp`s.
 - [ ] A form, a pick list or a decision is a route — a sheet

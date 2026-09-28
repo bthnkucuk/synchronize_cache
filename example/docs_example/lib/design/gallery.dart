@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:docs_example/design/design.dart';
@@ -100,6 +101,11 @@ class _DesignGalleryState extends State<DesignGallery> {
                       'Empty and error states',
                       null,
                       _EmptyStates(),
+                    ),
+                    const _Section(
+                      'Transient states',
+                      'What is on its way: after 200 ms, for 400 ms at least',
+                      _Transients(),
                     ),
                     const _Section('Code', null, _Code()),
                     const _Section(
@@ -1116,6 +1122,128 @@ class _EmptyStates extends StatelessWidget {
             onPressed: () {},
             child: const Text('Try again'),
           ),
+        ),
+      ],
+    );
+  }
+}
+
+/// The rule of transient states, to try: work and reads that end within the
+/// delay, and ones that last; a card that grows.
+class _Transients extends StatefulWidget {
+  const new();
+
+  @override
+  State<_Transients> createState() => _TransientsState();
+}
+
+class _TransientsState extends State<_Transients> {
+  bool _reading = false;
+  bool _read = false;
+  bool _grown = false;
+
+  static Future<void> _work(Duration duration) =>
+      Future<void>.delayed(duration);
+
+  Future<void> _readFor(Duration duration) async {
+    setState(() {
+      _reading = true;
+      _read = false;
+    });
+    await Future<void>.delayed(duration);
+    if (mounted) {
+      setState(() {
+        _reading = false;
+        _read = true;
+      });
+    }
+  }
+
+  Widget _button(String label, Duration duration) => AppBusyButton(
+    onPressed: () => _work(duration),
+    builder: (context, onPressed, busy) => OutlinedButton.icon(
+      onPressed: onPressed,
+      icon: AppButtonProgress(
+        busy: busy,
+        child: const Icon(LucideIcons.upload),
+      ),
+      label: Text(label),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: .stretch,
+      children: [
+        const _Label('A button that waits: its own progress, in place'),
+        Wrap(
+          spacing: AppTokens.spaceSm,
+          runSpacing: AppTokens.spaceSm,
+          children: [
+            _button('Work of 30 ms', const Duration(milliseconds: 30)),
+            _button('Work of 2 s', const Duration(seconds: 2)),
+          ],
+        ),
+        const SizedBox(height: AppTokens.spaceLg),
+        const _Label('A region that is read: nothing, the stamp, the content'),
+        Wrap(
+          spacing: AppTokens.spaceSm,
+          runSpacing: AppTokens.spaceSm,
+          children: [
+            OutlinedButton(
+              onPressed: () =>
+                  unawaited(_readFor(const Duration(milliseconds: 30))),
+              child: const Text('Read in 30 ms'),
+            ),
+            OutlinedButton(
+              onPressed: () => unawaited(_readFor(const Duration(seconds: 2))),
+              child: const Text('Read in 2 s'),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppTokens.spaceSm),
+        AppCard(
+          raised: false,
+          child: AppPending(
+            pending: _reading,
+            label: 'Loading the list',
+            builder: (_) => Text(
+              _read ? 'Here it is: 3 todos.' : 'Nothing read yet.',
+              style: theme.textTheme.bodyMedium,
+            ),
+          ),
+        ),
+        const SizedBox(height: AppTokens.spaceLg),
+        const _Label('A surface that changes height: its edge follows'),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: OutlinedButton(
+            onPressed: () => setState(() => _grown = !_grown),
+            child: Text(_grown ? 'Shrink it' : 'Grow it'),
+          ),
+        ),
+        const SizedBox(height: AppTokens.spaceSm),
+        AppCard(
+          child: Text(
+            _grown
+                ? 'A card whose content grows moves its edge over 160 ms '
+                      'instead of jumping — the rows below it slide. A '
+                      'window that is resized, or the keyboard, is followed '
+                      'at once; with reduced motion, everything is.'
+                : 'A card.',
+            style: theme.textTheme.bodyMedium,
+          ),
+        ),
+        const SizedBox(height: AppTokens.spaceLg),
+        const _Label('The pill, settled: "Syncing" only for a sync that lasts'),
+        const Wrap(
+          spacing: AppTokens.spaceSm,
+          runSpacing: AppTokens.spaceSm,
+          children: [
+            AppStatusPill(connection: AppConnection.syncing, pending: 2),
+          ],
         ),
       ],
     );

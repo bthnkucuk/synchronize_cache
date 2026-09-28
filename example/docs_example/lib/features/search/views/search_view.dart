@@ -587,15 +587,32 @@ class _AnswerRow extends StatelessWidget {
   }
 }
 
+/// Whether [state]'s search is on its way: something is typed, and its
+/// answer has not come — what says "Searching…".
+bool _searchingNow(DocsSearchState state) =>
+    state.query.text.trim().isNotEmpty &&
+    state.error == null &&
+    (state.results == null || state.searching);
+
 /// The list's place when there is nothing to list: why, in a sentence —
 /// the search echoed back when it found nothing.
+///
+/// "Searching…" is a transient state ([AppSettled]): an answer that comes
+/// within the design's delay replaces the last sentence with nothing
+/// between — typing never flickers it.
 class _Nothing extends StatelessWidget {
   const new({required this.state});
 
   final DocsSearchState state;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => AppSettled<DocsSearchState>(
+    value: state,
+    isPending: _searchingNow,
+    builder: _sentence,
+  );
+
+  Widget _sentence(BuildContext context, DocsSearchState state) {
     final colors = AppColors.of(context);
     final theme = Theme.of(context);
     final text = state.query.text.trim();
@@ -628,7 +645,25 @@ class _Nothing extends StatelessWidget {
 
 /// The line under the answers: the keys that work here, and what the
 /// search found — said again to a screen reader whenever it changes.
+///
+/// "Searching…" is a transient state ([AppSettled]): what the last search
+/// found stays until the next answer, unless that takes the design's delay.
 class _Footer extends StatelessWidget {
+  const new({required this.state, required this.keyboard});
+
+  final DocsSearchState state;
+  final bool keyboard;
+
+  @override
+  Widget build(BuildContext context) => AppSettled<DocsSearchState>(
+    value: state,
+    isPending: _searchingNow,
+    builder: (context, state) => _FooterLine(state: state, keyboard: keyboard),
+  );
+}
+
+/// The footer's line for the search state it is given.
+class _FooterLine extends StatelessWidget {
   const new({required this.state, required this.keyboard});
 
   final DocsSearchState state;

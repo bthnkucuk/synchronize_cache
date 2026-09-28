@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
 import 'package:docs_example/core/message/message_toast.dart';
 import 'package:docs_example/design/design.dart';
@@ -38,22 +36,38 @@ final class LabStuckCard extends StatelessWidget {
               'times for a reason of its own — a 403 on its attachment, a '
               'row the app cannot read. Nothing retries it until you do, or '
               'until the row changes.',
+          // Each button shows its own work in place, and waits while
+          // another one's runs — both only once they last ([AppBusyButton]).
           children: [
-            OutlinedButton(
-              onPressed: state.busy ? null : () => unawaited(cubit.look()),
-              child: const Text('Look'),
+            AppBusyButton(
+              onPressed: cubit.look,
+              blocked: state.busy,
+              builder: (context, onPressed, busy) => OutlinedButton(
+                onPressed: onPressed,
+                child: AppButtonProgress(busy: busy, child: const Text('Look')),
+              ),
             ),
-            FilledButton.tonal(
-              onPressed: state.busy || none
-                  ? null
-                  : () => unawaited(cubit.retry()),
-              child: const Text('Retry them'),
+            AppBusyButton(
+              onPressed: none ? null : cubit.retry,
+              blocked: state.busy,
+              builder: (context, onPressed, busy) => FilledButton.tonal(
+                onPressed: onPressed,
+                child: AppButtonProgress(
+                  busy: busy,
+                  child: const Text('Retry them'),
+                ),
+              ),
             ),
-            OutlinedButton(
-              onPressed: state.busy || none
-                  ? null
-                  : () => unawaited(cubit.drop()),
-              child: const Text('Give up on them'),
+            AppBusyButton(
+              onPressed: none ? null : cubit.drop,
+              blocked: state.busy,
+              builder: (context, onPressed, busy) => OutlinedButton(
+                onPressed: onPressed,
+                child: AppButtonProgress(
+                  busy: busy,
+                  child: const Text('Give up on them'),
+                ),
+              ),
             ),
             if (stuck != null)
               SizedBox(

@@ -1,4 +1,5 @@
 import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/components/pending.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/material.dart';
@@ -63,11 +64,15 @@ class _AppCardState extends State<AppCard> {
     final press = _interactive && _pressed ? depth : 0.0;
     const radius = BorderRadius.all(Radius.circular(AppTokens.radiusMd));
 
+    // What the card holds may change height — a scenario's evidence, a
+    // run's progress: the card's edge follows it instead of jumping.
     Widget content = DefaultTextStyle.merge(
       style: TextStyle(color: ink),
       child: IconTheme.merge(
         data: IconThemeData(color: ink),
-        child: Padding(padding: widget.padding, child: widget.child),
+        child: AppAnimatedBody(
+          child: Padding(padding: widget.padding, child: widget.child),
+        ),
       ),
     );
 

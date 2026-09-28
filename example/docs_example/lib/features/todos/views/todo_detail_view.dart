@@ -7,7 +7,7 @@ import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
-import 'package:docs_example/core/loadable.dart';
+import 'package:docs_example/core/loadable_view.dart';
 import 'package:docs_example/core/message/message_toast.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/model/demo_section.dart';
@@ -90,15 +90,21 @@ final class TodoDetailView extends StatelessWidget {
           state.message?.showToast(context);
           context.read<TodoCubit>().clearMessage();
         },
-        builder: (context, state) => switch (state.todo) {
-          Loading() => const Center(child: CircularProgressIndicator()),
-          LoadFailed(:final error) => AppEmptyState.error(
+        builder: (context, state) => LoadableView<Todo?>(
+          value: state.todo,
+          label: 'Loading the todo',
+          failed: (context, error) => AppEmptyState.error(
             title: 'Could not read this todo',
             message: '$error',
           ),
-          Loaded(value: null) => _Gone(id: id),
-          Loaded(value: final todo?) => _TodoPage(todo: todo, session: session),
-        },
+          loaded: (context, todo) => todo == null
+              ? _Gone(key: const ValueKey<Symbol>(#gone), id: id)
+              : _TodoPage(
+                  key: const ValueKey<Symbol>(#todo),
+                  todo: todo,
+                  session: session,
+                ),
+        ),
       ),
     );
   }
@@ -106,7 +112,7 @@ final class TodoDetailView extends StatelessWidget {
 
 /// A todo that is not on this device: never synced here, or deleted.
 class _Gone extends StatelessWidget {
-  const new({required this.id});
+  const new({super.key, required this.id});
 
   final String id;
 
@@ -133,7 +139,7 @@ class _Gone extends StatelessWidget {
 }
 
 class _TodoPage extends StatelessWidget {
-  const new({required this.todo, required this.session});
+  const new({super.key, required this.todo, required this.session});
 
   final Todo todo;
   final Session session;

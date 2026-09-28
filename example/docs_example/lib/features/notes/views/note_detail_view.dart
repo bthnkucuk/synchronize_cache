@@ -8,6 +8,7 @@ import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/core/loadable.dart';
+import 'package:docs_example/core/loadable_view.dart';
 import 'package:docs_example/core/message/message_toast.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/model/demo_section.dart';
@@ -90,26 +91,29 @@ final class NoteDetailView extends StatelessWidget {
           state.message?.showToast(context);
           context.read<NoteCubit>().clearMessage();
         },
-        builder: (context, state) => switch (state.note) {
-          Loading() => const Center(child: CircularProgressIndicator()),
-          LoadFailed(:final error) => AppEmptyState.error(
+        builder: (context, state) => LoadableView<Note?>(
+          value: state.note,
+          label: 'Loading the note',
+          failed: (context, error) => AppEmptyState.error(
             title: 'Could not read this note',
             message: '$error',
           ),
-          Loaded(value: null) => _Gone(id: id),
-          Loaded(value: final note?) => _NotePage(
-            note: note,
-            attachment: state.attachment,
-            session: session,
-          ),
-        },
+          loaded: (context, note) => note == null
+              ? _Gone(key: const ValueKey<Symbol>(#gone), id: id)
+              : _NotePage(
+                  key: const ValueKey<Symbol>(#note),
+                  note: note,
+                  attachment: state.attachment,
+                  session: session,
+                ),
+        ),
       ),
     );
   }
 }
 
 class _Gone extends StatelessWidget {
-  const new({required this.id});
+  const new({super.key, required this.id});
 
   final String id;
 
@@ -137,6 +141,7 @@ class _Gone extends StatelessWidget {
 
 class _NotePage extends StatelessWidget {
   const new({
+    super.key,
     required this.note,
     required this.attachment,
     required this.session,
@@ -226,6 +231,11 @@ class _NotePage extends StatelessWidget {
 /// The attachment of a note: none, its text being downloaded, the text,
 /// or why it could not be — the note stays searchable by its title either
 /// way.
+///
+/// The download is a transient state ([AppPending]): a text that arrives
+/// within the design's delay is simply there, and "Downloading its text…"
+/// is only said for one that takes longer; the callout's height follows
+/// what it holds ([AppAnimatedBody]).
 class _Attachment extends StatelessWidget {
   const new({required this.note, required this.attachment});
 
@@ -240,8 +250,25 @@ class _Attachment extends StatelessWidget {
       icon: const Icon(LucideIcons.rotateCw),
       label: const Text('Download again'),
     );
+    final attachment = this.attachment;
+    return AppAnimatedBody(
+      child: AppPending(
+        pending: attachment is Loading,
+        placeholder: const AppCallout(
+          tone: AppTone.info,
+          icon: LucideIcons.paperclip,
+          title: 'Attachment',
+          child: Text('Downloading its text…'),
+        ),
+        builder: (context) => _of(context, attachment, retry),
+      ),
+    );
+  }
+
+  Widget _of(BuildContext context, Loadable<String>? attachment, Widget retry) {
     return switch (attachment) {
       null => const AppCallout(
+        key: ValueKey<Symbol>(#none),
         icon: LucideIcons.paperclip,
         title: 'No attachment',
         child: Text(
@@ -250,13 +277,10 @@ class _Attachment extends StatelessWidget {
           'page, and by the search engine to index it.',
         ),
       ),
-      Loading() => const AppCallout(
-        tone: AppTone.info,
-        icon: LucideIcons.paperclip,
-        title: 'Attachment',
-        child: Text('Downloading its text…'),
-      ),
+      // Never built: the placeholder stands for it.
+      Loading() => const SizedBox.shrink(),
       Loaded(value: final text) => AppCallout(
+        key: const ValueKey<Symbol>(#text),
         tone: AppTone.info,
         icon: LucideIcons.paperclip,
         title: 'Attachment',
@@ -274,6 +298,7 @@ class _Attachment extends StatelessWidget {
         ),
       ),
       LoadFailed(:final error) => AppCallout(
+        key: const ValueKey<Symbol>(#failed),
         tone: AppTone.caution,
         icon: LucideIcons.paperclip,
         title: 'The attachment could not be downloaded',

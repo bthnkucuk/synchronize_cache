@@ -1,8 +1,10 @@
 import 'dart:math' as math;
 
 import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/components/pending.dart';
 import 'package:docs_example/design/src/focus_return.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
+import 'package:docs_example/design/src/over_page.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -161,9 +163,9 @@ class AppSheetPage<T> extends Page<T> {
 /// A route made from an [AppSheetPage] reads its content from the page, so
 /// a router that rebuilds the page with new content updates the sheet. Once
 /// it has closed, the keyboard's focus is back where it was when it opened
-/// ([AppFocusReturn]).
+/// ([AppFocusReturn]); while it closes, a toast waits ([AppOverPage]).
 class AppSheetRoute<T> extends StupidSimpleSheetRoute<T>
-    with AppFocusReturn<T> {
+    with AppFocusReturn<T>, AppOverPage<T> {
   new({
     required super.child,
     super.settings,
@@ -227,7 +229,8 @@ class AppSheetRoute<T> extends StupidSimpleSheetRoute<T>
 }
 
 /// The paper of a sheet: the ink outline, the drag handle, the safe area,
-/// the height limit and the scrolling. [AppSheetRoute] puts every sheet in
+/// the height limit and the scrolling; a content that changes height moves
+/// its edge smoothly ([AppAnimatedBody]). [AppSheetRoute] puts every sheet in
 /// one; use it directly only for a sheet-like panel that is not a route.
 class AppSheetSurface extends StatelessWidget {
   const new({
@@ -310,9 +313,15 @@ class AppSheetSurface extends StatelessWidget {
                           child: _SheetScope(
                             bodyHeight: bodyHeight,
                             padding: _bodyPadding,
-                            child: SingleChildScrollView(
-                              padding: _bodyPadding,
-                              child: child,
+                            // Content that changes height — a loader that
+                            // gives way, a message that appears — moves
+                            // the sheet's edge over [AppMotion.base],
+                            // never in a jump.
+                            child: AppAnimatedBody(
+                              child: SingleChildScrollView(
+                                padding: _bodyPadding,
+                                child: child,
+                              ),
                             ),
                           ),
                         ),

@@ -49,39 +49,42 @@ final class NoteEditSheetRoute extends AppRoute
       stream: session.notes.watchById(id),
       builder: (context, snapshot) {
         final note = snapshot.data;
-        if (note != null &&
+        final here =
+            note != null &&
             note.deletedAt == null &&
-            note.deletedAtLocal == null) {
-          return BlocSignalProvider<NoteFormCubit>(
-            key: ValueKey(id),
-            // Made once, with the note as it was when the sheet opened.
-            create: (_) => NoteFormCubit(
-              notes: session.notes,
-              note: note,
-              drafts: DI.drafts,
-              tabId: NoteDetailRoute(id: id).tabId,
-            ),
-            child: const NoteFormSheet(),
-          );
-        }
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const SizedBox(
-            height: AppTokens.space3xl,
-            child: Center(child: CircularProgressIndicator()),
-          );
-        }
-        return AppSheetLayout(
-          title: 'Edit note',
-          body: const Text(
-            'This note is not on this device any more: it was deleted, here '
-            'or elsewhere.',
-          ),
-          actions: [
-            FilledButton(
-              onPressed: () => unawaited(DI.coordinator.pop()),
-              child: const Text('Close'),
-            ),
-          ],
+            note.deletedAtLocal == null;
+        // Read from the device's database: within the design's delay the
+        // form is simply there.
+        return AppPending(
+          pending: !here && snapshot.connectionState == ConnectionState.waiting,
+          label: 'Loading the note',
+          builder: (context) => here
+              ? BlocSignalProvider<NoteFormCubit>(
+                  key: ValueKey(id),
+                  // Made once, with the note as it was when the sheet
+                  // opened.
+                  create: (_) => NoteFormCubit(
+                    notes: session.notes,
+                    note: note,
+                    drafts: DI.drafts,
+                    tabId: NoteDetailRoute(id: id).tabId,
+                  ),
+                  child: const NoteFormSheet(),
+                )
+              : AppSheetLayout(
+                  key: const ValueKey<Symbol>(#gone),
+                  title: 'Edit note',
+                  body: const Text(
+                    'This note is not on this device any more: it was '
+                    'deleted, here or elsewhere.',
+                  ),
+                  actions: [
+                    FilledButton(
+                      onPressed: () => unawaited(DI.coordinator.pop()),
+                      child: const Text('Close'),
+                    ),
+                  ],
+                ),
         );
       },
     );

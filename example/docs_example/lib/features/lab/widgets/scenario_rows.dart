@@ -33,39 +33,64 @@ abstract final class ScenarioRows {
   }
 }
 
-/// How many passed, failed and are not run yet, whom the run under way is
-/// made up as, and "Run all".
+/// How many passed, failed and are not run yet, "Run all", and whom the
+/// run under way is made up as — or the last one was.
+///
+/// A run is a transient state: "Run all" shows its own work in place
+/// ([AppBusyButton]), and the line under the summary is always there,
+/// saying "Running …" only for a run that lasts the design's delay
+/// ([AppSettled]) — nothing comes and goes beside the button.
 class _Summary extends StatelessWidget {
   const new({required this.state, required this.total});
 
   final ScenariosState state;
   final int total;
 
+  static bool _busy(ScenariosState state) => state.busy;
+
   @override
   Widget build(BuildContext context) {
     final runner = context.read<ScenariosCubit>();
     final data = AppTypography.of(context).data;
-    final running = state.running;
-    return Wrap(
-      spacing: AppTokens.spaceMd,
-      runSpacing: AppTokens.spaceSm,
-      crossAxisAlignment: .center,
+    return Column(
+      crossAxisAlignment: .start,
       children: [
-        FilledButton.icon(
-          onPressed: state.busy ? null : () => unawaited(runner.runAll()),
-          icon: const Icon(LucideIcons.listChecks),
-          label: const Text('Run all scenarios'),
+        Wrap(
+          spacing: AppTokens.spaceMd,
+          runSpacing: AppTokens.spaceSm,
+          crossAxisAlignment: .center,
+          children: [
+            AppBusyButton(
+              onPressed: runner.runAll,
+              blocked: state.busy,
+              builder: (context, onPressed, busy) => FilledButton.icon(
+                onPressed: onPressed,
+                icon: AppButtonProgress(
+                  busy: busy,
+                  child: const Icon(LucideIcons.listChecks),
+                ),
+                label: const Text('Run all scenarios'),
+              ),
+            ),
+            Text(
+              'Summary: ${state.passed} passed, ${state.failed} failed, '
+              '${total - state.outcomes.length} not run',
+              style: data,
+            ),
+          ],
         ),
-        Text(
-          'Summary: ${state.passed} passed, ${state.failed} failed, '
-          '${total - state.outcomes.length} not run',
-          style: data,
+        const SizedBox(height: AppTokens.spaceSm),
+        AppSettled<ScenariosState>(
+          value: state,
+          isPending: _busy,
+          builder: (context, shown) =>
+              Text(switch ((shown.running, shown.ranAs)) {
+                (final running?, final user) =>
+                  'Running $running as ${user ?? 'a made-up user'}…',
+                (null, final user?) => 'The last run was made up as $user.',
+                (null, null) => 'Each run is a user made up for it.',
+              }, style: data),
         ),
-        if (running != null)
-          Text(
-            'Running $running as ${state.ranAs ?? 'a made-up user'}…',
-            style: data,
-          ),
       ],
     );
   }

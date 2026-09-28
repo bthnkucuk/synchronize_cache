@@ -7,7 +7,7 @@ import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
-import 'package:docs_example/core/loadable.dart';
+import 'package:docs_example/core/loadable_view.dart';
 import 'package:docs_example/core/message/message_toast.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/model/demo_section.dart';
@@ -71,30 +71,37 @@ final class const TodosView({super.key}) extends StatelessWidget {
         },
         builder: (context, state) => Stack(
           children: [
+            // The list is read from the device's database: within the
+            // design's delay it is simply there, and "No todos yet" is only
+            // ever what the read found.
             Positioned.fill(
-              child: switch (state.todos) {
-                Loading() => const Center(child: CircularProgressIndicator()),
-                LoadFailed(:final error) => AppEmptyState.error(
+              child: LoadableView<List<Todo>>(
+                value: state.todos,
+                label: 'Loading the todos',
+                failed: (context, error) => AppEmptyState.error(
                   title: 'Could not load the todos',
                   message: '$error',
                 ),
-                Loaded(value: final todos) when todos.isEmpty => AppEmptyState(
-                  icon: LucideIcons.listTodo,
-                  title: 'No todos yet',
-                  message:
-                      'Add one: it is saved on this device first, and sent '
-                      'to the server at the next sync.',
-                  action: FilledButton.icon(
-                    onPressed: newTodo,
-                    icon: const Icon(LucideIcons.plus),
-                    label: const Text('New todo'),
-                  ),
-                ),
-                Loaded(value: final todos) => _TodoList(
-                  todos: todos,
-                  session: session,
-                ),
-              },
+                loaded: (context, todos) => todos.isEmpty
+                    ? AppEmptyState(
+                        key: const ValueKey<Symbol>(#empty),
+                        icon: LucideIcons.listTodo,
+                        title: 'No todos yet',
+                        message:
+                            'Add one: it is saved on this device first, and '
+                            'sent to the server at the next sync.',
+                        action: FilledButton.icon(
+                          onPressed: newTodo,
+                          icon: const Icon(LucideIcons.plus),
+                          label: const Text('New todo'),
+                        ),
+                      )
+                    : _TodoList(
+                        key: const ValueKey<Symbol>(#list),
+                        todos: todos,
+                        session: session,
+                      ),
+              ),
             ),
             const PositionedDirectional(
               end: AppTokens.spaceMd,
@@ -114,7 +121,7 @@ final class const TodosView({super.key}) extends StatelessWidget {
 }
 
 class _TodoList extends StatelessWidget {
-  const new({required this.todos, required this.session});
+  const new({super.key, required this.todos, required this.session});
 
   final List<Todo> todos;
   final Session session;

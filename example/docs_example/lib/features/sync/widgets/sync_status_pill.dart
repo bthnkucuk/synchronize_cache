@@ -25,21 +25,21 @@ final class SyncStatusPill extends StatelessWidget {
     key: ObjectKey(session),
     create: (_) => SyncStatusCubit.of(session.sync),
     child: BlocSignalBuilder<SyncStatusCubit, SyncStatus>(
-      builder: (context, status) => Tooltip(
-        message: status.detail,
-        child: AppStatusPill(
-          connection: switch (status.health) {
-            SyncHealth.online => AppConnection.online,
-            SyncHealth.offline => AppConnection.offline,
-            SyncHealth.syncing => AppConnection.syncing,
-            SyncHealth.error => AppConnection.error,
-          },
-          pending: status.queued,
-          // A phone's masthead also holds the search: the lamp and the
-          // count, the words in the tooltip.
-          compact: AppWindowSize.of(context) == AppWindowSize.compact,
-          onTap: () => unawaited(DI.coordinator.push(SyncPanelSheetRoute())),
-        ),
+      builder: (context, status) => AppStatusPill(
+        connection: switch (status.health) {
+          SyncHealth.online => AppConnection.online,
+          SyncHealth.offline => AppConnection.offline,
+          SyncHealth.syncing => AppConnection.syncing,
+          SyncHealth.error => AppConnection.error,
+        },
+        pending: status.queued,
+        // Settled with the state the pill shows ("Syncing" only for a sync
+        // that lasts).
+        tooltip: status.detail,
+        // A phone's masthead also holds the search: the lamp and the
+        // count, the words in the tooltip.
+        compact: AppWindowSize.of(context) == AppWindowSize.compact,
+        onTap: () => unawaited(DI.coordinator.push(SyncPanelSheetRoute())),
       ),
     ),
   );

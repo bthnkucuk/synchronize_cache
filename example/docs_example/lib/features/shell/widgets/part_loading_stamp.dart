@@ -10,6 +10,11 @@ import 'package:flutter/widgets.dart';
 /// Over every navigator, in `MaterialApp.router`'s `builder`, so it is
 /// there before the site's frame is; it lets every tap through. A part that
 /// does not arrive is said by the page that needed it (`PartFailedRoute`).
+///
+/// A download is a transient state ([AppSettled]): a part that arrives
+/// within the design's delay — from the browser's cache, in a frame or two
+/// — shows no stamp at all, and a stamp that shows stays the design's
+/// minimum, naming the part it waited for.
 final class PartLoadingStamp extends StatelessWidget {
   const new({super.key, required this.parts, required this.child});
 
@@ -18,6 +23,8 @@ final class PartLoadingStamp extends StatelessWidget {
 
   /// The app's navigators.
   final Widget child;
+
+  static bool _downloading(String? label) => label != null;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -30,25 +37,31 @@ final class PartLoadingStamp extends StatelessWidget {
         fit: StackFit.expand,
         children: [
           child!,
-          if (loading != null)
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: IgnorePointer(
-                child: SafeArea(
-                  child: Padding(
-                    padding: const .all(AppTokens.spaceMd),
-                    child: Center(
-                      child: Semantics(
-                        liveRegion: true,
-                        child: AppLoadingStamp('Loading ${loading.label}'),
+          AppSettled<String?>.quietFirst(
+            value: loading?.label,
+            isPending: _downloading,
+            quiet: null,
+            builder: (context, label) => label == null
+                ? const SizedBox.shrink()
+                : Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: IgnorePointer(
+                      child: SafeArea(
+                        child: Padding(
+                          padding: const .all(AppTokens.spaceMd),
+                          child: Center(
+                            child: Semantics(
+                              liveRegion: true,
+                              child: AppLoadingStamp('Loading $label'),
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ),
-            ),
+          ),
         ],
       );
     },

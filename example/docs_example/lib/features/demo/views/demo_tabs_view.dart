@@ -235,13 +235,21 @@ final class DemoTabsView extends StatelessWidget {
               builder: (context, window) {
                 final session = state.session;
                 if (session == null) {
+                  final opening = state.opening;
+                  // Opening a user's data is a transient state: data that
+                  // opens within the design's delay is simply there.
                   return _Window(
                     window: window,
-                    body: AppEmptyState(
-                      icon: LucideIcons.hourglass,
-                      title: state.opening == null
-                          ? 'Nobody is signed in'
-                          : "Opening ${state.opening}'s data…",
+                    body: AppPending(
+                      pending: opening != null,
+                      placeholder: AppEmptyState(
+                        icon: LucideIcons.hourglass,
+                        title: "Opening $opening's data…",
+                      ),
+                      builder: (_) => const AppEmptyState(
+                        icon: LucideIcons.hourglass,
+                        title: 'Nobody is signed in',
+                      ),
                     ),
                   );
                 }

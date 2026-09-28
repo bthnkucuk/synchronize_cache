@@ -4,6 +4,7 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/core/deferred_part.dart';
+import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/views/demo_layout.dart';
 import 'package:docs_example/features/docs/views/docs_index_view.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
@@ -109,6 +110,10 @@ void main() {
       unawaited(app.coordinator.openSection(AppSection.logs));
       await tester.pump();
       await tester.pump();
+      // A download is a transient state: the stamp waits the design's
+      // delay — a part the browser has cached comes within it.
+      expect(find.textContaining('LOADING'), findsNothing);
+      await tester.pump(AppMotion.pendingDelay);
       expect(find.text("LOADING THE LOG'S PAGE"), findsOneWidget);
       expect(app.coordinator.activePath.activeRoute, isA<LandingRoute>());
 
@@ -123,6 +128,28 @@ void main() {
       await tester.pump();
       expect(find.textContaining('LOADING'), findsNothing);
       await app.settle(tester);
+
+      await app.close(tester);
+    });
+
+    testWidgets('a part that arrives within the design\'s delay — from the '
+        "browser's cache — shows no stamp at any frame", (tester) async {
+      final gate = Completer<void>();
+      firstVisit(GatedLoader(gate.future));
+      final app = TestApp(bundle: bundle);
+      await app.pump(tester);
+
+      unawaited(app.coordinator.openSection(AppSection.logs));
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 10));
+        expect(find.textContaining('LOADING'), findsNothing);
+      }
+      gate.complete();
+      for (var i = 0; i < 60; i++) {
+        await tester.pump(const Duration(milliseconds: 10));
+        expect(find.textContaining('LOADING'), findsNothing);
+      }
+      expect(app.coordinator.activePath.activeRoute, isA<LogsRoute>());
 
       await app.close(tester);
     });

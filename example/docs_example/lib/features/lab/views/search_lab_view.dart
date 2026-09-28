@@ -209,12 +209,26 @@ class _LastRebuild extends StatelessWidget {
 
 /// The batch under way, what the last pass did, and the last document the
 /// engine could not index.
+///
+/// A pass is a transient state ([AppSettled]): one that ends within the
+/// design's delay only changes the line of the last pass; one that lasts
+/// shows its bar for at least the design's minimum, and the rows below
+/// slide when it comes and goes ([AppAnimatedBody]).
 class _Indexing extends StatelessWidget {
   const new();
 
+  static bool _indexing(SearchLabEvents events) => events.indexing != null;
+
   @override
-  Widget build(BuildContext context) {
-    final events = context.value<SearchLabEventsCubit, SearchLabEvents>();
+  Widget build(BuildContext context) => AppAnimatedBody(
+    child: AppSettled<SearchLabEvents>(
+      value: context.value<SearchLabEventsCubit, SearchLabEvents>(),
+      isPending: _indexing,
+      builder: _events,
+    ),
+  );
+
+  Widget _events(BuildContext context, SearchLabEvents events) {
     final progress = events.indexing;
     final data = AppTypography.of(context).data;
     return Column(
@@ -243,49 +257,59 @@ class _Indexing extends StatelessWidget {
   }
 }
 
-/// Rebuild, optimize, verify — the runner's, so no two run at once.
+/// Rebuild, optimize, verify — the runner's, so no two run at once. A run
+/// that lasts the design's delay shows its progress in its own button.
 class _Repair extends StatelessWidget {
   const new({required this.session});
 
   final Session session;
+
+  static bool _running(SearchLabRun run) => run.running;
 
   @override
   Widget build(BuildContext context) {
     final runner = session.labRunner;
     return BlocSignalBuilder<SearchLabRunner, SearchLabRun>(
       bloc: runner,
-      buildWhen: (previous, current) => previous.running != current.running,
-      builder: (context, run) {
-        VoidCallback? start(Future<void> Function() action) =>
-            run.running ? null : () => unawaited(action());
-        return LabCard(
-          title: 'Repair and tidy the index',
-          explanation:
-              'Rebuilding keeps the rows and throws only the documents away '
-              '— what you do when an index has gone wrong without changing '
-              'SearchConfig.indexVersion for everybody. It builds the new '
-              'documents beside the live ones and swaps them, so searching '
-              'keeps answering: fill the index with ten thousand items, '
-              'start a rebuild and type in the search box while it runs. '
-              'Optimize buys the fastest searches by blocking writes; verify '
-              'asks SQLite whether the tables are sound. What they did is '
-              'the line under "Fill the index".',
-          children: [
-            OutlinedButton(
-              onPressed: start(runner.rebuild),
-              child: const Text('Rebuild the whole index'),
-            ),
-            OutlinedButton(
-              onPressed: start(runner.optimize),
-              child: const Text('Optimize'),
-            ),
-            OutlinedButton(
-              onPressed: start(runner.verify),
-              child: const Text('Verify'),
-            ),
-          ],
-        );
-      },
+      buildWhen: (previous, current) =>
+          previous.running != current.running || previous.task != current.task,
+      builder: (context, now) => AppSettled<SearchLabRun>(
+        value: now,
+        isPending: _running,
+        builder: (context, run) {
+          VoidCallback? start(Future<void> Function() action) =>
+              run.running ? null : () => unawaited(action());
+          Widget label(SearchLabTask task, String text) =>
+              AppButtonProgress(busy: run.runs(task), child: Text(text));
+          return LabCard(
+            title: 'Repair and tidy the index',
+            explanation:
+                'Rebuilding keeps the rows and throws only the documents away '
+                '— what you do when an index has gone wrong without changing '
+                'SearchConfig.indexVersion for everybody. It builds the new '
+                'documents beside the live ones and swaps them, so searching '
+                'keeps answering: fill the index with ten thousand items, '
+                'start a rebuild and type in the search box while it runs. '
+                'Optimize buys the fastest searches by blocking writes; verify '
+                'asks SQLite whether the tables are sound. What they did is '
+                'the line under "Fill the index".',
+            children: [
+              OutlinedButton(
+                onPressed: start(runner.rebuild),
+                child: label(SearchLabTask.rebuild, 'Rebuild the whole index'),
+              ),
+              OutlinedButton(
+                onPressed: start(runner.optimize),
+                child: label(SearchLabTask.optimize, 'Optimize'),
+              ),
+              OutlinedButton(
+                onPressed: start(runner.verify),
+                child: label(SearchLabTask.verify, 'Verify'),
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 }

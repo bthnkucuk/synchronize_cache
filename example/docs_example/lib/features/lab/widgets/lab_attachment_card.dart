@@ -15,8 +15,25 @@ final class const LabAttachmentCard({super.key}) extends StatelessWidget {
   Widget build(BuildContext context) => BlocSignalBuilder<LabCubit, LabState>(
     builder: (context, state) {
       final lab = context.read<LabCubit>();
-      void act(Future<void> Function() action) => unawaited(action());
-      final idle = !state.busy;
+      // A button shows its own work in place, and waits while another
+      // one's runs — both only once they last ([AppBusyButton]).
+      Widget button(
+        Future<void> Function() action,
+        String label, {
+        bool filled = false,
+        bool flat = false,
+      }) => AppBusyButton(
+        onPressed: action,
+        blocked: state.busy,
+        builder: (context, onPressed, busy) {
+          final child = AppButtonProgress(busy: busy, child: Text(label));
+          if (filled) {
+            return FilledButton.tonal(onPressed: onPressed, child: child);
+          }
+          if (flat) return TextButton(onPressed: onPressed, child: child);
+          return OutlinedButton(onPressed: onPressed, child: child);
+        },
+      );
       return LabCard(
         title: 'A note with a document behind it',
         explanation:
@@ -35,22 +52,14 @@ final class const LabAttachmentCard({super.key}) extends StatelessWidget {
               tone: AppTone.negative,
               icon: LucideIcons.zap,
             ),
-          FilledButton.tonal(
-            onPressed: idle ? () => act(lab.attachToNewestNote) : null,
-            child: const Text('Attach a text to the newest note'),
+          button(
+            lab.attachToNewestNote,
+            'Attach a text to the newest note',
+            filled: true,
           ),
-          OutlinedButton(
-            onPressed: idle ? () => act(lab.failAttachments) : null,
-            child: const Text('Break the next 2 downloads'),
-          ),
-          OutlinedButton(
-            onPressed: idle ? () => act(lab.delayAttachments) : null,
-            child: const Text('Make the next download slow'),
-          ),
-          TextButton(
-            onPressed: idle ? () => act(lab.stopBreakingAttachments) : null,
-            child: const Text('Disarm'),
-          ),
+          button(lab.failAttachments, 'Break the next 2 downloads'),
+          button(lab.delayAttachments, 'Make the next download slow'),
+          button(lab.stopBreakingAttachments, 'Disarm', flat: true),
         ],
       );
     },

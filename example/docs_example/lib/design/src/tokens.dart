@@ -173,6 +173,16 @@ abstract final class AppMotion {
   static const Curve exit = Curves.easeInCubic;
   static const Curve move = Curves.easeInOutCubic;
 
+  /// How long something on its way — a list, a page, a sync, the work a
+  /// button started — goes unshown: what arrives within it is simply there,
+  /// with no indicator and no intermediate frame (DESIGN.md, "Transient
+  /// states").
+  static const Duration pendingDelay = Duration(milliseconds: 200);
+
+  /// How long an indicator stays once it is shown — however soon what it
+  /// waited for arrives — so that it never flickers.
+  static const Duration pendingMinimum = Duration(milliseconds: 400);
+
   /// Whether the platform asked for reduced motion.
   static bool reduced(BuildContext context) =>
       MediaQuery.maybeDisableAnimationsOf(context) ?? false;

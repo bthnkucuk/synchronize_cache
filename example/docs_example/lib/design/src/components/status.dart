@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/components/masthead_action.dart';
+import 'package:docs_example/design/src/components/pending.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
@@ -382,6 +383,9 @@ class _PressableState extends State<_Pressable> {
   }
 }
 
+/// What a status pill shows: its state, and the sentence that explains it.
+typedef _PillState = ({AppConnection connection, String? tooltip});
+
 /// The state of the connection, for the status pill in the masthead.
 enum AppConnection {
   online('Online', AppTone.positive, LucideIcons.wifi),
@@ -415,6 +419,11 @@ enum AppConnection {
 /// While [AppConnection.syncing] the lamp is a small spinner — the only
 /// thing in the app that moves on its own, because it says work is
 /// happening — and a still icon when reduced motion is on.
+///
+/// "Syncing" is a transient state ([AppSettled]): a sync that ends within
+/// [AppMotion.pendingDelay] leaves the pill as it was, and one that shows
+/// stays at least [AppMotion.pendingMinimum] — the pill never flips within
+/// a frame, and two flips in a row are one settled state.
 class AppStatusPill extends StatelessWidget {
   const new({
     super.key,
@@ -423,6 +432,7 @@ class AppStatusPill extends StatelessWidget {
     this.label,
     this.onTap,
     this.compact = false,
+    this.tooltip,
   });
 
   final AppConnection connection;
@@ -434,6 +444,11 @@ class AppStatusPill extends StatelessWidget {
 
   /// The lamp and the count only.
   final bool compact;
+
+  /// Why the state is what it is, in a sentence — on hover and long press.
+  /// It is settled with the state: while "Syncing" is held back, the
+  /// sentence of the state shown stays too.
+  final String? tooltip;
 
   static const double _lamp = 12;
 
@@ -471,8 +486,21 @@ class AppStatusPill extends StatelessWidget {
         .ceilToDouble();
   }
 
+  static bool _syncing(_PillState state) =>
+      state.connection == AppConnection.syncing;
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => AppSettled<_PillState>(
+    value: (connection: connection, tooltip: tooltip),
+    isPending: _syncing,
+    builder: (context, shown) {
+      final pill = _pill(context, shown.connection);
+      final tooltip = shown.tooltip;
+      return tooltip == null ? pill : Tooltip(message: tooltip, child: pill);
+    },
+  );
+
+  Widget _pill(BuildContext context, AppConnection connection) {
     final colors = AppColors.of(context);
     final theme = Theme.of(context);
     final label = this.label ?? connection.label;

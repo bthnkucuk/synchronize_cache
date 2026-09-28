@@ -80,125 +80,134 @@ final class SignInRoute extends AppRoute
 /// Each of them gets a database of their own on this device, which is what
 /// the rest of the demo is about. Once somebody is signed in, the demo's
 /// view takes them where they were going.
+///
+/// Opening a user's data is a transient state ([AppPendingBuilder]): the
+/// user picked is marked at once; a sign-in that lasts the design's delay
+/// shows its progress in place — on the user's card, or in Sign in for a
+/// typed name — and disables the rest, for at least the design's minimum.
+/// Nothing appears under the button, nothing moves.
 final class const SignInView({super.key}) extends StatelessWidget {
   @override
   Widget build(BuildContext context) => BlocSignalProvider<UserNameFieldCubit>(
     create: (_) => UserNameFieldCubit(),
     child: BlocSignalBuilder<SessionCubit, SessionState>(
       bloc: DI.session,
-      builder: (context, state) {
-        final theme = Theme.of(context);
-        final opening = state.opening;
-        final busy = opening != null;
-        final users = [
-          ...state.knownUsers,
-          for (final user in demoUsers)
-            if (!state.knownUsers.contains(user)) user,
-        ];
-        final message = state.message;
-        final field = context.read<UserNameFieldCubit>();
-        final rows = <Widget>[
-          Wrap(
-            alignment: .spaceBetween,
-            crossAxisAlignment: .center,
-            spacing: AppTokens.spaceMd,
-            runSpacing: AppTokens.spaceSm,
-            children: [
-              const AppLogo(),
-              AppStamp(DI.device.label, icon: LucideIcons.smartphone),
-            ],
-          ),
-          const SizedBox(height: AppTokens.spaceLg),
-          Text(
-            'Who is using this device?',
-            style: theme.textTheme.headlineSmall,
-          ),
-          const SizedBox(height: AppTokens.spaceSm),
-          Text(
-            'Every user has a database of their own on this device, and '
-            'sees only their own todos and notes. Users are names — there '
-            'is no password in this example.',
-            style: theme.textTheme.bodyMedium,
-          ),
-          const SizedBox(height: AppTokens.spaceLg),
-          for (final user in users)
-            Padding(
-              key: ValueKey(user),
-              padding: const .only(bottom: AppTokens.spaceSm),
-              child: Semantics(
-                label: 'Sign in as $user',
-                child: AppChoiceCard(
-                  label: user,
-                  icon: LucideIcons.userRound,
-                  value: state.knownUsers.contains(user)
-                      ? 'data on this device'
-                      : null,
-                  selected: opening == user,
-                  onTap: busy ? null : () => unawaited(_signIn(field, user)),
+      builder: (context, state) => AppPendingBuilder(
+        pending: state.opening != null,
+        builder: (context, busy) {
+          final theme = Theme.of(context);
+          final opening = state.opening;
+          final users = [
+            ...state.knownUsers,
+            for (final user in demoUsers)
+              if (!state.knownUsers.contains(user)) user,
+          ];
+          final message = state.message;
+          final field = context.read<UserNameFieldCubit>();
+          final rows = <Widget>[
+            Wrap(
+              alignment: .spaceBetween,
+              crossAxisAlignment: .center,
+              spacing: AppTokens.spaceMd,
+              runSpacing: AppTokens.spaceSm,
+              children: [
+                const AppLogo(),
+                AppStamp(DI.device.label, icon: LucideIcons.smartphone),
+              ],
+            ),
+            const SizedBox(height: AppTokens.spaceLg),
+            Text(
+              'Who is using this device?',
+              style: theme.textTheme.headlineSmall,
+            ),
+            const SizedBox(height: AppTokens.spaceSm),
+            Text(
+              'Every user has a database of their own on this device, and '
+              'sees only their own todos and notes. Users are names — there '
+              'is no password in this example.',
+              style: theme.textTheme.bodyMedium,
+            ),
+            const SizedBox(height: AppTokens.spaceLg),
+            for (final user in users)
+              Padding(
+                key: ValueKey(user),
+                padding: const .only(bottom: AppTokens.spaceSm),
+                child: Semantics(
+                  label: 'Sign in as $user',
+                  child: AppChoiceCard(
+                    label: user,
+                    icon: LucideIcons.userRound,
+                    value: state.knownUsers.contains(user)
+                        ? 'data on this device'
+                        : null,
+                    selected: opening == user,
+                    busy: busy && opening == user,
+                    onTap: busy ? null : () => unawaited(_signIn(field, user)),
+                  ),
+                ),
+              ),
+            const SizedBox(height: AppTokens.spaceMd),
+            BlocSignalBuilder<UserNameFieldCubit, String?>(
+              builder: (context, problem) => TextField(
+                controller: field.controller,
+                enabled: !busy,
+                decoration: InputDecoration(
+                  labelText: 'Another name',
+                  helperText: 'Any name works: $userNameRule.',
+                  errorText: problem,
+                ),
+                onSubmitted: busy
+                    ? null
+                    : (name) => unawaited(_signIn(field, name)),
+              ),
+            ),
+            const SizedBox(height: AppTokens.spaceMd),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: FilledButton(
+                onPressed: busy
+                    ? null
+                    : () => unawaited(_signIn(field, field.controller.text)),
+                // A typed name's data opening: in the button, in place.
+                child: AppButtonProgress(
+                  busy: busy && opening != null && !users.contains(opening),
+                  child: const Text('Sign in'),
                 ),
               ),
             ),
-          const SizedBox(height: AppTokens.spaceMd),
-          BlocSignalBuilder<UserNameFieldCubit, String?>(
-            builder: (context, problem) => TextField(
-              controller: field.controller,
-              enabled: !busy,
-              decoration: InputDecoration(
-                labelText: 'Another name',
-                helperText: 'Any name works: $userNameRule.',
-                errorText: problem,
+            if (message != null) ...[
+              const SizedBox(height: AppTokens.spaceLg),
+              AppCallout(
+                tone: AppTone.negative,
+                title: 'That did not work',
+                child: Text(message.localized),
               ),
-              onSubmitted: busy
-                  ? null
-                  : (name) => unawaited(_signIn(field, name)),
+            ],
+          ];
+          return Align(
+            alignment: .topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(
+                maxWidth: AppTokens.readingMaxWidth,
+              ),
+              child: SuperListView.builder(
+                padding: const .all(AppTokens.spaceLg),
+                itemCount: rows.length,
+                itemBuilder: (context, index) => rows[index],
+              ),
             ),
-          ),
-          const SizedBox(height: AppTokens.spaceMd),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: FilledButton(
-              onPressed: busy
-                  ? null
-                  : () => unawaited(_signIn(field, field.controller.text)),
-              child: const Text('Sign in'),
-            ),
-          ),
-          if (busy) ...[
-            const SizedBox(height: AppTokens.spaceLg),
-            AppCallout(
-              tone: AppTone.info,
-              child: Text("Opening $opening's data on this device…"),
-            ),
-          ],
-          if (message != null) ...[
-            const SizedBox(height: AppTokens.spaceLg),
-            AppCallout(
-              tone: AppTone.negative,
-              title: 'That did not work',
-              child: Text(message.localized),
-            ),
-          ],
-        ];
-        return Align(
-          alignment: .topCenter,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(
-              maxWidth: AppTokens.readingMaxWidth,
-            ),
-            child: SuperListView.builder(
-              padding: const .all(AppTokens.spaceLg),
-              itemCount: rows.length,
-              itemBuilder: (context, index) => rows[index],
-            ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     ),
   );
 
   /// Signs [name] in when the backend would take it; a failure is kept by
-  /// the session and shown under the users.
+  /// the session and shown under the users. Nothing while a user's data
+  /// opens: the screen looks busy only once that has lasted the design's
+  /// delay, and a second pick meanwhile must not queue another sign-in.
   static Future<void> _signIn(UserNameFieldCubit field, String name) async {
+    if (DI.session.value.opening != null) return;
     if (!field.check(name)) return;
     await DI.session.signIn(name);
   }

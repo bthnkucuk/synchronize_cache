@@ -133,6 +133,11 @@ final class const SyncLogView({super.key}) extends StatelessWidget {
 
 /// The sync panel's "Sync now", on the log it fills: no second run while
 /// one is going.
+///
+/// A run is a transient state ([AppPendingBuilder]): one that ends within
+/// the design's delay leaves the button as it was; one that lasts shows
+/// its progress in the button's icon, in place — its words never change,
+/// so the button keeps its width and its place.
 class _SyncNow extends StatelessWidget {
   const new({required this.session});
 
@@ -144,22 +149,26 @@ class _SyncNow extends StatelessWidget {
         bloc: session.sync.service,
         buildWhen: (previous, current) =>
             previous.isSyncing != current.isSyncing,
-        builder: (context, state) => FloatingActionButton.extended(
-          heroTag: null,
-          onPressed: state.isSyncing
-              ? null
-              : () => unawaited(_sync(session.sync.service)),
-          icon: state.isSyncing
-              ? const SizedBox.square(
-                  dimension: AppTokens.iconMd,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(LucideIcons.refreshCw),
-          label: Text(state.isSyncing ? 'Syncing…' : 'Sync now'),
+        builder: (context, state) => AppPendingBuilder(
+          pending: state.isSyncing,
+          builder: (context, busy) => FloatingActionButton.extended(
+            heroTag: null,
+            onPressed: busy
+                ? null
+                : () => unawaited(_sync(session.sync.service)),
+            icon: AppButtonProgress(
+              busy: busy,
+              child: const Icon(LucideIcons.refreshCw),
+            ),
+            label: const Text('Sync now'),
+          ),
         ),
       );
 
+  /// Syncs — nothing while a run is under way: the button looks busy only
+  /// once a run has lasted the design's delay.
   static Future<void> _sync(SyncService sync) async {
+    if (sync.value.isSyncing) return;
     try {
       await sync.sync();
     } on Object {

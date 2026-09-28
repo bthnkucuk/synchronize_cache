@@ -489,7 +489,16 @@ class _TypeChips extends StatelessWidget {
   }
 }
 
+/// Whether [state] waits for an answer with nothing to show meanwhile:
+/// what says "Reading the log…" or "Searching…".
+bool _reading(LogsState state) =>
+    state.error == null && !state.answered && state.lines.isEmpty;
+
 /// What is shown, said again to a screen reader whenever it changes.
+///
+/// "Reading the log…" and "Searching…" are transient ([AppSettled]): an
+/// answer that comes within the design's delay — a keystroke's, the time
+/// window's next read — replaces the last line with nothing between.
 class _Summary extends StatelessWidget {
   const new({required this.state, required this.kept});
 
@@ -497,7 +506,10 @@ class _Summary extends StatelessWidget {
   final int kept;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      AppSettled<LogsState>(value: state, isPending: _reading, builder: _line);
+
+  Widget _line(BuildContext context, LogsState state) {
     final colors = AppColors.of(context);
     final shown = state.lines.length;
     final total =
@@ -531,22 +543,33 @@ class _Summary extends StatelessWidget {
 }
 
 /// The list's place when it has no line: why.
+///
+/// A read on its way is a transient state ([AppPending]): what was said
+/// stays through the design's delay, and a read that lasts shows the
+/// loading stamp.
 class _Nothing extends StatelessWidget {
   const new({required this.state});
 
   final LogsState state;
 
   @override
-  Widget build(BuildContext context) {
-    if (!state.answered) return const SizedBox.shrink();
+  Widget build(BuildContext context) => AppPending(
+    pending: _reading(state),
+    label: state.query.text.trim().isEmpty ? 'Reading the log' : 'Searching',
+    builder: _nothing,
+  );
+
+  Widget _nothing(BuildContext context) {
     if (state.error != null) {
       return AppEmptyState.error(
+        key: const ValueKey<Symbol>(#error),
         title: 'The log could not be read',
         message: '${state.error}',
       );
     }
     final searching = state.query.text.trim().isNotEmpty;
     return AppEmptyState(
+      key: const ValueKey<Symbol>(#empty),
       icon: searching ? LucideIcons.fileSearch : LucideIcons.scrollText,
       title: searching
           ? 'Nothing found for “${state.query.text.trim()}”'

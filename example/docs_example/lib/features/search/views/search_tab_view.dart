@@ -202,8 +202,12 @@ class _SearchPage extends StatelessWidget {
                   AppTokens.spaceMd,
                   AppTokens.spaceSm,
                 ),
+                // Chips that come with a kind, the lab's line, the status:
+                // what changes height here slides the results down or up.
                 sliver: SliverToBoxAdapter(
-                  child: _Controls(tab: tab, session: session, state: state),
+                  child: AppAnimatedBody(
+                    child: _Controls(tab: tab, session: session, state: state),
+                  ),
                 ),
               ),
               if (entries.isEmpty)
@@ -407,13 +411,25 @@ class _SearchField extends StatelessWidget {
 
 /// The line between the controls and the results: how many, how long it
 /// took, how many are on screen — or why there is nothing yet.
+///
+/// "Searching…" is a transient state ([AppSettled]): an answer that comes
+/// within the design's delay replaces the last one's line with nothing
+/// between, as a keystroke's does.
 class _Status extends StatelessWidget {
   const new({required this.state});
 
   final AppSearchState state;
 
+  static bool _searching(AppSearchState state) => state.searching;
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => AppSettled<AppSearchState>(
+    value: state,
+    isPending: _searching,
+    builder: _line,
+  );
+
+  Widget _line(BuildContext context, AppSearchState state) {
     final colors = AppColors.of(context);
     final results = state.results;
     final String line;
@@ -451,20 +467,35 @@ class _Status extends StatelessWidget {
 int get minQueryLength => appSearchConfig.minQueryLength;
 
 /// What the list shows when there is nothing to list.
+///
+/// A search on its way is a transient state ([AppPending]): what was there
+/// stays through the design's delay — a keystroke's answer replaces it with
+/// nothing between — and a search that lasts shows the loading stamp.
 class _Nothing extends StatelessWidget {
   const new({required this.state});
 
   final AppSearchState state;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => AppPending(
+    pending: state.searching,
+    label: 'Searching',
+    builder: _nothing,
+  );
+
+  Widget _nothing(BuildContext context) {
     final results = state.results;
     final query = state.query;
     if (state.error case final error?) {
-      return AppEmptyState.error(title: 'The search failed', message: '$error');
+      return AppEmptyState.error(
+        key: const ValueKey<Symbol>(#error),
+        title: 'The search failed',
+        message: '$error',
+      );
     }
     if (query.text.trim().isEmpty) {
       return const AppEmptyState(
+        key: ValueKey<Symbol>(#prompt),
         icon: LucideIcons.search,
         title: 'Search everything on this device',
         message:
@@ -474,9 +505,10 @@ class _Nothing extends StatelessWidget {
             '"sunucu" in the messages of #destek.',
       );
     }
-    if (results == null || state.searching) return const SizedBox.shrink();
+    if (results == null) return const SizedBox.shrink();
     if (results.tooShort) {
       return AppEmptyState(
+        key: const ValueKey<Symbol>(#short),
         icon: LucideIcons.textCursorInput,
         title: 'Keep typing',
         message:
@@ -485,6 +517,7 @@ class _Nothing extends StatelessWidget {
       );
     }
     return AppEmptyState(
+      key: const ValueKey<Symbol>(#none),
       icon: LucideIcons.searchX,
       title: 'Nothing matches “${results.query.text.trim()}”',
       message: query.reachesScopes && query.scopes.isNotEmpty
@@ -522,7 +555,9 @@ class _GroupHeader extends StatelessWidget {
 ///
 /// However many groups show it, it fetches the next page of every kind,
 /// because that is what `SearchQuery.limit` means — a page is a page of
-/// each kind — and it writes it to the URL: `page=2`.
+/// each kind — and it writes it to the URL: `page=2`. A page that takes
+/// the design's delay shows its progress in the button, in place
+/// ([AppPendingBuilder]); its words never change.
 class _ShowMore extends StatelessWidget {
   const new({required this.loading, required this.onPressed});
 
@@ -534,10 +569,16 @@ class _ShowMore extends StatelessWidget {
     padding: const .symmetric(vertical: AppTokens.spaceSm),
     child: Align(
       alignment: AlignmentDirectional.centerStart,
-      child: OutlinedButton.icon(
-        onPressed: loading ? null : onPressed,
-        icon: const Icon(LucideIcons.chevronsDown),
-        label: Text(loading ? 'Loading…' : 'Show more'),
+      child: AppPendingBuilder(
+        pending: loading,
+        builder: (context, loading) => OutlinedButton.icon(
+          onPressed: loading ? null : onPressed,
+          icon: AppButtonProgress(
+            busy: loading,
+            child: const Icon(LucideIcons.chevronsDown),
+          ),
+          label: const Text('Show more'),
+        ),
       ),
     ),
   );

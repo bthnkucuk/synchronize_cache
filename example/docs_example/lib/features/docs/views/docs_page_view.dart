@@ -157,6 +157,16 @@ final class DocsPageView extends StatelessWidget {
     doc_blocks.loadLibrary,
   );
 
+  /// Whether the page, or what shows it, is still on its way.
+  static bool _pending(Loadable<DocPage> page) => switch (page) {
+    Loading() => true,
+    LoadFailed() => false,
+    Loaded() => switch (renderer.state) {
+      PartIdle() || PartLoading() => true,
+      PartLoaded() || PartFailed() => false,
+    },
+  };
+
   @override
   Widget build(BuildContext context) => BlocSignalProvider<DocPageCubit>(
     create: (_) {
@@ -164,22 +174,40 @@ final class DocsPageView extends StatelessWidget {
       return DocPageCubit(DI.docs, route.slug)..load();
     },
     child: BlocSignalBuilder<DocPageCubit, Loadable<DocPage>>(
-      builder: (context, page) => switch (page) {
-        Loading() => const _Loading(),
-        LoadFailed() => AppEmptyState.error(
-          title: 'There is no page "${route.slug}"',
-          message: 'The address may be mistyped, or the page may have moved.',
-          action: FilledButton(
-            onPressed: () =>
-                unawaited(DI.coordinator.navigate(DocsIndexRoute())),
-            child: const Text('All pages'),
-          ),
-        ),
-        Loaded(value: final page) => ListenableBuilder(
-          listenable: renderer,
-          builder: (context, _) => switch (renderer.state) {
-            PartLoaded() =>
-              BlocSignalBuilder<DocsManifestCubit, Loadable<DocsManifest>>(
+      // The page and its renderer are on their way together: a page the
+      // library has, with the renderer there, is simply shown; the loading
+      // stamp only says a wait that lasts ([AppPending]).
+      builder: (context, page) => ListenableBuilder(
+        listenable: renderer,
+        builder: (context, _) => AppPending(
+          pending: _pending(page),
+          label: 'Loading the page',
+          builder: (context) => switch (page) {
+            LoadFailed() => AppEmptyState.error(
+              key: const ValueKey<Symbol>(#missing),
+              title: 'There is no page "${route.slug}"',
+              message:
+                  'The address may be mistyped, or the page may have moved.',
+              action: FilledButton(
+                onPressed: () =>
+                    unawaited(DI.coordinator.navigate(DocsIndexRoute())),
+                child: const Text('All pages'),
+              ),
+            ),
+            Loaded(value: final page) => switch (renderer.state) {
+              PartFailed(:final failure) => AppEmptyState.error(
+                key: const ValueKey<Symbol>(#renderer),
+                title: failure.localized,
+                message:
+                    'The page is here; what shows it did not arrive. '
+                    'Check the connection, and try again.',
+                action: FilledButton(
+                  onPressed: renderer.request,
+                  child: const Text('Try again'),
+                ),
+              ),
+              _ => BlocSignalBuilder<DocsManifestCubit, Loadable<DocsManifest>>(
+                key: const ValueKey<Symbol>(#page),
                 builder: (context, manifest) => DocArticle(
                   route: route,
                   page: page,
@@ -189,31 +217,14 @@ final class DocsPageView extends StatelessWidget {
                   },
                 ),
               ),
-            PartFailed(:final failure) => AppEmptyState.error(
-              title: failure.localized,
-              message:
-                  'The page is here; what shows it did not arrive. '
-                  'Check the connection, and try again.',
-              action: FilledButton(
-                onPressed: renderer.request,
-                child: const Text('Try again'),
-              ),
-            ),
-            PartIdle() || PartLoading() => const _Loading(),
+            },
+            // Never built: nothing is pending when the builder is called.
+            Loading() => const SizedBox.shrink(),
           },
         ),
-      },
+      ),
     ),
   );
-}
-
-/// A page, or what shows it, on its way.
-class _Loading extends StatelessWidget {
-  const new();
-
-  @override
-  Widget build(BuildContext context) =>
-      const Center(child: CircularProgressIndicator());
 }
 
 /// A parsed page: its blocks in a sliver list — one block of the markdown

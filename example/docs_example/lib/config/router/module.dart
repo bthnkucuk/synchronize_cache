@@ -617,13 +617,21 @@ final class AppRouteModule extends RouteModule<AppRoute>
       demoStarted.value ? demo_part.follower() : const SizedBox.shrink();
 
   /// The demo's window around [tabs] ([DemoTabsLayout]) — on screen only
-  /// once a tab of the demo is, and so once the demo has started.
+  /// once a tab of the demo is, and so once the demo has started. A demo
+  /// that starts within the design's delay is simply there; the loading
+  /// stamp only says a download that lasts ([AppPending]).
   Widget demoWindow(Widget tabs) => ListenableBuilder(
     listenable: demoStarted,
     builder: (context, _) {
-      if (demoStarted.value) return demo_part.window(tabs);
-      unawaited(startDemo().then((_) {}, onError: (Object _) {}));
-      return const Center(child: AppLoadingStamp('Loading the demo'));
+      final started = demoStarted.value;
+      if (!started) {
+        unawaited(startDemo().then((_) {}, onError: (Object _) {}));
+      }
+      return AppPending(
+        pending: !started,
+        label: 'Loading the demo',
+        builder: (_) => demo_part.window(tabs),
+      );
     },
   );
 

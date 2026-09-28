@@ -29,6 +29,12 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 /// they are made, whether live updates are on — and the four buttons that
 /// do it by hand. How a run went is the sync's message, which the window
 /// shows once the panel is closed; the panel's own line says it too.
+///
+/// A run is a transient state ([AppSettled]): one that ends within the
+/// design's delay changes nothing on the panel but its line; one that lasts
+/// disables the buttons, puts its progress in the button that started it
+/// ([AppButtonProgress]) — never in a bar under them — and says "Syncing…"
+/// in the panel's line, for at least the design's minimum.
 final class SyncPanelSheetRoute extends AppRoute
     with RequiresSignIn, StackedRoute, RouteSheet {
   @override
@@ -67,9 +73,15 @@ final class SyncPanelView extends StatelessWidget {
   }
 
   /// Runs [action] — a button — and lets the sync say how it went; a run
-  /// that fails has said so already.
-  static void _run(Future<Object?> Function() action) =>
-      unawaited(action().then<void>((_) {}, onError: (Object _) {}));
+  /// that fails has said so already. Nothing while [sync] runs: a button
+  /// looks busy only once a run has lasted the design's delay, and a press
+  /// meanwhile must not start a second one.
+  static void _run(SyncService sync, Future<Object?> Function() action) {
+    if (sync.value.isSyncing) return;
+    unawaited(action().then<void>((_) {}, onError: (Object _) {}));
+  }
+
+  static bool _busy(_Run run) => run.busy;
 
   @override
   Widget build(BuildContext context) {
@@ -81,127 +93,121 @@ final class SyncPanelView extends StatelessWidget {
         builder: (context, state) =>
             BlocSignalBuilder<LiveUpdates, LiveUpdatesStatus>(
               bloc: sync.live,
-              builder: (context, live) {
-                final now = context.value<ClockCubit, DateTime>();
-                final remaining = sync.timeUntilNextAutoSync(now);
-                final last = state.lastSync;
-                final busy = state.isSyncing;
-                return AppSheetLayout(
-                  title: 'Sync',
-                  subtitle:
-                      '${counted(state.pending, 'change')} waiting to be sent'
-                      '${state.stuck == 0 ? '' : ', ${state.stuck} stuck'}',
-                  body: Column(
-                    crossAxisAlignment: .stretch,
-                    children: [
-                      _LiveLine(live: live),
-                      if (last != null) ...[
+              builder: (context, live) => AppSettled<_Run>(
+                value: (
+                  busy: state.isSyncing,
+                  running: state.running,
+                  progress: state.progress,
+                ),
+                isPending: _busy,
+                builder: (context, run) {
+                  final now = context.value<ClockCubit, DateTime>();
+                  final remaining = sync.timeUntilNextAutoSync(now);
+                  final last = state.lastSync;
+                  final busy = run.busy;
+                  // The button whose run shows, with its progress in place.
+                  Widget icon(String what, IconData icon) => AppButtonProgress(
+                    busy: busy && run.running.contains(what),
+                    value: run.progress == 0 ? null : run.progress,
+                    child: Icon(icon),
+                  );
+                  return AppSheetLayout(
+                    title: 'Sync',
+                    subtitle:
+                        '${counted(state.pending, 'change')} waiting to be sent'
+                        '${state.stuck == 0 ? '' : ', ${state.stuck} stuck'}',
+                    body: Column(
+                      crossAxisAlignment: .stretch,
+                      children: [
+                        _LiveLine(live: live),
+                        // Always there: what runs, or what ran last.
                         const SizedBox(height: AppTokens.spaceXs),
-                        Text(
-                          'Last: ${last.headline} at ${_time(last.at)}'
-                          '${last.firstError == null ? '' : ' — '
-                                    '${last.firstError!.words}'}',
-                          style: AppTypography.of(context).data,
-                        ),
-                      ],
-                      const Divider(height: AppTokens.spaceLg),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        value: state.autoSync.enabled,
-                        onChanged: (enabled) => unawaited(
-                          sync.setAutoSync(
-                            state.autoSync.copyWith(enabled: enabled),
+                        Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            busy
+                                ? 'Syncing…'
+                                : last == null
+                                ? 'No sync yet on this device'
+                                : 'Last: ${last.headline} at ${_time(last.at)}'
+                                      '${last.firstError == null ? '' : ' — '
+                                                '${last.firstError!.words}'}',
+                            style: AppTypography.of(context).data,
                           ),
                         ),
-                        title: const Text('Automatic sync'),
-                        subtitle: Text(
-                          state.autoSync.enabled
-                              ? (remaining == null
-                                    ? 'Starting…'
-                                    : 'Next automatic sync in '
-                                          '${formatCountdown(remaining)}')
-                              : 'Off — changes stay on this device until you '
-                                    'press Send now',
+                        const Divider(height: AppTokens.spaceLg),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: state.autoSync.enabled,
+                          onChanged: (enabled) => unawaited(
+                            sync.setAutoSync(
+                              state.autoSync.copyWith(enabled: enabled),
+                            ),
+                          ),
+                          title: const Text('Automatic sync'),
+                          // "Starting…" is a transient state: the countdown
+                          // that follows within the design's delay replaces
+                          // what was there, with nothing between.
+                          subtitle: AppSettled<String>(
+                            value: state.autoSync.enabled
+                                ? (remaining == null
+                                      ? _starting
+                                      : 'Next automatic sync in '
+                                            '${formatCountdown(remaining)}')
+                                : 'Off — changes stay on this device until you '
+                                      'press Send now',
+                            isPending: _isStarting,
+                            builder: (context, line) => Text(line),
+                          ),
                         ),
-                      ),
-                      if (state.autoSync.enabled)
-                        Wrap(
-                          spacing: AppTokens.spaceSm,
-                          runSpacing: AppTokens.spaceSm,
-                          children: [
-                            for (final interval in autoSyncIntervals)
-                              ChoiceChip(
-                                key: ValueKey(interval),
-                                label: Text(describeInterval(interval)),
-                                selected: state.autoSync.interval == interval,
-                                onSelected: (_) => unawaited(
-                                  sync.setAutoSync(
-                                    state.autoSync.copyWith(interval: interval),
+                        if (state.autoSync.enabled)
+                          Wrap(
+                            spacing: AppTokens.spaceSm,
+                            runSpacing: AppTokens.spaceSm,
+                            children: [
+                              for (final interval in autoSyncIntervals)
+                                ChoiceChip(
+                                  key: ValueKey(interval),
+                                  label: Text(describeInterval(interval)),
+                                  selected: state.autoSync.interval == interval,
+                                  onSelected: (_) => unawaited(
+                                    sync.setAutoSync(
+                                      state.autoSync.copyWith(
+                                        interval: interval,
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              ),
-                          ],
+                            ],
+                          ),
+                        const Divider(height: AppTokens.spaceLg),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: state.pushOnChange,
+                          onChanged: (enabled) =>
+                              unawaited(sync.setPushOnChange(enabled: enabled)),
+                          title: const Text('Send right after every change'),
+                          subtitle: Text(
+                            'Waits ${sync.pushDebounce.inMilliseconds} ms '
+                            'after your last edit, so a burst of edits is one '
+                            'request. Receiving still waits for a sync.',
+                          ),
                         ),
-                      const Divider(height: AppTokens.spaceLg),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        value: state.pushOnChange,
-                        onChanged: (enabled) =>
-                            unawaited(sync.setPushOnChange(enabled: enabled)),
-                        title: const Text('Send right after every change'),
-                        subtitle: Text(
-                          'Waits ${sync.pushDebounce.inMilliseconds} ms '
-                          'after your last edit, so a burst of edits is one '
-                          'request. Receiving still waits for a sync.',
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          value: live.enabled,
+                          onChanged: (enabled) =>
+                              unawaited(sync.setLiveUpdates(enabled: enabled)),
+                          title: const Text('Live updates'),
+                          subtitle: Text(
+                            live.enabled
+                                ? "${live.description}. Another device's "
+                                      'change arrives within a second.'
+                                : "Off — another device's change arrives at "
+                                      'the next automatic sync or Get changes.',
+                          ),
                         ),
-                      ),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        value: live.enabled,
-                        onChanged: (enabled) =>
-                            unawaited(sync.setLiveUpdates(enabled: enabled)),
-                        title: const Text('Live updates'),
-                        subtitle: Text(
-                          live.enabled
-                              ? "${live.description}. Another device's "
-                                    'change arrives within a second.'
-                              : "Off — another device's change arrives at "
-                                    'the next automatic sync or Get changes.',
-                        ),
-                      ),
-                      const Divider(height: AppTokens.spaceLg),
-                      Wrap(
-                        spacing: AppTokens.spaceSm,
-                        runSpacing: AppTokens.spaceSm,
-                        children: [
-                          FilledButton.icon(
-                            onPressed: busy ? null : () => _run(sync.sendNow),
-                            icon: const Icon(LucideIcons.upload),
-                            label: const Text('Send now'),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: busy
-                                ? null
-                                : () => _run(sync.getChanges),
-                            icon: const Icon(LucideIcons.download),
-                            label: const Text('Get changes'),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: busy ? null : () => _run(sync.sync),
-                            icon: const Icon(LucideIcons.refreshCw),
-                            label: const Text('Sync now'),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: busy
-                                ? null
-                                : () => _run(sync.fullResync),
-                            icon: const Icon(LucideIcons.listRestart),
-                            label: const Text('Full resync'),
-                          ),
-                        ],
-                      ),
-                      if (state.stuck > 0) ...[
-                        const SizedBox(height: AppTokens.spaceSmPlus),
+                        const Divider(height: AppTokens.spaceLg),
                         Wrap(
                           spacing: AppTokens.spaceSm,
                           runSpacing: AppTokens.spaceSm,
@@ -209,39 +215,91 @@ final class SyncPanelView extends StatelessWidget {
                             FilledButton.icon(
                               onPressed: busy
                                   ? null
-                                  : () => _run(() async {
-                                      await sync.retryStuck();
-                                      return sync.sendNow();
-                                    }),
-                              icon: const Icon(LucideIcons.rotateCw),
-                              label: Text('Retry stuck (${state.stuck})'),
+                                  : () => _run(sync, sync.sendNow),
+                              icon: icon(
+                                SyncService.sendNowRun,
+                                LucideIcons.upload,
+                              ),
+                              label: const Text('Send now'),
                             ),
                             OutlinedButton.icon(
-                              onPressed: () => unawaited(
-                                DI.coordinator.push(SyncDiscardDialogRoute()),
+                              onPressed: busy
+                                  ? null
+                                  : () => _run(sync, sync.getChanges),
+                              icon: icon(
+                                SyncService.getChangesRun,
+                                LucideIcons.download,
                               ),
-                              icon: const Icon(LucideIcons.trash2),
-                              label: const Text('Discard stuck'),
+                              label: const Text('Get changes'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: busy
+                                  ? null
+                                  : () => _run(sync, sync.sync),
+                              icon: icon(
+                                SyncService.syncRun,
+                                LucideIcons.refreshCw,
+                              ),
+                              label: const Text('Sync now'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: busy
+                                  ? null
+                                  : () => _run(sync, sync.fullResync),
+                              icon: icon(
+                                SyncService.fullResyncRun,
+                                LucideIcons.listRestart,
+                              ),
+                              label: const Text('Full resync'),
                             ),
                           ],
                         ),
+                        if (state.stuck > 0) ...[
+                          const SizedBox(height: AppTokens.spaceSmPlus),
+                          Wrap(
+                            spacing: AppTokens.spaceSm,
+                            runSpacing: AppTokens.spaceSm,
+                            children: [
+                              FilledButton.icon(
+                                onPressed: busy
+                                    ? null
+                                    : () => _run(sync, () async {
+                                        await sync.retryStuck();
+                                        return sync.sendNow();
+                                      }),
+                                icon: const Icon(LucideIcons.rotateCw),
+                                label: Text('Retry stuck (${state.stuck})'),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: () => unawaited(
+                                  DI.coordinator.push(SyncDiscardDialogRoute()),
+                                ),
+                                icon: const Icon(LucideIcons.trash2),
+                                label: const Text('Discard stuck'),
+                              ),
+                            ],
+                          ),
+                        ],
                       ],
-                      if (busy) ...[
-                        const SizedBox(height: AppTokens.spaceSmPlus),
-                        LinearProgressIndicator(
-                          value: state.progress == 0 ? null : state.progress,
-                          semanticsLabel: 'Syncing',
-                        ),
-                      ],
-                    ],
-                  ),
-                );
-              },
+                    ),
+                  );
+                },
+              ),
             ),
       ),
     );
   }
 }
+
+/// What the automatic sync says between being switched on and its first
+/// countdown.
+const _starting = 'Starting…';
+
+bool _isStarting(String line) => line == _starting;
+
+/// A run as the panel shows it: whether one is under way, the ones a
+/// button started, and how far it is.
+typedef _Run = ({bool busy, List<String> running, double progress});
 
 /// The live feed's state in a line, with its lamp.
 class _LiveLine extends StatelessWidget {

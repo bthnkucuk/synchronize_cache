@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
+import 'package:docs_example/design/src/over_page.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -33,6 +34,10 @@ enum AppToastKind {
 /// stays [AppToastLayer.duration]; hovering or touching the stack holds it,
 /// a swipe or the close button dismisses it.
 ///
+/// A toast never races a route over the page: while a sheet, a dialog or a
+/// palette is closing — the sheet that saved, the dialog that confirmed —
+/// it waits, and comes once that is gone ([AppOverPage]).
+///
 /// Needs an [AppToastLayer] above the navigator (see DESIGN.md, "What the
 /// app root needs"). Without one it falls back to a snack bar, so a screen
 /// test that pumps a lone screen still works.
@@ -43,8 +48,9 @@ abstract final class AppToast {
     AppToastKind kind = AppToastKind.info,
     String? detail,
   }) {
-    final provider = context.getInheritedWidgetOfExactType<ToastProvider>();
-    if (provider == null) {
+    final layer = context
+        .getElementForInheritedWidgetOfExactType<ToastProvider>();
+    if (layer == null) {
       _fallback(context, message, kind, detail);
       return;
     }
@@ -53,21 +59,23 @@ abstract final class AppToast {
       message: message,
       detail: detail,
     );
-    // The provider, not the caller's context, hides it: the screen that
-    // showed a toast may be gone by the time somebody closes it.
-    provider.show(
-      Toast(
-        height: height,
-        category: kind.category,
-        builder: (toast) => AppToastCard(
-          kind: kind,
-          message: message,
-          detail: detail,
-          height: toast.height,
-          onClose: () => provider.hide(toast),
-        ),
+    // The provider, not the caller's context, shows and hides it: the
+    // screen that showed a toast may be gone by the time it comes, or by
+    // the time somebody closes it.
+    ToastProvider? provider() =>
+        layer.mounted ? layer.widget as ToastProvider : null;
+    final toast = Toast(
+      height: height,
+      category: kind.category,
+      builder: (toast) => AppToastCard(
+        kind: kind,
+        message: message,
+        detail: detail,
+        height: toast.height,
+        onClose: () => provider()?.hide(toast),
       ),
     );
+    AppOverPage.whenNoneCloses(() => provider()?.show(toast));
   }
 
   static void _fallback(

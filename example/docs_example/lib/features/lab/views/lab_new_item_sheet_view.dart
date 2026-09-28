@@ -50,90 +50,96 @@ final class LabNewItemSheetRoute extends AppRoute
 
 /// The kind, the channel of a message, its two fields, and the time it
 /// took — nobody tells the index about the row.
+///
+/// Timing is a transient state ([AppPendingBuilder]): a row found within
+/// the design's delay leaves the form as it was and says how long it took;
+/// one that takes longer disables the form and shows its progress in the
+/// button, in place — its words never change, so nothing moves.
 final class const LabNewItemSheetView({super.key}) extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final form = context.read<LabNewItemCubit>();
     return BlocSignalBuilder<LabNewItemCubit, LabNewItemState>(
-      builder: (context, state) {
-        final enabled = !state.running;
-        final result = state.result;
-        return AppSheetLayout(
-          title: 'Add one item',
-          subtitle:
-              'Write a single row and watch how long it takes to turn up in '
-              'a search. Nobody tells the index about it.',
-          body: Column(
-            crossAxisAlignment: .stretch,
-            children: [
-              SegmentedButton<String>(
-                showSelectedIcon: false,
-                segments: [
-                  for (final kind in labKinds)
-                    ButtonSegment(
-                      value: kind,
-                      label: Text(SearchKind.labelOf(kind)),
-                    ),
-                ],
-                selected: {state.kind},
-                onSelectionChanged: enabled
-                    ? (kind) => form.setKind(kind.single)
-                    : null,
-              ),
-              if (state.kind == 'messages') ...[
-                const SizedBox(height: AppTokens.spaceSmPlus),
-                Wrap(
-                  spacing: AppTokens.spaceSm,
-                  runSpacing: AppTokens.spaceSm,
-                  children: [
-                    for (final channel in labChannels)
-                      ChoiceChip(
-                        label: Text('#$channel'),
-                        selected: state.channel == channel,
-                        onSelected: enabled
-                            ? (_) => form.setChannel(channel)
-                            : null,
+      builder: (context, state) => AppPendingBuilder(
+        pending: state.running,
+        builder: (context, running) {
+          final enabled = !running;
+          final result = state.result;
+          return AppSheetLayout(
+            title: 'Add one item',
+            subtitle:
+                'Write a single row and watch how long it takes to turn up in '
+                'a search. Nobody tells the index about it.',
+            body: Column(
+              crossAxisAlignment: .stretch,
+              children: [
+                SegmentedButton<String>(
+                  showSelectedIcon: false,
+                  segments: [
+                    for (final kind in labKinds)
+                      ButtonSegment(
+                        value: kind,
+                        label: Text(SearchKind.labelOf(kind)),
                       ),
                   ],
+                  selected: {state.kind},
+                  onSelectionChanged: enabled
+                      ? (kind) => form.setKind(kind.single)
+                      : null,
                 ),
-              ],
-              const SizedBox(height: AppTokens.spaceMd),
-              TextField(
-                controller: form.title,
-                enabled: enabled,
-                decoration: InputDecoration(labelText: state.titleLabel),
-              ),
-              const SizedBox(height: AppTokens.spaceSmPlus),
-              TextField(
-                controller: form.body,
-                enabled: enabled,
-                minLines: 2,
-                maxLines: 5,
-                decoration: const InputDecoration(labelText: 'Text'),
-              ),
-              if (result != null) ...[
+                if (state.kind == 'messages') ...[
+                  const SizedBox(height: AppTokens.spaceSmPlus),
+                  Wrap(
+                    spacing: AppTokens.spaceSm,
+                    runSpacing: AppTokens.spaceSm,
+                    children: [
+                      for (final channel in labChannels)
+                        ChoiceChip(
+                          label: Text('#$channel'),
+                          selected: state.channel == channel,
+                          onSelected: enabled
+                              ? (_) => form.setChannel(channel)
+                              : null,
+                        ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: AppTokens.spaceMd),
-                AppCallout(
-                  tone: state.found ? AppTone.positive : AppTone.caution,
-                  child: Text(result),
+                TextField(
+                  controller: form.title,
+                  enabled: enabled,
+                  decoration: InputDecoration(labelText: state.titleLabel),
                 ),
+                const SizedBox(height: AppTokens.spaceSmPlus),
+                TextField(
+                  controller: form.body,
+                  enabled: enabled,
+                  minLines: 2,
+                  maxLines: 5,
+                  decoration: const InputDecoration(labelText: 'Text'),
+                ),
+                if (result != null) ...[
+                  const SizedBox(height: AppTokens.spaceMd),
+                  AppCallout(
+                    tone: state.found ? AppTone.positive : AppTone.caution,
+                    child: Text(result),
+                  ),
+                ],
               ],
-            ],
-          ),
-          actions: [
-            FilledButton.icon(
-              onPressed: enabled ? () => unawaited(form.addAndTime()) : null,
-              icon: state.running
-                  ? const SizedBox.square(
-                      dimension: AppTokens.iconSm,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(LucideIcons.timer),
-              label: Text(state.running ? 'Timing…' : 'Add it and time it'),
             ),
-          ],
-        );
-      },
+            actions: [
+              FilledButton.icon(
+                onPressed: enabled ? () => unawaited(form.addAndTime()) : null,
+                icon: AppButtonProgress(
+                  busy: running,
+                  child: const Icon(LucideIcons.timer),
+                ),
+                label: const Text('Add it and time it'),
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 }

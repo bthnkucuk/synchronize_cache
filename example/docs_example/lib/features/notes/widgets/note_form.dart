@@ -11,6 +11,10 @@ import 'package:flutter/services.dart' show MaxLengthEnforcement;
 /// The note form, in a sheet over the window: the title (as long as the
 /// table stores it), the body, pinned or not; Cancel and Save. A save that
 /// does not work says why in the form, which stays usable.
+///
+/// Saving is a transient state, as in the todo form ([AppPendingBuilder]):
+/// a save that lasts the design's delay shows its progress in Save, in
+/// place.
 final class NoteFormSheet extends StatelessWidget {
   const new({super.key});
 
@@ -18,7 +22,9 @@ final class NoteFormSheet extends StatelessWidget {
     if (await form.save()) await DI.coordinator.pop();
   }
 
+  /// Nothing while a save runs: it closes the sheet itself.
   static Future<void> _cancel(NoteFormCubit form) async {
+    if (form.value.saving) return;
     form.cancel();
     await DI.coordinator.pop();
   }
@@ -73,13 +79,19 @@ final class NoteFormSheet extends StatelessWidget {
           ],
         ),
         actions: [
-          TextButton(
-            onPressed: state.saving ? null : () => unawaited(_cancel(form)),
-            child: const Text('Cancel'),
+          AppPendingBuilder(
+            pending: state.saving,
+            builder: (context, saving) => TextButton(
+              onPressed: saving ? null : () => unawaited(_cancel(form)),
+              child: const Text('Cancel'),
+            ),
           ),
-          FilledButton(
-            onPressed: state.saving ? null : () => unawaited(_save(form)),
-            child: Text(state.saving ? 'Saving…' : 'Save'),
+          AppPendingBuilder(
+            pending: state.saving,
+            builder: (context, saving) => FilledButton(
+              onPressed: saving ? null : () => unawaited(_save(form)),
+              child: AppButtonProgress(busy: saving, child: const Text('Save')),
+            ),
           ),
         ],
       ),

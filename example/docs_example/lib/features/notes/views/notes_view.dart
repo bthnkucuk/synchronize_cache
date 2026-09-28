@@ -7,7 +7,7 @@ import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
-import 'package:docs_example/core/loadable.dart';
+import 'package:docs_example/core/loadable_view.dart';
 import 'package:docs_example/core/message/message_toast.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/model/demo_section.dart';
@@ -67,30 +67,37 @@ final class const NotesView({super.key}) extends StatelessWidget {
         },
         builder: (context, state) => Stack(
           children: [
+            // Read from the device's database: within the design's delay
+            // the list is simply there, and "No notes yet" is only ever
+            // what the read found.
             Positioned.fill(
-              child: switch (state.notes) {
-                Loading() => const Center(child: CircularProgressIndicator()),
-                LoadFailed(:final error) => AppEmptyState.error(
+              child: LoadableView<List<Note>>(
+                value: state.notes,
+                label: 'Loading the notes',
+                failed: (context, error) => AppEmptyState.error(
                   title: 'Could not load the notes',
                   message: '$error',
                 ),
-                Loaded(value: final notes) when notes.isEmpty => AppEmptyState(
-                  icon: LucideIcons.stickyNote,
-                  title: 'No notes yet',
-                  message:
-                      'Notes are the second synced kind — add one and watch '
-                      'it appear on the other device.',
-                  action: FilledButton.icon(
-                    onPressed: newNote,
-                    icon: const Icon(LucideIcons.plus),
-                    label: const Text('New note'),
-                  ),
-                ),
-                Loaded(value: final notes) => _NoteList(
-                  notes: notes,
-                  session: session,
-                ),
-              },
+                loaded: (context, notes) => notes.isEmpty
+                    ? AppEmptyState(
+                        key: const ValueKey<Symbol>(#empty),
+                        icon: LucideIcons.stickyNote,
+                        title: 'No notes yet',
+                        message:
+                            'Notes are the second synced kind — add one and '
+                            'watch it appear on the other device.',
+                        action: FilledButton.icon(
+                          onPressed: newNote,
+                          icon: const Icon(LucideIcons.plus),
+                          label: const Text('New note'),
+                        ),
+                      )
+                    : _NoteList(
+                        key: const ValueKey<Symbol>(#list),
+                        notes: notes,
+                        session: session,
+                      ),
+              ),
             ),
             const PositionedDirectional(
               end: AppTokens.spaceMd,
@@ -110,7 +117,7 @@ final class const NotesView({super.key}) extends StatelessWidget {
 }
 
 class _NoteList extends StatelessWidget {
-  const new({required this.notes, required this.session});
+  const new({super.key, required this.notes, required this.session});
 
   final List<Note> notes;
   final Session session;

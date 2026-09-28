@@ -17,7 +17,7 @@ import 'package:docs_example/features/sync/model/auto_sync.dart';
 import 'package:docs_example/features/sync/model/failure_reason.dart';
 import 'package:docs_example/features/sync/model/last_sync.dart';
 import 'package:drift/drift.dart' show Value;
-import 'package:flutter/foundation.dart' show immutable;
+import 'package:flutter/foundation.dart' show immutable, listEquals;
 import 'package:http/http.dart' as http;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:offline_first_sync_drift_rest/offline_first_sync_drift_rest.dart';
@@ -50,6 +50,7 @@ final class SyncServiceState {
     this.autoSyncStartedAt,
     this.pushOnChange = false,
     this.message,
+    this.running = const [],
   });
 
   final SyncActivity activity;
@@ -82,7 +83,16 @@ final class SyncServiceState {
   /// it alone.
   final Message? message;
 
+  /// The runs this service was asked for that are under way, by what they
+  /// are — [SyncService.syncRun], [SyncService.sendNowRun], … — so the
+  /// button that started one can show its progress; a run the engine
+  /// started by itself is not among them.
+  final List<String> running;
+
   bool get isSyncing => activity == SyncActivity.syncing;
+
+  /// Whether a run of [what] is under way.
+  bool runs(String what) => running.contains(what);
 
   SyncServiceState copyWith({
     SyncActivity? activity,
@@ -94,6 +104,7 @@ final class SyncServiceState {
     Value<DateTime?> autoSyncStartedAt = const Value.absent(),
     bool? pushOnChange,
     Value<Message?> message = const Value.absent(),
+    List<String>? running,
   }) => SyncServiceState(
     activity: activity ?? this.activity,
     progress: progress ?? this.progress,
@@ -106,6 +117,7 @@ final class SyncServiceState {
         : this.autoSyncStartedAt,
     pushOnChange: pushOnChange ?? this.pushOnChange,
     message: message.present ? message.value : this.message,
+    running: running ?? this.running,
   );
 
   @override
@@ -120,7 +132,8 @@ final class SyncServiceState {
           other.autoSync == autoSync &&
           other.autoSyncStartedAt == autoSyncStartedAt &&
           other.pushOnChange == pushOnChange &&
-          other.message == message;
+          other.message == message &&
+          listEquals(other.running, running);
 
   @override
   int get hashCode => Object.hash(
@@ -133,6 +146,7 @@ final class SyncServiceState {
     autoSyncStartedAt,
     pushOnChange,
     message,
+    Object.hashAll(running),
   );
 
   @override
@@ -207,6 +221,13 @@ final class SyncService extends CubitSignal<SyncServiceState> {
 
   /// The kinds this app syncs.
   static const kinds = {'todos', 'notes'};
+
+  /// What the runs the buttons start are called — in the state's
+  /// [SyncServiceState.running], in the last run's summary, in the log.
+  static const syncRun = 'Sync';
+  static const sendNowRun = 'Send now';
+  static const getChangesRun = 'Get changes';
+  static const fullResyncRun = 'Full resync';
 
   /// How long [close] waits for a run that is under way.
   static const _closeTimeout = Duration(seconds: 30);
@@ -366,13 +387,13 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   /// the state's message alone, for a caller that says how it went itself
   /// (the app bar's status).
   Future<SyncStats> sync({bool announce = true}) =>
-      _run('Sync', announce: announce);
+      _run(syncRun, announce: announce);
 
   /// Push only: delivers what is queued here.
-  Future<SyncStats> sendNow() => _run('Send now', pullKinds: const {});
+  Future<SyncStats> sendNow() => _run(sendNowRun, pullKinds: const {});
 
   /// Pull only: fetches what other devices did.
-  Future<SyncStats> getChanges() => _run('Get changes', pushKinds: const {});
+  Future<SyncStats> getChanges() => _run(getChangesRun, pushKinds: const {});
 
   /// Forgets the cursors and reads everything again ([clearData]: after
   /// emptying the tables).
@@ -380,8 +401,8 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   /// Nothing tells the search index about any of this: the rows a pull
   /// writes reach the engine's queue through SQLite triggers.
   Future<SyncStats> fullResync({bool clearData = false}) async {
-    const what = 'Full resync';
-    _beginAndEmit(announce: true);
+    const what = fullResyncRun;
+    _beginAndEmit(what, announce: true);
     // `fullResync` answers with the totals only. What went wrong on the way
     // — a pulled row this device could not store — is read off the events
     // while it runs, the way `syncRun` reads it for the other buttons.
@@ -433,7 +454,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     Set<String>? pullKinds,
     bool announce = true,
   }) async {
-    _beginAndEmit(announce: announce);
+    _beginAndEmit(what, announce: announce);
     try {
       final result = await _engine.syncRun(
         pushKinds: pushKinds,
@@ -453,7 +474,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     }
   }
 
-  void _beginAndEmit({required bool announce}) {
+  void _beginAndEmit(String what, {required bool announce}) {
     _requested++;
     _settleIdle();
     _emitState(
@@ -461,8 +482,16 @@ final class SyncService extends CubitSignal<SyncServiceState> {
         activity: SyncActivity.syncing,
         progress: 0,
         message: announce ? const Value(null) : const Value.absent(),
+        running: [...value.running, what],
       ),
     );
+  }
+
+  /// [SyncServiceState.running] without one run of [what].
+  List<String> _without(String what) {
+    final running = [...value.running];
+    running.remove(what);
+    return running;
   }
 
   void _finishAndEmit(
@@ -493,6 +522,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
         message: announce
             ? Value(SyncRanMessage(summary))
             : const Value.absent(),
+        running: _without(what),
       ),
     );
   }
@@ -511,6 +541,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
         message: announce
             ? Value(SyncFailedMessage(error, what: what))
             : const Value.absent(),
+        running: _without(what),
       ),
     );
   }

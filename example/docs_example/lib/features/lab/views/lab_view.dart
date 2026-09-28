@@ -212,21 +212,34 @@ abstract final class _Experiments {
   static List<Widget> cards(BuildContext context, LabState state) {
     final lab = context.read<LabCubit>();
     final armed = state.armed;
-    final idle = !state.busy;
-    VoidCallback? run(Future<void> Function() action) =>
-        idle ? () => unawaited(action()) : null;
+    // A button of the lab shows its own work in place, and waits while
+    // another one's runs — both only once they last ([AppBusyButton]).
+    Widget button(
+      Future<void> Function() action,
+      String label, {
+      required bool filled,
+    }) => AppBusyButton(
+      key: ValueKey(label),
+      onPressed: action,
+      blocked: state.busy,
+      builder: (context, onPressed, busy) {
+        final child = AppButtonProgress(busy: busy, child: Text(label));
+        return filled
+            ? FilledButton.tonal(onPressed: onPressed, child: child)
+            : OutlinedButton(onPressed: onPressed, child: child);
+      },
+    );
+    Widget tonal(Future<void> Function() action, String label) =>
+        button(action, label, filled: true);
+    Widget outlined(Future<void> Function() action, String label) =>
+        button(action, label, filled: false);
     Widget arm({
       required String label,
       required bool on,
       required Future<void> Function() arm,
       required Future<void> Function() disarm,
     }) => LabButtons(
-      children: [
-        if (on)
-          OutlinedButton(onPressed: run(disarm), child: const Text('Disarm'))
-        else
-          FilledButton.tonal(onPressed: run(arm), child: Text(label)),
-      ],
+      children: [if (on) outlined(disarm, 'Disarm') else tonal(arm, label)],
     );
 
     return [
@@ -319,15 +332,9 @@ abstract final class _Experiments {
         control: LabButtons(
           children: [
             if (armed.poisonedId == null)
-              FilledButton.tonal(
-                onPressed: run(lab.poisonFirstTodo),
-                child: const Text('Poison the first todo'),
-              )
+              tonal(lab.poisonFirstTodo, 'Poison the first todo')
             else
-              OutlinedButton(
-                onPressed: run(lab.stopFailingWrites),
-                child: const Text('Stop rejecting it'),
-              ),
+              outlined(lab.stopFailingWrites, 'Stop rejecting it'),
           ],
         ),
       ),
@@ -347,14 +354,8 @@ abstract final class _Experiments {
             'stop to ask.',
         control: LabButtons(
           children: [
-            FilledButton.tonal(
-              onPressed: run(lab.editFirstTodoElsewhere),
-              child: const Text('Another device edits a todo'),
-            ),
-            FilledButton.tonal(
-              onPressed: run(lab.editFirstNoteElsewhere),
-              child: const Text('Another device edits a note'),
-            ),
+            tonal(lab.editFirstTodoElsewhere, 'Another device edits a todo'),
+            tonal(lab.editFirstNoteElsewhere, 'Another device edits a note'),
           ],
         ),
       ),
@@ -371,9 +372,9 @@ abstract final class _Experiments {
             'back at the next sync.',
         control: LabButtons(
           children: [
-            FilledButton.tonal(
-              onPressed: run(lab.deleteFirstTodoElsewhere),
-              child: const Text('Another device deletes a todo'),
+            tonal(
+              lab.deleteFirstTodoElsewhere,
+              'Another device deletes a todo',
             ),
           ],
         ),
@@ -392,12 +393,7 @@ abstract final class _Experiments {
             'updatedAt on every edit, but the base it sends is the version '
             'the server gave back.',
         control: LabButtons(
-          children: [
-            FilledButton.tonal(
-              onPressed: run(lab.twoQuickEdits),
-              child: const Text('Edit twice, then send'),
-            ),
-          ],
+          children: [tonal(lab.twoQuickEdits, 'Edit twice, then send')],
         ),
       ),
       ExperimentCard(
@@ -437,10 +433,7 @@ abstract final class _Experiments {
             'in the queue forever without ever asking.',
         control: LabButtons(
           children: [
-            FilledButton.tonal(
-              onPressed: run(lab.deleteWhatWasEdited),
-              child: const Text('Edit elsewhere, delete here'),
-            ),
+            tonal(lab.deleteWhatWasEdited, 'Edit elsewhere, delete here'),
           ],
         ),
       ),

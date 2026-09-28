@@ -13,6 +13,11 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 /// The todo form, in a sheet over the window: the fields of a
 /// [TodoFormCubit], Cancel and Save. A save that works closes the sheet; one
 /// that does not says why in the form, which stays usable.
+///
+/// Saving is a transient state ([AppPendingBuilder]): a save — a write to
+/// the device's database — that ends within the design's delay closes the
+/// sheet with Save as it was; one that lasts shows its progress in Save,
+/// in place, and disables Cancel, for at least the design's minimum.
 final class TodoFormSheet extends StatelessWidget {
   const new({super.key});
 
@@ -20,7 +25,9 @@ final class TodoFormSheet extends StatelessWidget {
     if (await form.save()) await DI.coordinator.pop();
   }
 
+  /// Nothing while a save runs: it closes the sheet itself.
   static Future<void> _cancel(TodoFormCubit form) async {
+    if (form.value.saving) return;
     form.cancel();
     await DI.coordinator.pop();
   }
@@ -31,22 +38,25 @@ final class TodoFormSheet extends StatelessWidget {
     final saving = context.select<TodoFormCubit, bool>(
       (form) => form.value.saving,
     );
-    return AppSheetLayout(
-      title: form.editing ? 'Edit todo' : 'New todo',
-      subtitle: form.editing
-          ? 'Only the fields you change are sent.'
-          : 'Saved on this device first, then sent.',
-      body: const TodoFormFields(),
-      actions: [
-        TextButton(
-          onPressed: saving ? null : () => unawaited(_cancel(form)),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: saving ? null : () => unawaited(_save(form)),
-          child: Text(saving ? 'Saving…' : 'Save'),
-        ),
-      ],
+    return AppPendingBuilder(
+      pending: saving,
+      builder: (context, saving) => AppSheetLayout(
+        title: form.editing ? 'Edit todo' : 'New todo',
+        subtitle: form.editing
+            ? 'Only the fields you change are sent.'
+            : 'Saved on this device first, then sent.',
+        body: const TodoFormFields(),
+        actions: [
+          TextButton(
+            onPressed: saving ? null : () => unawaited(_cancel(form)),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: saving ? null : () => unawaited(_save(form)),
+            child: AppButtonProgress(busy: saving, child: const Text('Save')),
+          ),
+        ],
+      ),
     );
   }
 }

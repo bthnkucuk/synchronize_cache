@@ -6,6 +6,7 @@ import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/core/loadable.dart';
+import 'package:docs_example/core/loadable_view.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/lab/data/search_lab_data.dart';
@@ -72,17 +73,22 @@ final class SearchItemSheetView extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final kind = SearchKind.labelOf(route.kind);
+    // Read from the device's database: within the design's delay the row
+    // is simply there; a longer read keeps the sheet's header and shows the
+    // loading stamp under it.
     return BlocSignalBuilder<LoadCubit<LabItem?>, Loadable<LabItem?>>(
-      builder: (context, item) => switch (item) {
-        Loading() => AppSheetLayout(
+      builder: (context, item) => LoadableView<LabItem?>(
+        value: item,
+        label: 'Loading the row',
+        placeholder: AppSheetLayout(
           title: kind,
           subtitle: route.id,
           body: const Padding(
             padding: .all(AppTokens.spaceLg),
-            child: Center(child: CircularProgressIndicator()),
+            child: Center(child: AppLoadingStamp('Loading the row')),
           ),
         ),
-        LoadFailed(:final error) => AppSheetLayout(
+        failed: (context, error) => AppSheetLayout(
           title: kind,
           subtitle: route.id,
           body: AppCallout(
@@ -91,27 +97,33 @@ final class SearchItemSheetView extends StatelessWidget {
             child: Text('$error'),
           ),
         ),
-        Loaded(value: null) => AppSheetLayout(
-          title: kind,
-          subtitle: route.id,
-          body: const AppCallout(
-            tone: AppTone.caution,
-            title: 'Not on this device any more',
-            child: Text(
-              'The Search lab wiped it, or it was never here: a search '
-              'finds only what the index holds.',
-            ),
-          ),
-        ),
-        Loaded(value: final LabItem item) => AppSheetLayout(
-          title: item.title,
-          subtitle: switch (item.scope) {
-            final scope? => '$kind in #$scope',
-            null => kind,
-          },
-          body: SelectableText(item.body, style: theme.textTheme.bodyLarge),
-        ),
-      },
+        loaded: (context, item) => item == null
+            ? AppSheetLayout(
+                key: const ValueKey<Symbol>(#gone),
+                title: kind,
+                subtitle: route.id,
+                body: const AppCallout(
+                  tone: AppTone.caution,
+                  title: 'Not on this device any more',
+                  child: Text(
+                    'The Search lab wiped it, or it was never here: a '
+                    'search finds only what the index holds.',
+                  ),
+                ),
+              )
+            : AppSheetLayout(
+                key: const ValueKey<Symbol>(#item),
+                title: item.title,
+                subtitle: switch (item.scope) {
+                  final scope? => '$kind in #$scope',
+                  null => kind,
+                },
+                body: SelectableText(
+                  item.body,
+                  style: theme.textTheme.bodyLarge,
+                ),
+              ),
+      ),
     );
   }
 }

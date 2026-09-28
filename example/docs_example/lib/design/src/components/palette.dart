@@ -2,8 +2,10 @@ import 'dart:math' as math;
 
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/components/masthead_action.dart';
+import 'package:docs_example/design/src/components/pending.dart';
 import 'package:docs_example/design/src/focus_return.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
+import 'package:docs_example/design/src/over_page.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
 import 'package:flutter/foundation.dart';
@@ -225,7 +227,9 @@ class AppPalette extends StatelessWidget {
               DecoratedBox(
                 decoration: BoxDecoration(border: Border(top: rule)),
               ),
-              Flexible(child: body),
+              // The answers change as the reader types: the panel's
+              // edge follows them instead of jumping.
+              Flexible(child: AppAnimatedBody(child: body)),
               if (footer != null)
                 DecoratedBox(
                   decoration: BoxDecoration(
@@ -467,8 +471,9 @@ class AppPalettePage<T> extends Page<T> {
 /// it is open ([_PaletteFocusTrap]) — Tab and Shift+Tab go round inside it,
 /// and Esc, wherever the focus is in it, reaches the route — and once it
 /// has closed, the focus is back where it was when it opened
-/// ([AppFocusReturn]).
-class AppPaletteRoute<T> extends PageRoute<T> with AppFocusReturn<T> {
+/// ([AppFocusReturn]); while it closes, a toast waits ([AppOverPage]).
+class AppPaletteRoute<T> extends PageRoute<T>
+    with AppFocusReturn<T>, AppOverPage<T> {
   new({
     required this.child,
     required this.barrierColor,

@@ -17,6 +17,7 @@ const _sections = [
   'Callouts and choices',
   'Scenario results',
   'Empty and error states',
+  'Transient states',
   'Code',
   'Docs page',
   'Toasts, sheets, dialogs',

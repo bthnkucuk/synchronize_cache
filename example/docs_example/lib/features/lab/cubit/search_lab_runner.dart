@@ -7,12 +7,17 @@ import 'package:docs_example/features/search/data/app_search.dart';
 import 'package:flutter/foundation.dart';
 import 'package:signals_core/signals_core.dart' show SignalOptions;
 
+/// What a run of the Search lab does — the button that started it shows
+/// its progress.
+enum SearchLabTask { generate, wipe, rebuild, optimize, verify }
+
 /// Where the Search lab's generator is: running or not, how far, and what
 /// the last run did.
 @immutable
 final class SearchLabRun {
   const new({
     this.running = false,
+    this.task,
     this.stopping = false,
     this.written = 0,
     this.target = 0,
@@ -23,6 +28,14 @@ final class SearchLabRun {
 
   /// Whether a run is going on right now.
   final bool running;
+
+  /// What the run going on does; `null` while none is.
+  final SearchLabTask? task;
+
+  /// Whether a run of [task] is going on — of [target] items, for a
+  /// generator run.
+  bool runs(SearchLabTask task, {int? target}) =>
+      running && this.task == task && (target == null || this.target == target);
 
   /// Whether Stop was pressed and the run is finishing its batch.
   final bool stopping;
@@ -54,6 +67,8 @@ final class SearchLabRun {
 
   SearchLabRun copyWith({
     bool? running,
+    SearchLabTask? task,
+    bool dropTask = false,
     bool? stopping,
     int? written,
     int? target,
@@ -63,6 +78,7 @@ final class SearchLabRun {
     bool? indexWhileWriting,
   }) => SearchLabRun(
     running: running ?? this.running,
+    task: dropTask ? null : task ?? this.task,
     stopping: stopping ?? this.stopping,
     written: written ?? this.written,
     target: target ?? this.target,
@@ -75,6 +91,7 @@ final class SearchLabRun {
   bool operator ==(Object other) =>
       other is SearchLabRun &&
       other.running == running &&
+      other.task == task &&
       other.stopping == stopping &&
       other.written == written &&
       other.target == target &&
@@ -85,6 +102,7 @@ final class SearchLabRun {
   @override
   int get hashCode => Object.hash(
     running,
+    task,
     stopping,
     written,
     target,
@@ -141,7 +159,9 @@ final class SearchLabRunner extends CubitSignal<SearchLabRun> {
   /// pays for, the indexing is what the engine pays for, and the engine
   /// would have done it on its own a debounce later. `indexNow()` only
   /// means "and tell me when you are finished".
-  Future<void> generate(int count) => _run(target: count, () async {
+  Future<void> generate(
+    int count,
+  ) => _run(SearchLabTask.generate, target: count, () async {
     final indexWhileWriting = value.indexWhileWriting;
     Future<LabInsertReport> write() => _data.generate(
       count: count,
@@ -172,7 +192,7 @@ final class SearchLabRunner extends CubitSignal<SearchLabRun> {
   });
 
   /// Deletes every generated row and lets the engine notice.
-  Future<void> wipe() => _run(() async {
+  Future<void> wipe() => _run(SearchLabTask.wipe, () async {
     final deleted = await _data.wipe();
     final stats = await _search.indexNow();
     return 'Lab rows deleted in ${_ms(deleted)}; the DELETE triggers queued '
@@ -181,7 +201,7 @@ final class SearchLabRunner extends CubitSignal<SearchLabRun> {
 
   /// Throws the documents away and builds them again from the rows, beside
   /// the live index.
-  Future<void> rebuild() => _run(() async {
+  Future<void> rebuild() => _run(SearchLabTask.rebuild, () async {
     final stats = await _search.rebuild();
     return 'Every document built again beside the live one and swapped in: '
         '${stats.indexed} written, ${stats.failed} failed. Searching kept '
@@ -189,7 +209,7 @@ final class SearchLabRunner extends CubitSignal<SearchLabRun> {
   });
 
   /// Merges each kind's index into one b-tree.
-  Future<void> optimize() => _run(() async {
+  Future<void> optimize() => _run(SearchLabTask.optimize, () async {
     final watch = Stopwatch()..start();
     await _search.optimize();
     return 'Index merged in ${_ms(watch.elapsed)}. Searches are as fast as '
@@ -197,7 +217,7 @@ final class SearchLabRunner extends CubitSignal<SearchLabRun> {
   });
 
   /// Asks SQLite whether the index tables are sound.
-  Future<void> verify() => _run(() async {
+  Future<void> verify() => _run(SearchLabTask.verify, () async {
     final damaged = await _search.verify();
     return damaged.isEmpty
         ? 'Every kind checked out sound.'
@@ -212,21 +232,28 @@ final class SearchLabRunner extends CubitSignal<SearchLabRun> {
 
   /// [target] is how many items the run will write, so the progress is
   /// already 0 of that many at the first report rather than unknown.
-  Future<void> _run(Future<String> Function() action, {int target = 0}) {
+  Future<void> _run(
+    SearchLabTask task,
+    Future<String> Function() action, {
+    int target = 0,
+  }) {
     if (isClosed || value.running) return Future.value();
     return _current = _runNow(
+      task,
       action,
       target: target,
     ).whenComplete(() => _current = null);
   }
 
   Future<void> _runNow(
+    SearchLabTask task,
     Future<String> Function() action, {
     required int target,
   }) async {
     emit(
       value.copyWith(
         running: true,
+        task: task,
         stopping: false,
         written: 0,
         target: target,
@@ -252,6 +279,7 @@ final class SearchLabRunner extends CubitSignal<SearchLabRun> {
     emit(
       value.copyWith(
         running: false,
+        dropTask: true,
         stopping: false,
         target: 0,
         report: report,

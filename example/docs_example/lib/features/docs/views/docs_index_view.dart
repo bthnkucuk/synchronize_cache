@@ -44,7 +44,9 @@ final class DocsIndexRoute extends AppRoute with RouteSeo {
 /// first paragraph.
 ///
 /// The list builds a row when it shows it, from the manifest's rows
-/// ([DocsManifest.rows]).
+/// ([DocsManifest.rows]). It waits for the pages and their paragraphs
+/// together ([AppPending]): a row never shows without its paragraph and
+/// grows when it comes, pushing every row below it down.
 final class const DocsIndexView({super.key}) extends StatelessWidget {
   @override
   Widget build(BuildContext context) => BlocSignalProvider<DocsOverviewCubit>(
@@ -62,57 +64,61 @@ final class const DocsIndexView({super.key}) extends StatelessWidget {
                 _ => const <DocsListRow>[],
               };
               final failed = manifest is LoadFailed<DocsManifest>;
-              return DefaultTextStyle.merge(
-                style: Theme.of(context).textTheme.bodyMedium,
-                child: SuperListView.builder(
-                  padding: const .fromLTRB(
-                    AppTokens.spaceXl,
-                    AppTokens.spaceLg,
-                    AppTokens.spaceXl,
-                    AppTokens.space2xl,
+              return AppPending(
+                pending: manifest is Loading || overview is Loading,
+                label: 'Loading the pages',
+                builder: (context) => DefaultTextStyle.merge(
+                  style: Theme.of(context).textTheme.bodyMedium,
+                  child: SuperListView.builder(
+                    padding: const .fromLTRB(
+                      AppTokens.spaceXl,
+                      AppTokens.spaceLg,
+                      AppTokens.spaceXl,
+                      AppTokens.space2xl,
+                    ),
+                    itemCount: 1 + (failed ? 1 : rows.length),
+                    itemBuilder: (context, index) {
+                      if (index == 0) return const _Head();
+                      if (failed) {
+                        return Padding(
+                          padding: const .only(top: AppTokens.spaceLg),
+                          child: AppEmptyState.error(
+                            title: 'The pages could not be read',
+                            action: TextButton(
+                              onPressed: () =>
+                                  context.read<DocsManifestCubit>().load(),
+                              child: const Text('Try again'),
+                            ),
+                          ),
+                        );
+                      }
+                      return switch (rows[index - 1]) {
+                        DocsGroupRow(:final name, :final pages) => Padding(
+                          key: ValueKey('group $name'),
+                          padding: const .only(top: AppTokens.spaceLg),
+                          child: AppSectionHeader(
+                            title: name,
+                            count: pages,
+                            dense: true,
+                          ),
+                        ),
+                        DocsPageRow(:final page) => AppListRow(
+                          key: ValueKey('page ${page.slug}'),
+                          title: Text(page.title),
+                          subtitle: switch (descriptions[page.slug]) {
+                            final description? when description.isNotEmpty =>
+                              Text(description),
+                            _ => null,
+                          },
+                          onTap: () => unawaited(
+                            DI.coordinator.navigate(
+                              DocsPageRoute(slug: page.slug),
+                            ),
+                          ),
+                        ),
+                      };
+                    },
                   ),
-                  itemCount: 1 + (failed ? 1 : rows.length),
-                  itemBuilder: (context, index) {
-                    if (index == 0) return const _Head();
-                    if (failed) {
-                      return Padding(
-                        padding: const .only(top: AppTokens.spaceLg),
-                        child: AppEmptyState.error(
-                          title: 'The pages could not be read',
-                          action: TextButton(
-                            onPressed: () =>
-                                context.read<DocsManifestCubit>().load(),
-                            child: const Text('Try again'),
-                          ),
-                        ),
-                      );
-                    }
-                    return switch (rows[index - 1]) {
-                      DocsGroupRow(:final name, :final pages) => Padding(
-                        key: ValueKey('group $name'),
-                        padding: const .only(top: AppTokens.spaceLg),
-                        child: AppSectionHeader(
-                          title: name,
-                          count: pages,
-                          dense: true,
-                        ),
-                      ),
-                      DocsPageRow(:final page) => AppListRow(
-                        key: ValueKey('page ${page.slug}'),
-                        title: Text(page.title),
-                        subtitle: switch (descriptions[page.slug]) {
-                          final description? when description.isNotEmpty =>
-                            Text(description),
-                          _ => null,
-                        },
-                        onTap: () => unawaited(
-                          DI.coordinator.navigate(
-                            DocsPageRoute(slug: page.slug),
-                          ),
-                        ),
-                      ),
-                    };
-                  },
                 ),
               );
             },

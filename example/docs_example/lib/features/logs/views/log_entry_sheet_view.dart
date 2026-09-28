@@ -7,6 +7,7 @@ import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/core/loadable.dart';
+import 'package:docs_example/core/loadable_view.dart';
 import 'package:docs_example/core/message/message_sink.dart';
 import 'package:docs_example/database/device_database.dart';
 import 'package:docs_example/design/design.dart';
@@ -72,32 +73,34 @@ final class LogEntrySheetView extends StatelessWidget {
         create: (_) =>
             LoadCubit<LogEntry?>(() => DI.logs.entry(id), name: 'LogEntryLoad')
               ..load(),
+        // Read from the device's database: within the design's delay the
+        // line is simply there.
         child: BlocSignalBuilder<LoadCubit<LogEntry?>, Loadable<LogEntry?>>(
-          builder: (context, entry) => switch (entry) {
-            Loaded(value: final entry?) => _Entry(entry: entry),
-            Loaded() => AppSheetLayout(
-              title: 'No such line',
-              body: Text(
-                'The log no longer has this line: it keeps the last '
-                '${groupDigits(LogStore.defaultKeep)}, and it may have been '
-                'cleared.',
-              ),
-            ),
-            LoadFailed(:final error) => AppSheetLayout(
+          builder: (context, entry) => LoadableView<LogEntry?>(
+            value: entry,
+            label: 'Loading the line',
+            loaded: (context, entry) => entry == null
+                ? AppSheetLayout(
+                    key: const ValueKey<Symbol>(#gone),
+                    title: 'No such line',
+                    body: Text(
+                      'The log no longer has this line: it keeps the last '
+                      '${groupDigits(LogStore.defaultKeep)}, and it may have '
+                      'been cleared.',
+                    ),
+                  )
+                : _Entry(key: const ValueKey<Symbol>(#line), entry: entry),
+            failed: (context, error) => AppSheetLayout(
               title: 'The line could not be read',
               body: Text('$error'),
             ),
-            Loading() => const Padding(
-              padding: .all(AppTokens.spaceXl),
-              child: Center(child: CircularProgressIndicator()),
-            ),
-          },
+          ),
         ),
       );
 }
 
 class _Entry extends StatelessWidget {
-  const new({required this.entry});
+  const new({super.key, required this.entry});
 
   final LogEntry entry;
 

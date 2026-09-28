@@ -153,26 +153,30 @@ class _EditConflict extends StatelessWidget {
       scrollable: true,
       icon: const Icon(LucideIcons.gitMerge),
       title: const Text('Changed here and elsewhere'),
-      content: Column(
-        crossAxisAlignment: .stretch,
-        mainAxisSize: .min,
-        children: [
-          Text(
-            '“${local.title}” was changed on this device and, meanwhile, '
-            'on another one. Nothing is lost while you decide.',
-          ),
-          const SizedBox(height: AppTokens.spaceMd),
-          DiffViewer(local: local, server: server),
-          if (state.merging) ...[
-            const SizedBox(height: AppTokens.spaceMd),
-            MergeEditor(
-              local: local,
-              server: server,
-              merged: merged,
-              onChanged: cubit.pick,
+      // The merge editor opens under the versions: the dialog grows to it
+      // over the design's duration instead of jumping.
+      content: AppAnimatedBody(
+        child: Column(
+          crossAxisAlignment: .stretch,
+          mainAxisSize: .min,
+          children: [
+            Text(
+              '“${local.title}” was changed on this device and, meanwhile, '
+              'on another one. Nothing is lost while you decide.',
             ),
+            const SizedBox(height: AppTokens.spaceMd),
+            DiffViewer(local: local, server: server),
+            if (state.merging) ...[
+              const SizedBox(height: AppTokens.spaceMd),
+              MergeEditor(
+                local: local,
+                server: server,
+                merged: merged,
+                onChanged: cubit.pick,
+              ),
+            ],
           ],
-        ],
+        ),
       ),
       actions: [
         OutlinedButton.icon(

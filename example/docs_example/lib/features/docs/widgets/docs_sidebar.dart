@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
 import 'package:docs_example/config/di.dart';
 import 'package:docs_example/core/loadable.dart';
+import 'package:docs_example/core/loadable_view.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/docs/cubit/docs_cubits.dart';
 import 'package:docs_example/features/docs/data/docs_source.dart';
@@ -27,17 +28,18 @@ final class DocsSidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) =>
       BlocSignalBuilder<DocsManifestCubit, Loadable<DocsManifest>>(
-        builder: (context, manifest) => switch (manifest) {
-          Loaded(value: final manifest) => _list(context, manifest),
-          LoadFailed() => AppEmptyState.error(
+        builder: (context, manifest) => LoadableView<DocsManifest>(
+          value: manifest,
+          label: 'Loading the pages',
+          loaded: _list,
+          failed: (context, _) => AppEmptyState.error(
             title: 'The pages could not be read',
             action: TextButton(
               onPressed: () => context.read<DocsManifestCubit>().load(),
               child: const Text('Try again'),
             ),
           ),
-          Loading() => const SizedBox.shrink(),
-        },
+        ),
       );
 
   Widget _list(BuildContext context, DocsManifest manifest) {
@@ -133,12 +135,15 @@ final class DocsPageLink extends StatelessWidget {
         onTap: onTap,
       ),
     );
-    final below = this.below;
-    if (below == null) return link;
+    // The current page's headings open under it, and close, over the
+    // design's duration: the rows below slide instead of jumping.
     return Column(
       crossAxisAlignment: .stretch,
       mainAxisSize: .min,
-      children: [link, below],
+      children: [
+        link,
+        AppAnimatedBody(child: below ?? const SizedBox.shrink()),
+      ],
     );
   }
 }

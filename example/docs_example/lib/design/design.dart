@@ -25,7 +25,12 @@
 ///   presented with [AppSheet.page], [AppDialog.page] and [AppPalettePage];
 ///   the frame of a screen is its layout route's, from [AppMasthead],
 ///   [AppNavRail] and [AppBottomBar];
-/// - icons are `lucide_icons_flutter`'s, nowhere `Icons.*`.
+/// - icons are `lucide_icons_flutter`'s, nowhere `Icons.*`;
+/// - what is on its way — a read, a sync, a button's work — is shown through
+///   [AppPending], [AppSettled], [AppPendingBuilder] or [AppBusyButton] with
+///   [AppButtonProgress], never a spinner of a screen's own; a surface whose
+///   content changes height is an [AppAnimatedBody] (DESIGN.md, "Transient
+///   states").
 ///
 /// Two pieces of the design are libraries of their own, which the web
 /// build loads on demand and so this file does not export: the gallery
@@ -52,6 +57,14 @@ export 'src/components/palette.dart'
         AppPalettePage,
         AppPaletteRoute,
         AppSearchTrigger;
+export 'src/components/pending.dart'
+    show
+        AppAnimatedBody,
+        AppBusyButton,
+        AppButtonProgress,
+        AppPending,
+        AppPendingBuilder,
+        AppSettled;
 export 'src/components/result_row.dart' show AppResultRow, AppResultState;
 export 'src/components/search_mark.dart' show AppSearchMark;
 export 'src/components/section_header.dart'
@@ -81,6 +94,7 @@ export 'src/hard_shadow.dart'
     show AppDecorations, AppHardShadowBorder, AppHardShadowInputBorder;
 export 'src/navigation.dart'
     show AppBottomBar, AppDestination, AppMasthead, AppNavRail;
+export 'src/over_page.dart' show AppOverPage;
 export 'src/scroll_behavior.dart' show AppScrollBehavior;
 export 'src/sheet.dart'
     show AppSheet, AppSheetLayout, AppSheetPage, AppSheetRoute, AppSheetSurface;

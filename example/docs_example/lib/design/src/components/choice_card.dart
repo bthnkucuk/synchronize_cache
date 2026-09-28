@@ -1,4 +1,5 @@
 import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/components/pending.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
@@ -12,6 +13,10 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 /// Unselected, a sheet with an ink outline and an empty square; selected,
 /// the highlighter yellow with a checked square and a small hard shadow.
 /// Put two side by side in a `Row` of `Expanded`s, or several in a `Wrap`.
+///
+/// A choice that starts work — the user to sign in as — is [selected] at
+/// once, and [busy] once the work shows ([AppPendingBuilder]): its square
+/// is then a small spinner, in place ([AppButtonProgress]).
 class AppChoiceCard extends StatelessWidget {
   const new({
     super.key,
@@ -21,6 +26,7 @@ class AppChoiceCard extends StatelessWidget {
     this.value,
     this.icon,
     this.valueMaxLines = 3,
+    this.busy = false,
   });
 
   /// What the option is: "Local", "Server", a user's name. Printed as an
@@ -36,6 +42,9 @@ class AppChoiceCard extends StatelessWidget {
   final VoidCallback? onTap;
   final int valueMaxLines;
 
+  /// Whether the work this choice started shows: a spinner in its square.
+  final bool busy;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -49,10 +58,17 @@ class AppChoiceCard extends StatelessWidget {
       child: Row(
         crossAxisAlignment: .start,
         children: [
-          Icon(
-            selected ? LucideIcons.squareCheck : LucideIcons.square,
-            size: 18,
-            color: enabled ? ink : colors.inkDisabled,
+          IconTheme.merge(
+            data: IconThemeData(
+              size: 18,
+              color: enabled || busy ? ink : colors.inkDisabled,
+            ),
+            child: AppButtonProgress(
+              busy: busy,
+              child: Icon(
+                selected ? LucideIcons.squareCheck : LucideIcons.square,
+              ),
+            ),
           ),
           const SizedBox(width: AppTokens.spaceSm),
           Expanded(

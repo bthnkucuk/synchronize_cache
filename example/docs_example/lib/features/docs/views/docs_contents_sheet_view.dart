@@ -96,47 +96,53 @@ final class DocsContentsSheetView extends StatelessWidget {
       child: BlocSignalBuilder<DocsManifestCubit, Loadable<DocsManifest>>(
         builder: (context, manifest) =>
             BlocSignalBuilder<DocPageCubit, Loadable<DocPage>>(
-              builder: (context, page) {
-                final colors = AppColors.of(context);
-                final eyebrow = AppTypography.of(context).eyebrow
-                    .copyWith(color: colors.inkMuted);
-                return AppSheetLayout(
-                  title: 'Contents',
-                  subtitle: manifest is Loaded<DocsManifest>
-                      ? manifest.value[slug]?.label
-                      : null,
-                  body: Column(
-                    crossAxisAlignment: .stretch,
-                    children: [
-                      if (page case Loaded(value: final page)
-                          when page.outline.isNotEmpty) ...[
-                        Text('ON THIS PAGE', style: eyebrow),
-                        const SizedBox(height: AppTokens.spaceXs),
-                        DocOutline(
-                          page: page,
-                          route: _page,
-                          shrinkWrap: true,
-                          onSelect: _showHeading,
-                        ),
+              // The page's headings and the list of pages come together:
+              // within the design's delay they are simply there.
+              builder: (context, page) => AppPending(
+                pending: manifest is Loading || page is Loading,
+                label: 'Loading the contents',
+                builder: (context) {
+                  final colors = AppColors.of(context);
+                  final eyebrow = AppTypography.of(context).eyebrow
+                      .copyWith(color: colors.inkMuted);
+                  return AppSheetLayout(
+                    title: 'Contents',
+                    subtitle: manifest is Loaded<DocsManifest>
+                        ? manifest.value[slug]?.label
+                        : null,
+                    body: Column(
+                      crossAxisAlignment: .stretch,
+                      children: [
+                        if (page case Loaded(value: final page)
+                            when page.outline.isNotEmpty) ...[
+                          Text('ON THIS PAGE', style: eyebrow),
+                          const SizedBox(height: AppTokens.spaceXs),
+                          DocOutline(
+                            page: page,
+                            route: _page,
+                            shrinkWrap: true,
+                            onSelect: _showHeading,
+                          ),
+                        ],
+                        if (manifest case Loaded(value: final manifest))
+                          for (final row in manifest.rows)
+                            switch (row) {
+                              DocsGroupRow(:final name) => DocsGroupLabel(
+                                name,
+                                key: ValueKey('group $name'),
+                              ),
+                              DocsPageRow(:final page) => DocsPageLink(
+                                key: ValueKey('page ${page.slug}'),
+                                page: page,
+                                selected: page.slug == slug,
+                                onTap: () => _openPage(page),
+                              ),
+                            },
                       ],
-                      if (manifest case Loaded(value: final manifest))
-                        for (final row in manifest.rows)
-                          switch (row) {
-                            DocsGroupRow(:final name) => DocsGroupLabel(
-                              name,
-                              key: ValueKey('group $name'),
-                            ),
-                            DocsPageRow(:final page) => DocsPageLink(
-                              key: ValueKey('page ${page.slug}'),
-                              page: page,
-                              selected: page.slug == slug,
-                              onTap: () => _openPage(page),
-                            ),
-                          },
-                    ],
-                  ),
-                );
-              },
+                    ),
+                  );
+                },
+              ),
             ),
       ),
     );

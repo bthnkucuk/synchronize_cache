@@ -16,6 +16,12 @@ import 'package:search_engine/search_engine.dart';
 /// because the point of the sizes is to type a query straight afterwards
 /// and feel the difference. Both drive the session's one
 /// [SearchLabRunner]; this widget only draws it.
+///
+/// A run is a transient state ([AppSettled]): one that ends within the
+/// design's delay — a hundred rows — changes nothing but the line under the
+/// buttons; one that lasts disables them, shows its progress in the button
+/// that started it ([AppButtonProgress]) and enables Stop, which is always
+/// there — nothing appears beside the buttons or under them.
 final class LabGeneratorBar extends StatelessWidget {
   const new({super.key, required this.session, this.dense = false});
 
@@ -28,6 +34,8 @@ final class LabGeneratorBar extends StatelessWidget {
   /// `100000` as `100k`, which is what the buttons have room for.
   static String sizeLabel(int size) =>
       size >= 1000 ? '+${size ~/ 1000}k' : '+$size';
+
+  static bool _running(SearchLabRun run) => run.running;
 
   @override
   Widget build(BuildContext context) {
@@ -42,82 +50,89 @@ final class LabGeneratorBar extends StatelessWidget {
       },
       child: BlocSignalBuilder<SearchLabRunner, SearchLabRun>(
         bloc: runner,
-        builder: (context, run) => Column(
-          crossAxisAlignment: .stretch,
-          children: [
-            if (!dense) ...[
-              Text(
-                'Generated rows: $labMixDescription. Every ${markerEvery}th '
-                'item contains "$markerWord", so the hit count is known in '
-                'advance. A hundred thousand takes minutes in a browser — '
-                'the app stays usable, and Stop ends the run after the '
-                'batch it is writing.',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: colors.inkMuted,
-                ),
-              ),
-              // A list tile inks on the nearest Material: its own, over
-              // the card.
-              Material(
-                type: MaterialType.transparency,
-                child: SwitchListTile(
-                  contentPadding: .zero,
-                  value: run.indexWhileWriting,
-                  onChanged: run.running
-                      ? null
-                      : (enabled) =>
-                            runner.setIndexWhileWriting(enabled: enabled),
-                  title: Text(
-                    run.indexWhileWriting
-                        ? 'Indexing while the rows go in'
-                        : 'Indexing paused until the rows are in',
-                  ),
-                  subtitle: const Text(
-                    'On, every batch sets off an indexing pass and a search '
-                    'finds the rows as they arrive. Off, withoutIndexing() '
-                    'holds the engine back and the whole lot is indexed once '
-                    'at the end — faster, but nothing is findable until it is '
-                    'done.',
+        builder: (context, now) => AppSettled<SearchLabRun>(
+          value: now,
+          isPending: _running,
+          builder: (context, run) => Column(
+            crossAxisAlignment: .stretch,
+            children: [
+              if (!dense) ...[
+                Text(
+                  'Generated rows: $labMixDescription. Every ${markerEvery}th '
+                  'item contains "$markerWord", so the hit count is known in '
+                  'advance. A hundred thousand takes minutes in a browser — '
+                  'the app stays usable, and Stop ends the run after the '
+                  'batch it is writing.',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: colors.inkMuted,
                   ),
                 ),
-              ),
-            ],
-            Wrap(
-              spacing: AppTokens.spaceSm,
-              runSpacing: AppTokens.spaceSm,
-              crossAxisAlignment: .center,
-              children: [
-                for (final size in labBulkSizes)
-                  FilledButton.tonal(
+                // A list tile inks on the nearest Material: its own, over
+                // the card.
+                Material(
+                  type: MaterialType.transparency,
+                  child: SwitchListTile(
+                    contentPadding: .zero,
+                    value: run.indexWhileWriting,
+                    onChanged: run.running
+                        ? null
+                        : (enabled) =>
+                              runner.setIndexWhileWriting(enabled: enabled),
+                    title: Text(
+                      run.indexWhileWriting
+                          ? 'Indexing while the rows go in'
+                          : 'Indexing paused until the rows are in',
+                    ),
+                    subtitle: const Text(
+                      'On, every batch sets off an indexing pass and a search '
+                      'finds the rows as they arrive. Off, withoutIndexing() '
+                      'holds the engine back and the whole lot is indexed once '
+                      'at the end — faster, but nothing is findable until it is '
+                      'done.',
+                    ),
+                  ),
+                ),
+              ],
+              Wrap(
+                spacing: AppTokens.spaceSm,
+                runSpacing: AppTokens.spaceSm,
+                crossAxisAlignment: .center,
+                children: [
+                  for (final size in labBulkSizes)
+                    FilledButton.tonal(
+                      onPressed: run.running
+                          ? null
+                          : () => unawaited(runner.generate(size)),
+                      child: AppButtonProgress(
+                        busy: run.runs(SearchLabTask.generate, target: size),
+                        value: run.progress,
+                        child: Text(sizeLabel(size)),
+                      ),
+                    ),
+                  OutlinedButton.icon(
                     onPressed: run.running
                         ? null
-                        : () => unawaited(runner.generate(size)),
-                    child: Text(sizeLabel(size)),
+                        : () => unawaited(runner.wipe()),
+                    icon: AppButtonProgress(
+                      busy: run.runs(SearchLabTask.wipe),
+                      child: const Icon(LucideIcons.eraser),
+                    ),
+                    label: const Text('Wipe lab data'),
                   ),
-                OutlinedButton.icon(
-                  onPressed: run.running
-                      ? null
-                      : () => unawaited(runner.wipe()),
-                  icon: const Icon(LucideIcons.eraser),
-                  label: const Text('Wipe lab data'),
-                ),
-                if (run.running)
+                  // Always there, so a run that starts moves nothing: enabled
+                  // while one runs, until it was pressed.
                   TextButton(
-                    onPressed: run.stopping ? null : runner.stop,
-                    child: Text(run.stopping ? 'Stopping…' : 'Stop'),
+                    onPressed: run.running && !run.stopping
+                        ? runner.stop
+                        : null,
+                    child: const Text('Stop'),
                   ),
-              ],
-            ),
-            if (run.running) ...[
-              const SizedBox(height: AppTokens.spaceSm),
-              LinearProgressIndicator(
-                value: run.progress,
-                semanticsLabel: 'Writing rows',
+                ],
               ),
+              const SizedBox(height: AppTokens.spaceXs),
+              _Line(run: run),
             ],
-            const SizedBox(height: AppTokens.spaceXs),
-            _Line(run: run),
-          ],
+          ),
         ),
       ),
     );
