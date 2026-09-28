@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/components/highlighter.dart'
+    deferred as highlighter;
 import 'package:docs_example/design/src/components/status.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/theme.dart';
@@ -9,7 +11,6 @@ import 'package:docs_example/design/src/typography.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:markdown_widget/markdown_widget.dart' show highLightSpans;
 
 /// A block of code, printed on its own sheet: a header strip with the
 /// language stamped on it and a Copy button, then the code in JetBrains
@@ -22,6 +23,12 @@ import 'package:markdown_widget/markdown_widget.dart' show highLightSpans;
 /// A piece of code is highlighted once for the whole app: a block built
 /// again — scrolled back into view, laid out ahead of the reader, shown in
 /// the other theme — only colors what the highlighter found the first time.
+///
+/// The highlighter is a part of its own on the web — it knows 190
+/// languages, a fifth of the app — downloaded the first time a block in a
+/// language it knows is built: until it is there, the code is in plain
+/// ink, and it takes its colors when it arrives. The text, its font and so
+/// its layout are the same either way.
 class AppCodeBlock extends StatefulWidget {
   const new({
     super.key,
@@ -41,6 +48,18 @@ class AppCodeBlock extends StatefulWidget {
   final String? title;
   final bool copyable;
 
+  /// Loads the highlighter now instead of when the first block is built:
+  /// what a native build does before its first frame, where the code is in
+  /// the binary and this completes at once. A download that fails leaves
+  /// the blocks in plain ink, and the next block built tries again.
+  static Future<void> loadHighlighter() => _Highlighter.load();
+
+  /// Makes the blocks behave as before the highlighter arrived — plain ink,
+  /// then its colors once [loadHighlighter] has completed again — for a
+  /// test of that first visit. The code itself stays loaded.
+  @visibleForTesting
+  static void debugForgetHighlighter() => _Highlighter.forget();
+
   @override
   State<AppCodeBlock> createState() => _AppCodeBlockState();
 }
@@ -57,10 +76,37 @@ class _AppCodeBlockState extends State<AppCodeBlock> {
   List<InlineSpan>? _spans;
 
   @override
+  void initState() {
+    super.initState();
+    // Colors once the highlighter is there; the first block with a
+    // language it knows asks for it — a stack trace or a mermaid chart is
+    // plain text, and downloads nothing.
+    _Highlighter.ready.addListener(_highlighterArrived);
+    _askForHighlighter();
+  }
+
+  @override
+  void didUpdateWidget(AppCodeBlock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.language != widget.language) _askForHighlighter();
+  }
+
+  void _askForHighlighter() {
+    if (_Highlighter.ready.value) return;
+    if (AppSyntax.languageOf(widget.language) == null) return;
+    unawaited(_Highlighter.load());
+  }
+
+  @override
   void dispose() {
+    _Highlighter.ready.removeListener(_highlighterArrived);
     _copiedTimer?.cancel();
     _scroll.dispose();
     super.dispose();
+  }
+
+  void _highlighterArrived() {
+    if (mounted) setState(() {});
   }
 
   String get _text => widget.code.replaceAll(_trailingSpace, '');
@@ -81,7 +127,9 @@ class _AppCodeBlockState extends State<AppCodeBlock> {
   /// highlighting of it ([_Highlighting.of]), colored once per theme.
   List<InlineSpan> _highlighted(AppColors colors, TextStyle font) {
     final language = AppSyntax.languageOf(widget.language);
-    if (language == null) return [TextSpan(text: _text)];
+    if (language == null || !_Highlighter.ready.value) {
+      return [TextSpan(text: _text)];
+    }
     final highlighting = _Highlighting.of(_text, language);
     final spans = _spans;
     if (spans != null &&
@@ -233,7 +281,7 @@ abstract final class AppSyntax {
   @visibleForTesting
   static int get highlighterRuns => _Highlighting.runs;
 
-  /// highlight.js class names to styles, for [highLightSpans].
+  /// highlight.js class names to styles, for the highlighter.
   static Map<String, TextStyle> theme(AppColors c) {
     final keyword = TextStyle(color: c.infoText, fontWeight: .w700);
     final string = TextStyle(color: c.positiveText);
@@ -374,7 +422,9 @@ final class _Highlighting {
     }
 
     try {
-      highLightSpans(code, language: language, theme: _markers).forEach(read);
+      highlighter
+          .highlight(code, language: language, theme: _markers)
+          .forEach(read);
     } on Object {
       return _Highlighting._([(code, null)]);
     }
@@ -382,7 +432,7 @@ final class _Highlighting {
   }
 
   /// The runs in the syntax colors of [colors], in [font]: what
-  /// `highLightSpans` makes with the same theme and style.
+  /// markdown_widget's `highLightSpans` makes with the same theme and style.
   List<InlineSpan> spans(AppColors colors, TextStyle font) {
     final styles = {
       for (final MapEntry(:key, :value) in AppSyntax.theme(colors).entries)
@@ -392,5 +442,31 @@ final class _Highlighting {
       for (final (text, name) in _runs)
         TextSpan(text: text, style: name == null ? null : styles[name]),
     ];
+  }
+}
+
+/// The highlighter's part ([highlighter]): loaded once for the whole app,
+/// by the first block built — or by [AppCodeBlock.loadHighlighter].
+abstract final class _Highlighter {
+  /// Whether the highlighter is there. The blocks on screen listen, and
+  /// take their colors when it arrives.
+  static final ready = ValueNotifier<bool>(false);
+
+  static Future<void>? _loading;
+
+  /// Loads the highlighter — once; when it is there, a future of the
+  /// caller's own zone, not the one it was downloaded in.
+  static Future<void> load() => ready.value
+      ? Future<void>.value()
+      : _loading ??= highlighter.loadLibrary().then(
+          (_) => ready.value = true,
+          // Offline: the blocks stay in plain ink, and the next one built
+          // asks again.
+          onError: (Object _) => _loading = null,
+        );
+
+  static void forget() {
+    _loading = null;
+    ready.value = false;
   }
 }

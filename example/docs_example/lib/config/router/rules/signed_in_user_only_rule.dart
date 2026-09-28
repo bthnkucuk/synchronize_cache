@@ -1,5 +1,6 @@
 import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
+import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
 import 'package:zenrouter/zenrouter.dart';
 

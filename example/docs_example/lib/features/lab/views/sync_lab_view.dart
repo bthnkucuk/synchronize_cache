@@ -11,6 +11,7 @@ import 'package:docs_example/features/demo/widgets/demo_page_header.dart';
 import 'package:docs_example/features/lab/cubit/scenarios_cubit.dart';
 import 'package:docs_example/features/lab/data/scenarios/sync_scenarios.dart';
 import 'package:docs_example/features/lab/widgets/scenario_rows.dart';
+import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';

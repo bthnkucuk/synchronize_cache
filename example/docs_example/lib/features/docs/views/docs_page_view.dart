@@ -5,6 +5,7 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/core/deferred_part.dart';
 import 'package:docs_example/core/links.dart';
 import 'package:docs_example/core/loadable.dart';
 import 'package:docs_example/design/design.dart';
@@ -12,12 +13,13 @@ import 'package:docs_example/features/docs/cubit/docs_cubits.dart';
 import 'package:docs_example/features/docs/data/docs_source.dart';
 import 'package:docs_example/features/docs/model/doc_link.dart';
 import 'package:docs_example/features/docs/model/doc_page.dart';
+import 'package:docs_example/features/docs/views/doc_blocks.dart'
+    deferred as doc_blocks;
 import 'package:docs_example/features/docs/views/docs_index_view.dart';
 import 'package:docs_example/features/docs/views/docs_view.dart';
 import 'package:docs_example/features/docs/widgets/doc_outline.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:markdown_widget/markdown_widget.dart';
 import 'package:signals_core/signals_core.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 import 'package:zenrouter/zenrouter.dart';
@@ -88,17 +90,31 @@ final class DocsPageRoute extends AppRoute {
 
 /// `/docs/:slug`: a page of the documentation — loading, missing, or the
 /// [DocArticle].
+///
+/// The page's text is rendered by markdown_widget, whose code blocks bring
+/// a highlighter of 190 languages: a part of its own on the web
+/// ([renderer]), asked for together with the page and waited for with it —
+/// the first page opened downloads it, the others find it there.
 final class DocsPageView extends StatelessWidget {
   const new({super.key, required this.route});
 
   final DocsPageRoute route;
 
+  /// The pages' renderer ([doc_blocks]).
+  static final renderer = DeferredPart(
+    'the docs renderer',
+    doc_blocks.loadLibrary,
+  );
+
   @override
   Widget build(BuildContext context) => BlocSignalProvider<DocPageCubit>(
-    create: (_) => DocPageCubit(DI.docs, route.slug)..load(),
+    create: (_) {
+      renderer.request();
+      return DocPageCubit(DI.docs, route.slug)..load();
+    },
     child: BlocSignalBuilder<DocPageCubit, Loadable<DocPage>>(
       builder: (context, page) => switch (page) {
-        Loading() => const Center(child: CircularProgressIndicator()),
+        Loading() => const _Loading(),
         LoadFailed() => AppEmptyState.error(
           title: 'There is no page "${route.slug}"',
           message: 'The address may be mistyped, or the page may have moved.',
@@ -108,20 +124,45 @@ final class DocsPageView extends StatelessWidget {
             child: const Text('All pages'),
           ),
         ),
-        Loaded(value: final page) =>
-          BlocSignalBuilder<DocsManifestCubit, Loadable<DocsManifest>>(
-            builder: (context, manifest) => DocArticle(
-              route: route,
-              page: page,
-              manifest: switch (manifest) {
-                Loaded(value: final manifest) => manifest,
-                _ => DocsManifest(const []),
-              },
+        Loaded(value: final page) => ListenableBuilder(
+          listenable: renderer,
+          builder: (context, _) => switch (renderer.state) {
+            PartLoaded() =>
+              BlocSignalBuilder<DocsManifestCubit, Loadable<DocsManifest>>(
+                builder: (context, manifest) => DocArticle(
+                  route: route,
+                  page: page,
+                  manifest: switch (manifest) {
+                    Loaded(value: final manifest) => manifest,
+                    _ => DocsManifest(const []),
+                  },
+                ),
+              ),
+            PartFailed(:final failure) => AppEmptyState.error(
+              title: failure.localized,
+              message:
+                  'The page is here; what shows it did not arrive. '
+                  'Check the connection, and try again.',
+              action: FilledButton(
+                onPressed: renderer.request,
+                child: const Text('Try again'),
+              ),
             ),
-          ),
+            PartIdle() || PartLoading() => const _Loading(),
+          },
+        ),
       },
     ),
   );
+}
+
+/// A page, or what shows it, on its way.
+class _Loading extends StatelessWidget {
+  const new();
+
+  @override
+  Widget build(BuildContext context) =>
+      const Center(child: CircularProgressIndicator());
 }
 
 /// A parsed page: its blocks in a sliver list — one block of the markdown
@@ -206,21 +247,22 @@ class _DocArticleState extends State<DocArticle> {
     super.dispose();
   }
 
+  /// The page's blocks, from the renderer — which [DocsPageView] waited
+  /// for before it built this.
   void _buildBlocks() {
-    var toc = <Toc>[];
-    final blocks = AppMarkdownStyle.generator().buildWidgets(
+    final (:blocks, headings: headingBlocks) = doc_blocks.buildDocBlocks(
+      context,
       widget.page.markdown,
-      config: AppMarkdownStyle.of(context, onLinkTap: _openLink),
-      onTocList: (list) => toc = list,
+      onLinkTap: _openLink,
     );
     // The same parser made both lists, so the n-th heading on screen is the
     // n-th heading of the page.
     final headings = widget.page.headings;
     final blockOf = <String, int>{};
     final outline = <(int, String)>[];
-    for (var i = 0; i < toc.length && i < headings.length; i++) {
+    for (var i = 0; i < headingBlocks.length && i < headings.length; i++) {
       final heading = headings[i];
-      final block = toc[i].widgetIndex;
+      final block = headingBlocks[i];
       blockOf[heading.anchor] = block;
       if (heading.level == 2 || heading.level == 3) {
         outline.add((block, heading.anchor));

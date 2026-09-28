@@ -8,7 +8,7 @@ import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/rules/close_overlays_rule.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/cubit/demo_window_cubit.dart';
-import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
+import 'package:docs_example/features/demo/views/demo_layout.dart';
 import 'package:docs_example/features/docs/views/docs_contents_sheet_view.dart';
 import 'package:docs_example/features/docs/views/docs_index_view.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';

@@ -9,6 +9,7 @@ import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
+import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/sync/cubit/clock_cubit.dart';
 import 'package:docs_example/features/sync/cubit/live_updates.dart';

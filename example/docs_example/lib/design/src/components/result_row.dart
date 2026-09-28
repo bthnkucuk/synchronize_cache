@@ -60,22 +60,9 @@ class AppResultRow extends StatelessWidget {
     final typo = AppTypography.of(context);
     final running = state == AppResultState.running;
 
-    final Widget stamp;
-    if (running && !AppMotion.reduced(context)) {
-      stamp = AppStamp(
-        state.label,
-        tone: state.tone,
-        leading: SizedBox.square(
-          dimension: 11,
-          child: CircularProgressIndicator(
-            strokeWidth: 2,
-            color: colors.stickerInk,
-          ),
-        ),
-      );
-    } else {
-      stamp = AppStamp(state.label, tone: state.tone, icon: state.icon);
-    }
+    final stamp = running
+        ? AppLoadingStamp(state.label)
+        : AppStamp(state.label, tone: state.tone, icon: state.icon);
 
     return AppCard(
       child: Column(

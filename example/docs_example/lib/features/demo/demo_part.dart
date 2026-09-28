@@ -1,0 +1,142 @@
+/// The demo app — everything under `/app` — as one library: the routes the
+/// site's router binds its URLs to, and what the site asks of the demo.
+///
+/// `config/router/module.dart` imports it `deferred as demo_part`, and
+/// nothing else in the main bundle imports it or anything only it uses. On
+/// the web dart2js puts it in a part of its own — the demo's screens, its
+/// session and user databases, the sync packages
+/// (`offline_first_sync_drift`, its REST transport, the socket wake
+/// listener) — which the browser downloads the first time a URL of `/app`
+/// is opened; the landing page and the docs never do. On Android and iOS it
+/// is in the binary like everything else, and the app loads it before its
+/// first frame.
+library;
+
+import 'dart:async';
+
+import 'package:docs_example/config/di.dart';
+import 'package:docs_example/config/router/app_route.dart';
+import 'package:docs_example/config/router/coordinator.dart';
+import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
+import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
+import 'package:docs_example/features/demo/views/demo_view.dart';
+import 'package:docs_example/features/lab/views/lab_view.dart';
+import 'package:docs_example/features/notes/views/notes_view.dart';
+import 'package:docs_example/features/search/views/search_tab_view.dart';
+import 'package:docs_example/features/session/cubit/session_cubit.dart';
+import 'package:docs_example/features/session/views/sign_in_view.dart';
+import 'package:docs_example/features/sync_log/views/sync_log_view.dart';
+import 'package:docs_example/features/todos/views/todos_view.dart';
+import 'package:flutter/widgets.dart';
+import 'package:zenrouter/zenrouter.dart';
+
+export 'package:docs_example/features/demo/views/close_tab_dialog_view.dart'
+    show CloseTabDialogRoute;
+export 'package:docs_example/features/lab/views/lab_new_item_sheet_view.dart'
+    show LabNewItemSheetRoute;
+export 'package:docs_example/features/lab/views/lab_view.dart' show LabTab;
+export 'package:docs_example/features/lab/views/search_lab_view.dart'
+    show SearchLabRoute;
+export 'package:docs_example/features/lab/views/sync_lab_view.dart'
+    show SyncLabRoute;
+export 'package:docs_example/features/lab/views/users_lab_view.dart'
+    show UsersLabRoute;
+export 'package:docs_example/features/notes/views/note_delete_dialog_view.dart'
+    show NoteDeleteDialogRoute;
+export 'package:docs_example/features/notes/views/note_detail_view.dart'
+    show NoteDetailRoute;
+export 'package:docs_example/features/notes/views/note_edit_sheet_view.dart'
+    show NoteEditSheetRoute;
+export 'package:docs_example/features/notes/views/note_new_sheet_view.dart'
+    show NoteNewSheetRoute;
+export 'package:docs_example/features/notes/views/notes_view.dart'
+    show NotesTab;
+export 'package:docs_example/features/search/views/search_item_sheet_view.dart'
+    show SearchItemSheetRoute;
+export 'package:docs_example/features/search/views/search_tab_view.dart'
+    show SearchTab;
+export 'package:docs_example/features/session/views/another_user_sheet_view.dart'
+    show AnotherUserSheetRoute;
+export 'package:docs_example/features/session/views/forget_user_dialog_view.dart'
+    show ForgetUserDialogRoute;
+export 'package:docs_example/features/session/views/sign_in_view.dart'
+    show SignInRoute;
+export 'package:docs_example/features/session/views/user_sheet_view.dart'
+    show UserSheetRoute;
+export 'package:docs_example/features/sync/views/item_sync_sheet_view.dart'
+    show ItemSyncSheetRoute;
+export 'package:docs_example/features/sync/views/sync_discard_dialog_view.dart'
+    show SyncDiscardDialogRoute;
+export 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart'
+    show SyncPanelSheetRoute;
+export 'package:docs_example/features/sync_log/views/sync_log_view.dart'
+    show SyncLogTab;
+export 'package:docs_example/features/todos/views/todo_conflict_dialog_view.dart'
+    show TodoConflictDialogRoute;
+export 'package:docs_example/features/todos/views/todo_delete_dialog_view.dart'
+    show TodoDeleteDialogRoute;
+export 'package:docs_example/features/todos/views/todo_detail_view.dart'
+    show TodoDetailRoute;
+export 'package:docs_example/features/todos/views/todo_edit_sheet_view.dart'
+    show TodoEditSheetRoute;
+export 'package:docs_example/features/todos/views/todo_new_sheet_view.dart'
+    show TodoNewSheetRoute;
+export 'package:docs_example/features/todos/views/todos_view.dart'
+    show TodosTab;
+
+/// Starts the demo in [module]'s app: the demo's sections, pinned in its
+/// window's tab strip in the order of `demoTabIds` — closing the only item
+/// tab goes back to its section.
+void start(AppRouteModule module) {
+  final tabs = module.demoTabs;
+  tabs.pin(
+    [TodosTab(), NotesTab(), SearchTab(), LabTab(), SyncLogTab()],
+    fallback: (closed) => switch (closed) {
+      final DemoTab tab => tabs.pinned.cast<DemoTab>().firstWhere(
+        (pinned) => pinned.section == tab.section,
+      ),
+      _ => null,
+    },
+  );
+}
+
+/// What keeps the demo's screens and the session in step ([DemoView]),
+/// beside the demo's navigator.
+Widget follower() => const DemoView();
+
+/// The demo's window around [tabs] ([DemoTabsView]).
+Widget window(Widget tabs) => DemoTabsView(tabs: tabs);
+
+/// [SignInRequiredRule]'s answer for [route], a screen of the demo: on to
+/// it when somebody is signed in, else to the sign-in with the way back —
+/// once whoever was signed in last is signed in again.
+Future<RedirectResult<AppRoute>> signInRequired(AppRoute route) async {
+  final session = DI.session;
+  if (!session.isReady) await session.ready;
+  if (session.value.signedIn) return const RedirectResult.continueRedirect();
+  return RedirectResult.redirectTo(
+    SignInRoute(next: SignInRequiredRule.nextOf(route)),
+  );
+}
+
+/// `AlreadySignedInRule`'s answer for [route], the sign-in: where it leads,
+/// when somebody is signed in.
+Future<RedirectResult<AppRoute>> alreadySignedIn(
+  AppCoordinator coordinator,
+  AppRoute route,
+) async {
+  if (route is! SignInRoute) return const RedirectResult.continueRedirect();
+  final session = DI.session;
+  if (!session.isReady) await session.ready;
+  if (!session.value.signedIn) return const RedirectResult.continueRedirect();
+  return RedirectResult.redirectTo(await route.destination(coordinator));
+}
+
+/// Ends the demo's session and forgets it — the app is going away. Nothing
+/// to end when nobody asked for it.
+Future<void> close() async {
+  if (!DI.isRegistered<SessionCubit>()) return;
+  await DI.session.close();
+  await DI.unregister<SessionCubit>();
+}

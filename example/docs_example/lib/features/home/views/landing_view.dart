@@ -8,7 +8,7 @@ import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/core/links.dart';
 import 'package:docs_example/core/value_cubit.dart';
 import 'package:docs_example/design/design.dart';
-import 'package:docs_example/features/demo/views/demo_view.dart';
+import 'package:docs_example/features/demo/views/demo_layout.dart';
 import 'package:docs_example/features/docs/model/doc_link.dart';
 import 'package:docs_example/features/docs/views/docs_index_view.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';

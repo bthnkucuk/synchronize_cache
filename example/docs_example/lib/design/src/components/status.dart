@@ -54,6 +54,37 @@ class AppStamp extends StatelessWidget {
   }
 }
 
+/// Something on its way — a part of the app downloading, a scenario that
+/// runs: an [AppStamp] in sky with a small spinner. Where motion is reduced
+/// the spinner is a still icon.
+class AppLoadingStamp extends StatelessWidget {
+  const new(this.label, {super.key});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    if (AppMotion.reduced(context)) {
+      return AppStamp(
+        label,
+        tone: AppTone.info,
+        icon: LucideIcons.loaderCircle,
+      );
+    }
+    return AppStamp(
+      label,
+      tone: AppTone.info,
+      leading: SizedBox.square(
+        dimension: 11,
+        child: CircularProgressIndicator(
+          strokeWidth: 2,
+          color: AppColors.of(context).stickerInk,
+        ),
+      ),
+    );
+  }
+}
+
 /// A count printed on a small sticker of its [tone]: the rail's most urgent
 /// count, the filters a button has on. Mono, at least 18 square, "99+"
 /// past 99. It is a picture of the number: say the count in the words of

@@ -165,6 +165,71 @@ Future<void> sync({Set<String>? kinds}) async {
     expect(keywordColor(), AppColors.dark.infoText);
   });
 
+  testWidgets('the highlighter is a part of its own: on a first visit the '
+      'code is in plain ink until it is there, then in its colors — the '
+      'same text, at the same size', (tester) async {
+    AppCodeBlock.debugForgetHighlighter();
+    final block = AppCodeBlock(code: code(9), language: 'dart');
+    await pumpDesign(tester, block);
+
+    RichText text() => tester.widget<RichText>(
+      find.descendant(
+        of: find.byType(AppCodeBlock),
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is RichText &&
+              widget.text.toPlainText().contains('final class'),
+        ),
+      ),
+    );
+    Set<Color?> inks() {
+      final found = <Color?>{};
+      text().text.visitChildren((span) {
+        if (span is TextSpan && (span.text?.trim().isNotEmpty ?? false)) {
+          found.add(span.style?.color);
+        }
+        return true;
+      });
+      return found;
+    }
+
+    final plain = text().text.toPlainText();
+    final size = tester.getSize(find.byType(AppCodeBlock));
+    expect(inks(), {null}, reason: 'plain: the ink of the block itself');
+
+    // The highlighter arrives: on the VM, `loadLibrary` completes on the
+    // next turn of the event loop — a timer.
+    await tester.pump(Duration.zero);
+    await tester.pump();
+    expect(inks(), contains(AppColors.light.infoText));
+    expect(text().text.toPlainText(), plain);
+    expect(tester.getSize(find.byType(AppCodeBlock)), size);
+  });
+
+  testWidgets('a block the highlighter has nothing to say about — a stack '
+      'trace, a mermaid chart — does not download it', (tester) async {
+    AppCodeBlock.debugForgetHighlighter();
+    await pumpDesign(
+      tester,
+      const Column(
+        children: [
+          AppCodeBlock(code: 'at main (main.dart:1:1)', title: 'Stack trace'),
+          AppCodeBlock(code: 'flowchart LR\n  A --> B', language: 'mermaid'),
+        ],
+      ),
+    );
+    await tester.pump(Duration.zero);
+
+    // Had they asked for it, it would be there by now: a block in Dart
+    // built after them still starts in plain ink.
+    final runs = AppSyntax.highlighterRuns;
+    await pumpDesign(tester, AppCodeBlock(code: code(11), language: 'dart'));
+    expect(AppSyntax.highlighterRuns, runs);
+    await tester.pump(Duration.zero);
+    await tester.pump();
+    expect(AppSyntax.highlighterRuns, runs + 1);
+  });
+
   group('the header runs the whole width of the block', () {
     // One line far wider than any window: the code scrolls sideways under
     // the header, and the header stays as wide as the block.

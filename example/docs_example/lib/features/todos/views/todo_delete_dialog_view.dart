@@ -10,6 +10,7 @@ import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/cubit/demo_messages.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
+import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/todos/failures/todo_message.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
 import 'package:flutter/material.dart';

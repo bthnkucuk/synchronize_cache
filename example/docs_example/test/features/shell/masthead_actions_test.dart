@@ -1,5 +1,6 @@
 import 'package:docs_example/config/di.dart';
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/docs_bundle.dart';

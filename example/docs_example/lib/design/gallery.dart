@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/design/markdown.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:markdown_widget/markdown_widget.dart';
@@ -807,6 +808,7 @@ class _ChipsState extends State<_Chips> {
             AppStamp('Armed', tone: AppTone.accent),
             AppStamp('Changed', tone: AppTone.caution),
             AppStamp('Dart', tone: AppTone.accent),
+            AppLoadingStamp('Loading the demo'),
           ],
         ),
       ],

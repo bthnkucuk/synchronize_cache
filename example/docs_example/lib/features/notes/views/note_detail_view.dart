@@ -16,6 +16,7 @@ import 'package:docs_example/features/notes/cubit/note_cubit.dart';
 import 'package:docs_example/features/notes/model/note.dart';
 import 'package:docs_example/features/notes/views/note_delete_dialog_view.dart';
 import 'package:docs_example/features/notes/views/note_edit_sheet_view.dart';
+import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/sync/widgets/sync_state_chip.dart';
 import 'package:flutter/material.dart';

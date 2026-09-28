@@ -7,25 +7,11 @@ import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/rules/already_signed_in_rule.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/config/router/tabs_path.dart';
+import 'package:docs_example/core/deferred_part.dart';
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/core/logging/talker_route_observer.dart';
-import 'package:docs_example/features/demo/views/demo_view.dart';
-import 'package:docs_example/features/design/views/design_sort_sheet_view.dart';
-import 'package:docs_example/features/design/views/design_view.dart';
-import 'package:docs_example/features/docs/views/docs_contents_sheet_view.dart';
-import 'package:docs_example/features/docs/views/docs_index_view.dart';
-import 'package:docs_example/features/docs/views/docs_page_view.dart';
-import 'package:docs_example/features/home/views/landing_view.dart';
 import 'package:docs_example/features/home/views/not_found_view.dart';
-import 'package:docs_example/features/lab/views/lab_view.dart';
-import 'package:docs_example/features/lab/views/sync_lab_view.dart';
-import 'package:docs_example/features/logs/views/logs_view.dart';
-import 'package:docs_example/features/notes/views/notes_view.dart';
-import 'package:docs_example/features/search/model/docs_search_query.dart';
-import 'package:docs_example/features/search/views/search_view.dart';
-import 'package:docs_example/features/session/views/sign_in_view.dart';
-import 'package:docs_example/features/todos/views/todo_detail_view.dart';
-import 'package:docs_example/features/todos/views/todos_view.dart';
+import 'package:docs_example/features/shell/views/part_failed_view.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:zenrouter/zenrouter.dart';
@@ -38,12 +24,14 @@ enum AppSection {
   demo,
   logs;
 
-  /// Where a section starts.
-  AppRoute start() => switch (this) {
-    AppSection.home => LandingRoute(),
-    AppSection.docs => DocsIndexRoute(),
-    AppSection.demo => DemoIndexRoute(),
-    AppSection.logs => LogsRoute(),
+  /// Where a section starts: a URL, because the demo's and the log's
+  /// routes are made from their URLs — they are parts the web build
+  /// downloads the first time they open ([AppCoordinator.openUri]).
+  Uri get start => switch (this) {
+    AppSection.home => AppCoordinator.location.landing,
+    AppSection.docs => AppCoordinator.location.docs,
+    AppSection.demo => AppCoordinator.location.demo,
+    AppSection.logs => AppCoordinator.location.logs,
   };
 }
 
@@ -114,16 +102,35 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
   @override
   AppRoute notFoundRoute(Uri uri) => NotFoundRoute(uri);
 
-  /// A URL read back by state restoration, which cannot wait: the module's
-  /// bindings answer at once — none of them loads a deferred library —
-  /// where [parseRouteFromUri], composed over modules, is always a future
-  /// (zenrouter's default casts that future to a route, and a restored
-  /// stack of this app would throw).
+  /// A URL read back by state restoration, which cannot wait: the module
+  /// makes the route at once ([AppRouteModule.routeNow]), where
+  /// [parseRouteFromUri], composed over modules — and loading the part of
+  /// the app a route lives in — is always a future (zenrouter's default
+  /// casts that future to a route, and a restored stack of this app would
+  /// throw). A native build, the one that restores, has every part loaded
+  /// before its first frame.
   @override
   RouteUriParserSync<AppRoute> get parseRouteFromUriSync =>
-      (uri) =>
-          (module.routeBindings.resolve(uri) as AppRoute?) ??
-          notFoundRoute(uri);
+      (uri) => module.routeNow(uri) ?? notFoundRoute(uri);
+
+  /// What the router makes of a URL — a link from outside, a refresh, the
+  /// browser's back and forward. A URL whose part of the app does not
+  /// arrive opens the page that says so ([PartFailedRoute]), at that URL,
+  /// instead of a navigation that fails with nothing on screen.
+  @override
+  Future<RouteResolution<AppRoute>> resolveRoute(RouteRequest request) async {
+    final resolution = await super.resolveRoute(request);
+    if (resolution case ErrorRouteResolution(
+      error: final PartLoadFailure failure,
+    )) {
+      return MatchedRouteResolution(
+        request: request,
+        route: PartFailedRoute(uri: request.uri, failure: failure),
+        statusCode: 503,
+      );
+    }
+    return resolution;
+  }
 
   /// ire's one route observer: sheets opening and closing. Screens are
   /// logged by their URL instead ([_logNavigation]).
@@ -145,6 +152,31 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
   Future<void> openLink(AppRoute route) =>
       runNavigationTransaction(() => recover(route), historyIntent: .push);
 
+  /// What a link to [uri] does ([openLink]), the route made from the URL —
+  /// which loads the part of the app it lives in, on the web the first
+  /// time. A part that does not arrive opens the page that says so
+  /// ([PartFailedRoute]) at [uri].
+  ///
+  /// [instead] is that page, trying again: it gives way to the route — in
+  /// its own place in the history when it is the page on screen — or is
+  /// shown again, when the part does not arrive this time either.
+  Future<void> openUri(Uri uri, {PartFailedRoute? instead}) {
+    final again = instead != null && identical(activePath.activeRoute, instead);
+    return runNavigationTransaction(() async {
+      final AppRoute route;
+      try {
+        route = (await parseRouteFromUri(uri))!;
+      } on PartLoadFailure catch (failure) {
+        await recover(instead ?? PartFailedRoute(uri: uri, failure: failure));
+        return;
+      }
+      if (instead?.stackPath case final NavigationPath<AppRoute> path) {
+        path.remove(instead!);
+      }
+      await recover(route);
+    }, historyIntent: again ? .replace : .push);
+  }
+
   /// The section the navigation shows as selected.
   AppSection get section => AppSection.values[module.sections.activeIndex];
 
@@ -158,12 +190,13 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
   /// Opens [section] where it was left — or at its start, when it is the
   /// section on screen already, the way a second tap on a tab does, or when
   /// it was left on a URL nobody knew (a 404 is not a place to come back
-  /// to).
+  /// to). Left on a page whose part did not arrive, it tries that page's
+  /// URL again ([openUri]).
   ///
-  /// As a link to the route does ([openLink]): the demo's start is its
-  /// first tab, which closes a todo left over the tabs. A new browser
-  /// history entry either way, so back returns to where the reader came
-  /// from.
+  /// As a link to the route does ([openLink], [openUri]): the demo's start
+  /// is its first tab, which closes a todo left over the tabs. A new
+  /// browser history entry either way, so back returns to where the reader
+  /// came from.
   Future<void> openSection(AppSection section) {
     final path = switch (section) {
       AppSection.home => module.homePath,
@@ -173,9 +206,11 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
     };
     final showing = module.sections.activeIndex == section.index;
     final target = showing ? null : _deepestActive(path);
-    return openLink(
-      target == null || target is RouteNotFound ? section.start() : target,
-    );
+    return switch (target) {
+      null || RouteNotFound() => openUri(section.start),
+      final PartFailedRoute failed => openUri(failed.uri, instead: failed),
+      final route => openLink(route),
+    };
   }
 
   /// What [path] shows: its top route, or — when that is a layout, like the
@@ -223,30 +258,66 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
   /// with query parameters disposes its notifier when it is popped — a
   /// cached one could not be opened twice. While the panel is closed only
   /// the launcher reads them, counting the routes whose URL cannot be built
-  /// at every rebuild — every navigation — so it gets a list built once.
+  /// at every rebuild — every navigation — so it gets a list built once,
+  /// and again when a part of the app arrives.
+  ///
+  /// They are made from their URLs, as the router makes them: a route of a
+  /// part the web build loads on demand — the demo, the log, the design
+  /// gallery — is on the list once its part is there. Opening the panel
+  /// loads them all ([toggleDebugOverlay]).
   @override
-  List<AppRoute> get debugRoutes => debugOverlayOpen
-      ? _quickActions()
-      : _closedQuickActions ??= List.unmodifiable(_quickActions());
+  List<AppRoute> get debugRoutes {
+    if (debugOverlayOpen) return _quickActions();
+    final loaded = AppRouteModule.parts.where((part) => part.isLoaded).length;
+    if (_closedQuickActions == null || _closedFor != loaded) {
+      _closedFor = loaded;
+      _closedQuickActions = List.unmodifiable(_quickActions());
+    }
+    return _closedQuickActions!;
+  }
 
   List<AppRoute>? _closedQuickActions;
+  int? _closedFor;
 
-  static List<AppRoute> _quickActions() => [
-    LandingRoute(),
-    DesignRoute(),
-    DesignSortSheetRoute(),
-    DocsIndexRoute(),
-    DocsPageRoute(slug: 'sync-engine', anchor: 'users'),
-    DocsContentsSheetRoute(slug: 'quick-start'),
-    SearchRoute.withSearch(const DocsSearchQuery(text: 'cursor')),
-    TodosTab(),
-    TodoDetailRoute(id: '1'),
-    NotesTab(),
-    LabTab(),
-    SyncLabRoute(),
-    SignInRoute(next: '/app/notes'),
-    LogsRoute(),
+  List<AppRoute> _quickActions() => [
+    for (final uri in [
+      location.landing,
+      location.design,
+      location.designSort,
+      location.docs,
+      location.docsPage('sync-engine', anchor: 'users'),
+      location.docsContents('quick-start'),
+      location.siteSearch(text: 'cursor'),
+      location.todos,
+      location.todo('1'),
+      location.notes,
+      location.lab,
+      location.syncLab,
+      location.signIn(next: '/app/notes'),
+      location.logs,
+    ])
+      ?module.routeNow(uri),
   ];
+
+  /// Opening the panel loads the parts of the app the web build loads on
+  /// demand — their libraries, nothing started — so that their quick
+  /// actions are there.
+  @override
+  void toggleDebugOverlay() {
+    super.toggleDebugOverlay();
+    if (debugOverlayOpen) unawaited(_loadPartsForDevtools());
+  }
+
+  Future<void> _loadPartsForDevtools() async {
+    try {
+      await Future.wait([for (final part in AppRouteModule.parts) part.load()]);
+    } on PartLoadFailure {
+      return;
+    }
+    if (!_disposed && debugOverlayOpen) notifyListeners();
+  }
+
+  bool _disposed = false;
 
   @override
   String debugLabel(StackPath path) =>
@@ -275,6 +346,7 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
 
   @override
   void dispose() {
+    _disposed = true;
     removeListener(_logNavigation);
     super.dispose();
   }

@@ -85,11 +85,13 @@ Future<void> bootstrap() async {
   final DocsSource docsSource = Env.docsBaseUrl.isEmpty
       ? AssetDocsSource()
       : HttpDocsSource(Uri.parse(Env.docsBaseUrl));
-  await setupDependencies(
-    device: device,
-    backendUrl: Uri.parse(Env.backendUrl),
-    docsSource: docsSource,
-  );
+  await setupDependencies(device: device, docsSource: docsSource);
+  // On the web the demo, the log, the design gallery and the docs'
+  // renderer are parts of the app downloaded the first time they are
+  // needed. Everywhere else they are in the binary — Dart loads a deferred
+  // library at once on the VM — and they are loaded here, before the first
+  // frame: a native build behaves as if nothing were deferred.
+  if (!kIsWeb) await loadEveryPart();
   log(
     LogTopic.session,
     'Started as ${device.label}; pages from ${docsSource.origin}',

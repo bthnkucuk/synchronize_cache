@@ -28,7 +28,11 @@ import 'package:zenrouter/zenrouter.dart';
 /// over when it is opened from its URL.
 void main() {
   late AppCoordinator coordinator;
-  setUp(() => coordinator = AppCoordinator());
+  setUp(() async {
+    coordinator = AppCoordinator();
+    // The sections are pinned when the demo starts.
+    await coordinator.module.startDemo();
+  });
   tearDown(() => coordinator.dispose());
 
   test("the sections are the window's pinned tabs, in the manifest's order, "

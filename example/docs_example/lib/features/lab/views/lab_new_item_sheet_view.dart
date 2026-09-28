@@ -13,6 +13,7 @@ import 'package:docs_example/features/lab/cubit/lab_new_item_cubit.dart';
 import 'package:docs_example/features/lab/data/search_lab_data.dart';
 import 'package:docs_example/features/lab/views/search_lab_view.dart';
 import 'package:docs_example/features/search/model/search_kind.dart';
+import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 

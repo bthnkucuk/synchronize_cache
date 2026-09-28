@@ -21,6 +21,7 @@ import 'package:docs_example/features/lab/widgets/lab_card.dart';
 import 'package:docs_example/features/lab/widgets/lab_generator_bar.dart';
 import 'package:docs_example/features/lab/widgets/lab_stuck_card.dart';
 import 'package:docs_example/features/lab/widgets/scenario_rows.dart';
+import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';

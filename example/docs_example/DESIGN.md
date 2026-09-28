@@ -489,6 +489,11 @@ Every component is in `DesignGallery`; states are listed as they appear.
   control's words.
 - **Stamps** (`AppStamp`) — verdicts and labels in mono capitals on a
   sticker: PASS, FAIL, ARMED, CHANGED, DART, `#channel`, "P1", "Due today".
+  Something on its way is the loading stamp (`AppLoadingStamp`): sky, with a
+  small spinner — a still icon where motion is reduced — a running
+  scenario's verdict, and a part of the app downloading on the web (the
+  first visit to the demo, the log or this gallery: the stamp stands at the
+  top of the window, over the page being left).
 - **Chips** — `ChoiceChip` / `FilterChip`: a sheet with an ink outline;
   selected is the yellow sticker with a 2 px shadow (no checkmark). Focus ring,
   disabled faded.

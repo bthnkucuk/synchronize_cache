@@ -18,6 +18,7 @@ import 'package:docs_example/features/search/model/app_search_query.dart';
 import 'package:docs_example/features/search/model/search_kind.dart';
 import 'package:docs_example/features/search/views/search_item_sheet_view.dart';
 import 'package:docs_example/features/search/widgets/search_hit_row.dart';
+import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
 import 'package:flutter/foundation.dart';

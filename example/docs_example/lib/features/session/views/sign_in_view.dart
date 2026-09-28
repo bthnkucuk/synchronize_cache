@@ -5,6 +5,7 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/rules/already_signed_in_rule.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/home/views/not_found_view.dart';
@@ -20,10 +21,10 @@ import 'package:zenrouter/zenrouter.dart';
 /// `/app/sign-in?next=`: who is using this device?
 ///
 /// Somebody who is signed in already is sent on to [next] by the app-wide
-/// `AlreadySignedInRule`. `next` is a query parameter, not part of the
-/// route's identity: the sign-in is one screen however many guarded URLs
-/// sent a visitor to it.
-final class SignInRoute extends AppRoute with RouteQueryParameters {
+/// [AlreadySignedInRule], which knows it as a [SignInPage]. `next` is a
+/// query parameter, not part of the route's identity: the sign-in is one
+/// screen however many guarded URLs sent a visitor to it.
+final class SignInRoute extends AppRoute with RouteQueryParameters, SignInPage {
   new({String? next})
     : queryNotifier = ValueNotifier({
         if (next != null && next.isNotEmpty) nextKey: next,

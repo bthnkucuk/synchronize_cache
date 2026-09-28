@@ -1,17 +1,20 @@
 import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
 import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/devtools_shortcut.dart';
+import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/theme/theme_mode_cubit.dart';
 import 'package:docs_example/core/message/toast_chrome.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/search/widgets/search_shortcuts.dart';
+import 'package:docs_example/features/shell/widgets/part_loading_stamp.dart';
 import 'package:flutter/material.dart';
 
 /// The app's root — ire's `App`: a thin shell over `MaterialApp.router`.
 ///
 /// Everything it needs is in `DI` before it builds (`bootstrap`): the
 /// router, the theme mode. It wires the two themes, the scroll behaviour,
-/// the toast chrome and the app-wide shortcuts, and nothing else.
+/// the toast chrome, the stamp of a part of the app on its way and the
+/// app-wide shortcuts, and nothing else.
 final class const App({super.key}) extends StatelessWidget {
   // Built once: a theme is not free to build, and a change of theme mode
   // only has to pick the other one.
@@ -36,9 +39,14 @@ final class const App({super.key}) extends StatelessWidget {
           routerConfig: DI.coordinator,
           debugShowCheckedModeBanner: false,
           // Toasts appear under the theme, over every navigator of the app —
-          // and every message sent is shown from here.
-          builder: (context, child) =>
-              ToastChrome(child: child ?? const SizedBox.shrink()),
+          // and every message sent is shown from here. Under them, the
+          // stamp of a part of the app on its way.
+          builder: (context, child) => ToastChrome(
+            child: PartLoadingStamp(
+              parts: AppRouteModule.parts,
+              child: child ?? const SizedBox.shrink(),
+            ),
+          ),
         ),
       ),
     ),

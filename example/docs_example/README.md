@@ -62,6 +62,17 @@ nginx `try_files $uri /index.html`). Under a sub-path, build with
 server instead of the app bundle — the web build's own `assets/assets/docs/`
 or the repository on raw GitHub work as they are.
 
+The web build is `main.dart.js` and a few `main.dart.js_<n>.part.js`: the
+parts of the app the browser downloads the first time they are needed —
+the demo with its sync packages (`/app/**`), the log's page (`/logs`), the
+design gallery (`/design`), the docs' Markdown renderer (the first page of
+the docs) and the code blocks' highlighter. They are Dart `deferred as`
+imports (`lib/config/router/module.dart`, `docs_page_view.dart`,
+`code_block.dart`); the landing page downloads none but the highlighter.
+Serve the part files next to `main.dart.js` — the static server above does.
+A native build has everything in its binary and loads it all before its
+first frame.
+
 ## The docs
 
 The pages are the repository's `docs/*.md`, copied into `assets/docs/` with a

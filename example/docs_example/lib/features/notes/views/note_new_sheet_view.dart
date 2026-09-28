@@ -9,6 +9,7 @@ import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/notes/cubit/note_form_cubit.dart';
 import 'package:docs_example/features/notes/views/notes_view.dart';
 import 'package:docs_example/features/notes/widgets/note_form.dart';
+import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:flutter/widgets.dart';
 
 /// `/app/notes/new`: a new note — a sheet over the demo's window.

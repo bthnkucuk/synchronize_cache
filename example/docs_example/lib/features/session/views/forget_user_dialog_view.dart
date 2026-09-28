@@ -9,6 +9,7 @@ import 'package:docs_example/config/router/rules/signed_in_user_only_rule.dart';
 import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
+import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
 import 'package:flutter/material.dart';
 import 'package:zenrouter/zenrouter.dart';

@@ -20,16 +20,40 @@ import 'package:zenrouter/zenrouter.dart';
 /// [TabsPath] — which zenrouter's coordinator, builder table, devtools and
 /// restoration all take; and its semantics are a browser's tabs, not a
 /// navigation stack's.
+///
+/// The sections are the demo's routes, in the demo's part: they are pinned
+/// when the demo starts, which every test here does first — as the app
+/// does before a route of the demo is shown.
 void main() {
   late AppCoordinator coordinator;
   late TabsPath<AppRoute> tabs;
-  setUp(() {
+  setUp(() async {
     coordinator = AppCoordinator();
     tabs = coordinator.module.demoTabs;
+    await coordinator.module.startDemo();
   });
   tearDown(() => coordinator.dispose());
 
   final pinned = [TodosTab(), NotesTab(), SearchTab(), LabTab(), SyncLogTab()];
+
+  test('the window has no tab until the demo starts; the demo pins its '
+      'sections, before any tab that is open already', () async {
+    final fresh = AppCoordinator();
+    addTearDown(fresh.dispose);
+    final window = fresh.module.demoTabs;
+    expect(window.stack, isEmpty);
+    expect(window.activeRoute, isNull);
+    expect(fresh.module.demoStarted.value, isFalse);
+
+    // A restored tab may be there first: the sections go before it, and it
+    // stays the active one.
+    await window.navigate(TodoDetailRoute(id: '42'));
+    await fresh.module.startDemo();
+    expect(fresh.module.demoStarted.value, isTrue);
+    expect(window.pinned, pinned);
+    expect(window.opened, [TodoDetailRoute(id: '42')]);
+    expect(window.activeRoute, TodoDetailRoute(id: '42'));
+  });
 
   group('a .stack() layout, bound at run time to a TabsPath', () {
     test('the manifest declares the window\'s tabs as a stack layout of '
@@ -189,6 +213,7 @@ void main() {
 
       final other = AppCoordinator();
       addTearDown(other.dispose);
+      await other.module.startDemo();
       final restored = other.module.demoTabs;
       restored.restore(restored.deserialize(saved));
       expect(restored.stack, tabs.stack);
@@ -216,8 +241,11 @@ void main() {
       tester.binding.scheduleFrame();
       await tester.pump();
 
+      // A native build — the one that restores — starts the demo before
+      // its first frame.
       final next = AppCoordinator();
       addTearDown(next.dispose);
+      await next.module.startDemo();
       current = next;
       await tester.restartAndRestore();
 

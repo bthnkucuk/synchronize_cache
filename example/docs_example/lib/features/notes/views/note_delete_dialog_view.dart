@@ -12,6 +12,7 @@ import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/notes/model/note.dart';
 import 'package:docs_example/features/notes/views/note_detail_view.dart';
+import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/todos/failures/todo_message.dart';
 import 'package:flutter/material.dart';
 

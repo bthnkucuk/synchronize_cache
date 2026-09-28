@@ -15,7 +15,7 @@ import 'package:docs_example/features/demo/cubit/demo_strip_cubit.dart';
 import 'package:docs_example/features/demo/cubit/demo_window_cubit.dart';
 import 'package:docs_example/features/demo/model/demo_section.dart';
 import 'package:docs_example/features/demo/views/close_tab_dialog_view.dart';
-import 'package:docs_example/features/demo/views/demo_view.dart';
+import 'package:docs_example/features/demo/views/demo_layout.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/session/widgets/user_pill.dart';
@@ -29,24 +29,10 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:zenrouter/zenrouter.dart';
 
-/// The demo's window — the layout route of its tabs: the page of the demo's
-/// stack that draws the app in a window ([DemoTabsView]), with the tabs'
-/// path ([TabsPath]) as its content.
-///
-/// It is the bottom of the demo's stack while somebody is signed in; the
-/// sheets and dialogs of the demo are pushed on the same stack, over it.
-final class DemoTabsLayout extends AppRoute with RouteLayout<AppRoute> {
-  @override
-  Type? get layout => DemoLayout;
-
-  @override
-  StackPath<RouteUnique> resolvePath(covariant AppCoordinator coordinator) =>
-      coordinator.module.demoTabs;
-
-  @override
-  Widget build(covariant AppCoordinator coordinator, BuildContext context) =>
-      DemoTabsView(tabs: buildPath(coordinator));
-}
+// The window's layout route is in the main bundle — the route module binds
+// its path to it — and builds [DemoTabsView] once the demo's part is there.
+export 'package:docs_example/features/demo/views/demo_layout.dart'
+    show DemoTabsLayout;
 
 /// A tab of the demo's window — ire's `<Feature>Tab`: its layout is the
 /// window's, and it belongs to a [section], which the window's navigation

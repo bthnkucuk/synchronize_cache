@@ -1,9 +1,8 @@
 import 'dart:async';
 
-import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
+import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/sticky_query.dart';
-import 'package:docs_example/features/session/views/sign_in_view.dart';
 import 'package:zenrouter/zenrouter.dart';
 
 /// A screen of the demo that needs somebody signed in — a marker the
@@ -18,25 +17,24 @@ mixin RequiresSignIn on AppRoute {}
 /// Whoever was signed in when the app last ran is being signed in again at
 /// startup; the rule waits for that first, so a refresh of `/app/todos` does
 /// not flash the sign-in at a user who never left.
+///
+/// The session and the sign-in are the demo's, in the demo's part, which
+/// the web build downloads the first time the demo opens: a screen of the
+/// demo exists only once that part is loaded, so the rule starts the demo
+/// — nothing to do by then — and the demo answers
+/// (`AppRouteModule.signInRequired`).
 final class SignInRequiredRule extends RedirectRule<AppRoute> {
   const new();
 
   @override
   FutureOr<RedirectResult<AppRoute>> redirectResult(
-    CoordinatorCore coordinator,
+    covariant AppCoordinator coordinator,
     AppRoute route,
   ) {
     if (route is! RequiresSignIn) {
       return const RedirectResult.continueRedirect();
     }
-    return _signedIn(route);
-  }
-
-  Future<RedirectResult<AppRoute>> _signedIn(AppRoute route) async {
-    final session = DI.session;
-    if (!session.isReady) await session.ready;
-    if (session.value.signedIn) return const RedirectResult.continueRedirect();
-    return RedirectResult.redirectTo(SignInRoute(next: nextOf(route)));
+    return coordinator.module.signInRequired(route);
   }
 
   /// Where the sign-in should lead back to: [route]'s URL without the

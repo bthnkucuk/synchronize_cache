@@ -13,6 +13,7 @@ import 'package:docs_example/features/notes/cubit/note_form_cubit.dart';
 import 'package:docs_example/features/notes/model/note.dart';
 import 'package:docs_example/features/notes/views/note_detail_view.dart';
 import 'package:docs_example/features/notes/widgets/note_form.dart';
+import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:flutter/material.dart';
 
 /// `/app/notes/:id/edit`: the edit of a note — a sheet over the window,

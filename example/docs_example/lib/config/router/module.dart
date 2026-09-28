@@ -1,53 +1,27 @@
+import 'dart:async';
+
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/sticky_query.dart';
 import 'package:docs_example/config/router/tabs_path.dart';
-import 'package:docs_example/features/demo/views/close_tab_dialog_view.dart';
-import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
-import 'package:docs_example/features/demo/views/demo_view.dart';
-import 'package:docs_example/features/design/views/design_discard_dialog_view.dart';
-import 'package:docs_example/features/design/views/design_sheet_view.dart';
-import 'package:docs_example/features/design/views/design_sort_sheet_view.dart';
-import 'package:docs_example/features/design/views/design_view.dart';
+import 'package:docs_example/core/deferred_part.dart';
+import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/demo_part.dart'
+    deferred as demo_part;
+import 'package:docs_example/features/demo/views/demo_layout.dart';
+import 'package:docs_example/features/design/design_part.dart'
+    deferred as design_part;
 import 'package:docs_example/features/docs/views/docs_contents_sheet_view.dart';
 import 'package:docs_example/features/docs/views/docs_index_view.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
 import 'package:docs_example/features/docs/views/docs_view.dart';
 import 'package:docs_example/features/home/views/landing_view.dart';
-import 'package:docs_example/features/lab/views/lab_new_item_sheet_view.dart';
-import 'package:docs_example/features/lab/views/lab_view.dart';
-import 'package:docs_example/features/lab/views/search_lab_view.dart';
-import 'package:docs_example/features/lab/views/sync_lab_view.dart';
-import 'package:docs_example/features/lab/views/users_lab_view.dart';
-import 'package:docs_example/features/logs/views/clear_logs_dialog_view.dart';
-import 'package:docs_example/features/logs/views/log_entry_sheet_view.dart';
-import 'package:docs_example/features/logs/views/logs_download_sheet_view.dart';
-import 'package:docs_example/features/logs/views/logs_filters_sheet_view.dart';
-import 'package:docs_example/features/logs/views/logs_view.dart';
-import 'package:docs_example/features/notes/views/note_delete_dialog_view.dart';
-import 'package:docs_example/features/notes/views/note_detail_view.dart';
-import 'package:docs_example/features/notes/views/note_edit_sheet_view.dart';
-import 'package:docs_example/features/notes/views/note_new_sheet_view.dart';
-import 'package:docs_example/features/notes/views/notes_view.dart';
-import 'package:docs_example/features/search/model/app_search_query.dart';
-import 'package:docs_example/features/search/views/search_item_sheet_view.dart';
-import 'package:docs_example/features/search/views/search_tab_view.dart';
+import 'package:docs_example/features/logs/logs_part.dart'
+    deferred as logs_part;
+import 'package:docs_example/features/logs/views/logs_layout.dart';
 import 'package:docs_example/features/search/views/search_view.dart';
-import 'package:docs_example/features/session/views/another_user_sheet_view.dart';
-import 'package:docs_example/features/session/views/forget_user_dialog_view.dart';
-import 'package:docs_example/features/session/views/sign_in_view.dart';
-import 'package:docs_example/features/session/views/user_sheet_view.dart';
 import 'package:docs_example/features/shell/views/site_shell_view.dart';
-import 'package:docs_example/features/sync/views/item_sync_sheet_view.dart';
-import 'package:docs_example/features/sync/views/sync_discard_dialog_view.dart';
-import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
-import 'package:docs_example/features/sync_log/views/sync_log_view.dart';
-import 'package:docs_example/features/todos/views/todo_conflict_dialog_view.dart';
-import 'package:docs_example/features/todos/views/todo_delete_dialog_view.dart';
-import 'package:docs_example/features/todos/views/todo_detail_view.dart';
-import 'package:docs_example/features/todos/views/todo_edit_sheet_view.dart';
-import 'package:docs_example/features/todos/views/todo_new_sheet_view.dart';
-import 'package:docs_example/features/todos/views/todos_view.dart';
+import 'package:flutter/widgets.dart';
 import 'package:zenrouter/zenrouter.dart';
 
 /// The id of a route or a layout in the app's manifest.
@@ -156,9 +130,33 @@ const demoTabIds = [
 /// [RouteModuleBinding] parses through it, so matching and reverse routing
 /// ([appLocation]) share every pattern. The routes themselves are at the top
 /// of their views.
+///
+/// Three sections of the site are parts the web build downloads the first
+/// time they open: the demo ([demoPart], everything under `/app`), the log
+/// ([logsPart], `/logs`) and the design gallery ([designPart], `/design`).
+/// This file is the one that imports their libraries — `deferred as` — and
+/// their routes are bound with zenrouter's [RouteBinding.deferred]: the
+/// part is loaded before the route is made, so a link to `/app/todos`
+/// downloads the demo, and the landing page never does. The manifest, the
+/// ids, the layouts and the paths stay in the main bundle.
 final class AppRouteModule extends RouteModule<AppRoute>
     with RouteModuleBinding<AppRoute, RouteId> {
   new(super.coordinator);
+
+  /// The demo app — every route under `/app` ([demo_part]).
+  static final demoPart = DeferredPart('the demo', demo_part.loadLibrary);
+
+  /// The log's page, its sheets and its dialog ([logs_part]).
+  static final logsPart = DeferredPart("the log's page", logs_part.loadLibrary);
+
+  /// The design gallery, its sheets and its dialog ([design_part]).
+  static final designPart = DeferredPart(
+    'the design gallery',
+    design_part.loadLibrary,
+  );
+
+  /// The parts the site's routes live in, for the loading stamp.
+  static List<DeferredPart> get parts => [demoPart, logsPart, designPart];
 
   /// The whole graph. Composing it checks it across the fragments —
   /// duplicate ids, ambiguous patterns, parents that are not layouts, tabs
@@ -376,19 +374,20 @@ final class AppRouteModule extends RouteModule<AppRoute>
   /// Every route of the manifest, and what it builds from its match. A URL
   /// no pattern matches goes on to the next module — there is none — and
   /// then to `AppCoordinator.notFoundRoute`.
+  ///
+  /// A route of a part is bound through [_inDemo], [_inLogs] and
+  /// [_inDesign]: a [RouteBinding.deferred] that loads the part — and starts
+  /// the demo — before the route is made.
   @override
   late final routeBindings = manifest.bind<AppRoute>(
     bindings: [
       RouteBinding(id: HomeRouteId.landing, create: (_) => LandingRoute()),
-      RouteBinding(id: DesignRouteId.gallery, create: (_) => DesignRoute()),
-      RouteBinding(id: DesignRouteId.sheet, create: (_) => DesignSheetRoute()),
-      RouteBinding(
-        id: DesignRouteId.sort,
-        create: (_) => DesignSortSheetRoute(),
-      ),
-      RouteBinding(
-        id: DesignRouteId.discard,
-        create: (_) => DesignDiscardDialogRoute(),
+      _inDesign(DesignRouteId.gallery, (_) => design_part.DesignRoute()),
+      _inDesign(DesignRouteId.sheet, (_) => design_part.DesignSheetRoute()),
+      _inDesign(DesignRouteId.sort, (_) => design_part.DesignSortSheetRoute()),
+      _inDesign(
+        DesignRouteId.discard,
+        (_) => design_part.DesignDiscardDialogRoute(),
       ),
       RouteBinding(id: DocsRouteId.overview, create: (_) => DocsIndexRoute()),
       RouteBinding(
@@ -409,131 +408,262 @@ final class AppRouteModule extends RouteModule<AppRoute>
           create: (match) => SearchRoute(queries: match.uri.queryParameters),
         ),
       RouteBinding(id: DemoRouteId.root, create: (_) => DemoIndexRoute()),
-      RouteBinding(
-        id: DemoRouteId.signIn,
-        create: (match) =>
-            SignInRoute(next: match.uri.queryParameters[SignInRoute.nextKey]),
-      ),
-      RouteBinding(id: DemoRouteId.user, create: (_) => UserSheetRoute()),
-      RouteBinding(
-        id: DemoRouteId.anotherUser,
-        create: (_) => AnotherUserSheetRoute(),
-      ),
-      RouteBinding(
-        id: DemoRouteId.forgetUser,
-        create: (match) =>
-            ForgetUserDialogRoute(userId: match.pathParameters['id']!),
-      ),
-      RouteBinding(id: DemoRouteId.todos, create: (_) => TodosTab()),
-      RouteBinding(
-        id: DemoRouteId.todo,
-        create: (match) => TodoDetailRoute(id: match.pathParameters['id']!),
-      ),
-      RouteBinding(id: DemoRouteId.todoNew, create: (_) => TodoNewSheetRoute()),
-      RouteBinding(
-        id: DemoRouteId.todoEdit,
-        create: (match) => TodoEditSheetRoute(id: match.pathParameters['id']!),
-      ),
-      RouteBinding(
-        id: DemoRouteId.todoConflict,
-        create: (match) =>
-            TodoConflictDialogRoute(id: match.pathParameters['id']!),
-      ),
-      RouteBinding(
-        id: DemoRouteId.todoSync,
-        create: (match) =>
-            ItemSyncSheetRoute(kind: 'todos', id: match.pathParameters['id']!),
-      ),
-      RouteBinding(
-        id: DemoRouteId.todoDelete,
-        create: (match) =>
-            TodoDeleteDialogRoute(id: match.pathParameters['id']!),
-      ),
-      RouteBinding(
-        id: DemoRouteId.syncPanel,
-        create: (_) => SyncPanelSheetRoute(),
-      ),
-      RouteBinding(
-        id: DemoRouteId.syncDiscard,
-        create: (_) => SyncDiscardDialogRoute(),
-      ),
-      RouteBinding(
-        id: DemoRouteId.todoClose,
-        create: (match) => CloseTabDialogRoute(
-          tab: TodoDetailRoute(id: match.pathParameters['id']!),
+      _inDemo(
+        DemoRouteId.signIn,
+        (match) => demo_part.SignInRoute(
+          next: match.uri.queryParameters[demo_part.SignInRoute.nextKey],
         ),
       ),
-      RouteBinding(id: DemoRouteId.notes, create: (_) => NotesTab()),
-      RouteBinding(
-        id: DemoRouteId.note,
-        create: (match) => NoteDetailRoute(id: match.pathParameters['id']!),
+      _inDemo(DemoRouteId.user, (_) => demo_part.UserSheetRoute()),
+      _inDemo(
+        DemoRouteId.anotherUser,
+        (_) => demo_part.AnotherUserSheetRoute(),
       ),
-      RouteBinding(id: DemoRouteId.noteNew, create: (_) => NoteNewSheetRoute()),
-      RouteBinding(
-        id: DemoRouteId.noteEdit,
-        create: (match) => NoteEditSheetRoute(id: match.pathParameters['id']!),
-      ),
-      RouteBinding(
-        id: DemoRouteId.noteDelete,
-        create: (match) =>
-            NoteDeleteDialogRoute(id: match.pathParameters['id']!),
-      ),
-      RouteBinding(
-        id: DemoRouteId.noteSync,
-        create: (match) =>
-            ItemSyncSheetRoute(kind: 'notes', id: match.pathParameters['id']!),
-      ),
-      RouteBinding(
-        id: DemoRouteId.noteClose,
-        create: (match) => CloseTabDialogRoute(
-          tab: NoteDetailRoute(id: match.pathParameters['id']!),
+      _inDemo(
+        DemoRouteId.forgetUser,
+        (match) => demo_part.ForgetUserDialogRoute(
+          userId: match.pathParameters['id']!,
         ),
       ),
-      RouteBinding(
-        id: DemoRouteId.search,
-        create: (match) =>
-            SearchTab(queries: StickyQuery.strip(match.uri.queryParameters)),
+      _inDemo(DemoRouteId.todos, (_) => demo_part.TodosTab()),
+      _inDemo(
+        DemoRouteId.todo,
+        (match) => demo_part.TodoDetailRoute(id: match.pathParameters['id']!),
       ),
-      RouteBinding(
-        id: DemoRouteId.searchItem,
-        create: (match) => SearchItemSheetRoute(
+      _inDemo(DemoRouteId.todoNew, (_) => demo_part.TodoNewSheetRoute()),
+      _inDemo(
+        DemoRouteId.todoEdit,
+        (match) =>
+            demo_part.TodoEditSheetRoute(id: match.pathParameters['id']!),
+      ),
+      _inDemo(
+        DemoRouteId.todoConflict,
+        (match) =>
+            demo_part.TodoConflictDialogRoute(id: match.pathParameters['id']!),
+      ),
+      _inDemo(
+        DemoRouteId.todoSync,
+        (match) => demo_part.ItemSyncSheetRoute(
+          kind: 'todos',
+          id: match.pathParameters['id']!,
+        ),
+      ),
+      _inDemo(
+        DemoRouteId.todoDelete,
+        (match) =>
+            demo_part.TodoDeleteDialogRoute(id: match.pathParameters['id']!),
+      ),
+      _inDemo(DemoRouteId.syncPanel, (_) => demo_part.SyncPanelSheetRoute()),
+      _inDemo(
+        DemoRouteId.syncDiscard,
+        (_) => demo_part.SyncDiscardDialogRoute(),
+      ),
+      _inDemo(
+        DemoRouteId.todoClose,
+        (match) => demo_part.CloseTabDialogRoute(
+          tab: demo_part.TodoDetailRoute(id: match.pathParameters['id']!),
+        ),
+      ),
+      _inDemo(DemoRouteId.notes, (_) => demo_part.NotesTab()),
+      _inDemo(
+        DemoRouteId.note,
+        (match) => demo_part.NoteDetailRoute(id: match.pathParameters['id']!),
+      ),
+      _inDemo(DemoRouteId.noteNew, (_) => demo_part.NoteNewSheetRoute()),
+      _inDemo(
+        DemoRouteId.noteEdit,
+        (match) =>
+            demo_part.NoteEditSheetRoute(id: match.pathParameters['id']!),
+      ),
+      _inDemo(
+        DemoRouteId.noteDelete,
+        (match) =>
+            demo_part.NoteDeleteDialogRoute(id: match.pathParameters['id']!),
+      ),
+      _inDemo(
+        DemoRouteId.noteSync,
+        (match) => demo_part.ItemSyncSheetRoute(
+          kind: 'notes',
+          id: match.pathParameters['id']!,
+        ),
+      ),
+      _inDemo(
+        DemoRouteId.noteClose,
+        (match) => demo_part.CloseTabDialogRoute(
+          tab: demo_part.NoteDetailRoute(id: match.pathParameters['id']!),
+        ),
+      ),
+      _inDemo(
+        DemoRouteId.search,
+        (match) => demo_part.SearchTab(
+          queries: StickyQuery.strip(match.uri.queryParameters),
+        ),
+      ),
+      _inDemo(
+        DemoRouteId.searchItem,
+        (match) => demo_part.SearchItemSheetRoute(
           kind: match.pathParameters['kind']!,
           id: match.pathParameters['id']!,
         ),
       ),
-      RouteBinding(id: DemoRouteId.lab, create: (_) => LabTab()),
-      RouteBinding(id: DemoRouteId.syncLab, create: (_) => SyncLabRoute()),
-      RouteBinding(id: DemoRouteId.searchLab, create: (_) => SearchLabRoute()),
-      RouteBinding(
-        id: DemoRouteId.labNewItem,
-        create: (_) => LabNewItemSheetRoute(),
+      _inDemo(DemoRouteId.lab, (_) => demo_part.LabTab()),
+      _inDemo(DemoRouteId.syncLab, (_) => demo_part.SyncLabRoute()),
+      _inDemo(DemoRouteId.searchLab, (_) => demo_part.SearchLabRoute()),
+      _inDemo(DemoRouteId.labNewItem, (_) => demo_part.LabNewItemSheetRoute()),
+      _inDemo(DemoRouteId.usersLab, (_) => demo_part.UsersLabRoute()),
+      _inDemo(DemoRouteId.syncLog, (_) => demo_part.SyncLogTab()),
+      _inLogs(
+        LogsRouteId.logs,
+        (match) => logs_part.LogsRoute(queries: match.uri.queryParameters),
       ),
-      RouteBinding(id: DemoRouteId.usersLab, create: (_) => UsersLabRoute()),
-      RouteBinding(id: DemoRouteId.syncLog, create: (_) => SyncLogTab()),
-      RouteBinding(
-        id: LogsRouteId.logs,
-        create: (match) => LogsRoute(queries: match.uri.queryParameters),
+      _inLogs(
+        LogsRouteId.entry,
+        (match) =>
+            logs_part.LogEntrySheetRoute(id: match.pathParameters['id']!),
       ),
-      RouteBinding(
-        id: LogsRouteId.entry,
-        create: (match) => LogEntrySheetRoute(id: match.pathParameters['id']!),
+      _inLogs(LogsRouteId.clear, (_) => logs_part.ClearLogsDialogRoute()),
+      _inLogs(
+        LogsRouteId.filters,
+        (match) =>
+            logs_part.LogsFiltersSheetRoute(queries: match.uri.queryParameters),
       ),
-      RouteBinding(
-        id: LogsRouteId.clear,
-        create: (_) => ClearLogsDialogRoute(),
-      ),
-      RouteBinding(
-        id: LogsRouteId.filters,
-        create: (match) =>
-            LogsFiltersSheetRoute(queries: match.uri.queryParameters),
-      ),
-      RouteBinding(
-        id: LogsRouteId.download,
-        create: (match) =>
-            LogsDownloadSheetRoute(queries: match.uri.queryParameters),
+      _inLogs(
+        LogsRouteId.download,
+        (match) => logs_part.LogsDownloadSheetRoute(
+          queries: match.uri.queryParameters,
+        ),
       ),
     ],
   );
+
+  /// The factories of the routes of the parts, by id: what [routeNow] makes
+  /// a route with, once its part is there.
+  final _inParts = <RouteId, (DeferredPart, _RouteFactory)>{};
+
+  /// The part each route of a part lives in, by id: the routes bound with
+  /// [RouteBinding.deferred].
+  Map<RouteId, DeferredPart> get routeParts => {
+    for (final binding in routeBindings.bindings)
+      if (_inParts[binding.id] case (final part, _)) binding.id: part,
+  };
+
+  /// A route of the demo: the demo starts ([startDemo]) before it is made.
+  RouteBinding<RouteId, AppRoute> _inDemo(RouteId id, _RouteFactory create) =>
+      _inPart(id, demoPart, startDemo, create);
+
+  /// A route of the log's page: its part loads before it is made.
+  RouteBinding<RouteId, AppRoute> _inLogs(RouteId id, _RouteFactory create) =>
+      _inPart(id, logsPart, logsPart.load, create);
+
+  /// A route of the design gallery: its part loads before it is made.
+  RouteBinding<RouteId, AppRoute> _inDesign(RouteId id, _RouteFactory create) =>
+      _inPart(id, designPart, designPart.load, create);
+
+  RouteBinding<RouteId, AppRoute> _inPart(
+    RouteId id,
+    DeferredPart part,
+    Future<void> Function() load,
+    _RouteFactory create,
+  ) {
+    _inParts[id] = (part, create);
+    return RouteBinding.deferred(id: id, loadLibrary: load, create: create);
+  }
+
+  /// The route [uri] names, made at once — what state restoration asks for,
+  /// which cannot wait for a part to download: `null` for a URL no pattern
+  /// matches, and for a route of a part that is not loaded yet. A native
+  /// build loads every part before its first frame, and a browser restores
+  /// nothing.
+  AppRoute? routeNow(Uri uri) {
+    final bindings = routeBindings;
+    final match = manifest.match(uri);
+    if (match == null) return null;
+    final inPart = _inParts[match.id];
+    if (inPart == null) return bindings.bind(match) as AppRoute;
+    final (part, create) = inPart;
+    return part.isLoaded ? create(match) : null;
+  }
+
+  /// Whether the demo has started in this app: its part is loaded and its
+  /// window has its sections. The demo's layout listens, to put what keeps
+  /// the demo's screens and the session in step beside its navigator.
+  final demoStarted = ValueNotifier<bool>(false);
+
+  Future<void>? _starting;
+
+  /// Loads the demo's part and starts the demo in this app — once: what
+  /// every URL of `/app` and every screen of the demo waits for. Throws a
+  /// [PartLoadFailure] when the part does not arrive; the next call tries
+  /// again.
+  Future<void> startDemo() =>
+      demoStarted.value ? Future<void>.value() : _starting ??= _startDemo();
+
+  Future<void> _startDemo() async {
+    try {
+      await demoPart.load();
+    } on Object {
+      _starting = null;
+      rethrow;
+    }
+    demo_part.start(this);
+    demoStarted.value = true;
+  }
+
+  /// Beside the demo's navigator ([DemoLayout]): what keeps the demo's
+  /// screens and the session in step, once the demo has started.
+  Widget demoFollower() =>
+      demoStarted.value ? demo_part.follower() : const SizedBox.shrink();
+
+  /// The demo's window around [tabs] ([DemoTabsLayout]) — on screen only
+  /// once a tab of the demo is, and so once the demo has started.
+  Widget demoWindow(Widget tabs) => ListenableBuilder(
+    listenable: demoStarted,
+    builder: (context, _) {
+      if (demoStarted.value) return demo_part.window(tabs);
+      unawaited(startDemo().then((_) {}, onError: (Object _) {}));
+      return const Center(child: AppLoadingStamp('Loading the demo'));
+    },
+  );
+
+  /// The answer of the app-wide `SignInRequiredRule` for [route], a screen
+  /// of the demo: the demo's session gives it, once the demo has started.
+  Future<RedirectResult<AppRoute>> signInRequired(AppRoute route) async {
+    await startDemo();
+    return demo_part.signInRequired(route);
+  }
+
+  /// The answer of the app-wide `AlreadySignedInRule` for [route], the
+  /// demo's sign-in.
+  Future<RedirectResult<AppRoute>> alreadySignedIn(AppRoute route) async {
+    await startDemo();
+    return demo_part.alreadySignedIn(coordinator as AppCoordinator, route);
+  }
+
+  /// Ends the demo's session — the app is going away. Nothing to end when
+  /// the demo was never loaded.
+  static Future<void> closeDemo() async {
+    if (demoPart.isLoaded) await demo_part.close();
+  }
+
+  /// The section of the site [uri] opens in; `null` for a URL no pattern
+  /// matches.
+  static AppSection? sectionOf(Uri uri) {
+    RouteId? id = manifest.match(uri)?.id;
+    while (id != null) {
+      switch (id) {
+        case HomeRouteId.layout:
+          return AppSection.home;
+        case DocsRouteId.layout:
+          return AppSection.docs;
+        case DemoRouteId.layout:
+          return AppSection.demo;
+        case LogsRouteId.layout:
+          return AppSection.logs;
+      }
+      id = manifest[id]?.parentId;
+    }
+    return null;
+  }
 
   /// The indexed and branched paths want the Flutter coordinator.
   AppCoordinator get _app => coordinator as AppCoordinator;
@@ -562,16 +692,12 @@ final class AppRouteModule extends RouteModule<AppRoute>
   /// opened in tabs of their own. Each tab keeps its state — its scroll
   /// position, a half-typed search — while another is on screen; closing
   /// the only item tab goes back to its section.
+  ///
+  /// The sections are the demo's routes, pinned when the demo starts
+  /// ([startDemo]): until then the window has no tabs.
   late final TabsPath<AppRoute> demoTabs = TabsPath<AppRoute>.createWith(
     coordinator: _app,
     label: 'demo-tabs',
-    pinned: [TodosTab(), NotesTab(), SearchTab(), LabTab(), SyncLogTab()],
-    fallback: (closed) => switch (closed) {
-      final DemoTab tab => demoTabs.pinned.cast<DemoTab>().firstWhere(
-        (pinned) => pinned.section == tab.section,
-      ),
-      _ => null,
-    },
   )..bindLayout(DemoTabsLayout.new);
 
   /// The log, a line of it as a sheet, the confirm that empties it, and
@@ -708,10 +834,6 @@ final class AppLocations {
 
   Uri get search => appLocation(DemoRouteId.search);
 
-  /// The search tab showing [search].
-  Uri searchFor(AppSearchQuery search) =>
-      SearchTab.locationOf(search.applyToQueries(const {}));
-
   Uri searchItem(String kind, String id) => appLocation(
     DemoRouteId.searchItem,
     pathParameters: {'kind': kind, 'id': id},
@@ -744,3 +866,6 @@ final class AppLocations {
   Uri logsDownload({Map<String, String> queries = const {}}) =>
       appLocation(LogsRouteId.download, query: queries);
 }
+
+/// What a binding makes a route with.
+typedef _RouteFactory = AppRoute Function(RouteManifestMatch<Object> match);

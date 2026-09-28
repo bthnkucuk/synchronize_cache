@@ -16,13 +16,18 @@ import 'package:docs_example/features/logs/views/clear_logs_dialog_view.dart';
 import 'package:docs_example/features/logs/views/log_entry_sheet_view.dart';
 import 'package:docs_example/features/logs/views/logs_download_sheet_view.dart';
 import 'package:docs_example/features/logs/views/logs_filters_sheet_view.dart';
+import 'package:docs_example/features/logs/views/logs_layout.dart';
 import 'package:docs_example/features/search/widgets/search_shortcuts.dart';
-import 'package:docs_example/features/shell/views/site_shell_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 import 'package:zenrouter/zenrouter.dart';
+
+// The section's layout route is in the main bundle — the site's sections
+// name it — and the log's sheets name it from here.
+export 'package:docs_example/features/logs/views/logs_layout.dart'
+    show LogsLayout;
 
 /// `/logs?q=&levels=&types=&since=&order=&page=`: the app's log — every
 /// line talker wrote, kept in the device's database and searched with the
@@ -97,17 +102,6 @@ final class LogsRoute extends AppRoute
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>
       LogsView(route: this);
-}
-
-/// The log section's stack: the log, a line of it as a sheet, the confirm
-/// that empties it.
-final class LogsLayout extends AppRoute with RouteLayout<AppRoute> {
-  @override
-  Type? get layout => SiteShellLayout;
-
-  @override
-  StackPath<RouteUnique> resolvePath(covariant AppCoordinator coordinator) =>
-      coordinator.module.logsPath;
 }
 
 /// `/logs`: what talker's own screen offered, on the app's own packages —

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:bloc_signals/bloc_signals.dart';
+import 'package:docs_example/config/env/env.dart';
 import 'package:docs_example/core/device.dart';
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/database/database_files.dart';
@@ -10,6 +11,7 @@ import 'package:docs_example/features/session/failures/session_failure.dart';
 import 'package:docs_example/features/session/model/user_names.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:get_it/get_it.dart';
 import 'package:signals_core/signals_core.dart' show SignalOptions;
 
 /// A name nobody can sign in with — see [normalizeUserName].
@@ -265,5 +267,41 @@ final class SessionCubit extends CubitSignal<SessionState> {
     await super.close();
     // Nothing is left to wait for it: the app is going away.
     if (open != null) await open.close();
+  }
+}
+
+/// The demo's session by name — `DI.session`.
+///
+/// The session is the demo's, and so is this: its code — the user
+/// databases, the sync and its packages — is a part the web build downloads
+/// the first time the demo opens, and the landing page and the docs never
+/// need it. It is made the first time the demo asks for it, from the
+/// device's services, and signs in again whoever was signed in when the app
+/// last ran — on a native build, which loads every part before its first
+/// frame, that is at startup, as it always was. A test registers its own
+/// first.
+extension SessionDI on GetIt {
+  SessionCubit get session {
+    if (!isRegistered<SessionCubit>()) {
+      registerSingleton<SessionCubit>(_deviceSession());
+    }
+    return get<SessionCubit>();
+  }
+
+  SessionCubit _deviceSession() {
+    final device = get<Device>();
+    // Sign-ins go through the device's network switch, like every other
+    // request of the demo.
+    final environment = SessionEnvironment(
+      backendUrl: Uri.parse(Env.backendUrl),
+      device: device,
+    );
+    final session = SessionCubit(
+      device: device,
+      settings: get<DeviceSettings>(),
+      openSession: (userId) => Session.open(environment, userId: userId),
+    );
+    unawaited(session.restore());
+    return session;
   }
 }

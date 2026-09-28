@@ -146,12 +146,14 @@ final class TestApp {
       deviceDb: deviceDb,
       settings: settings,
       themeMode: theme,
-      session: session,
       docs: docs,
       search: search,
       logs: logs,
       docsIndex: docsIndex,
     );
+    // The demo's session, registered before the demo asks for it — and
+    // makes one of its own, against the real backend.
+    DI.registerSingleton<SessionCubit>(session);
     coordinator = DI.coordinator;
     if (beforeFirstFrame == null) {
       await tester.pumpWidget(ToastProvider.create(child: const App()));
@@ -238,11 +240,16 @@ final class TestApp {
 
   /// Takes the app down: the widget tree, then the router, then the
   /// session and the databases — in the zone they were used in — and
-  /// forgets the services.
+  /// forgets the services. The demo ends its session when its part was
+  /// loaded; when it never was, the session is closed here.
   Future<void> close(WidgetTester tester) async {
     await tester.pumpWidget(const SizedBox());
     coordinator.dispose();
     await drive(tester, closeDependencies());
+    if (DI.isRegistered<SessionCubit>()) {
+      await drive(tester, session.close());
+      await DI.unregister<SessionCubit>();
+    }
     await tester.pump(const Duration(seconds: 1));
   }
 }

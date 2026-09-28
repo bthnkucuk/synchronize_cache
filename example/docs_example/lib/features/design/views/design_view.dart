@@ -6,7 +6,7 @@ import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/core/message/message.dart';
 import 'package:docs_example/core/message/message_sink.dart';
-import 'package:docs_example/design/design.dart';
+import 'package:docs_example/design/gallery.dart';
 import 'package:docs_example/features/design/views/design_discard_dialog_view.dart';
 import 'package:docs_example/features/design/views/design_sheet_view.dart';
 import 'package:docs_example/features/design/views/design_sort_sheet_view.dart';

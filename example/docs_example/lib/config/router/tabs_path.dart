@@ -31,6 +31,10 @@ import 'package:zenrouter/zenrouter.dart';
 /// state over one stack per section, and two open todos would share the
 /// todos' stack — switching between them would pop one and push the other,
 /// and neither would keep its state.
+///
+/// The pinned tabs may come later than the path ([pin]): the demo's are
+/// routes of the demo's part, which the web build downloads the first time
+/// the demo opens, while the path is the coordinator's from the start.
 final class TabsPath<T extends RouteUnique> extends StackPath<T>
     with
         ChangeNotifier,
@@ -40,19 +44,19 @@ final class TabsPath<T extends RouteUnique> extends StackPath<T>
     List<T> pinned, {
     required super.coordinator,
     required String label,
-    this.fallback,
-  }) : pinnedCount = pinned.length,
+    this._fallback,
+  }) : _pinnedCount = pinned.length,
        super([], debugLabel: label) {
     bindStack(pinned);
   }
 
   /// A path of [pinned] tabs, the first of them active, that [coordinator]
   /// navigates. [fallback] is where closing the only item tab goes — see
-  /// [close].
+  /// [close]. Without [pinned] the tabs are pinned later, with [pin].
   factory createWith({
     required Coordinator coordinator,
     required String label,
-    required List<T> pinned,
+    List<T> pinned = const [],
     T? Function(T closed)? fallback,
   }) => TabsPath._(
     pinned,
@@ -69,18 +73,31 @@ final class TabsPath<T extends RouteUnique> extends StackPath<T>
   PathKey get pathKey => key;
 
   /// How many tabs at the start are pinned: never closed, never moved.
-  final int pinnedCount;
+  int get pinnedCount => _pinnedCount;
+  int _pinnedCount;
 
   /// The tab that closing the last item tab activates instead of its
   /// left-hand neighbour — its section, rather than whichever pinned tab
   /// happens to sit next to it. `null`, or a tab that is not open: the
   /// neighbour.
-  final T? Function(T closed)? fallback;
+  T? Function(T closed)? get fallback => _fallback;
+  T? Function(T closed)? _fallback;
 
   int _active = 0;
 
   /// The position of the active tab.
   int get activeIndex => _active;
+
+  /// Pins [tabs] before the tabs that are open — the active tab stays the
+  /// active one — and makes [fallback] where closing the only item tab
+  /// goes: for a path whose pinned tabs come later than the path. Once.
+  void pin(List<T> tabs, {T? Function(T closed)? fallback}) {
+    assert(_pinnedCount == 0, 'The tabs of $debugLabel are pinned already.');
+    final open = stack;
+    _pinnedCount = tabs.length;
+    _fallback = fallback ?? _fallback;
+    _setAndNotify([...tabs, ...open], open.isEmpty ? 0 : _active + tabs.length);
+  }
 
   /// The pinned tabs, in order.
   List<T> get pinned => stack.sublist(0, pinnedCount);
@@ -94,8 +111,12 @@ final class TabsPath<T extends RouteUnique> extends StackPath<T>
     return index != -1 && index < pinnedCount;
   }
 
+  /// The active tab; `null` only before any tab is there.
   @override
-  T get activeRoute => stack[_active];
+  T? get activeRoute {
+    final tabs = stack;
+    return tabs.isEmpty ? null : tabs[_active];
+  }
 
   /// Opens [route]: activates the tab equal to it, or adds it after the
   /// last tab and activates it. What the coordinator does to reach a tab —
@@ -156,7 +177,7 @@ final class TabsPath<T extends RouteUnique> extends StackPath<T>
       } else if (index - 1 >= pinnedCount) {
         active = index - 1;
       } else {
-        final instead = fallback?.call(closing);
+        final instead = _fallback?.call(closing);
         final at = instead == null ? -1 : next.indexOf(instead);
         active = at == -1 ? index - 1 : at;
       }
@@ -232,7 +253,10 @@ final class TabsPath<T extends RouteUnique> extends StackPath<T>
   @override
   void restore(TabsSnapshot<T> data) {
     final tabs = [...pinned, ...data.opened];
-    _setAndNotify(tabs, data.active.clamp(0, tabs.length - 1));
+    _setAndNotify(
+      tabs,
+      tabs.isEmpty ? 0 : data.active.clamp(0, tabs.length - 1),
+    );
   }
 }
 

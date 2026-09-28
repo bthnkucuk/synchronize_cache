@@ -6,7 +6,7 @@
 /// [AppDestination], [AppToastKind], [AppToast], [AppSheet] and [AppDialog]
 /// keep the signatures they were agreed with; everything else is added on
 /// top. The implementation lives in `src/`, the written rules in DESIGN.md
-/// next to `pubspec.yaml`, and every piece is on show in [DesignGallery].
+/// next to `pubspec.yaml`, and every piece is on show in `DesignGallery`.
 ///
 /// The frame of a screen is not a widget of this file: the router's layout
 /// routes build it — a `Scaffold` with an [AppMasthead], an [AppNavRail] or
@@ -26,9 +26,14 @@
 ///   the frame of a screen is its layout route's, from [AppMasthead],
 ///   [AppNavRail] and [AppBottomBar];
 /// - icons are `lucide_icons_flutter`'s, nowhere `Icons.*`.
+///
+/// Two pieces of the design are libraries of their own, which the web
+/// build loads on demand and so this file does not export: the gallery
+/// (`gallery.dart`, `DesignGallery`) and the docs' Markdown style
+/// (`markdown.dart`, `AppMarkdownStyle`). A file that uses them is loaded
+/// on demand itself and imports them directly.
 library;
 
-export 'gallery.dart' show DesignGallery;
 export 'src/colors.dart' show AppColors, AppTone, contrastRatio;
 export 'src/components/callout.dart' show AppCallout;
 export 'src/components/card.dart' show AppCard;
@@ -38,7 +43,6 @@ export 'src/components/docs_layout.dart' show AppDocsColumns, AppDocsLayout;
 export 'src/components/empty_state.dart' show AppEmptyState;
 export 'src/components/list_row.dart' show AppListRow;
 export 'src/components/logo.dart' show AppLogo;
-export 'src/components/markdown.dart' show AppMarkdownStyle, AppTableFrame;
 export 'src/components/masthead_action.dart' show AppMastheadAction;
 export 'src/components/palette.dart'
     show
@@ -63,6 +67,7 @@ export 'src/components/status.dart'
         AppConnection,
         AppCountSticker,
         AppIconBadge,
+        AppLoadingStamp,
         AppStamp,
         AppStatusChip,
         AppStatusKind,
