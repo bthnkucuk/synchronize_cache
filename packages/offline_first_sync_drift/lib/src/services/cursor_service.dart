@@ -66,13 +66,17 @@ final class const CursorService(final SyncDatabaseMixin _db) {
     }
   }
 
-  /// Marks a full resync as under way, or as finished.
-  Future<void> setFullResyncInProgress({required bool inProgress}) async {
+  /// Marks a full resync as under way (since [at], now by default), or as
+  /// finished.
+  Future<void> setFullResyncInProgress({
+    required bool inProgress,
+    DateTime? at,
+  }) async {
     try {
       if (inProgress) {
         await _db.setCursor(
           CursorKinds.fullResyncInProgress,
-          Cursor(ts: DateTime.now().toUtc(), lastId: ''),
+          Cursor(ts: (at ?? DateTime.now()).toUtc(), lastId: ''),
         );
       } else {
         await _db.resetAllCursors({CursorKinds.fullResyncInProgress});

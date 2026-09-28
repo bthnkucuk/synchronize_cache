@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'package:collection/collection.dart' show DeepCollectionEquality;
 import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/internal/deep_equals.dart';
+import 'package:offline_first_sync_drift/src/server_timestamp.dart';
 
 /// Strategies and types for sync conflict resolution.
 
@@ -66,6 +67,7 @@ class Conflict {
     required this.serverTimestamp,
     this.serverVersion,
     this.changedFields,
+    this.operationType = OpType.upsert,
   });
 
   /// Entity kind.
@@ -95,9 +97,42 @@ class Conflict {
   /// Fields changed by the client.
   final Set<String>? changedFields;
 
+  /// The operation that ran into the conflict: [OpType.upsert] (an edit or
+  /// a creation) or [OpType.delete]. The engine always sets it; a conflict
+  /// made by hand is an upsert unless it says otherwise.
+  final String operationType;
+
+  /// Whether the operation is a delete — deleted here, changed elsewhere.
+  /// [localData] is empty then: a delete carries no row.
+  bool get isDelete => operationType == OpType.delete;
+
+  /// Whether the server's row is a tombstone: it carries a `deleted_at` (or
+  /// `deletedAt`). With [isDelete] false that is "edited here, deleted
+  /// elsewhere" — see "An edit against a tombstone" in
+  /// `docs/conflict-resolution.md` for what each resolution does with it.
+  bool get isServerDeleted => _serverDeletedAtValue != null;
+
+  /// When the server deleted the row, when [isServerDeleted] and its
+  /// `deleted_at` is a timestamp this library can read
+  /// ([parseServerTimestamp]); null otherwise.
+  DateTime? get serverDeletedAt {
+    final value = _serverDeletedAtValue;
+    if (value == null) return null;
+    try {
+      return parseServerTimestamp(value);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  Object? get _serverDeletedAtValue =>
+      serverData[SyncFields.deletedAtSnake] ?? serverData[SyncFields.deletedAt];
+
   @override
   String toString() =>
       'Conflict(kind: $kind, id: $entityId, '
+      '${isDelete ? 'delete, ' : ''}'
+      '${isServerDeleted ? 'server deleted, ' : ''}'
       'local: ${localTimestamp.toIso8601String()}, '
       'server: ${serverTimestamp.toIso8601String()})';
 }
@@ -212,6 +247,14 @@ abstract final class ConflictUtils {
   /// - If local value is non-null and server value is null, use local
   /// - Lists are merged as union
   /// - Nested objects are merged recursively
+  ///
+  /// [PreservingMergeResult.serverFields] names the fields whose merged
+  /// value is (or has a part of) the server's and differs from the local
+  /// one — system fields included: an edit merged into a row the server
+  /// deleted keeps the server's `deleted_at`, and says so. A field both
+  /// sides hold alike is named by neither set, unless the edit changed it
+  /// ([PreservingMergeResult.localFields]). Two timestamps of the system
+  /// fields that are the same moment written two ways are alike.
   static PreservingMergeResult preservingMerge(
     Map<String, Object?> local,
     Map<String, Object?> server, {
@@ -221,9 +264,10 @@ abstract final class ConflictUtils {
     final localFieldsUsed = <String>{};
     final serverFieldsUsed = <String>{};
 
-    // All server fields are used by default
+    // Every server field is the server's until a local value replaces it —
+    // but only one that differs from the local value says anything.
     for (final key in server.keys) {
-      if (!systemFields.contains(key)) {
+      if (!_alike(key, local[key], server[key])) {
         serverFieldsUsed.add(key);
       }
     }
@@ -289,6 +333,31 @@ abstract final class ConflictUtils {
       serverFields: serverFieldsUsed,
     );
   }
+
+  /// Whether [local] and [server], the values of [key], are the same: equal
+  /// JSON, or — for the timestamp system fields — the same moment, however
+  /// either side wrote it (`…12:00:00Z` and `…12:00:00.000Z`). A missing
+  /// value is null.
+  static bool _alike(String key, Object? local, Object? server) {
+    if (deepEquals(local, server)) return true;
+    if (local == null || server == null) return false;
+    if (!_timestampFields.contains(key)) return false;
+    try {
+      return parseServerTimestamp(local)
+          .isAtSameMomentAs(parseServerTimestamp(server));
+    } on FormatException {
+      return false;
+    }
+  }
+
+  static const _timestampFields = {
+    SyncFields.updatedAt,
+    SyncFields.updatedAtSnake,
+    SyncFields.createdAt,
+    SyncFields.createdAtSnake,
+    SyncFields.deletedAt,
+    SyncFields.deletedAtSnake,
+  };
 
   /// Merge lists: the server's items, then the local items the server does
   /// not have, in local order.

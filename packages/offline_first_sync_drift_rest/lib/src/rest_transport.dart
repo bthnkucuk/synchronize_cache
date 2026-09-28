@@ -40,9 +40,13 @@ class RestTransport implements TransportAdapter {
   /// [batchSize] is the maximum operations per batch request (default: 100,
   /// at least 1).
   /// [batchPath] is the batch endpoint path (default: 'batch').
+  /// [refreshToken] renews the credentials after a `401`; see its field.
+  /// [sendIfMatch] sends the base version as `If-Match`; see its field.
   RestTransport({
     required this.base,
     required this.token,
+    this.refreshToken,
+    this.sendIfMatch = false,
     http.Client? client,
     this.backoffMin = const Duration(seconds: 1),
     this.backoffMax = const Duration(minutes: 2),
@@ -66,6 +70,34 @@ class RestTransport implements TransportAdapter {
 
   /// Authorization token provider function.
   final AuthTokenProvider token;
+
+  /// Asked for new credentials when a request was answered `401`: the
+  /// request is then sent once more with what it returns. Without it [token]
+  /// is asked again — which helps when it hands out a renewed token by
+  /// itself — and a request that would carry the same credentials again is
+  /// not sent twice.
+  ///
+  /// Per request, once: a second `401` fails it as before (a
+  /// [TransportException] with status 401, which the engine does not count
+  /// against the operation). Requests rejected together — the ops of a
+  /// batch, [pushConcurrency] of them at once — share one renewal, and the
+  /// ones still to be sent carry the renewed credentials from the start.
+  /// Should it throw, the request fails with the `401` it got.
+  final AuthTokenProvider? refreshToken;
+
+  /// Whether a write carries its base version as `If-Match` — for a server
+  /// that checks versions with HTTP preconditions and answers a stale write
+  /// `412 Precondition Failed` (or `428 Precondition Required` when it
+  /// is missing). The value is the base version as the body's
+  /// `_baseUpdatedAt` has it, as a strong entity tag:
+  /// `"2026-01-02T03:04:05.006Z"`.
+  ///
+  /// Only an upsert or a delete that has a base; never a force push, and not
+  /// the ops of a batch request, which carry `baseUpdatedAt` in the body.
+  /// Off by default: a server whose own entity tags look different would
+  /// turn every write down. `412` and `428` are conflicts whether it is on
+  /// or not.
+  final bool sendIfMatch;
 
   /// HTTP client used for requests.
   final http.Client client;
@@ -459,36 +491,68 @@ class RestTransport implements TransportAdapter {
     final opId = item['opId'] as String;
     final statusCode = item['statusCode'];
 
-    PushResult result;
-
     if (statusCode is! int) {
       // The status is the one thing that says what became of the op. A
       // result without one used to count as a 200: the op was acknowledged
       // and dropped from the queue whether the server had applied it or not.
-      result = PushError(
-        TransportException.parseError(
-          jsonEncode(item),
-          FormatException('Batch result of op $opId has no integer statusCode'),
+      return OpPushResult(
+        opId: opId,
+        result: PushError(
+          TransportException.parseError(
+            jsonEncode(item),
+            FormatException(
+              'Batch result of op $opId has no integer statusCode',
+            ),
+          ),
         ),
-      );
-    } else if (statusCode >= 200 && statusCode < 300) {
-      result = PushSuccess(
-        serverData: _record(item['data']),
-        serverVersion: item['version']?.toString(),
-      );
-    } else if (statusCode == 404) {
-      result = const PushNotFound();
-    } else if (statusCode == 409) {
-      final conflictBody = (item['error'] as Map<String, Object?>?) ?? item;
-      result = _parseConflictMap(conflictBody);
-    } else {
-      result = PushError(
-        TransportException.httpError(statusCode, _batchItemError(item)),
       );
     }
 
-    return OpPushResult(opId: opId, result: result);
+    return OpPushResult(
+      opId: opId,
+      result: _classify(
+        statusCode,
+        success: () => PushSuccess(
+          serverData: _record(item['data']),
+          serverVersion: item['version']?.toString(),
+        ),
+        conflict: () => _parseConflictMap(
+          (item['error'] as Map<String, Object?>?) ?? item,
+          status: statusCode,
+        ),
+        errorBody: _batchItemError(item),
+      ),
+    );
   }
+
+  /// What the status of a write says about it — one reading for a push, a
+  /// delete and a batch item, which had a ladder each and had drifted
+  /// apart:
+  ///
+  /// * `2xx` — done ([success]);
+  /// * `404` — the server has no such record;
+  /// * `409`, `412 Precondition Failed`, `428 Precondition Required` — a
+  ///   conflict ([conflict]): the server says the op's base version is not
+  ///   its version, the latter two when it checks versions with HTTP
+  ///   preconditions (see [sendIfMatch]);
+  /// * anything else — an error of the op, with its status.
+  PushResult _classify(
+    int status, {
+    required PushResult Function() success,
+    required PushResult Function() conflict,
+    required String? errorBody,
+  }) => switch (status) {
+    >= 200 && < 300 => success(),
+    404 => const PushNotFound(),
+    409 || 412 || 428 => conflict(),
+    _ => PushError(TransportException.httpError(status, errorBody)),
+  };
+
+  /// The `If-Match` of a write based on [base], when [sendIfMatch] is on.
+  String? _ifMatch(DateTime? base, {required bool force}) =>
+      !sendIfMatch || force || base == null
+      ? null
+      : '"${base.toUtc().toIso8601String()}"';
 
   /// What a batch response says about a failed op, for the error's body.
   String? _batchItemError(Map<String, Object?> item) {
@@ -548,7 +612,10 @@ class RestTransport implements TransportAdapter {
       );
     }
 
-    final headers = _headers(auth);
+    final headers = _headers(
+      auth,
+      version: _ifMatch(op.baseUpdatedAt, force: force),
+    );
     headers['X-Idempotency-Key'] = _idempotencyKey(
       op,
       force: force,
@@ -568,7 +635,10 @@ class RestTransport implements TransportAdapter {
     String auth, {
     bool force = false,
   }) async {
-    final headers = _headers(auth);
+    final headers = _headers(
+      auth,
+      version: _ifMatch(op.baseUpdatedAt, force: force),
+    );
     headers['X-Idempotency-Key'] = _idempotencyKey(op, force: force);
     if (force) {
       headers['X-Force-Delete'] = 'true';
@@ -586,20 +656,17 @@ class RestTransport implements TransportAdapter {
 
     final res = await _withRetry('DELETE', deleteUri, headers: headers);
 
-    if (res.statusCode == 204 || res.statusCode == 200) {
-      return const PushSuccess();
-    }
-    if (res.statusCode == 404) {
-      return const PushNotFound();
-    }
-    if (res.statusCode == 409) {
-      return _parseConflict(res);
-    }
-    return PushError(TransportException.httpError(res.statusCode, res.body));
+    return _classify(
+      res.statusCode,
+      success: () => const PushSuccess(),
+      conflict: () => _parseConflict(res),
+      errorBody: res.body,
+    );
   }
 
-  PushResult _parseResponse(http.Response res) {
-    if (res.statusCode >= 200 && res.statusCode < 300) {
+  PushResult _parseResponse(http.Response res) => _classify(
+    res.statusCode,
+    success: () {
       Object? body;
       if (res.body.isNotEmpty) {
         try {
@@ -612,21 +679,14 @@ class RestTransport implements TransportAdapter {
         serverData: _record(body),
         serverVersion: res.headers['etag'],
       );
-    }
+    },
+    conflict: () => _parseConflict(res),
+    errorBody: res.body,
+  );
 
-    if (res.statusCode == 404) {
-      return const PushNotFound();
-    }
-
-    if (res.statusCode == 409) {
-      return _parseConflict(res);
-    }
-
-    return PushError(TransportException.httpError(res.statusCode, res.body));
-  }
-
-  /// Turns a 409 response into a [PushConflict], or into a [PushError] when
-  /// the response does not carry the server's record.
+  /// Turns a conflict response (`409`, `412`, `428`) into a [PushConflict],
+  /// or into a [PushError] when the response does not carry the server's
+  /// record.
   PushResult _parseConflict(http.Response res) {
     Object? body;
     try {
@@ -636,6 +696,7 @@ class RestTransport implements TransportAdapter {
     }
     return _parseConflictMap(
       body is Map<String, Object?> ? body : const {},
+      status: res.statusCode,
       headerEtag: res.headers['etag'],
       rawBody: res.body,
     );
@@ -651,13 +712,14 @@ class RestTransport implements TransportAdapter {
   /// op stays queued and is retried.
   PushResult _parseConflictMap(
     Map<String, Object?> body, {
+    required int status,
     String? headerEtag,
     String? rawBody,
   }) {
     final serverData = _conflictRecord(body);
     if (serverData == null) {
       return PushError(
-        TransportException.httpError(409, rawBody ?? jsonEncode(body)),
+        TransportException.httpError(status, rawBody ?? jsonEncode(body)),
       );
     }
 
@@ -769,7 +831,10 @@ class RestTransport implements TransportAdapter {
   ///
   /// Every attempt is the same request — the same [headers], the
   /// `X-Idempotency-Key` included — so that a server which already applied
-  /// it can tell.
+  /// it can tell. The credentials are the exception: a request answered
+  /// `401` is sent once more with renewed ones ([refreshToken]), which is
+  /// not counted as a retry, and a request whose credentials were renewed
+  /// meanwhile for another one carries the new ones from the start.
   Future<http.Response> _withRetry(
     String method,
     Uri url, {
@@ -778,11 +843,21 @@ class RestTransport implements TransportAdapter {
   }) async {
     var attempt = 0;
     var delay = backoffMin;
+    var renewed = false;
 
     while (true) {
       attempt++;
+      _useRenewedAuth(headers);
       try {
         final res = await _attempt(method, url, headers, body);
+        if (res.statusCode == 401 && !renewed) {
+          renewed = true;
+          if (await _renewAuth(headers)) {
+            attempt--;
+            continue;
+          }
+          return res;
+        }
         if (_isRetryable(res.statusCode)) {
           if (attempt > maxRetries) return res;
           await Future<void>.delayed(_retryAfter(res) ?? delay);
@@ -805,6 +880,52 @@ class RestTransport implements TransportAdapter {
   }
 
   bool _isRetryable(int code) => code == 429 || (code >= 500 && code < 600);
+
+  /// The last renewal of the credentials: what a `401` rejected, and what
+  /// replaced it.
+  ({String rejected, String renewed})? _renewal;
+
+  /// The renewal under way: requests rejected together wait for one.
+  Future<String?>? _renewing;
+
+  /// Puts renewed credentials into [headers] when the ones they carry were
+  /// renewed already, for another request.
+  void _useRenewedAuth(Map<String, String> headers) {
+    final renewal = _renewal;
+    if (renewal != null && headers['Authorization'] == renewal.rejected) {
+      headers['Authorization'] = renewal.renewed;
+    }
+  }
+
+  /// Renews the credentials [headers] carry after a `401`; whether they
+  /// changed, and so whether the request is worth sending again.
+  Future<bool> _renewAuth(Map<String, String> headers) async {
+    final rejected = headers['Authorization'];
+    final renewal = _renewal;
+    final String? fresh;
+    if (renewal != null && renewal.rejected == rejected) {
+      fresh = renewal.renewed;
+    } else {
+      fresh = await (_renewing ??= _renew(rejected)
+          .whenComplete(() => _renewing = null));
+    }
+    if (fresh == null || fresh == rejected) return false;
+    headers['Authorization'] = fresh;
+    return true;
+  }
+
+  Future<String?> _renew(String? rejected) async {
+    try {
+      final fresh = await (refreshToken ?? token)();
+      if (rejected != null && fresh != rejected) {
+        _renewal = (rejected: rejected, renewed: fresh);
+      }
+      return fresh;
+    } on Object {
+      // No new credentials: the request fails with the 401 it got.
+      return null;
+    }
+  }
 
   /// How long [res] asks to wait before the next attempt, clamped to
   /// [backoffMin]..[backoffMax]: its `Retry-After` in seconds or as an

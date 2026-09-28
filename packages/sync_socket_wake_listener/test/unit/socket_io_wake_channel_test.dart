@@ -10,7 +10,7 @@ import 'package:drift/drift.dart' show GeneratedDatabase;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
-    show SyncEngine, SyncStats;
+    show SyncEngine, SyncStats, SyncTrigger;
 import 'package:sync_socket_wake_listener/sync_socket_wake_listener.dart';
 
 import '../support/fake_socket_io_server.dart';
@@ -27,6 +27,7 @@ void main() {
   // talk to a real server on the loopback interface.
   late HttpOverrides? mocked;
   setUpAll(() {
+    registerFallbackValue(SyncTrigger.manual);
     mocked = HttpOverrides.current;
     HttpOverrides.global = null;
   });
@@ -214,7 +215,8 @@ void main() {
     setUp(() {
       engine = _MockEngine();
       when(() => engine.isDisposed).thenReturn(false);
-      when(() => engine.sync()).thenAnswer((_) async => const SyncStats());
+      when(() => engine.sync(trigger: any(named: 'trigger')))
+          .thenAnswer((_) async => const SyncStats());
       auth = StreamController<bool>.broadcast();
       woken = [];
       errors = [];
@@ -282,10 +284,11 @@ void main() {
     test('signed in, it connects, catches up, and a burst of sync:wake ends '
         'in one onWake', () async {
       var catchUps = 0;
-      when(() => engine.sync()).thenAnswer((_) async {
-        catchUps++;
-        return const SyncStats();
-      });
+      when(() => engine.sync(trigger: any(named: 'trigger')))
+          .thenAnswer((_) async {
+            catchUps++;
+            return const SyncStats();
+          });
       final listener = listen(authProvider: () async => {'user': 'A'});
       await listener.start();
       auth.add(true);

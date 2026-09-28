@@ -1,11 +1,14 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:drift/drift.dart';
 import 'package:offline_first_sync_drift/src/config.dart';
+import 'package:offline_first_sync_drift/src/conflict_resolution.dart';
 import 'package:offline_first_sync_drift/src/exceptions.dart';
 import 'package:offline_first_sync_drift/src/internal/enqueue_push_scheduler.dart';
 import 'package:offline_first_sync_drift/src/internal/event_emitter.dart';
 import 'package:offline_first_sync_drift/src/op.dart';
+import 'package:offline_first_sync_drift/src/outbox_entry.dart';
 import 'package:offline_first_sync_drift/src/services/conflict_service.dart';
 import 'package:offline_first_sync_drift/src/services/cursor_service.dart';
 import 'package:offline_first_sync_drift/src/services/outbox_service.dart';
@@ -228,6 +231,17 @@ class SyncEngine<DB extends GeneratedDatabase>({
   /// Numbers the runs, for [SyncRunStarted] and [SyncCompleted].
   int _runIds = 0;
 
+  /// The retry scheduled for each kind whose push failed for want of a
+  /// connection or a server, while [pushOnEnqueue] is on.
+  final Map<String, _Retry> _retries = {};
+
+  /// Tells [watchOutboxEntries] that a retry was scheduled or dropped.
+  final _retryChanges = StreamController<void>.broadcast();
+
+  /// The zone the engine was built in: retries are timed there, whatever
+  /// zone the run that failed ran in (a transaction's, a test's).
+  final Zone _zone = Zone.current;
+
   /// Current full-resync Future.
   ///
   /// When a full-resync is in progress all concurrent [sync] and [fullResync]
@@ -263,6 +277,109 @@ class SyncEngine<DB extends GeneratedDatabase>({
   void stopAuto() {
     _autoTimer?.cancel();
     _autoTimer = null;
+  }
+
+  /// Whether a local write schedules a push of its kind — what
+  /// [SyncConfig.pushOnEnqueue] says, until [setPushOnEnqueue] changes it.
+  bool get pushOnEnqueue => _enqueuePush.enabled;
+
+  /// Turns [SyncConfig.pushOnEnqueue] on or off for this engine, without
+  /// building a new one. [SyncConfig] stays as it was made; this is the one
+  /// setting of it an app changes while it runs ("send right after every
+  /// change").
+  ///
+  /// Off, a write no longer schedules a push, and the pushes that were
+  /// waiting for their debounce ([SyncConfig.enqueuePushDebounce]) do not
+  /// happen. A push that already started finishes. On, the next write
+  /// schedules one; what is queued already waits for that write or the next
+  /// [sync] — call `sync(pullKinds: const {})` to send it now.
+  ///
+  /// Throws a [StateError] after [dispose].
+  void setPushOnEnqueue(bool enabled) {
+    _checkNotDisposed();
+    _enqueuePush.enabled = enabled;
+    if (!enabled) _dropRetries(_retries.keys.toList());
+  }
+
+  /// After a run that pushed [kinds]: a retry of each kind whose push failed
+  /// for a reason that is not its operations' own ([retryKinds]) — no
+  /// connection, a timeout, expired credentials, a server that is down —
+  /// and none for the others: their queue went through, or failed for
+  /// reasons a retry does not fix (the server turned an operation down, a
+  /// conflict waits for a decision). Only while [pushOnEnqueue] is on: an
+  /// app that sends on every write expects a failed send to go out again
+  /// without another write.
+  void _scheduleRetries(Set<String> kinds, Set<String> retryKinds) {
+    if (_disposed || !_enqueuePush.enabled) return;
+    for (final kind in kinds) {
+      if (retryKinds.contains(kind)) {
+        _scheduleRetry(kind);
+      } else {
+        _dropRetries([kind]);
+      }
+    }
+  }
+
+  /// A retry of [kind] after the next backoff: [SyncConfig.backoffMin],
+  /// multiplied by [SyncConfig.backoffMultiplier] for every retry of it that
+  /// failed in a row, up to [SyncConfig.backoffMax].
+  void _scheduleRetry(String kind) {
+    final previous = _retries[kind];
+    previous?.timer.cancel();
+    final attempts = (previous?.attempts ?? 0) + 1;
+    final delay = _retryDelay(attempts);
+    late final _Retry retry;
+    retry = _Retry(
+      attempts: attempts,
+      at: _config.now().toUtc().add(delay),
+      timer: _zone.createTimer(delay, () {
+        if (_disposed || !identical(_retries[kind], retry)) return;
+        // Fire-and-forget: the run reports itself on [events], and its
+        // outcome schedules the next retry or drops this one.
+        unawaited(
+          sync(
+            pushKinds: {kind},
+            pullKinds: const <String>{},
+            trigger: SyncTrigger.retry,
+          ).catchError((Object _) => const SyncStats()),
+        );
+      }),
+    );
+    _retries[kind] = retry;
+    _retryChanges.add(null);
+  }
+
+  Duration _retryDelay(int attempts) {
+    final max = _config.backoffMax;
+    var delay = _config.backoffMin;
+    // Past a few dozen doublings every delay is the cap; the bound keeps a
+    // long outage from making this loop long.
+    for (var i = 1; i < math.min(attempts, 64) && delay < max; i++) {
+      delay *= _config.backoffMultiplier;
+    }
+    return delay > max ? max : delay;
+  }
+
+  void _dropRetries(Iterable<String> kinds) {
+    var dropped = false;
+    for (final kind in kinds) {
+      final retry = _retries.remove(kind);
+      if (retry == null) continue;
+      retry.timer.cancel();
+      dropped = true;
+    }
+    if (dropped && !_retryChanges.isClosed) _retryChanges.add(null);
+  }
+
+  /// Whether [error], or what it was caused by, says nothing about the
+  /// operations: [SyncErrorInfo.isEnvironmental].
+  static bool _isEnvironmental(Object error) {
+    Object? current = error;
+    for (var depth = 0; current != null && depth < 8; depth++) {
+      if (SyncErrorInfo.fromError(current).isEnvironmental) return true;
+      current = current is SyncException ? current.cause : null;
+    }
+    return false;
   }
 
   /// Perform synchronization.
@@ -339,7 +456,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
     //    resync that incremental pulls finished long ago instead of starting
     //    from zero.
     final lastFullResync = await _cursorService.getLastFullResync();
-    final now = DateTime.now();
+    final now = _config.now();
     final needsFullResync =
         lastFullResync == null ||
         now.difference(lastFullResync) >= _config.fullResyncInterval ||
@@ -457,7 +574,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
     required Set<String> pullKinds,
     required SyncTrigger trigger,
   }) => _reportedRun(
-    started: DateTime.now(),
+    started: _config.now(),
     runId: _runIds++,
     trigger: trigger,
     kindsPushed: pushKinds,
@@ -500,7 +617,15 @@ class SyncEngine<DB extends GeneratedDatabase>({
     );
 
     SyncErrorInfo? firstError;
+    // The kinds whose push failed for want of a connection or a server:
+    // with pushOnEnqueue on, they are tried again by themselves.
+    final retryKinds = <String>{};
     final sub = events.listen((event) {
+      if (event is OperationFailedEvent &&
+          event.errorInfo.isEnvironmental &&
+          kindsPushed.contains(event.kind)) {
+        retryKinds.add(event.kind);
+      }
       if (firstError != null) return;
       if (event is SyncErrorEvent) {
         firstError = event.errorInfo;
@@ -509,14 +634,22 @@ class SyncEngine<DB extends GeneratedDatabase>({
       }
     });
 
+    void scheduleRetries(Object? error) {
+      if (error != null && run.phase == SyncPhase.push) {
+        if (_isEnvironmental(error)) retryKinds.addAll(kindsPushed);
+      }
+      _scheduleRetries(kindsPushed, retryKinds);
+    }
+
     try {
       await steps(run);
 
       final stats = run.stats;
+      final finished = _config.now();
       _events.emit(
         SyncCompleted(
-          DateTime.now().difference(started),
-          DateTime.now(),
+          finished.difference(started),
+          finished,
           stats: stats,
           runId: runId,
           kinds: kinds,
@@ -526,11 +659,11 @@ class SyncEngine<DB extends GeneratedDatabase>({
         ),
       );
 
-      return SyncRunResult(
+      final result = SyncRunResult(
         push: run.pushStats,
         pull: PullStats(pulled: run.pulled),
         stats: stats,
-        duration: DateTime.now().difference(started),
+        duration: finished.difference(started),
         kindsPushed: kindsPushed,
         kindsPulled: kindsPulled,
         stuckOpsCount: await _outboxService.countStuck(
@@ -538,17 +671,150 @@ class SyncEngine<DB extends GeneratedDatabase>({
         ),
         firstError: firstError,
       );
+      scheduleRetries(null);
+      return result;
     } on SyncException catch (e, st) {
       _events.emit(SyncErrorEvent(run.phase, e, st));
+      scheduleRetries(e);
       rethrow;
     } catch (e, st) {
       final exception = failure(e, st);
       _events.emit(SyncErrorEvent(run.phase, exception, st));
+      scheduleRetries(e);
       throw exception;
     } finally {
-      await sub.cancel();
+      // Not awaited: cancelling a subscription of a broadcast stream stops
+      // its events at once, and the future it returns completes in the root
+      // zone — which a fake-async test never runs, so a sync awaited there
+      // never completed.
+      unawaited(sub.cancel());
     }
   }
+
+  /// The operations waiting in the outbox — of [kinds] and entity [ids] when
+  /// given — in the order they are sent, as an app shows them: what each is,
+  /// how often it failed and with what, when it was last tried, whether it
+  /// is stuck ([SyncConfig.maxOutboxTryCount]) and when the engine tries it
+  /// again by itself ([OutboxEntry.nextAttemptAt]).
+  ///
+  /// Every operation of a row that is not synced yet is here; a row with
+  /// none is the same here and on the server.
+  Future<List<OutboxEntry>> getOutboxEntries({
+    Set<String>? kinds,
+    Set<String>? ids,
+  }) async => _withRetryTimes(
+    await _syncDb.getOutboxEntries(
+      kinds: kinds,
+      ids: ids,
+      stuckAt: _config.maxOutboxTryCount,
+    ),
+  );
+
+  /// [getOutboxEntries] as a stream: a new list whenever an operation is
+  /// queued, folded into, taken, failed or acknowledged, and whenever a
+  /// retry is scheduled or dropped.
+  Stream<List<OutboxEntry>> watchOutboxEntries({
+    Set<String>? kinds,
+    Set<String>? ids,
+  }) {
+    final rows = _syncDb.watchOutboxEntries(
+      kinds: kinds,
+      ids: ids,
+      stuckAt: _config.maxOutboxTryCount,
+    );
+    StreamSubscription<List<OutboxEntry>>? rowsSub;
+    StreamSubscription<void>? retriesSub;
+    List<OutboxEntry>? latest;
+    late final StreamController<List<OutboxEntry>> controller;
+    void emit() {
+      if (latest case final entries?) controller.add(_withRetryTimes(entries));
+    }
+
+    controller = StreamController<List<OutboxEntry>>(
+      onListen: () {
+        rowsSub = rows.listen(
+          (entries) {
+            latest = entries;
+            emit();
+          },
+          onError: controller.addError,
+          onDone: controller.close,
+        );
+        retriesSub = _retryChanges.stream.listen((_) => emit());
+      },
+      onPause: () {
+        rowsSub?.pause();
+        retriesSub?.pause();
+      },
+      onResume: () {
+        rowsSub?.resume();
+        retriesSub?.resume();
+      },
+      onCancel: () {
+        // Not awaited: the cancel of a drift query stream may complete in
+        // the root zone, which a fake-async test never reaches.
+        for (final cancel in [rowsSub?.cancel(), retriesSub?.cancel()]) {
+          if (cancel != null) unawaited(cancel);
+        }
+        rowsSub = null;
+        retriesSub = null;
+      },
+    );
+    return controller.stream;
+  }
+
+  /// The operations of one row — what an item's "synced / waiting / stuck"
+  /// badge follows. Empty when the row is synced.
+  Stream<List<OutboxEntry>> watchOutboxEntry(String kind, String id) =>
+      watchOutboxEntries(kinds: {kind}, ids: {id});
+
+  /// The conflicts that wait for a decision — of [kinds] when given — with
+  /// the server's row as it was when each was detected.
+  ///
+  /// A conflict is written down with its operation as soon as the push has
+  /// it, before the strategy or the resolver is asked; resolving it removes
+  /// the mark. What is left are the ones a resolver deferred
+  /// ([DeferResolution], or the `manual` strategy without a resolver) and
+  /// the ones whose resolver never answered — a dialog the app was closed
+  /// over. They survive a restart: after it, this tells which rows wait for
+  /// the user ([OutboxEntry.hasUnresolvedConflict] per row), and
+  /// [resumeConflicts] asks again.
+  Future<List<Conflict>> getUnresolvedConflicts({Set<String>? kinds}) =>
+      _syncDb.getUnresolvedConflicts(kinds: kinds);
+
+  /// Pushes the kinds that have conflicts waiting for a decision — of
+  /// [kinds] when given — so that each conflict is detected again, against
+  /// what the server has now, and handed to the configured strategy or
+  /// resolver. Returns the run's result; with nothing to resume, nothing is
+  /// sent.
+  ///
+  /// The push sends everything queued of those kinds, not only the
+  /// conflicting operations. Without a connection the conflicts stay as
+  /// they were.
+  Future<SyncRunResult> resumeConflicts({Set<String>? kinds}) async {
+    _checkNotDisposed();
+    final pending = {
+      for (final conflict in await getUnresolvedConflicts(kinds: kinds))
+        conflict.kind,
+    };
+    if (pending.isEmpty) return SyncRunResult.merge(const []);
+    return syncRun(pushKinds: pending, pullKinds: const {});
+  }
+
+  /// [entries] with the time of the retry scheduled for their kind; an
+  /// operation that is stuck is not retried.
+  List<OutboxEntry> _withRetryTimes(List<OutboxEntry> entries) =>
+      _retries.isEmpty
+      ? entries
+      : [
+          for (final entry in entries)
+            switch (_retries[entry.kind]) {
+              final retry? when !entry.stuck => entry.copyWith(
+                nextAttemptAt: retry.at,
+              ),
+              _ => entry,
+            },
+        ];
 
   /// Reactive count of pending operations (excluding stuck by default).
   Stream<int> watchPendingPushCount({
@@ -567,14 +833,25 @@ class SyncEngine<DB extends GeneratedDatabase>({
   ///
   /// If a full resync is already in progress, concurrent callers will
   /// receive the same Future and share the result.
-  Future<SyncStats> fullResync({bool clearData = false}) async {
+  ///
+  /// [fullResyncRun] returns the whole [SyncRunResult] instead.
+  Future<SyncStats> fullResync({bool clearData = false}) async =>
+      (await fullResyncRun(clearData: clearData)).stats;
+
+  /// [fullResync], answered with the run's [SyncRunResult] — what [syncRun]
+  /// is to [sync]: the push and pull counts, the kinds, how long it took,
+  /// how many operations are stuck, and the first error it met
+  /// ([SyncRunResult.firstError]), without listening to [events] for it.
+  ///
+  /// Callers at the same time — this, [fullResync], a [sync] that finds a
+  /// full resync due — share one run and get the same result.
+  Future<SyncRunResult> fullResyncRun({bool clearData = false}) async {
     _checkNotDisposed();
-    final run = await _ensureFullResync(
+    return _ensureFullResync(
       reason: FullResyncReason.manual,
       clearData: clearData,
-      started: DateTime.now(),
+      started: _config.now(),
     );
-    return run.stats;
   }
 
   /// A sync that is running when [dispose] is called finishes quietly;
@@ -671,12 +948,15 @@ class SyncEngine<DB extends GeneratedDatabase>({
                 .toList();
             await _syncDb.clearSyncableTables(tableNames);
           }
-          await _cursorService.setFullResyncInProgress(inProgress: true);
+          await _cursorService.setFullResyncInProgress(
+            inProgress: true,
+            at: _config.now(),
+          );
         }
 
         await run.pull(allKinds);
 
-        await _cursorService.setLastFullResync(DateTime.now());
+        await _cursorService.setLastFullResync(_config.now());
         await _cursorService.setFullResyncInProgress(inProgress: false);
       },
     );
@@ -704,9 +984,19 @@ class SyncEngine<DB extends GeneratedDatabase>({
     _disposed = true;
     stopAuto();
     _enqueuePush.dispose();
+    _dropRetries(_retries.keys.toList());
     _events.close();
+    _retryChanges.close();
   }
 }
+
+/// A retry scheduled for one kind: the how-manieth in a row, when, and its
+/// timer.
+final class const _Retry({
+  required final int attempts,
+  required final DateTime at,
+  required final Timer timer,
+});
 
 /// The progress of one run: which phase it is in and what it has moved so
 /// far — what [SyncEngine._reportedRun] needs to report it, also when it

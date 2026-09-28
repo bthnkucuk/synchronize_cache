@@ -4,6 +4,7 @@ import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:offline_first_sync_drift/src/config.dart';
 import 'package:offline_first_sync_drift/src/conflict_resolution.dart';
+import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/internal/event_emitter.dart';
 import 'package:offline_first_sync_drift/src/op.dart';
 import 'package:offline_first_sync_drift/src/sync_events.dart';
@@ -16,10 +17,17 @@ final class ConflictResolutionResult {
     required this.resolved,
     this.resultData,
     this.serverData,
+    this.resolution,
   });
 
   /// Whether the conflict was resolved.
   final bool resolved;
+
+  /// The resolution that was applied — the strategy's, or the resolver's
+  /// answer. With [resolved] false it tells a decision that is still
+  /// pending ([DeferResolution]) from one that was made and could not be
+  /// pushed. Null for a result made by hand.
+  final ConflictResolution? resolution;
 
   /// Data after resolution.
   final Map<String, Object?>? resultData;
@@ -70,6 +78,7 @@ class ConflictService<DB extends GeneratedDatabase> {
       serverTimestamp: serverConflict.serverTimestamp,
       serverVersion: serverConflict.serverVersion,
       changedFields: changedFields,
+      operationType: op is DeleteOp ? OpType.delete : OpType.upsert,
     );
 
     _events.emit(ConflictDetectedEvent(conflict: conflict, strategy: strategy));
@@ -177,6 +186,7 @@ class ConflictService<DB extends GeneratedDatabase> {
           resolved: true,
           resultData: conflict.serverData,
           serverData: conflict.serverData,
+          resolution: resolution,
         );
 
       case AcceptClient():
@@ -192,13 +202,14 @@ class ConflictService<DB extends GeneratedDatabase> {
           );
         } else {
           _events.emit(
-            ConflictUnresolvedEvent(conflict: conflict, reason: _forceFailed),
+            ConflictUnresolvedEvent(conflict: conflict, reason: forceFailed),
           );
         }
         return ConflictResolutionResult(
           resolved: success,
           resultData: success ? conflict.localData : null,
           serverData: pushed?.serverData,
+          resolution: resolution,
         );
 
       case AcceptMerged(:final mergedData):
@@ -220,13 +231,14 @@ class ConflictService<DB extends GeneratedDatabase> {
           );
         } else {
           _events.emit(
-            ConflictUnresolvedEvent(conflict: conflict, reason: _forceFailed),
+            ConflictUnresolvedEvent(conflict: conflict, reason: forceFailed),
           );
         }
         return ConflictResolutionResult(
           resolved: success,
           resultData: success ? mergedData : null,
           serverData: pushed?.serverData,
+          resolution: resolution,
         );
 
       case DeferResolution():
@@ -236,21 +248,26 @@ class ConflictService<DB extends GeneratedDatabase> {
             reason: 'Resolution deferred',
           ),
         );
-        return const ConflictResolutionResult(resolved: false);
+        return ConflictResolutionResult(
+          resolved: false,
+          resolution: resolution,
+        );
 
       case DiscardOperation():
         _events.emit(
           ConflictResolvedEvent(conflict: conflict, resolution: resolution),
         );
-        return const ConflictResolutionResult(resolved: true);
+        return ConflictResolutionResult(resolved: true, resolution: resolution);
     }
   }
 
   /// Why a resolution that had to be pushed did not happen. The operation
   /// stays queued and the conflict is tried again at the next sync; without
   /// this event the app heard nothing of it, and the run's counters said
-  /// only that there had been a conflict.
-  static const _forceFailed =
+  /// only that there had been a conflict. The push also records it as the
+  /// operation's `last_error`.
+  @internal
+  static const forceFailed =
       'The forced push of the resolution did not go through; the operation '
       'stays queued and the conflict is resolved again at the next sync.';
 
@@ -312,7 +329,7 @@ class ConflictService<DB extends GeneratedDatabase> {
       opId: op.opId,
       kind: op.kind,
       id: op.id,
-      localTimestamp: DateTime.now().toUtc(),
+      localTimestamp: _config.now().toUtc(),
       payloadJson: mergedData,
     );
 

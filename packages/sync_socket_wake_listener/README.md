@@ -93,20 +93,51 @@ final live = SocketWakeListener<AppDatabase>.channel(
 
 What the server does:
 
+- **Authenticates the upgrade.** Read the credentials from the query
+  (`WebSocketAuth.query`, the one way a browser can sign in a WebSocket) or,
+  on dart:io, from the headers (`WebSocketAuth.headers`); `authProvider` is
+  asked again before every connection, so a renewed token is the one the
+  next handshake carries. Refuse by answering the upgrade with HTTP 401 or
+  403, or by closing with 1008 (policy violation), 4401 or 4403:
+  `unauthorized`, retried with backoff. Any other close is retried with
+  backoff and followed by a catch-up.
+- **Sends a user only their own changes** — a room per user, as with
+  socket.io. A feed that sends every write to every client tells each user
+  when, and in which kind, everybody else writes; filtering on the client
+  does not take that back.
 - Sends frames in any format: `parse` turns a frame into a `WakeMessage`, or
   into `null` for one that is not a wake. `channel.messages` carries every
   frame as it arrived, for an app that shows more of the feed.
-- Reads the credentials from the query (`WebSocketAuth.query`, the one way a
-  browser can sign in a WebSocket) or, on dart:io, from the headers
-  (`WebSocketAuth.headers`).
-- Refuses by answering the upgrade with HTTP 401 or 403, or by closing with
-  1008 (policy violation), 4401 or 4403: `unauthorized`, retried with backoff.
-  Any other close is retried with backoff and followed by a catch-up.
+
+```js
+// Node, with the `ws` package: authenticate the upgrade, one room per user.
+const wss = new WebSocketServer({ noServer: true });
+const rooms = new Map(); // userId -> Set<WebSocket>
+
+server.on('upgrade', async (req, socket, head) => {
+  const token = new URL(req.url, 'http://localhost').searchParams.get('token');
+  const user = await verify(token);
+  if (!user) {
+    socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n');
+    return;
+  }
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    const room = rooms.get(user.id) ?? new Set();
+    rooms.set(user.id, room.add(ws));
+    ws.on('close', () => room.delete(ws));
+  });
+});
+
+// After a write of `userId`'s todos is committed:
+for (const ws of rooms.get(userId) ?? []) {
+  ws.send(JSON.stringify({ type: 'changed', kind: 'todos' }));
+}
+```
 
 The example backend's `GET /ws` (`example/todo_advanced/backend/routes/ws.dart`)
-is such a feed: `{"type": "hello", "clients": 2}` when an app connects, then
-`{"type": "changed", "kind": "todos", "userId": "…", "id": "…", "at": "…"}` for
-every write. The example app follows it this way
+speaks this frame format: `{"type": "hello", "clients": 2}` when an app
+connects, then `{"type": "changed", "kind": "todos", …}` for a write. The
+example app follows it this way
 (`example/todo_advanced/frontend/lib/services/live_updates.dart`), reading the
 `hello` count from `channel.messages` on the same connection. `pingInterval`
 (dart:io only) lets the client notice a connection that died without a close;
@@ -117,8 +148,8 @@ a browser keeps its connection alive by itself.
 | | |
 |---|---|
 | **Connects** | while started, signed in and on screen. `inactive` is on screen — a Control Center glance, the app switcher or a system dialog cost nothing. `hidden`, `paused` and `detached` close the connection; showing the app opens it again. A sign-in event opens a fresh connection even while one is up, so the handshake carries the new user's credentials. |
-| **Catches up** | after every connect and reconnect: `catchUp`, by default `engine.sync()`. A connection that flaps catches up once. |
-| **Wakes** | are collected for `debounce` (300 ms) after the first one, then `onWake` runs once per kind — by default `engine.sync(pushKinds: {kind}, pullKinds: {kind})`. A kind never runs twice at once; wakes that arrive during its run cause exactly one more run after it. The engine joins a caller to a run of the same kind that is already going, and that run may have pulled before the change. |
+| **Catches up** | after every connect and reconnect: `catchUp`, by default `engine.sync(trigger: SyncTrigger.wake)`. A connection that flaps catches up once. |
+| **Wakes** | are collected for `debounce` (300 ms) after the first one, then `onWake` runs once per kind — by default `engine.sync(pushKinds: {kind}, pullKinds: {kind}, trigger: SyncTrigger.wake)`. A kind never runs twice at once; wakes that arrive during its run cause exactly one more run after it. The engine joins a caller to a run of the same kind that is already going, and that run may have pulled before the change. |
 | **Reconnects** | A dropped transport that socket.io retries is left to socket.io and its backoff. A kick, a refusal, an auth provider that throws and a closed WebSocket are retried by the listener: `reconnectionDelay`, doubling up to `reconnectionDelayMax`, with jitter; back to the start once a connection has held for `reconnectionDelayMax`. Nothing is retried while the app is not on screen. |
 | **Tells the app** | `status` — a `ValueListenable<WakeLinkStatus>`: `off`, `connecting`, `connected`, `reconnecting` or `unauthorized`, with the reason and the time to the next retry. `logger` gets a line per event; `onError` gets what the listener survived, a refusal as a `WakeRefusedException`. |
 | **Stops** | by itself when it finds its engine disposed. |
@@ -144,7 +175,7 @@ final lifecycle = AppLifecycleSyncHandler<AppDatabase>(
 ```
 
 When the app is shown again after being hidden, the handler runs
-`engine.sync()`. Given `autoSyncInterval`, it owns the engine's automatic sync:
+`engine.sync(trigger: SyncTrigger.auto)`. Given `autoSyncInterval`, it owns the engine's automatic sync:
 stopped while the app is hidden, restarted at that interval after the catch-up.
 Without it, the app's own `startAuto` is left alone. `onResume` / `onPause`
 replace the defaults; they run once per hide and once per show, and
@@ -157,7 +188,7 @@ the handler detaches instead of syncing or arming a timer.
 final network = NetworkSyncHandler<AppDatabase>(engine: engine)..start();
 ```
 
-Runs `engine.sync()` (or `onReconnect`) when a connection appears after a
+Runs `engine.sync(trigger: SyncTrigger.auto)` (or `onReconnect`) when a connection appears after a
 period without one; whether the device starts offline is asked once, on
 `start()`. A connection type is a hint, not a promise that the server can be
 reached — a captive portal is Wi-Fi too — and the sync it starts finds out.

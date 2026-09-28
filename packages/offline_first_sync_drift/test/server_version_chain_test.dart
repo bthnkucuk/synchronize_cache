@@ -4,6 +4,11 @@
 // (docs/backend-transport.md): it stores `updated_at` with microsecond
 // precision, bumps it on every write, and answers 409 whenever
 // `existing.updated_at != _baseUpdatedAt`.
+//
+// The writers here queue every edit as an operation of its own
+// (`coalesce: false`): what is tested is a chain of queued operations of one
+// entity, which a coalescing writer still makes when an edit comes while
+// the previous one is being pushed (see outbox_coalescing_test.dart).
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:test/test.dart';
 
@@ -153,7 +158,7 @@ void main() {
       getId: (item) => item.id,
       getUpdatedAt: (item) => item.updatedAt,
     );
-    writer = SyncWriter<TestDatabase>(db).forTable(table);
+    writer = SyncWriter<TestDatabase>(db, coalesce: false).forTable(table);
     scopedTable = SyncableTable<ScopedItem>(
       kind: _scopedKind,
       table: db.scopedItems,
@@ -163,7 +168,10 @@ void main() {
       getId: (item) => item.id,
       getUpdatedAt: (item) => item.updatedAt,
     );
-    scopedWriter = SyncWriter<TestDatabase>(db).forTable(scopedTable);
+    scopedWriter = SyncWriter<TestDatabase>(
+      db,
+      coalesce: false,
+    ).forTable(scopedTable);
     cardTable = SyncableTable<Card>(
       kind: _cardKind,
       table: db.cards,
@@ -173,7 +181,10 @@ void main() {
       getId: (card) => card.id,
       getUpdatedAt: (card) => card.updatedAt,
     );
-    cardWriter = SyncWriter<TestDatabase>(db).forTable(cardTable);
+    cardWriter = SyncWriter<TestDatabase>(
+      db,
+      coalesce: false,
+    ).forTable(cardTable);
   });
 
   tearDown(() => db.close());

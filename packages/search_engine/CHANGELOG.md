@@ -207,6 +207,12 @@ queued rows (native SQLite, medians, both variants in the same test):
 
 ### Fixed
 
+- **`stop()` completes on a fake clock.** It awaited the cancel of drift's
+  `tableUpdates` subscription, whose future completes in the root zone — a
+  zone a fake-async test never runs — so `stop()`, `start()` for another
+  user and `clear()` of the signed-in user hung in an app's widget tests
+  until they stepped out into real time. The cancel is no longer awaited:
+  no write is delivered after it either way.
 - **A `content` callback that never answers no longer locks the engine.**
   One request on a socket that went silent held its batch for good:
   `indexNow()`, `stop()` and `start(userId: 'u2')` never returned, and the

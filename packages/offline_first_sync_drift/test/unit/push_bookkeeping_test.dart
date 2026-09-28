@@ -289,8 +289,10 @@ void main() {
       expect(stats.pushed, 6);
       expect(transport.pushCalls, 2);
       // Second batch: one row written back, one op acknowledged, nothing left
-      // to re-base — in one transaction.
-      expect(counter.transactions, 1);
+      // to re-base — in one transaction. The other one is the read of a
+      // third batch that found nothing (a batch is read and marked as taken
+      // in a transaction of its own).
+      expect(counter.transactions, 2);
       expect(
         counter.writes.where((w) => w.startsWith('UPDATE sync_outbox')),
         isEmpty,
@@ -318,7 +320,9 @@ void main() {
 
         await service(config: const SyncConfig(pageSize: 5)).pushAll();
 
-        expect(firstBatchTransactions, 1);
+        // Read and marked as taken, then the bookkeeping after the answer —
+        // and the read of the second batch, which is how far it got.
+        expect(firstBatchTransactions, 3);
         expect(
           firstBatchWrites.where((w) => w.startsWith('UPDATE sync_outbox')),
           hasLength(1),

@@ -1,11 +1,14 @@
 import 'dart:convert';
 
 import 'package:drift/drift.dart';
+import 'package:offline_first_sync_drift/src/conflict_resolution.dart';
 import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/cursor.dart';
+import 'package:offline_first_sync_drift/src/internal/conflict_mark.dart';
 import 'package:offline_first_sync_drift/src/internal/sql_limits.dart';
 import 'package:offline_first_sync_drift/src/internal/timestamp_codec.dart';
 import 'package:offline_first_sync_drift/src/op.dart';
+import 'package:offline_first_sync_drift/src/outbox_entry.dart';
 import 'package:offline_first_sync_drift/src/tables/cursors.drift.dart';
 import 'package:offline_first_sync_drift/src/tables/outbox.drift.dart';
 import 'package:offline_first_sync_drift/src/tables/outbox_meta.drift.dart';
@@ -115,6 +118,10 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
   /// was pushed first and the earlier one then overwrote it, on the server
   /// and, written back, on the device. Insertion order is the truth; the
   /// timestamp only has to agree with it.
+  ///
+  /// Every call is an operation of its own: this never folds an edit into
+  /// one that is already queued. [enqueueCoalescing] does, and `SyncWriter`
+  /// queues that way.
   Future<void> enqueue(Op op) async {
     final (payload, changedFields, base) = switch (op) {
       UpsertOp(
@@ -164,11 +171,207 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     );
   }
 
+  /// Adds [op] to the outbox like [enqueue], except that an upsert is folded
+  /// into the operation already queued for the same row when that one can
+  /// still take it. Returns the id of the operation that holds the change:
+  /// [op]'s own, or the one it was folded into.
+  ///
+  /// Toggling a todo twice used to queue two operations and send two
+  /// requests. Now an upsert goes into the latest queued operation of the
+  /// same `kind` and `id` when that is an upsert **no push has taken yet**
+  /// ([markOutboxTaken]). The queued operation keeps its `opId`, its place in
+  /// the queue (`ts`) and its `baseUpdatedAt` — conflict detection stays on
+  /// the version the first edit was made on — and takes [op]'s edit:
+  ///
+  /// * `payload` is [op]'s row, except for the fields the queued operation
+  ///   changed and [op] does not ([UpsertOp.changedFields]): those keep the
+  ///   queued values. In the common case that is just [op]'s row. When the
+  ///   local row was written over between the two edits — a push wrote the
+  ///   server's row back, a pull stored it — [op]'s row no longer carries
+  ///   the earlier edit, and taking it whole would undo that edit. Without
+  ///   `changedFields` on [op], its row is taken whole.
+  /// * `changedFields` is the union of both, or null (every field) when
+  ///   either names none.
+  ///
+  /// Toggled and toggled back, the operation carries the value it started
+  /// from, and it is still sent: the server may have moved in the meantime.
+  ///
+  /// Never folded:
+  /// * into an operation a push has taken — it is on its way, or was, and a
+  ///   retry must repeat the same request under the same idempotency key;
+  ///   an edit then is a new operation, re-based when the one before it is
+  ///   through;
+  /// * a delete, into a delete, or across one: the latest queued operation
+  ///   of the row must be an upsert;
+  /// * into an operation this method did not queue (one [enqueue] queued, or
+  ///   an older version of this package): only an operation queued here
+  ///   carries the mark that says it was never taken.
+  ///
+  /// The mark is a row in `sync_outbox_meta` without a `last_tried_at`; see
+  /// [markOutboxTaken]. Without that table nothing is folded.
+  ///
+  /// `SyncWriter` queues its operations this way unless it was made with
+  /// `coalesce: false`.
+  Future<String> enqueueCoalescing(Op op) => transaction(() async {
+    if (op is UpsertOp) {
+      final holder = await _foldIntoQueued(op);
+      if (holder != null) return holder;
+    }
+    await enqueue(op);
+    if (op is UpsertOp) await _markNeverTaken(op.opId);
+    return op.opId;
+  });
+
+  /// Folds [op] into the latest queued operation of its row when that is an
+  /// upsert no push has taken; returns its id, or null when there is none.
+  Future<String?> _foldIntoQueued(UpsertOp op) async {
+    const o = TableNames.syncOutbox;
+    const m = TableNames.syncOutboxMeta;
+    final List<QueryRow> rows;
+    try {
+      rows = await customSelect(
+        'SELECT ${TableColumns.opId}, ${TableColumns.op}, '
+        '${TableColumns.payload}, ${TableColumns.changedFields}, '
+        '${TableColumns.tryCount}, '
+        'EXISTS (SELECT 1 FROM $m '
+        'WHERE $m.${TableColumns.opId} = $o.${TableColumns.opId} '
+        'AND $m.${TableColumns.lastTriedAt} IS NULL) AS never_taken '
+        'FROM $o '
+        'WHERE ${TableColumns.kind} = ? AND ${TableColumns.entityId} = ? '
+        'ORDER BY ${TableColumns.ts} DESC, rowid DESC LIMIT 1',
+        variables: [Variable.withString(op.kind), Variable.withString(op.id)],
+        readsFrom: {_outbox},
+      ).get();
+    } catch (_) {
+      // No metadata table: nothing can be told apart from an operation
+      // that was taken, so nothing is folded.
+      return null;
+    }
+    if (rows.isEmpty) return null;
+
+    final row = rows.single;
+    final queuedId = row.read<String>(TableColumns.opId);
+    if (queuedId == op.opId ||
+        row.read<String>(TableColumns.op) != OpType.upsert ||
+        row.read<int>(TableColumns.tryCount) != 0 ||
+        row.read<int>('never_taken') == 0) {
+      return null;
+    }
+
+    final queuedPayloadText = row.readNullable<String>(TableColumns.payload);
+    final queuedPayload = queuedPayloadText == null
+        ? const <String, Object?>{}
+        : jsonDecode(queuedPayloadText) as Map<String, Object?>;
+    final queuedChangedText = row.readNullable<String>(
+      TableColumns.changedFields,
+    );
+    final queuedChanged = queuedChangedText == null
+        ? null
+        : (jsonDecode(queuedChangedText) as List<Object?>)
+              .cast<String>()
+              .toSet();
+
+    final newChanged = op.changedFields;
+    final Map<String, Object?> payload;
+    if (newChanged == null) {
+      // The edit says every field is its own.
+      payload = op.payloadJson;
+    } else {
+      payload = {...op.payloadJson};
+      // The fields the queued edit changed and this one does not keep the
+      // queued values: the local row may have been written over since.
+      for (final field in queuedChanged ?? queuedPayload.keys) {
+        if (newChanged.contains(field)) continue;
+        if (queuedPayload.containsKey(field)) {
+          payload[field] = queuedPayload[field];
+        } else {
+          payload.remove(field);
+        }
+      }
+    }
+    final changed = queuedChanged == null || newChanged == null
+        ? null
+        : {...queuedChanged, ...newChanged};
+
+    await customUpdate(
+      'UPDATE $o SET ${TableColumns.payload} = ?, '
+      '${TableColumns.changedFields} = ? '
+      'WHERE ${TableColumns.opId} = ?',
+      variables: [
+        Variable.withString(jsonEncode(payload)),
+        Variable<String>(changed == null ? null : jsonEncode(changed.toList())),
+        Variable.withString(queuedId),
+      ],
+      updates: {_outbox},
+      updateKind: UpdateKind.update,
+    );
+    return queuedId;
+  }
+
+  /// The mark [enqueueCoalescing] folds by: a metadata row without a
+  /// `last_tried_at`. Best effort, like all metadata: without it the
+  /// operation is simply never folded into.
+  Future<void> _markNeverTaken(String opId) async {
+    try {
+      await customInsert(
+        'INSERT OR IGNORE INTO ${TableNames.syncOutboxMeta} '
+        '(${TableColumns.opId}) VALUES (?)',
+        variables: [Variable.withString(opId)],
+        updates: {_outboxMeta},
+      );
+    } catch (_) {}
+  }
+
+  /// Records that a push handed the operations [opIds] to its transport, at
+  /// [at] (now by default): their `last_tried_at` in `sync_outbox_meta`.
+  ///
+  /// From then on [enqueueCoalescing] no longer folds edits into them — the
+  /// server may apply them, or may have applied them already when the answer
+  /// never arrived, and a retry must be the same request under the same
+  /// idempotency key. The push of `SyncEngine` calls this in the same
+  /// transaction in which it reads them from the outbox; a push loop of your
+  /// own should do the same with the operations it sends.
+  ///
+  /// Only the attempt time is written; a `last_error` stays until the
+  /// operation fails again or is acknowledged. Best effort, like all
+  /// metadata.
+  Future<void> markOutboxTaken(Iterable<String> opIds, {DateTime? at}) async {
+    final ids = opIds.toSet().toList();
+    if (ids.isEmpty) return;
+    final ts = (at ?? DateTime.now()).toUtc().millisecondsSinceEpoch;
+    const perStatement = maxSqlVariables ~/ 2;
+    try {
+      for (var from = 0; from < ids.length; from += perStatement) {
+        final chunk = ids.skip(from).take(perStatement).toList();
+        await customInsert(
+          'INSERT INTO ${TableNames.syncOutboxMeta} '
+          '(${TableColumns.opId}, ${TableColumns.lastTriedAt}) '
+          'VALUES ${List.filled(chunk.length, '(?, ?)').join(', ')} '
+          'ON CONFLICT(${TableColumns.opId}) DO UPDATE SET '
+          '${TableColumns.lastTriedAt} = excluded.${TableColumns.lastTriedAt}',
+          variables: [
+            for (final id in chunk) ...[
+              Variable.withString(id),
+              Variable.withInt(ts),
+            ],
+          ],
+          updates: {_outboxMeta},
+        );
+      }
+    } catch (_) {
+      // Metadata is optional; without the table nothing is folded either.
+    }
+  }
+
   /// Get queued operations for sending.
   ///
   /// If [kinds] is provided, only operations for those entity kinds are returned.
   /// If [maxTryCountExclusive] is set, only operations with smaller tryCount
   /// are returned.
+  ///
+  /// Reading does not mark them as taken: a push loop of your own calls
+  /// [markOutboxTaken] for the ones it sends, in the transaction it reads
+  /// them in, so that no edit is folded into an operation on its way.
   Future<List<Op>> takeOutbox({
     int limit = 100,
     Set<String>? kinds,
@@ -222,6 +425,128 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
       variables: variables,
       readsFrom: {_outbox},
     ).get();
+  }
+
+  /// The queued operations with their metadata, in the order they are
+  /// dispatched — of [kinds] and entity [ids] when given — as
+  /// [OutboxEntry]s.
+  ///
+  /// An operation with at least [stuckAt] counted failures is
+  /// [OutboxEntry.stuck]; pass `SyncConfig.maxOutboxTryCount`.
+  /// [OutboxEntry.nextAttemptAt] is null here: only the engine knows when it
+  /// retries — `SyncEngine.getOutboxEntries` fills it in.
+  Future<List<OutboxEntry>> getOutboxEntries({
+    Set<String>? kinds,
+    Set<String>? ids,
+    int stuckAt = 5,
+  }) async => _onlyIds(
+    await _outboxEntries(kinds: kinds, ids: ids, stuckAt: stuckAt).get(),
+    ids,
+  );
+
+  /// [getOutboxEntries] as a stream: a new list whenever `sync_outbox` or
+  /// `sync_outbox_meta` change.
+  Stream<List<OutboxEntry>> watchOutboxEntries({
+    Set<String>? kinds,
+    Set<String>? ids,
+    int stuckAt = 5,
+  }) => _outboxEntries(
+    kinds: kinds,
+    ids: ids,
+    stuckAt: stuckAt,
+  ).watch().map((entries) => _onlyIds(entries, ids));
+
+  /// [entries] of [ids], for the ids that did not fit into the statement.
+  List<OutboxEntry> _onlyIds(List<OutboxEntry> entries, Set<String>? ids) =>
+      ids == null || ids.length <= maxSqlVariables
+      ? entries
+      : [
+          for (final entry in entries)
+            if (ids.contains(entry.entityId)) entry,
+        ];
+
+  Selectable<OutboxEntry> _outboxEntries({
+    required Set<String>? kinds,
+    required Set<String>? ids,
+    required int stuckAt,
+  }) {
+    const o = TableNames.syncOutbox;
+    const m = TableNames.syncOutboxMeta;
+    final where = <String>[];
+    final variables = <Variable<Object>>[];
+    if (kinds != null) {
+      if (kinds.isEmpty) {
+        where.add('0');
+      } else {
+        final kindList = kinds.toList()..sort();
+        where.add(
+          '$o.${TableColumns.kind} IN '
+          '(${List.filled(kindList.length, '?').join(', ')})',
+        );
+        variables.addAll(kindList.map(Variable.withString));
+      }
+    }
+    if (ids != null) {
+      if (ids.isEmpty) {
+        where.add('0');
+      } else if (ids.length <= maxSqlVariables) {
+        // More than that are picked out by [_onlyIds].
+        where.add(
+          '$o.${TableColumns.entityId} IN '
+          '(${List.filled(ids.length, '?').join(', ')})',
+        );
+        variables.addAll(ids.map(Variable.withString));
+      }
+    }
+
+    return customSelect(
+      'SELECT $o.${TableColumns.opId} AS ${TableColumns.opId}, '
+      '$o.${TableColumns.kind} AS ${TableColumns.kind}, '
+      '$o.${TableColumns.entityId} AS ${TableColumns.entityId}, '
+      '$o.${TableColumns.op} AS ${TableColumns.op}, '
+      '$o.${TableColumns.ts} AS ${TableColumns.ts}, '
+      '$o.${TableColumns.tryCount} AS ${TableColumns.tryCount}, '
+      '$o.${TableColumns.baseUpdatedAt} AS ${TableColumns.baseUpdatedAt}, '
+      '$o.${TableColumns.changedFields} AS ${TableColumns.changedFields}, '
+      '$m.${TableColumns.lastError} AS ${TableColumns.lastError}, '
+      '$m.${TableColumns.lastTriedAt} AS ${TableColumns.lastTriedAt} '
+      'FROM $o LEFT JOIN $m '
+      'ON $m.${TableColumns.opId} = $o.${TableColumns.opId} '
+      '${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')} '}'
+      'ORDER BY $o.${TableColumns.ts}, $o.rowid',
+      variables: variables,
+      readsFrom: {_outbox, _outboxMeta},
+    ).map((row) {
+      final changedText = row.readNullable<String>(TableColumns.changedFields);
+      final base = row.readNullable<int>(TableColumns.baseUpdatedAt);
+      final triedAt = row.readNullable<int>(TableColumns.lastTriedAt);
+      final tryCount = row.read<int>(TableColumns.tryCount);
+      final lastError = row.readNullable<String>(TableColumns.lastError);
+      final conflicted = decodeConflictMark(lastError) != null;
+      return OutboxEntry(
+        opId: row.read<String>(TableColumns.opId),
+        kind: row.read<String>(TableColumns.kind),
+        entityId: row.read<String>(TableColumns.entityId),
+        operationType: row.read<String>(TableColumns.op) == OpType.delete
+            ? OpType.delete
+            : OpType.upsert,
+        queuedAt: DateTime.fromMillisecondsSinceEpoch(
+          row.read<int>(TableColumns.ts),
+          isUtc: true,
+        ),
+        tryCount: tryCount,
+        stuck: tryCount >= stuckAt,
+        baseUpdatedAt: base == null ? null : decodeTimestamp(base),
+        changedFields: changedText == null
+            ? null
+            : (jsonDecode(changedText) as List<Object?>).cast<String>().toSet(),
+        lastError: conflicted ? null : lastError,
+        lastTriedAt: triedAt == null
+            ? null
+            : DateTime.fromMillisecondsSinceEpoch(triedAt, isUtc: true),
+        hasUnresolvedConflict: conflicted,
+      );
+    });
   }
 
   /// Watch pending outbox count as a stream.
@@ -388,6 +713,121 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
         // Metadata is optional; ignore if table is unavailable.
       }
     });
+  }
+
+  /// Writes down that the operation [opId] ran into a conflict with the
+  /// server's row [serverData], so that it is still known when the app
+  /// starts again: [getUnresolvedConflicts], [OutboxEntry.hasUnresolvedConflict].
+  ///
+  /// The push of `SyncEngine` calls this as soon as it has the conflict —
+  /// before the resolver is asked, which may be a dialog the app is closed
+  /// over. Resolving it acknowledges the operation, which removes the mark;
+  /// a failure recorded later ([recordOutboxFailures]) replaces it. It is
+  /// kept in `sync_outbox_meta.last_error`, the one place per operation there
+  /// is without a new table; [OutboxEntry.lastError] is null for it. Best
+  /// effort, like all metadata.
+  Future<void> recordOutboxConflict(
+    String opId, {
+    required Map<String, Object?> serverData,
+    required DateTime serverTimestamp,
+    String? serverVersion,
+    DateTime? at,
+  }) async {
+    final ts = (at ?? DateTime.now()).toUtc().millisecondsSinceEpoch;
+    try {
+      await customInsert(
+        'INSERT INTO ${TableNames.syncOutboxMeta} '
+        '(${TableColumns.opId}, ${TableColumns.lastTriedAt}, '
+        '${TableColumns.lastError}) VALUES (?, ?, ?) '
+        'ON CONFLICT(${TableColumns.opId}) DO UPDATE SET '
+        '${TableColumns.lastError} = excluded.${TableColumns.lastError}',
+        variables: [
+          Variable.withString(opId),
+          Variable.withInt(ts),
+          Variable.withString(
+            encodeConflictMark(
+              serverData: serverData,
+              serverTimestamp: serverTimestamp,
+              serverVersion: serverVersion,
+            ),
+          ),
+        ],
+        updates: {_outboxMeta},
+      );
+    } catch (_) {
+      // Metadata is optional: the conflict is detected again by the next
+      // push all the same.
+    }
+  }
+
+  /// The conflicts that wait for a decision — of [kinds] when given — in
+  /// the order their operations are sent: every operation marked by
+  /// [recordOutboxConflict] and not settled since, as the [Conflict] it was,
+  /// with the server's row as it was when the conflict was detected.
+  Future<List<Conflict>> getUnresolvedConflicts({Set<String>? kinds}) async {
+    if (kinds != null && kinds.isEmpty) return const [];
+    const o = TableNames.syncOutbox;
+    const m = TableNames.syncOutboxMeta;
+    final kindList = kinds?.toList()?..sort();
+    final List<QueryRow> rows;
+    try {
+      rows = await customSelect(
+        'SELECT $o.${TableColumns.opId} AS ${TableColumns.opId}, '
+        '$o.${TableColumns.kind} AS ${TableColumns.kind}, '
+        '$o.${TableColumns.entityId} AS ${TableColumns.entityId}, '
+        '$o.${TableColumns.op} AS ${TableColumns.op}, '
+        '$o.${TableColumns.ts} AS ${TableColumns.ts}, '
+        '$o.${TableColumns.payload} AS ${TableColumns.payload}, '
+        '$o.${TableColumns.changedFields} AS ${TableColumns.changedFields}, '
+        '$m.${TableColumns.lastError} AS ${TableColumns.lastError} '
+        'FROM $o JOIN $m ON $m.${TableColumns.opId} = $o.${TableColumns.opId} '
+        'WHERE substr($m.${TableColumns.lastError}, 1, ?) = ? '
+        '${kindList == null ? '' : 'AND $o.${TableColumns.kind} IN '
+                  '(${List.filled(kindList.length, '?').join(', ')}) '}'
+        'ORDER BY $o.${TableColumns.ts}, $o.rowid',
+        variables: [
+          Variable.withInt(conflictMarkPrefix.length),
+          Variable.withString(conflictMarkPrefix),
+          ...?kindList?.map(Variable.withString),
+        ],
+        readsFrom: {_outbox, _outboxMeta},
+      ).get();
+    } catch (_) {
+      // No metadata table: nothing was written down.
+      return const [];
+    }
+
+    return [
+      for (final row in rows)
+        if (decodeConflictMark(row.readNullable<String>(TableColumns.lastError))
+            case final mark?)
+          _conflictOf(row, mark),
+    ];
+  }
+
+  Conflict _conflictOf(QueryRow row, ConflictMark mark) {
+    final isDelete = row.read<String>(TableColumns.op) == OpType.delete;
+    final payloadText = row.readNullable<String>(TableColumns.payload);
+    final changedText = row.readNullable<String>(TableColumns.changedFields);
+    return Conflict(
+      kind: row.read<String>(TableColumns.kind),
+      entityId: row.read<String>(TableColumns.entityId),
+      opId: row.read<String>(TableColumns.opId),
+      localData: isDelete || payloadText == null
+          ? const {}
+          : jsonDecode(payloadText) as Map<String, Object?>,
+      serverData: mark.serverData,
+      localTimestamp: DateTime.fromMillisecondsSinceEpoch(
+        row.read<int>(TableColumns.ts),
+        isUtc: true,
+      ),
+      serverTimestamp: mark.serverTimestamp,
+      serverVersion: mark.serverVersion,
+      changedFields: isDelete || changedText == null
+          ? null
+          : (jsonDecode(changedText) as List<Object?>).cast<String>().toSet(),
+      operationType: isDelete ? OpType.delete : OpType.upsert,
+    );
   }
 
   /// Remove outbox metadata for the specified operations.
@@ -717,14 +1157,31 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
   /// that has been growing for a week holds a week of changes. To get rid
   /// of operations that keep failing, use `dropStuckOperations`, which
   /// puts the rows back the way the server has them.
+  ///
+  /// The metadata of the deleted operations goes with them; it used to stay
+  /// behind in `sync_outbox_meta`.
   Future<int> purgeOutboxOlderThan(DateTime threshold) async {
     final th = threshold.toUtc().millisecondsSinceEpoch;
-    return customUpdate(
-      'DELETE FROM ${TableNames.syncOutbox} WHERE ${TableColumns.ts} <= ?',
-      variables: [Variable.withInt(th)],
-      updates: {_outbox},
-      updateKind: UpdateKind.delete,
-    );
+    return transaction(() async {
+      try {
+        await customUpdate(
+          'DELETE FROM ${TableNames.syncOutboxMeta} '
+          'WHERE ${TableColumns.opId} IN (SELECT ${TableColumns.opId} '
+          'FROM ${TableNames.syncOutbox} WHERE ${TableColumns.ts} <= ?)',
+          variables: [Variable.withInt(th)],
+          updates: {_outboxMeta},
+          updateKind: UpdateKind.delete,
+        );
+      } catch (_) {
+        // Metadata is optional.
+      }
+      return customUpdate(
+        'DELETE FROM ${TableNames.syncOutbox} WHERE ${TableColumns.ts} <= ?',
+        variables: [Variable.withInt(th)],
+        updates: {_outbox},
+        updateKind: UpdateKind.delete,
+      );
+    });
   }
 
   /// Reset all cursors for the specified kinds.

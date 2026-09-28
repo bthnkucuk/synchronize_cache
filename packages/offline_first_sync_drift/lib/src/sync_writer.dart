@@ -3,29 +3,46 @@ import 'package:meta/meta.dart';
 import 'package:offline_first_sync_drift/src/changed_fields.dart';
 import 'package:offline_first_sync_drift/src/op.dart';
 import 'package:offline_first_sync_drift/src/op_id.dart';
+import 'package:offline_first_sync_drift/src/sync_clock.dart';
 import 'package:offline_first_sync_drift/src/sync_database.dart';
 import 'package:offline_first_sync_drift/src/syncable_table.dart';
 
+export 'package:offline_first_sync_drift/src/sync_clock.dart' show SyncClock;
+
 /// Generates ids for outbox operations.
 typedef OpIdFactory = String Function();
-
-/// Returns "now" timestamps for outbox operations.
-typedef SyncClock = DateTime Function();
 
 /// High-level DX wrapper for local writes + outbox enqueue.
 ///
 /// Keeps the low-level escape hatch (`db.enqueue(Op)`) intact, but removes
 /// boilerplate like opId/now/kind/toJson from typical CRUD flows.
+///
+/// An edit of a row whose previous edit is still queued and not taken by a
+/// push yet is folded into that operation ([coalesce]): three edits before a
+/// push are one operation and one request.
 class SyncWriter<DB extends GeneratedDatabase> {
-  SyncWriter(this.db, {OpIdFactory? opIdFactory, SyncClock? clock})
-    : opIdFactory = opIdFactory ?? OpId.v4,
-      clock = clock ?? (() => DateTime.now().toUtc()),
-      _syncDb = _requireSyncDb(db);
+  SyncWriter(
+    this.db, {
+    OpIdFactory? opIdFactory,
+    SyncClock? clock,
+    this.coalesce = true,
+  }) : opIdFactory = opIdFactory ?? OpId.v4,
+       clock = clock ?? (() => DateTime.now().toUtc()),
+       _syncDb = _requireSyncDb(db);
 
   final DB db;
   final OpIdFactory opIdFactory;
   final SyncClock clock;
   final SyncDatabaseMixin _syncDb;
+
+  /// Whether an upsert is folded into the queued, untaken upsert of the same
+  /// row ([SyncDatabaseMixin.enqueueCoalescing]) instead of being queued as
+  /// an operation of its own. Default `true`.
+  ///
+  /// With `false` every write is an operation and a request, as it used to be:
+  /// for a server that must see every edit on its own (an audit trail of
+  /// requests), or a test that counts them.
+  final bool coalesce;
 
   /// Create a typed writer bound to a registered [SyncableTable].
   SyncEntityWriter<T, DB> forTable<T>(SyncableTable<T> table) =>
@@ -35,6 +52,7 @@ class SyncWriter<DB extends GeneratedDatabase> {
         table: table,
         opIdFactory: opIdFactory,
         clock: clock,
+        coalesce: coalesce,
       );
 
   static SyncDatabaseMixin _requireSyncDb(GeneratedDatabase db) {
@@ -55,6 +73,7 @@ class SyncEntityWriter<T, DB extends GeneratedDatabase> {
     required this._table,
     required this._opIdFactory,
     required this._clock,
+    required this._coalesce,
   });
 
   final DB _db;
@@ -62,6 +81,17 @@ class SyncEntityWriter<T, DB extends GeneratedDatabase> {
   final SyncableTable<T> _table;
   final OpIdFactory _opIdFactory;
   final SyncClock _clock;
+  final bool _coalesce;
+
+  /// Queues [op]: folded into the queued operation of its row when the
+  /// writer coalesces and that operation can take it.
+  Future<void> _enqueue(Op op) async {
+    if (_coalesce) {
+      await _syncDb.enqueueCoalescing(op);
+    } else {
+      await _syncDb.enqueue(op);
+    }
+  }
 
   String _entityId(T entity) => _table.idOf(entity);
 
@@ -70,13 +100,18 @@ class SyncEntityWriter<T, DB extends GeneratedDatabase> {
   Map<String, Object?> _payload(T entity) => _table.toJson(entity);
 
   /// Run a local write and enqueue [op] atomically.
+  ///
+  /// An upsert of a row whose previous upsert is still queued and not taken
+  /// by a push is folded into it, unless the writer was made with
+  /// `coalesce: false`; see [SyncDatabaseMixin.enqueueCoalescing]. The
+  /// operation that goes out then has the queued one's `opId`, not [op]'s.
   Future<void> writeAndEnqueueOp({
     required Future<void> Function() localWrite,
     required Op op,
   }) async {
     await _db.transaction(() async {
       await localWrite();
-      await _syncDb.enqueue(op);
+      await _enqueue(op);
     });
     // Notify after the transaction has committed. If the transaction throws,
     // control never reaches here, so the hook is not fired on rollback.
@@ -197,7 +232,7 @@ class SyncEntityWriter<T, DB extends GeneratedDatabase> {
       opId: opId ?? _opIdFactory(),
       localTimestamp: (localTimestamp ?? _clock()).toUtc(),
     );
-    await _syncDb.enqueue(op);
+    await _enqueue(op);
     _syncDb.notifyOutboxCommitted(op.kind);
   }
 
@@ -225,6 +260,15 @@ extension SyncWriterDatabaseExtension<DB extends GeneratedDatabase> on DB {
   /// Create a [SyncWriter] for this database.
   ///
   /// Throws if the database does not implement [SyncDatabaseMixin].
-  SyncWriter<DB> syncWriter({OpIdFactory? opIdFactory, SyncClock? clock}) =>
-      SyncWriter<DB>(this, opIdFactory: opIdFactory, clock: clock);
+  /// [coalesce]: see [SyncWriter.coalesce].
+  SyncWriter<DB> syncWriter({
+    OpIdFactory? opIdFactory,
+    SyncClock? clock,
+    bool coalesce = true,
+  }) => SyncWriter<DB>(
+    this,
+    opIdFactory: opIdFactory,
+    clock: clock,
+    coalesce: coalesce,
+  );
 }

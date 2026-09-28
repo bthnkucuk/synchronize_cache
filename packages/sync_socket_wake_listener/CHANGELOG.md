@@ -31,6 +31,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Every sync says what started it** (`SyncTrigger`, from the engine's
+  next release): the default `onWake` and the catch-up after a connect pass
+  `trigger: SyncTrigger.wake`, and `AppLifecycleSyncHandler` and
+  `NetworkSyncHandler` pass `SyncTrigger.auto`, so an app's log and status
+  line can tell them from a sync the user asked for. Needs the
+  `offline_first_sync_drift` release that has `SyncTrigger`; the dependency
+  is raised to it when that is published.
+- README: the plain-WebSocket example says what the server has to do — the
+  upgrade authenticated from `WebSocketAuth` and a room per user, with a
+  Node sketch — instead of pointing at a feed that sends every write to
+  every client.
 - **Wakes are collected.** Wakes are gathered for `debounce` (300 ms) after
   the first one, then `onWake` runs once per kind: five writes in a burst are
   one pull, not five. A kind never runs twice at once, and wakes that arrive

@@ -9,7 +9,7 @@ import 'package:drift/drift.dart' show GeneratedDatabase;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
-    show SyncEngine, SyncStats;
+    show SyncEngine, SyncStats, SyncTrigger;
 import 'package:sync_socket_wake_listener/src/network_sync_handler.dart';
 
 class _MockConnectivity extends Mock implements Connectivity {}
@@ -17,6 +17,8 @@ class _MockConnectivity extends Mock implements Connectivity {}
 class _MockEngine extends Mock implements SyncEngine<GeneratedDatabase> {}
 
 void main() {
+  setUpAll(() => registerFallbackValue(SyncTrigger.manual));
+
   late StreamController<List<ConnectivityResult>> controller;
   late _MockConnectivity connectivity;
   late _MockEngine engine;
@@ -147,14 +149,15 @@ void main() {
   );
 
   test('falls back to engine.sync() when no onReconnect is provided', () async {
-    when(() => engine.sync()).thenAnswer((_) async => const SyncStats());
+    when(() => engine.sync(trigger: any(named: 'trigger')))
+        .thenAnswer((_) async => const SyncStats());
 
     final handler = makeHandler()..start();
 
     await emit(const [ConnectivityResult.none]);
     await emit(const [ConnectivityResult.wifi]);
 
-    verify(() => engine.sync()).called(1);
+    verify(() => engine.sync(trigger: SyncTrigger.auto)).called(1);
     handler.dispose();
   });
 
@@ -207,7 +210,8 @@ void main() {
   );
 
   test('a sync that fails is reported to onError, not thrown', () async {
-    when(() => engine.sync()).thenAnswer((_) async => throw StateError('x'));
+    when(() => engine.sync(trigger: any(named: 'trigger')))
+        .thenAnswer((_) async => throw StateError('x'));
     final errors = <Object>[];
     final handler = makeHandler(onError: errors.add)..start();
 

@@ -6,7 +6,7 @@ REST transport adapter for [offline_first_sync_drift](https://pub.dev/packages/o
 
 ```yaml
 dependencies:
-  offline_first_sync_drift_rest: ^0.1.2
+  offline_first_sync_drift_rest: ^0.2.2
 ```
 
 ## Usage
@@ -51,7 +51,9 @@ final engine = createRestSyncEngine(
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `base` | `Uri` | Base API URL |
-| `token` | `Future<String> Function()` | Authorization token provider |
+| `token` | `Future<String> Function()` | Authorization token provider, asked for every request |
+| `refreshToken` | `Future<String> Function()?` | Renews the credentials after a `401`; the request is sent once more with them (default: `token` is asked again) |
+| `sendIfMatch` | `bool` | Send a write's base version as `If-Match` (default: `false`) |
 | `client` | `http.Client?` | HTTP client (optional) |
 | `backoffMin` | `Duration` | Minimum retry delay (default: 1s) |
 | `backoffMax` | `Duration` | Maximum retry delay (default: 2m) |
@@ -117,8 +119,10 @@ PUT /daily_feeling/123
 Server compares it with the current `updated_at` as a point in time — not as a
 string: the client writes every timestamp back in Dart's UTC form
 (`2024-01-01T12:00:00.000Z`), whatever form the server sent (see
-[Comparing Versions](https://github.com/cherrypick-agency/offline_first_sync_drift/blob/main/docs/backend-transport.md#comparing-versions)).
-On mismatch returns `409 Conflict`:
+[Comparing Versions](https://github.com/cherrypick-agency/synchronize_cache/blob/main/docs/backend-transport.md#comparing-versions)).
+On mismatch returns `409 Conflict` — or `412 Precondition Failed` / `428
+Precondition Required`, which the client reads the same way (a server that
+checks `If-Match`: see `sendIfMatch`):
 
 ```json
 {
@@ -197,6 +201,6 @@ dart test test/e2e/ --reporter expanded
 
 ## Additional Information
 
-- [GitHub Repository](https://github.com/cherrypick-agency/offline_first_sync_drift)
+- [GitHub Repository](https://github.com/cherrypick-agency/synchronize_cache)
 - [API Documentation](https://pub.dev/documentation/offline_first_sync_drift_rest/latest/)
-- [Issue Tracker](https://github.com/cherrypick-agency/offline_first_sync_drift/issues)
+- [Issue Tracker](https://github.com/cherrypick-agency/synchronize_cache/issues)

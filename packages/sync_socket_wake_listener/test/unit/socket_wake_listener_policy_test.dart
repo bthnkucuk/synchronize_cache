@@ -12,7 +12,7 @@ import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
-    show SyncEngine, SyncStats;
+    show SyncEngine, SyncStats, SyncTrigger;
 import 'package:sync_socket_wake_listener/sync_socket_wake_listener.dart';
 
 import '../support/fake_wake_channel.dart';
@@ -24,7 +24,10 @@ const _window = Duration(milliseconds: 300);
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  setUpAll(() => registerFallbackValue(<String>{}));
+  setUpAll(() {
+    registerFallbackValue(<String>{});
+    registerFallbackValue(SyncTrigger.manual);
+  });
 
   late _MockEngine engine;
   late FakeWakeChannel channel;
@@ -35,11 +38,13 @@ void main() {
   setUp(() {
     engine = _MockEngine();
     when(() => engine.isDisposed).thenReturn(false);
-    when(() => engine.sync()).thenAnswer((_) async => const SyncStats());
+    when(() => engine.sync(trigger: any(named: 'trigger')))
+        .thenAnswer((_) async => const SyncStats());
     when(
       () => engine.sync(
         pushKinds: any(named: 'pushKinds'),
         pullKinds: any(named: 'pullKinds'),
+        trigger: any(named: 'trigger'),
       ),
     ).thenAnswer((_) async => const SyncStats());
     channel = FakeWakeChannel();
@@ -273,11 +278,11 @@ void main() {
     });
 
     test('by default a wake pushes and pulls its kind, and a connect syncs '
-        'everything', () {
+        'everything — both named as wakes', () {
       fakeAsync((async) {
         final l = listener(engineDefaults: true);
         connect(async, l);
-        verify(() => engine.sync()).called(1);
+        verify(() => engine.sync(trigger: SyncTrigger.wake)).called(1);
 
         channel.wake('todos');
         async.elapse(_window);
@@ -286,6 +291,7 @@ void main() {
           () => engine.sync(
             pushKinds: captureAny(named: 'pushKinds'),
             pullKinds: captureAny(named: 'pullKinds'),
+            trigger: SyncTrigger.wake,
           ),
         )..called(1);
         expect(call.captured, [
@@ -501,7 +507,7 @@ void main() {
 
         expect(channel.connects, 0);
         expect(l.status.value, WakeLinkStatus.off);
-        verifyNever(() => engine.sync());
+        verifyNever(() => engine.sync(trigger: any(named: 'trigger')));
       });
     });
 
@@ -521,6 +527,7 @@ void main() {
           () => engine.sync(
             pushKinds: any(named: 'pushKinds'),
             pullKinds: any(named: 'pullKinds'),
+            trigger: any(named: 'trigger'),
           ),
         );
       });

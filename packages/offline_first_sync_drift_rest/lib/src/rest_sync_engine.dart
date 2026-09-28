@@ -8,10 +8,15 @@ import 'package:offline_first_sync_drift_rest/src/rest_transport.dart';
 /// The transport is not handed out, so nothing can [RestTransport.close] the
 /// HTTP client it creates: pass a [client] of your own, and close it, when
 /// the engine does not live as long as the app.
+///
+/// [refreshToken] and [sendIfMatch]: see [RestTransport.refreshToken] and
+/// [RestTransport.sendIfMatch].
 SyncEngine<DB> createRestSyncEngine<DB extends GeneratedDatabase>({
   required DB db,
   required Uri base,
   required AuthTokenProvider token,
+  AuthTokenProvider? refreshToken,
+  bool sendIfMatch = false,
   required List<SyncableTable<dynamic>> tables,
   SyncConfig config = const SyncConfig(),
   Map<String, TableConflictConfig>? tableConflictConfigs,
@@ -28,6 +33,8 @@ SyncEngine<DB> createRestSyncEngine<DB extends GeneratedDatabase>({
   final transport = RestTransport(
     base: base,
     token: token,
+    refreshToken: refreshToken,
+    sendIfMatch: sendIfMatch,
     client: client,
     backoffMin: backoffMin,
     backoffMax: backoffMax,

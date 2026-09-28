@@ -28,9 +28,12 @@ final class const FullResyncStarted(final FullResyncReason reason)
 
 /// What started a run: a call of the app's own, the periodic timer of
 /// `startAuto`, the debounced push after a local write
-/// (`SyncConfig.pushOnEnqueue`), or a wake from the server — the value a
-/// wake listener passes to `sync(trigger:)`.
-enum SyncTrigger { manual, auto, enqueue, wake }
+/// (`SyncConfig.pushOnEnqueue`), a wake from the server — the value a wake
+/// listener passes to `sync(trigger:)` — or a retry the engine scheduled
+/// after a push that failed for want of a connection or a server
+/// (`SyncConfig.pushOnEnqueue`, backing off from `SyncConfig.backoffMin` to
+/// `SyncConfig.backoffMax`).
+enum SyncTrigger { manual, auto, enqueue, wake, retry }
 
 /// A run started: [runId] names it — the [SyncCompleted] that ends it
 /// carries the same — [kinds] are what it syncs, [push] and [pull] which

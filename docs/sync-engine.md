@@ -139,10 +139,19 @@ On the first call to `sync()`:
 ### `sync()` — Full push + pull Cycle
 
 ```dart
-Future<SyncStats> sync({Set<String>? kinds})
+Future<SyncStats> sync({
+  Set<String>? pushKinds,
+  Set<String>? pullKinds,
+  SyncTrigger trigger = SyncTrigger.manual,
+  @Deprecated('Use pushKinds/pullKinds') Set<String>? kinds,
+})
+
+Future<SyncRunResult> syncRun({ /* the same */ })
 ```
 
-Performs a full synchronization cycle. Returns `SyncStats` with statistics.
+Performs a synchronization cycle and returns `SyncStats`; `syncRun()` returns
+the whole `SyncRunResult` — push and pull counts, the kinds, how long it took,
+how many operations are stuck and the first error it met.
 
 **Without parameters — sync all tables:**
 
@@ -152,50 +161,74 @@ print('Pushed: ${stats.pushed}, pulled: ${stats.pulled}');
 print('Conflicts: ${stats.conflicts}, resolved: ${stats.conflictsResolved}');
 ```
 
-**With `kinds` parameter — selective sync:**
+**Selective sync — push and pull filtered on their own:**
 
 ```dart
-// Sync only todos
-final stats = await engine.sync(kinds: {'todos'});
+// Push and pull only todos
+await engine.sync(pushKinds: {'todos'}, pullKinds: {'todos'});
 
-// Sync multiple types
-final stats = await engine.sync(kinds: {'todos', 'projects'});
+// Push everything, pull todos and projects
+await engine.sync(pullKinds: {'todos', 'projects'});
+
+// Push only: a "send now" — never sets off a full resync
+await engine.sync(pullKinds: const {});
 ```
 
-> Important: the `kinds` parameter only affects the pull phase. Push always sends all operations from the outbox.
+`null` means every kind, an empty set none. The deprecated `kinds` applies the
+same filter to both phases.
+
+**`trigger`** says what started the run: `manual` (the default), `auto`
+(the timer of `startAuto`), `enqueue` (the debounced push after a write,
+`SyncConfig.pushOnEnqueue`), `wake` (a wake from the server — what the wake
+listener passes) or `retry` (a retry the engine scheduled after a failed
+push). It comes back on `SyncRunStarted` and `SyncCompleted`, so a log or a
+status line can tell a sync the user asked for from one the engine started.
+
+### Runs, and Which Ones Are Joined
+
+A sync of several kinds is one **run per kind**, and every run is announced:
+`SyncRunStarted(runId, kinds, push, pull, trigger)` when it starts,
+`SyncCompleted` with the same `runId` and fields when it ends. (`SyncStarted`
+is still emitted per phase inside a run.) A full resync is one run of every
+kind.
+
+A call for a kind that has a run under way **joins it when the run does what
+the call asks** — a push while a push runs, a pull while a pull runs — and gets
+its result. When the run does less (the debounced push after a write is under
+way and a wake asks for a pull), the call waits for it and then runs what it
+did not cover: the pull is never lost to a push-only run. Different kinds run
+in parallel. See [Race Condition Protection](#race-condition-protection).
 
 ### What Happens Inside `sync()`
 
 ```
-sync()
+sync(pushKinds, pullKinds, trigger)
   │
-  ├─ Check: is full resync needed?
-  │   lastFullResync == null ──► yes ──► _doFullResync()
-  │   now - lastFullResync >= fullResyncInterval ──► yes ──► _doFullResync()
+  ├─ Check: is a full resync due? (only when the call pulls)
+  │   lastFullResync == null ──► yes ──► full resync (one run of every kind)
+  │   now - lastFullResync >= fullResyncInterval ──► yes ──► full resync
   │
-  ├─ PUSH phase (SyncStarted(SyncPhase.push))
-  │   │
-  │   ├─ outbox.take(limit: pageSize)
-  │   ├─ transport.push(ops) with exponential backoff
-  │   ├─ For successful: outbox.ack(opIds)
-  │   ├─ For conflicting: conflictService.resolve()
-  │   └─ Loop until outbox is empty
-  │
-  ├─ PULL phase (SyncStarted(SyncPhase.pull))
-  │   │
-  │   ├─ For each kind:
-  │   │   ├─ cursorService.get(kind) — get current cursor
-  │   │   ├─ transport.pull(kind, updatedSince, pageSize)
-  │   │   ├─ batch insert/replace into local DB
-  │   │   ├─ cursorService.set(kind, newCursor)
-  │   │   └─ Loop while nextPageToken exists or items.length == pageSize
-  │   │
-  │   └─ SyncProgress events on each page
-  │
-  └─ SyncCompleted(took, at, stats)
+  └─ For each kind, a run — joined or new (see above):
+      │
+      ├─ SyncRunStarted(runId, kinds: {kind}, push, pull, trigger)
+      │
+      ├─ PUSH phase (SyncStarted(SyncPhase.push))
+      │   ├─ read a page of the outbox and mark it taken, in one transaction
+      │   ├─ transport.push(first operation of every row)
+      │   ├─ successes: server rows written back, acknowledged, the operations
+      │   │  queued behind them re-based — in one transaction
+      │   ├─ conflicts: resolved one by one (conflictService.resolve())
+      │   └─ loop until the outbox is empty or something failed
+      │
+      ├─ PULL phase (SyncStarted(SyncPhase.pull))
+      │   ├─ cursorService.get(kind) — get current cursor
+      │   ├─ transport.pull(kind, updatedSince, pageSize)
+      │   ├─ upsert the page into the local table
+      │   ├─ cursorService.set(kind, newCursor)
+      │   └─ loop while nextPageToken exists or items.length == pageSize
+      │
+      └─ SyncCompleted(took, at, stats, runId, …)
 ```
-
----
 
 ## Automatic Synchronization
 
@@ -243,9 +276,29 @@ engine.stopAuto();
 |----------|---------------|
 | Background app sync | `startAuto(interval: Duration(minutes: 5))` |
 | After user action | `sync()` for immediate sync |
-| Only specific tables | `sync(kinds: {'todos'})` |
+| Only specific tables | `sync(pushKinds: {'todos'}, pullKinds: {'todos'})` |
+| Push right after every write | `SyncConfig(pushOnEnqueue: true)` — see below |
 | On network recovery | `sync()` manual call |
 | On app launch | `sync()` once + `startAuto()` for background |
+
+### Push Right After Every Write: `pushOnEnqueue`
+
+With `SyncConfig(pushOnEnqueue: true)` every write made through `SyncWriter`
+schedules a push of its kind after `enqueuePushDebounce` (250 ms); every
+further write of that kind restarts the wait, so a burst of writes is one
+push. `engine.setPushOnEnqueue(bool)` turns it on or off while the app runs —
+a "send right after every change" switch — without building a new engine;
+off, the pushes waiting for their debounce are cancelled too.
+`engine.pushOnEnqueue` says which it is.
+
+While it is on, a push that fails for a reason that is not the operations'
+own — no connection, a timeout, expired credentials, a server that is down —
+is **tried again by the engine itself**: after `backoffMin` (1 s), each further
+failure in a row waiting `backoffMultiplier` (2×) longer, up to `backoffMax`
+(2 min). Those runs carry `SyncTrigger.retry`, and `OutboxEntry.nextAttemptAt`
+says when the next one is. A run that gets through drops the retry; so does a
+failure a retry does not fix — the server turned an operation down (it counts
+against its retry budget, see below), or a conflict waits for a decision.
 
 ---
 
@@ -255,11 +308,14 @@ engine.stopAuto();
 
 ```dart
 Future<SyncStats> fullResync({bool clearData = false})
+Future<SyncRunResult> fullResyncRun({bool clearData = false})
 ```
 
-Resets all cursors and reloads all data from the server.
+Resets all cursors and reloads all data from the server. `fullResyncRun()`
+answers with the run's `SyncRunResult` — counts, kinds, duration, stuck
+operations and the first error — instead of the stats alone.
 
-> **Important:** `fullResync()` does **not accept** a `kinds` parameter — it always resynchronizes **all** registered tables. For selective sync, use `sync(kinds: {'todos'})`.
+> **Important:** `fullResync()` does **not accept** a `kinds` parameter — it always resynchronizes **all** registered tables. For selective sync, use `sync(pushKinds: {'todos'}, pullKinds: {'todos'})`.
 
 ### The `clearData` Parameter
 
@@ -386,6 +442,70 @@ await engine.outbox.enqueue(
 );
 ```
 
+`enqueue` never folds one operation into another: every call is an operation
+and a request. `SyncWriter` — `insertAndEnqueue`, `replaceAndEnqueue`,
+`writeAndEnqueueOp`, `replaceAndEnqueueDiff`, the repository and the
+one-liner helpers — queues through `enqueueCoalescing` instead; see the next
+section.
+
+### Coalescing: Edits of One Row Are One Operation
+
+Toggling a todo twice used to queue two operations and send two requests. A
+`SyncWriter` now folds an edit into the operation already queued for the same
+row (`SyncDatabaseMixin.enqueueCoalescing`, `OutboxService.enqueueCoalescing`)
+when that operation is an upsert **no push has taken yet**:
+
+| What the queued operation keeps | What it takes from the new edit |
+|---|---|
+| its `opId` (the idempotency key) | the row: `payload` is the new edit's row … |
+| its place in the queue (`ts`) | … except the fields the queued edit changed and the new one does not, which keep the queued values |
+| its `baseUpdatedAt` — conflict detection stays on the version the first edit was made on | `changedFields`: the union of both (null, meaning every field, if either names none) |
+
+The exception in the second row matters when the local row was written over
+between the two edits — the push of an earlier operation wrote the server's
+row back, a pull stored it. The new edit's row then no longer carries the
+queued edit, and taken whole it would undo it. So name every field an edit
+changes in `changedFields` (`replaceAndEnqueueDiff` does it for you); a field
+it leaves out comes from the queued operation.
+
+What is never folded:
+
+- **An operation a push has taken.** The push reads the operations it sends
+  and marks them as taken (`markOutboxTaken`, `last_tried_at` in
+  `sync_outbox_meta`) in one transaction. From then on the server may apply
+  them — or may have, when the answer never came — and a retry must be the
+  same request under the same idempotency key. An edit made while the push
+  is out is a new operation; when the first one is through, it is re-based
+  onto the version the server returned, as before. A failed operation stays
+  taken: edits made after the failure fold into the one queued behind it, so
+  an outage costs at most two operations per row.
+- **Deletes.** A delete is never folded, nothing is folded into one, and
+  nothing is folded across one: a row created again after a delete gets an
+  operation of its own after it.
+- **Operations queued without the mark** — by `enqueue`, or by a version of
+  this package that did not have coalescing. `enqueueCoalescing` marks what it
+  queues with a `sync_outbox_meta` row without `last_tried_at`; without that
+  table nothing is folded.
+
+Toggled and toggled back, the operation carries the value the row started
+from, and it is still sent: the server may have moved in the meantime, and
+the conflict check needs the round trip.
+
+`watchPendingPushCount()` counts operations, so it now counts rows with
+changes waiting — one per row edited since its last send, plus one for an edit
+made while that row's send was out — not edits. Say "3 changes waiting", not
+"3 edits". How many edits went into one operation is not recorded; that would
+need a column in `sync_outbox`, and with it a migration in every app.
+
+A writer made with `SyncWriter(db, coalesce: false)` (or
+`db.syncWriter(coalesce: false)`, `SyncRepository(coalesce: false)`) queues
+every write as an operation of its own, as all writers used to: for a server
+that has to see every edit as a request of its own.
+
+`pushOnEnqueue` is unchanged: every write, folded or not, restarts the
+debounce of its kind, so a burst of edits of one row is one push carrying one
+operation.
+
 ### `take({int limit = 100})` — Get Operations for Sending
 
 ```dart
@@ -403,6 +523,9 @@ final ops = await engine.outbox.take(limit: 10);
 ```
 
 > `take()` does not remove operations from the queue. Use `ack()` for removal.
+> Nor does it mark them as taken: a push loop of your own calls
+> `markTaken(opIds)` for the operations it sends, in the same transaction in
+> which it reads them, so that no edit is folded into an operation on its way.
 
 ### `ack(Iterable<String> opIds)` — Acknowledge Delivery
 
@@ -451,6 +574,36 @@ if (await engine.outbox.hasOperations()) {
   // There are unsent changes
   await engine.sync();
 }
+```
+
+### The Outbox as an App Shows It
+
+```dart
+Future<List<OutboxEntry>> getOutboxEntries({Set<String>? kinds, Set<String>? ids})
+Stream<List<OutboxEntry>> watchOutboxEntries({Set<String>? kinds, Set<String>? ids})
+Stream<List<OutboxEntry>> watchOutboxEntry(String kind, String id)
+```
+
+One `OutboxEntry` per queued operation, in the order they are sent: `opId`,
+`kind`, `entityId`, `operationType` (`isDelete`, `isCreate`), `queuedAt`,
+`tryCount`, `stuck`, `baseUpdatedAt`, `changedFields`, `lastError`,
+`lastTriedAt`, `nextAttemptAt` and `hasUnresolvedConflict`. It is what a
+per-item "synced / waiting / stuck / conflict" badge needs, read with the
+package's own timestamp codec — an app does not read `sync_outbox` and
+`sync_outbox_meta` itself. A row without entries is the same here and on the
+server. The stream follows both tables and the engine's retry schedule.
+
+```dart
+engine.watchOutboxEntry('todos', todo.id).listen((entries) {
+  final badge = switch (entries) {
+    [] => 'Synced',
+    _ when entries.any((e) => e.hasUnresolvedConflict) => 'Needs your decision',
+    _ when entries.any((e) => e.stuck) => 'Stuck',
+    _ when entries.any((e) => e.lastError != null) => 'Waiting to retry',
+    _ when entries.every((e) => e.isCreate) => 'Only on this device',
+    _ => 'Changes not sent yet',
+  };
+});
 ```
 
 ### Failed Operations, the Retry Budget and "Stuck" Operations
@@ -632,22 +785,28 @@ await engine.cursors.setLastFullResync(DateTime.now());
 ## Race Condition Protection
 
 `SyncEngine` never runs two syncs of the same data at once. Callers that
-overlap share one run and get the same result.
+overlap share a run when it does what they ask.
 
 ### How It Works
 
-There is one in-flight run **per kind**, and one for a full resync:
+There is one run under way **per kind**, with what it does, and one for a
+full resync:
 
 ```dart
-/// Runs under way, one per kind.
-final _kindRunFutures = <String, Future<SyncRunResult>>{};
+/// The run under way for each kind: whether it pushes, whether it pulls,
+/// and its future.
+final Map<String, _KindRun> _kindRuns = {};
 
 /// The full resync under way, if any.
 Future<SyncRunResult>? _fullResyncFuture;
 ```
 
-- `sync()` for a kind that is already syncing joins that run; different kinds
-  sync in parallel.
+- A call for a kind whose run **covers** it — a push while a push runs, a pull
+  while a pull runs — joins that run and gets its result.
+- A call that asks for **more** than the run does waits for it, then runs the
+  rest. A wake asking for a pull while the debounced push after a write runs
+  is pulled after that push; it used to join the push-only run and never pull.
+- Different kinds sync in parallel.
 - While a full resync is running, every `sync()` call joins it.
 - A full resync that starts while per-kind runs are under way — the debounced
   push after a local write, a sync of one kind — **waits for them** before it
@@ -657,21 +816,25 @@ Future<SyncRunResult>? _fullResyncFuture;
 ### What Happens with Concurrent Calls
 
 ```
-Call 1: engine.sync(kinds: {'todos'}) ──► run for "todos" ──► push → pull ──► result
-                                    │
-Call 2: engine.sync(kinds: {'todos'}) ──► joins the run for "todos"
-                                    │
-Call 3: engine.sync(kinds: {'notes'}) ──► its own run, in parallel
-                                    │
-Call 4: engine.fullResync()           ──► waits for both, then push → pull of everything
-                                    │
-Call 5: engine.sync()                 ──► joins the full resync
+Call 1: sync(pushKinds: {'todos'}, pullKinds: {'todos'})
+          ──► run for "todos": push → pull ──► result
+Call 2: sync(pushKinds: {'todos'}, pullKinds: {'todos'})
+          ──► joins the run for "todos"
+Call 3: sync(pushKinds: {'todos'}, pullKinds: const {})  (a push-only run
+          is under way instead of call 1's) ──► joins it
+Call 4: sync(pushKinds: const {}, pullKinds: {'todos'})  while that push-only
+          run is under way ──► waits for it, then pulls "todos"
+Call 5: sync(pushKinds: {'notes'}, pullKinds: {'notes'})
+          ──► its own run, in parallel
+Call 6: fullResync() ──► waits for the runs under way, then push → pull of everything
+Call 7: sync() ──► joins the full resync
 ```
 
 This prevents:
 - Duplicate sending of outbox operations
 - Parallel pulls with identical cursors
 - Unnecessary server load
+- A pull asked for and never done
 
 ---
 
@@ -686,6 +849,9 @@ A broadcast stream you can subscribe to for progress monitoring.
 ```dart
 engine.events.listen((event) {
   switch (event) {
+    case SyncRunStarted(:final runId, :final kinds, :final push, :final pull,
+        :final trigger):
+      print('Run #$runId ($trigger): $kinds push=$push pull=$pull');
     case SyncStarted(:final phase):
       print('Phase started: $phase');
     case SyncProgress(:final phase, :final done, :final total):
@@ -717,9 +883,10 @@ engine.events.listen((event) {
 
 | Event | When Emitted |
 |-------|-------------|
+| `SyncRunStarted(runId, kinds, push, pull, trigger)` | Start of a run of one kind, or of a full resync |
 | `SyncStarted(phase)` | Start of a push or pull phase |
 | `SyncProgress(phase, done, total)` | After each pull page |
-| `SyncCompleted(took, at, stats)` | Successful completion of sync or fullResync |
+| `SyncCompleted(took, at, stats, runId, kinds, push, pull, trigger)` | Successful end of the run `runId` |
 | `SyncErrorEvent(phase, error, stackTrace)` | Error during synchronization |
 | `FullResyncStarted(reason)` | Start of a full resynchronization |
 | `ConflictDetectedEvent(conflict, strategy)` | Data conflict detected |
@@ -729,6 +896,11 @@ engine.events.listen((event) {
 | `CacheUpdateEvent(kind, upserts, deletes)` | Local cache updated |
 | `OperationPushedEvent(opId, kind, entityId, operationType)` | Operation successfully pushed |
 | `OperationFailedEvent(opId, kind, entityId, error, willRetry)` | Operation failed |
+| `PullPageProcessedEvent(kind, pageSize, totalDone)` | A pulled page was stored |
+| `PushBatchProcessedEvent(batchSize, successCount, errorCount, conflictCount)` | A pushed batch was settled |
+
+`SyncEvent` is sealed: a `switch` statement over it names every case, or ends
+with `default` / `_` as the example above does.
 
 ---
 
@@ -738,7 +910,7 @@ engine.events.listen((event) {
 
 The `dispose()` method:
 
-1. Calls `stopAuto()` and cancels pending debounced pushes
+1. Calls `stopAuto()` and cancels pending debounced pushes and scheduled retries
 2. Detaches the engine from the database's outbox hook
 3. Closes the `events` stream — all subscribers receive `done`
 
@@ -806,6 +978,8 @@ SyncEngine<AppDatabase> openUser(String userId, Credentials credentials) {
       // Asked before every pull and push: a token renewed after a 401 is
       // the one the very next request carries.
       token: () async => 'Bearer ${credentials.token}',
+      // A request answered 401 is sent once more with this.
+      refreshToken: () async => 'Bearer ${await credentials.refresh()}',
     ),
     tables: [/* the same registrations as before */],
   );
@@ -828,6 +1002,9 @@ for another user's record the way it answers one for a record that does not
 exist. A `401` — a token that expired or was signed out — is environmental
 (`SyncErrorInfo.isEnvironmental`): the operation keeps its retry budget and
 waits, and after the app has signed in again the next sync delivers it.
+`RestTransport` sends a request answered `401` once more with the
+credentials `refreshToken` returns, so a token that merely expired costs
+nothing but the renewal.
 
 Removing a user from a device is closing their database and deleting it —
 the file natively, the IndexedDB or OPFS database on the web
@@ -863,8 +1040,19 @@ const SyncConfig({
   int maxConflictRetries = 3,                          // Max conflict resolution attempts
   Duration conflictRetryDelay = Duration(milliseconds: 500),  // Delay between attempts
   bool skipConflictingOps = false,                     // Skip unresolved conflicts
+  int maxOutboxTryCount = 5,                           // Retry budget of an operation
+  bool skipInvalidPulledRows = true,                   // Skip a pulled row the app cannot store
+  bool retryTransportErrorsInEngine = false,           // Retry a throwing transport.push
+  bool pushOnEnqueue = false,                          // Push after every write (and retry failed sends)
+  Duration enqueuePushDebounce = Duration(milliseconds: 250),  // Debounce of pushOnEnqueue
+  SyncClock? clock,                                    // "Now" for the engine; null = DateTime.now
 })
 ```
+
+`clock` is where the engine reads the time: when a full resync is due, when a
+run ends, when an operation was tried and when it is tried again. Pass a clock
+of your own to show a device whose clock is off, or to let a week go by in a
+test; timers still run on real time.
 
 > `pullOnStartup`, `pushImmediately`, `reconcileInterval`, `lazyReconcileOnMiss` are legacy app-flow flags. Prefer `SyncCoordinator` for startup/periodic/debounced triggers.
 

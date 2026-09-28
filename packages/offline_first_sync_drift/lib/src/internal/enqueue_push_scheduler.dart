@@ -26,6 +26,20 @@ final class EnqueuePushScheduler {
   final Map<String, Timer> _timers = {};
   bool _disposed = false;
 
+  /// Whether a write schedules a push: [SyncConfig.pushOnEnqueue] until the
+  /// engine sets it.
+  late bool _enabled = _config.pushOnEnqueue;
+
+  /// See [_enabled].
+  bool get enabled => _enabled;
+
+  /// Turning it off also cancels the pushes that were waiting for their
+  /// debounce: a switch that says "off" must not be followed by a push.
+  set enabled(bool value) {
+    _enabled = value;
+    if (!value) _cancelTimers();
+  }
+
   /// The zone the engine was built in — where the debounce timers are made,
   /// whatever zone an enqueue happens to run in.
   final Zone _zone = Zone.current;
@@ -34,12 +48,12 @@ final class EnqueuePushScheduler {
   /// whether the database still points at this scheduler.
   late final OnOutboxCommittedCallback _hook = _schedule;
 
-  /// Installs the hook. With `pushOnEnqueue` off it is a no-op, but still
-  /// installed.
+  /// Installs the hook. With pushes turned off ([enabled]) it does nothing,
+  /// but it stays installed, so that turning them on needs nothing else.
   void attach() => _db.onOutboxCommitted = _hook;
 
   void _schedule(String kind) {
-    if (!_config.pushOnEnqueue || _disposed) return;
+    if (!_enabled || _disposed) return;
     _timers[kind]?.cancel();
     // The hook fires inside whatever zone the enqueue ran in — the caller's
     // own drift transaction, when the writer's transaction was nested in it
@@ -60,12 +74,16 @@ final class EnqueuePushScheduler {
   /// which outlives the engine does not keep a reference to it.
   void dispose() {
     _disposed = true;
+    _cancelTimers();
+    if (identical(_db.onOutboxCommitted, _hook)) {
+      _db.onOutboxCommitted = null;
+    }
+  }
+
+  void _cancelTimers() {
     for (final timer in _timers.values) {
       timer.cancel();
     }
     _timers.clear();
-    if (identical(_db.onOutboxCommitted, _hook)) {
-      _db.onOutboxCommitted = null;
-    }
   }
 }

@@ -77,6 +77,84 @@ void main() {
     await db.close();
   });
 
+  group('setPushOnEnqueue', () {
+    Future<void> insert(String id) => db
+        .syncWriter()
+        .forTable(_table(db, 'kind_a'))
+        .insertAndEnqueue(
+          TestItem(id: id, updatedAt: DateTime.utc(2024, 1, 1), name: id),
+        );
+
+    SyncEngine<TestDatabase> engine(
+      _CountingTransport transport, {
+      required bool pushOnEnqueue,
+    }) {
+      final engine = SyncEngine(
+        db: db,
+        transport: transport,
+        tables: [_table(db, 'kind_a')],
+        config: SyncConfig(
+          pushOnEnqueue: pushOnEnqueue,
+          enqueuePushDebounce: const Duration(milliseconds: 60),
+        ),
+      );
+      addTearDown(engine.dispose);
+      return engine;
+    }
+
+    test('reads the config until it is set', () {
+      final transport = _CountingTransport();
+      expect(engine(transport, pushOnEnqueue: true).pushOnEnqueue, isTrue);
+      expect(engine(transport, pushOnEnqueue: false).pushOnEnqueue, isFalse);
+    });
+
+    test('turned on, a write pushes after the debounce', () async {
+      final transport = _CountingTransport();
+      final e = engine(transport, pushOnEnqueue: false);
+      await _seedFullResyncCursor(db);
+
+      e.setPushOnEnqueue(true);
+      expect(e.pushOnEnqueue, isTrue);
+      await insert('a-1');
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+
+      expect(transport.pushCallCount, 1);
+    });
+
+    test('turned off, a write does not push', () async {
+      final transport = _CountingTransport();
+      final e = engine(transport, pushOnEnqueue: true);
+      await _seedFullResyncCursor(db);
+
+      e.setPushOnEnqueue(false);
+      expect(e.pushOnEnqueue, isFalse);
+      await insert('a-1');
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+
+      expect(transport.pushCallCount, 0);
+    });
+
+    test(
+      'turned off, the push a write was waiting for does not happen',
+      () async {
+        final transport = _CountingTransport();
+        final e = engine(transport, pushOnEnqueue: true);
+        await _seedFullResyncCursor(db);
+
+        await insert('a-1');
+        e.setPushOnEnqueue(false);
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+
+        expect(transport.pushCallCount, 0);
+      },
+    );
+
+    test('throws after dispose', () {
+      final e = engine(_CountingTransport(), pushOnEnqueue: false)..dispose();
+      expect(() => e.setPushOnEnqueue(true), throwsStateError);
+    });
+  });
+
   group('pushOnEnqueue', () {
     test(
       'default off: enqueue without manual sync produces zero push calls',

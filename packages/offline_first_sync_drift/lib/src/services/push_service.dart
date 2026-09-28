@@ -78,21 +78,33 @@ final class PushService {
       }
 
       while (true) {
-        final outboxOps = await _outbox.take(
-          limit: _config.pageSize,
-          kinds: kinds,
-          maxTryCountExclusive: _config.maxOutboxTryCount,
-        );
-        if (outboxOps.isEmpty) break;
+        // Read and marked as taken in one transaction: an edit folded into
+        // an op between the two would never be sent — the op would be
+        // acknowledged with the payload read before it.
+        final taken = await _db.transaction(() async {
+          final outboxOps = await _outbox.take(
+            limit: _config.pageSize,
+            kinds: kinds,
+            maxTryCountExclusive: _config.maxOutboxTryCount,
+          );
+          // One op per entity per batch: later ops of the same entity wait
+          // for the next pass, after the server version the earlier one
+          // produced has been written into their base (see the re-base
+          // below). Sent in the same batch they would all carry the same, by
+          // then stale, base. Only the ones sent are taken: an edit may still
+          // be folded into the ones that wait.
+          final firsts = _firstOpPerEntity(outboxOps);
+          await _outbox.markTaken([
+            for (final op in firsts) op.opId,
+          ], at: _config.now());
+          return firsts;
+        });
+        if (taken.isEmpty) break;
 
-        // One op per entity per batch: later ops of the same entity wait for
-        // the next pass, after the server version the earlier one produced
-        // has been written into their base (see the re-base below). Sent in
-        // the same batch they would all carry the same, by then stale, base.
         final ops = await BasePrecisionRecovery(
           _db,
           _tables,
-        ).withPreciseBases(_firstOpPerEntity(outboxOps));
+        ).withPreciseBases(taken);
 
         final result = await _pushBatch(ops);
 
@@ -222,10 +234,14 @@ final class PushService {
             }
             await _outbox.ack(doneOpIds);
             if (failed.isNotEmpty) {
-              await _outbox.recordFailures(failed);
+              await _outbox.recordFailures(failed, triedAt: _config.now());
             }
             if (postponed.isNotEmpty) {
-              await _outbox.recordFailures(postponed, countAttempts: false);
+              await _outbox.recordFailures(
+                postponed,
+                triedAt: _config.now(),
+                countAttempts: false,
+              );
             }
             // Ops still queued for these entities were enqueued against the
             // version we just replaced; without this they would be rejected
@@ -264,6 +280,17 @@ final class PushService {
           final resolvedVersions = <(String, String), DateTime>{};
           final resolvedRows = <(String, String), Map<String, Object?>>{};
 
+          // Written down before the resolver is asked: that may be a dialog
+          // the app is closed over, and the conflict must still be known
+          // when it starts again. Settling it removes the mark.
+          await _outbox.recordConflict(
+            op.opId,
+            serverData: conflict.serverData,
+            serverTimestamp: conflict.serverTimestamp,
+            serverVersion: conflict.serverVersion,
+            at: _config.now(),
+          );
+
           final ConflictResolutionResult result;
           try {
             result = await _conflictService.resolve(op, conflict);
@@ -275,6 +302,7 @@ final class PushService {
             final environmental = SyncErrorInfo.fromError(e).isEnvironmental;
             await _outbox.recordFailures(
               failure,
+              triedAt: _config.now(),
               countAttempts: !environmental,
             );
             counters.errors++;
@@ -314,6 +342,16 @@ final class PushService {
             settledConflictOpIds.add(op.opId);
           } else {
             hadUnresolvedConflicts = true;
+            if (result.resolution is! DeferResolution) {
+              // A resolution was made and could not be pushed: nothing
+              // waits for a decision, the next sync resolves it again. Not
+              // the operation's fault, so not counted.
+              await _outbox.recordFailures(
+                {op.opId: ConflictService.forceFailed},
+                triedAt: _config.now(),
+                countAttempts: false,
+              );
+            }
           }
 
           if (settledConflictOpIds.isNotEmpty) {
