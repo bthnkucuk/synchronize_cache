@@ -1,6 +1,7 @@
 import 'package:dart_frog/dart_frog.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:test/test.dart';
+import 'package:todo_advanced_backend/auth/user_directory.dart';
 import 'package:todo_advanced_backend/services/change_hub.dart';
 
 import '../../routes/ws.dart' as ws;
@@ -15,6 +16,7 @@ void main() {
     hub = ChangeHub();
     context = _MockRequestContext();
     when(() => context.read<ChangeHub>()).thenReturn(hub);
+    when(() => context.read<UserDirectory>()).thenReturn(UserDirectory());
   });
 
   // The upgrade itself needs a real socket, so it is covered by the HTTP

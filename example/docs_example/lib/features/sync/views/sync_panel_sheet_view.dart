@@ -133,6 +133,14 @@ final class SyncPanelView extends StatelessWidget {
                                       '${last.firstError == null ? '' : ' — '
                                                 '${last.firstError!.words}'}',
                             style: AppTypography.of(context).data,
+                            // The height of a line of its style, whatever
+                            // it says: a dash the font draws from a fallback
+                            // must not make the line — and the buttons under
+                            // it — move.
+                            strutStyle: StrutStyle.fromTextStyle(
+                              AppTypography.of(context).data,
+                              forceStrutHeight: true,
+                            ),
                           ),
                         ),
                         const Divider(height: AppTokens.spaceLg),
@@ -187,10 +195,13 @@ final class SyncPanelView extends StatelessWidget {
                           onChanged: (enabled) =>
                               unawaited(sync.setPushOnChange(enabled: enabled)),
                           title: const Text('Send right after every change'),
+                          // The outbox folds the edits of one item that
+                          // are not on their way yet into one operation.
                           subtitle: Text(
                             'Waits ${sync.pushDebounce.inMilliseconds} ms '
-                            'after your last edit, so a burst of edits is one '
-                            'request. Receiving still waits for a sync.',
+                            "after your last edit, then sends each item's "
+                            'edits as one request. Receiving still waits for '
+                            'a sync.',
                           ),
                         ),
                         SwitchListTile(

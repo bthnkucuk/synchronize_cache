@@ -1,7 +1,6 @@
 import 'package:docs_example/features/lab/data/scenarios/scenario.dart';
 import 'package:docs_example/features/lab/data/scenarios/user_lab.dart';
 import 'package:docs_example/features/session/data/session.dart';
-import 'package:docs_example/features/sync/model/failure_reason.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
     show TransportException;
 import 'package:offline_first_sync_drift_rest/offline_first_sync_drift_rest.dart';
@@ -52,11 +51,11 @@ List<Scenario> userScenarios({
     title: 'An expired or missing token does not park anything',
     expectation:
         'With the token signed out on the server, the push is refused with '
-        '401 — and the pull of the same sync is either refused too or already '
-        'carries the new token, since the 401 makes the session sign in '
-        'again at once. The queued change is not charged an attempt and is '
-        'not stuck, and after the new sign-in the next sync sends it. A pull '
-        'without any token is refused with 401 too.',
+        '401 and the same request is sent again at once with a new token — '
+        'the transport renews it (RestTransport.refreshToken) — so the '
+        'queued change goes out in that sync, never charged an attempt, and '
+        'nothing is left queued. A pull without any token is refused with '
+        '401.',
     run: (ctx) => _expiredTokenIsRecoverable(openLab(ctx)),
   ),
   Scenario(
@@ -67,6 +66,18 @@ List<Scenario> userScenarios({
         'the text of it — which alice\'s index found — never appears in '
         'his.',
     run: (ctx) => _attachmentsArePerUser(openLab(ctx)),
+  ),
+  // App review 2026-09-28 §2 #14: a switch waited for the sync under way,
+  // and — with a run the service lost track of — for thirty seconds.
+  Scenario(
+    id: 'U6',
+    title: 'Switching user while a slow sync runs',
+    expectation:
+        'With the server taking a while to answer alice\'s push, a switch to '
+        'bob waits for that run and no longer — not the thirty seconds a '
+        'lost run cost — and then shows bob\'s data only; alice\'s change '
+        'is on the server, as hers.',
+    run: (ctx) => _switchDuringASlowRun(openLab(ctx)),
   ),
 ];
 
@@ -285,41 +296,18 @@ Future<ScenarioOutcome> _expiredTokenIsRecoverable(UserLab lab) async {
     await lab.auth.logout(expired);
 
     final mark = lab.client.responses.length;
-    try {
-      await session.sync.service.sync();
-    } on Object {
-      // The pull is refused and throws; what matters is what was kept.
-    }
-    final refused = lab.client.responses
+    final stats = await session.sync.service.sync();
+    final answers = lab.client.responses
         .skip(mark)
         .where((r) => r.url.path.startsWith('/todos'))
         .map((r) => '${r.method} ${r.status}')
         .toList();
-
-    final queued = await (session.db.select(
-      session.db.syncOutbox,
-    )..where((op) => op.entityId.equals(todo.id))).get();
-    final meta = queued.isEmpty
-        ? null
-        : await (session.db.select(
-            session.db.syncOutboxMeta,
-          )..where((m) => m.opId.equals(queued.single.opId))).getSingleOrNull();
-    final reason = meta?.lastError == null
-        ? null
-        : describeStoredFailure(meta!.lastError!);
-
-    // The 401 made the session sign in again; the next sync carries the
-    // new token.
-    final deadline = DateTime.now().add(const Duration(seconds: 5));
-    while (session.credentials.token == expired &&
-        DateTime.now().isBefore(deadline)) {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
     final renewed = session.credentials.token != expired;
-    final recovery = await session.sync.service.sync();
-    final left = (await session.db.takeOutbox()).length;
+    final left = (await session.db.takeOutbox())
+        .where((op) => op.id == todo.id)
+        .length;
 
-    // No token at all: a transport that sends none.
+    // No token at all: a transport that sends none, and has none to renew.
     int? missing;
     try {
       await RestTransport(
@@ -332,34 +320,29 @@ Future<ScenarioOutcome> _expiredTokenIsRecoverable(UserLab lab) async {
       missing = e.statusCode;
     }
 
-    final tries = queued.isEmpty ? null : queued.single.tryCount;
     final evidence =
-        'With the signed-out token: ${refused.join(', ')}. The queued change '
-        'spent $tries attempt(s), last reason "${reason?.words}" '
-        '(environmental: ${reason?.environmental}). Signed in again: '
-        '$renewed; the next sync pushed ${recovery.pushed}, $left left '
+        'With the signed-out token, the requests of the sync answered: '
+        '${answers.join(', ')}. Signed in again: $renewed; the sync pushed '
+        '${stats.pushed}, with ${stats.errors} error(s), and left $left '
         'queued. A pull with no token at all: $missing.';
 
-    // The pull runs after the push. Whether the session has signed in
-    // again by then is a matter of timing, so the pull may answer 401 or,
-    // with the new token, 200; what must not happen is a pull that gets
-    // through with the old one.
+    // The refused push is sent again, once, with the new token — in the
+    // same sync.
+    final put401 = answers.indexOf('PUT 401');
     final recovered =
-        refused.contains('PUT 401') &&
-        refused
-            .where((r) => r.startsWith('GET'))
-            .every((r) => r == 'GET 401' || r == 'GET 200') &&
-        tries == 0 &&
-        (reason?.environmental ?? false) &&
+        put401 != -1 &&
+        answers.skip(put401 + 1).contains('PUT 200') &&
+        !answers.contains('GET 401') &&
         renewed &&
-        recovery.pushed == 1 &&
+        stats.pushed == 1 &&
+        stats.errors == 0 &&
         left == 0 &&
         missing == 401;
     return recovered
         ? ScenarioOutcome.pass(evidence)
         : ScenarioOutcome.fail(
             'A refused token cost the change, or signing in again did not '
-            'get it through. $evidence',
+            'get it through at once. $evidence',
           );
   } finally {
     await lab.close();
@@ -408,6 +391,58 @@ Future<ScenarioOutcome> _attachmentsArePerUser(UserLab lab) async {
             bobFound.isEmpty
         ? ScenarioOutcome.pass(evidence)
         : ScenarioOutcome.fail('Alice\'s attachment reached bob. $evidence');
+  } finally {
+    await lab.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// U6
+// ---------------------------------------------------------------------------
+
+Future<ScenarioOutcome> _switchDuringASlowRun(UserLab lab) async {
+  try {
+    final alice = lab.newUser('alice');
+    final bob = lab.newUser('bob');
+    var session = await lab.switchTo(alice);
+    await session.sync.service.sync();
+    final hers = _word('yolda');
+    final todo = await session.todos.create(title: 'Todo $hers');
+
+    // Her next request takes a moment: the push of the sync below.
+    await lab.simulate('delay', {
+      'milliseconds': 1500,
+      'requests': 1,
+      'user': alice,
+    });
+    final run = session.sync.service.sync().then<Object?>(
+      (stats) => stats,
+      onError: (Object error) => error,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+
+    final watch = Stopwatch()..start();
+    session = await lab.switchTo(bob);
+    watch.stop();
+    await run;
+
+    final onServer = await lab.getAs(alice, '/todos/${todo.id}');
+    final bobsTitles = [for (final t in await session.todos.getAll()) t.title];
+    final evidence =
+        'The switch took ${watch.elapsedMilliseconds} ms; the server answers '
+        'alice\'s todo with ${onServer.statusCode}; bob lists '
+        '${bobsTitles.length} todo(s)'
+        '${bobsTitles.any((t) => t.contains(hers)) ? ', hers among them' : ''}.';
+    final passed =
+        watch.elapsed < const Duration(seconds: 10) &&
+        onServer.statusCode == 200 &&
+        !bobsTitles.any((title) => title.contains(hers));
+    return passed
+        ? ScenarioOutcome.pass(evidence)
+        : ScenarioOutcome.fail(
+            'The switch waited too long, lost her change, or showed it to '
+            'him. $evidence',
+          );
   } finally {
     await lab.close();
   }

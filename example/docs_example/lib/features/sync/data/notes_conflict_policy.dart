@@ -8,6 +8,11 @@ import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 /// two ends of the range in one app. [log] gets one line per conflict
 /// saying what was kept from where: the sync log.
 ///
+/// An edit beats a delete, whichever device deleted: a note deleted here
+/// and edited there comes back with the other device's text; a note edited
+/// here and deleted there comes back with the edit (`Conflict.isDelete`,
+/// `Conflict.isServerDeleted`).
+///
 /// ### Why this is a resolver and not `ConflictStrategy.autoPreserve`
 ///
 /// `autoPreserve` always answers with `AcceptMerged`, and the engine drops
@@ -21,9 +26,8 @@ Future<ConflictResolution> resolveNoteConflict(
   Conflict conflict, {
   required void Function(String message) log,
 }) async {
-  // A queued delete has no payload: the empty map is the only sign of one,
-  // because `Conflict` does not carry the operation's type.
-  if (conflict.localData.isEmpty) {
+  // Deleted here, edited on another device.
+  if (conflict.isDelete) {
     final title = conflict.serverData['title'];
     log(
       'Note "$title" was edited on another device while you deleted it here '
@@ -43,15 +47,41 @@ Future<ConflictResolution> resolveNoteConflict(
     changedFields: conflict.changedFields,
   );
 
-  // `serverFields` is every field not taken from this device — the ones both
-  // devices hold the same as well. "Which field came from where" is only a
-  // question for the fields where they differ, so only those are named.
+  // Edited here, deleted on another device: the same rule the other way
+  // round. The merge takes the system fields from the server — the
+  // tombstone's `deleted_at` among them — so left as it is, the edit would
+  // go into a deleted note, and the note would be gone with it. It comes
+  // back instead, with the edit: what the other device had when it deleted
+  // it, and what was changed here over it.
+  if (conflict.isServerDeleted) {
+    final revived = {...merged.data, SyncFields.deletedAtSnake: null};
+    log(
+      'Note "${revived['title']}" was deleted on another device while you '
+      'edited it here — the edit wins and the note comes back. Delete it '
+      'again if you still want it gone.',
+    );
+    return AcceptMerged(
+      revived,
+      mergeInfo: MergeInfo(
+        localFields: {...merged.localFields, SyncFields.deletedAtSnake},
+        serverFields: merged.serverFields.difference({
+          SyncFields.deletedAtSnake,
+        }),
+      ),
+    );
+  }
+
+  // `serverFields` holds the fields where the merge took the server's value
+  // and it differs from this device's — the server's version stamps among
+  // them, which nobody would call "the other device's". `localFields` holds
+  // what this device changed, also where the two already agree: only a
+  // field that differs came from here.
   bool differs(String field) =>
       conflict.localData[field] != conflict.serverData[field];
   log(
     'Note "${merged.data['title']}" merged automatically — '
     '${_fields('this device', merged.localFields.where(differs))}, '
-    '${_fields('the other device', merged.serverFields.where(differs))}.',
+    '${_fields('the other device', merged.serverFields.where(_isUsers))}.',
   );
 
   return AcceptMerged(
@@ -62,6 +92,10 @@ Future<ConflictResolution> resolveNoteConflict(
     ),
   );
 }
+
+/// A field a user wrote — not one of the fields the sync keeps for itself
+/// (the id, the versions, the tombstone).
+bool _isUsers(String field) => !ConflictUtils.systemFields.contains(field);
 
 String _fields(String who, Iterable<String> fields) =>
     fields.isEmpty ? 'nothing from $who' : '${fields.join(', ')} from $who';

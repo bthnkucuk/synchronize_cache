@@ -12,52 +12,69 @@ typedef FrameSink = void Function(String frame);
 /// normal pull, so the data still travels over the one code path that knows
 /// about paging, tombstones and conflicts.
 ///
+/// One room per user: an app is registered under the user its token signed
+/// in (`routes/ws.dart`), hears the changes of that user's records and
+/// nobody else's, and its `hello` counts that user's apps. Nothing of one
+/// user's — not a kind, not an id — reaches another's app.
+///
 /// It is deliberately free of `WebSocketChannel`: a listener is just a
 /// function that takes a frame, which keeps it unit-testable and keeps the
 /// socket plumbing in `routes/ws.dart`.
 class ChangeHub {
-  final Map<int, FrameSink> _clients = {};
+  /// The connected apps, by user, each under its token.
+  final Map<String, Map<int, FrameSink>> _rooms = {};
+
+  /// Whose room each connected app is in, by its token.
+  final Map<int, String> _userOf = {};
   int _nextToken = 0;
 
-  /// How many apps are listening right now.
-  int get clientCount => _clients.length;
+  /// How many apps are listening right now, over every user.
+  int get clientCount => _userOf.length;
 
-  /// Registers [sink] and returns the token needed to [remove] it again.
-  int add(FrameSink sink) {
+  /// How many apps of [userId] are listening right now.
+  int clientCountOf(String userId) => _rooms[userId]?.length ?? 0;
+
+  /// Registers [sink] in the room of [userId] and returns the token needed
+  /// to [remove] it again.
+  int add(String userId, FrameSink sink) {
     final token = _nextToken++;
-    _clients[token] = sink;
+    (_rooms[userId] ??= {})[token] = sink;
+    _userOf[token] = userId;
     return token;
   }
 
   /// Unregisters a client. Safe to call twice (a socket can report both an
   /// error and completion).
-  void remove(int token) => _clients.remove(token);
+  void remove(int token) {
+    final userId = _userOf.remove(token);
+    if (userId == null) return;
+    final room = _rooms[userId]!..remove(token);
+    if (room.isEmpty) _rooms.remove(userId);
+  }
 
-  /// The frame a client receives right after it connects.
+  /// The frame an app of [userId] receives right after it connects.
   ///
-  /// `clients` counts this client too, so the first tab sees `1` and the
-  /// second sees `2` — enough for the app to say "another device is online".
-  String helloFrame() => jsonEncode({'type': 'hello', 'clients': clientCount});
+  /// `clients` counts that user's apps, this one included, so the first tab
+  /// sees `1` and the second sees `2` — enough for the app to say "another
+  /// of your apps is online". Other users' apps are none of its business.
+  String helloFrame(String userId) =>
+      jsonEncode({'type': 'hello', 'clients': clientCountOf(userId)});
 
-  /// Tells every connected app that one record of [userId] changed.
+  /// Tells the apps of [userId] that one of their records changed.
   ///
   /// Wired to `SyncRepository.onChanged`, so it covers every write the
   /// server applies: client pushes, deletes and the `/simulate/*` endpoints.
   /// The sender gets the frame back as well — the app cannot tell whose
   /// write it was, so it debounces and pulls; a pull of its own change is
-  /// harmless.
-  ///
-  /// The socket is not signed in, so every app hears every user's changes;
-  /// the frame names the user so an app can ignore the ones that are not
-  /// its signed-in user's. A pull would not return them anyway — this only
-  /// saves the request.
+  /// harmless. The frame still names the user, for an app that checks.
   void recordChanged({
     required String kind,
     required String id,
     required String userId,
     required DateTime at,
   }) {
-    broadcast(
+    _send(
+      userId,
       jsonEncode({
         'type': 'changed',
         'kind': kind,
@@ -68,16 +85,19 @@ class ChangeHub {
     );
   }
 
-  /// Sends [frame] to every client, dropping the ones that have gone away.
+  /// Sends [frame] to every app of [userId], dropping the ones that have
+  /// gone away.
   ///
   /// Writing to a socket that closed between the last read and now throws;
   /// one dead tab must not stop the others from being woken.
-  void broadcast(String frame) {
-    for (final entry in _clients.entries.toList()) {
+  void _send(String userId, String frame) {
+    final room = _rooms[userId];
+    if (room == null) return;
+    for (final entry in room.entries.toList()) {
       try {
         entry.value(frame);
       } on Object {
-        _clients.remove(entry.key);
+        remove(entry.key);
       }
     }
   }

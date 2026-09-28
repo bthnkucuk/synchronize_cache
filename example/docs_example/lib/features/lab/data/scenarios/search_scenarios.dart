@@ -772,6 +772,7 @@ http.Client _signedIn(ScenarioContext ctx) => AuthorizedClient(
     auth: AuthClient(backendUrl: Uri.parse(ctx.backendUrl), client: ctx.client),
     token: ctx.token,
   ),
+  backendUrl: Uri.parse(ctx.backendUrl),
   inner: ctx.client,
 );
 

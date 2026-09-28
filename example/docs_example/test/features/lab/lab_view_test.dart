@@ -11,7 +11,7 @@ import '../../helpers/demo_window.dart';
 import '../../helpers/docs_bundle.dart';
 import '../../helpers/test_app.dart';
 
-/// The lab tab: nine experiments driven by hand, and the three pages that
+/// The lab tab: eighteen experiments driven by hand, and the three pages that
 /// check by themselves. The ARMED stamps show what the server has armed for
 /// the user — `GET /simulate/state` — not what the page remembers asking
 /// for. Ported from todo_advanced's `lab_screen_widget_test.dart`.
@@ -69,7 +69,7 @@ void main() {
   Finder toast(String text) =>
       find.descendant(of: DemoWindowFinder.window, matching: find.text(text));
 
-  testWidgets('it offers the nine experiments and the three pages that '
+  testWidgets('it offers the eighteen experiments and the three pages that '
       'check by themselves, each in a tab of its own', (tester) async {
     final app = await open(tester);
 
@@ -78,6 +78,28 @@ void main() {
     for (final title in ['Sync scenarios', 'Search lab', 'Users lab']) {
       expect(find.text(title), findsOneWidget, reason: title);
     }
+    expect(
+      tester
+          .widgetList<AppSectionHeader>(find.byType(AppSectionHeader))
+          .where((header) => header.title == 'Experiments')
+          .single
+          .count,
+      18,
+    );
+    await show(tester, app, 'Two tabs of this device');
+    expect(card('Two tabs of this device'), findsOneWidget);
+    // Back up to the pages.
+    await tester.scrollUntilVisible(
+      find.text('Search lab'),
+      -300,
+      scrollable: find
+          .descendant(
+            of: find.byType(LabView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await app.settle(tester);
 
     await tap(tester, app, find.text('Search lab'));
     expect(app.location.path, '/app/lab/search');

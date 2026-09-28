@@ -13,6 +13,7 @@ import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 
 import '../../helpers/demo_window.dart';
 import '../../helpers/docs_bundle.dart';
+import '../../helpers/stacking.dart';
 import '../../helpers/test_app.dart';
 
 /// A todo that changed here and on another device: the window asks about
@@ -30,6 +31,7 @@ void main() {
     Object? localDescription,
     Object? serverDescription,
     bool delete = false,
+    bool deletedThere = false,
   }) {
     final now = DateTime.now().toUtc();
     Map<String, Object?> todo(
@@ -50,9 +52,13 @@ void main() {
       entityId: id,
       opId: 'op-$id',
       localData: delete ? const {} : todo(localTitle, localDescription),
-      serverData: todo(serverTitle, serverDescription, done: true, priority: 1),
+      serverData: {
+        ...todo(serverTitle, serverDescription, done: true, priority: 1),
+        if (deletedThere) 'deleted_at': now.toIso8601String(),
+      },
       localTimestamp: now,
       serverTimestamp: now,
+      operationType: delete ? OpType.delete : OpType.upsert,
     );
   }
 
@@ -190,6 +196,77 @@ void main() {
     await app.close(tester);
   });
 
+  // App review 2026-09-28 #3: an edit that met a deletion on the other
+  // device was asked as "Changed here and elsewhere", and "Use server" said
+  // "The other device's version was kept" of a todo that then vanished.
+  testWidgets('an edit here that another device deleted asks whether it '
+      'comes back — with this device\'s version or a merge — or goes', (
+    tester,
+  ) async {
+    final (app, conflicts) = await open(tester);
+    final answer = conflicts.resolve(conflict(deletedThere: true));
+    await app.settle(tester);
+
+    expect(
+      inDialog(find.text('Edited here, deleted elsewhere')),
+      findsOneWidget,
+    );
+    expect(
+      inDialog(find.textContaining('Another device deleted it')),
+      findsOneWidget,
+    );
+    expect(inDialog(find.text('Changed here and elsewhere')), findsNothing);
+    for (final label in ['Let it go', 'Merge', 'Bring it back']) {
+      expect(inDialog(find.text(label)), findsOneWidget, reason: label);
+    }
+
+    await tester.tap(find.text('Bring it back'));
+    await app.settle(tester);
+    expect(await TestApp.drive(tester, answer), isA<AcceptClient>());
+    expect(
+      find.descendant(
+        of: DemoWindowFinder.window,
+        matching: find.text('It comes back with your version at this sync.'),
+      ),
+      findsOneWidget,
+    );
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  testWidgets('"Let it go" keeps the deletion, and says the change was '
+      'dropped; a merge brings back what was picked', (tester) async {
+    final (app, conflicts) = await open(tester);
+    final gone = conflicts.resolve(conflict(id: 'a', deletedThere: true));
+    await app.settle(tester);
+
+    await tester.tap(find.text('Let it go'));
+    await app.settle(tester);
+    expect(await TestApp.drive(tester, gone), isA<AcceptServer>());
+    expect(
+      find.descendant(
+        of: DemoWindowFinder.window,
+        matching: find.text('It stays deleted; your change was dropped.'),
+      ),
+      findsOneWidget,
+    );
+    await TestApp.letToastsGo(tester);
+
+    final merged = conflicts.resolve(conflict(id: 'b', deletedThere: true));
+    await app.settle(tester);
+    await tester.tap(find.text('Merge'));
+    await app.settle(tester);
+    await tester.tap(find.text('Bring back the merge'));
+    await app.settle(tester);
+    final decided = await TestApp.drive(tester, merged);
+    expect(decided, isA<AcceptMerged>());
+    expect((decided as AcceptMerged).mergedData['deleted_at'], isNull);
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
   testWidgets('two conflicts are asked one after the other, each with a '
       'dialog of its own', (tester) async {
     final (app, conflicts) = await open(tester);
@@ -253,9 +330,13 @@ void main() {
   });
 
   // QA 2026-09-28 #6: the dialog opened over the sync panel, which stayed
-  // under it — and came back after the answer, but not after a refresh.
-  testWidgets('a conflict found while the sync panel is open takes the '
-      "panel's place: the question, then the window", (tester) async {
+  // under it — and came back after the answer, but not after a refresh. It
+  // then took the panel's place, and the user saw the panel vanish at once
+  // a moment after the dialog came in (2026-09-28): it opens over the panel
+  // again, and the answer closes both.
+  testWidgets('a conflict found while the sync panel is open asks over it: '
+      'the panel stays under the question, and the answer closes both — '
+      'the window, not the panel, comes back', (tester) async {
     final (app, conflicts) = await open(tester);
     await TestApp.drive(
       tester,
@@ -268,20 +349,33 @@ void main() {
     ]);
 
     final answer = conflicts.resolve(conflict());
-    await app.settle(tester);
-    await tester.pump(const Duration(seconds: 1));
+    await expectStaysUnder(
+      tester,
+      below: find.byType(SyncPanelView),
+      above: find.byType(AlertDialog),
+    );
 
     expect(app.location.path, '/app/todos/test-id/conflict');
     expect(app.coordinator.module.demoPath.stack, [
       isA<DemoTabsLayout>(),
+      isA<SyncPanelSheetRoute>(),
       TodoConflictDialogRoute(id: 'test-id'),
     ]);
 
     await tester.tap(find.text('Use server'));
+    // The two go together, the panel never dropped under the closing
+    // dialog.
+    await expectStaysUnder(
+      tester,
+      below: find.byType(SyncPanelView),
+      above: find.byType(AlertDialog),
+      frames: 10,
+    );
     await app.settle(tester);
     expect(await TestApp.drive(tester, answer), isA<AcceptServer>());
     expect(app.location.path, '/app/todos');
     expect(app.coordinator.module.demoPath.stack, [isA<DemoTabsLayout>()]);
+    expect(find.byType(SyncPanelView), findsNothing);
 
     await TestApp.letToastsGo(tester);
     await app.close(tester);

@@ -320,17 +320,30 @@ How the client handles each answer to a push. *Counted* means the failure uses u
 
 | Answer | Upsert (`PUT` / `POST`) | `DELETE` | Retried at once by the transport | Rest of the push | Counted |
 |--------|-------------------------|----------|:---:|---|:---:|
-| `2xx` | Success; a body that is the record is written to the local row | Success for `200` / `204`; any other `2xx` is an error | — | Continues | `DELETE`'s other `2xx`: yes |
+| `2xx` | Success; a body that is the record is written to the local row | Success | — | Continues | — |
 | `404` | Error | Success: already gone | No | Continues | Upsert: yes |
-| `409` with the record | Conflict, resolved by the `ConflictStrategy` | Conflict | No | Continues | No |
-| `409` without the record, `400`, `410`, `412`, `413`, `422` and other `4xx` | Error | Error | No | Continues | Yes |
-| `401` | Error | Error | No | **Stops** | No |
+| `409`, `412`, `428` with the record | Conflict, resolved by the `ConflictStrategy` | Conflict | No | Continues | No |
+| `409`, `412`, `428` without the record, `400`, `410`, `413`, `422` and other `4xx` | Error | Error | No | Continues | Yes |
+| `401` | Sent once more with renewed credentials (`refreshToken`); a second `401` is an error | The same | Once, renewed | **Stops** after a second `401` | No |
 | `403` | Error | Error | No | Continues | No |
 | `408`, `425` | Error | Error | No | Continues | No |
 | `429`, `5xx` | Error, once the retries are used up | Error, once the retries are used up | Yes, honouring `Retry-After` | Continues | No |
 | No answer (network error, `requestTimeout`) | Error, once the retries are used up | Error, once the retries are used up | Yes | **Stops** | No |
 
 - A `403` is not counted. To reject one record for good, answer `404` or `422`.
+- `412 Precondition Failed` and `428 Precondition Required` are read like a
+  `409`: a server that checks versions with HTTP preconditions answers them
+  for a stale write, or for one without `If-Match`. With
+  `RestTransport(sendIfMatch: true)` a write that has a base version sends it
+  as `If-Match: "2026-01-02T03:04:05.006Z"` — the `_baseUpdatedAt` value as a
+  strong entity tag; never a force push, never the ops of a batch request.
+  Up to 0.2.2 a `DELETE` answered with a `2xx` other than `200` / `204` was an
+  error; it is a success now, like any `2xx`.
+- **401:** the request is sent once more with the credentials `refreshToken`
+  returns (without it, `token` is asked again, and the request is not sent
+  twice with the same credentials). Requests rejected together share one
+  renewal. Only a second `401` fails the request — and stops the rest of the
+  push, whose ops get the same error without being sent.
 - **Batch:** each result of a `POST /batch` answer is read like the answer to a single request with its `statusCode`, except that nothing is retried at once and nothing stops the rest. A result without an integer `statusCode`, or no result for an operation, is an error of that operation (counted). An answer to `POST /batch` itself that is not `2xx` fails the whole push once the transport's retries are used up; no operation is counted.
 - **Pull:** any answer but `2xx` fails the pull of that kind (after the retries for `429` / `5xx`); the next sync asks again from the same position.
 - **Fetch** (`dropStuckOperations()` only): see [Fetch](#fetch-retrieving-a-single-entity).
@@ -347,6 +360,8 @@ How the client handles each answer to a push. *Counted* means the failure uses u
 RestTransport({
   required Uri base,
   required AuthTokenProvider token,
+  AuthTokenProvider? refreshToken,
+  bool sendIfMatch = false,
   http.Client? client,
   Duration backoffMin = const Duration(seconds: 1),
   Duration backoffMax = const Duration(minutes: 2),
@@ -363,6 +378,8 @@ RestTransport({
 |-----------|------|:---:|-------------|
 | `base` | `Uri` | — | Base API URL. All requests are built relative to it |
 | `token` | `Future<String> Function()` | — | Function returning the `Authorization` header value |
+| `refreshToken` | `Future<String> Function()?` | `null` | Renews the credentials after a `401`: the request is sent once more with what it returns. Without it `token` is asked again |
+| `sendIfMatch` | `bool` | `false` | Send a write's base version as `If-Match` (for servers that answer `412`) |
 | `client` | `http.Client?` | `http.Client()` | HTTP client. Useful for tests or adding interceptors |
 | `backoffMin` | `Duration` | 1 second | Minimum delay between retries |
 | `backoffMax` | `Duration` | 2 minutes | Maximum delay between retries |
@@ -496,7 +513,7 @@ The client looks for server data in the following priority order:
 2. `body["serverData"]` — alternative format
 3. `body` as a whole — fallback, when it is a record itself (it has an `id` or an `updated_at` / `updatedAt` field)
 
-A `409` without the record is not a conflict the client can resolve: it is an error of the operation, like a `422` (see [Status Codes](#status-codes)).
+A `409` without the record is not a conflict the client can resolve: it is an error of the operation, like a `422` (see [Status Codes](#status-codes)). The same holds for `412` and `428`, which are read like a `409`.
 
 Server timestamp is extracted from:
 1. `body["serverTimestamp"]`
@@ -1229,7 +1246,7 @@ Content-Type: application/json
 The client parses each result by `statusCode`:
 - `200-299` -> `PushSuccess` (with `data` as the record, when it is one)
 - `404` -> `PushNotFound`
-- `409` -> `PushConflict` (parses `error` as a conflict)
+- `409`, `412`, `428` -> `PushConflict` (parses `error` as a conflict)
 - Other -> `PushError`
 - No integer `statusCode` -> `PushError` (a parse error)
 

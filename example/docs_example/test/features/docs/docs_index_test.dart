@@ -42,15 +42,16 @@ void main() {
     expect(index.value.written, 16);
     expect(await db.select(db.docs).get(), hasLength(16));
 
-    // "IndexedDB" is in the last fifth of the sync engine's page, in no
-    // title or first paragraph: only the body can have found it.
-    final results = await index.search('indexeddb');
+    // "Flushing" is in the last fifth of the sync engine's page, in no
+    // title or first paragraph: only the body can have found it. (It used
+    // to be "IndexedDB", which another page now names too.)
+    final results = await index.search('flushing');
     expect(results.hits.map((hit) => hit.id), ['sync-engine']);
     final hit = results.hits.single;
     // The snippet marks the word where it was found.
     expect(
       hit.snippet.where((s) => s.isMatch).map((s) => s.text.toLowerCase()),
-      contains('indexeddb'),
+      contains('flushing'),
     );
 
     final library = DocsLibrary(AssetDocsSource(bundle: bundle));
@@ -63,7 +64,7 @@ void main() {
     );
 
     // Typed with a dotless ı, as a Turkish keyboard would: the same page.
-    expect((await index.search('ındexeddb')).hits.map((hit) => hit.id), [
+    expect((await index.search('flushıng')).hits.map((hit) => hit.id), [
       'sync-engine',
     ]);
 
@@ -121,7 +122,7 @@ void main() {
     addTearDown(index.close);
     await index.start();
     final route = SearchRoute.withSearch(
-      const DocsSearchQuery(text: 'indexeddb', sort: SearchSort.recency),
+      const DocsSearchQuery(text: 'flushing', sort: SearchSort.recency),
     );
     final cubit = DocsSearchCubit(
       queries: route.queryNotifier,
@@ -132,7 +133,7 @@ void main() {
     addTearDown(cubit.close);
 
     final answered = await _answered(cubit);
-    expect(answered.query.text, 'indexeddb');
+    expect(answered.query.text, 'flushing');
     expect(answered.query.sort, SearchSort.recency);
     expect(answered.hits.single.slug, 'sync-engine');
     expect(answered.hits.single.anchor, 'users');

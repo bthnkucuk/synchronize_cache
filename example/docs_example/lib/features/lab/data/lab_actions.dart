@@ -2,6 +2,9 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:uuid/uuid.dart';
+
+const _uuid = Uuid();
 
 /// What `GET /simulate/state` says the signed-in user has armed: each hook
 /// under its own name (`fail_writes`, `delay`, …), with what is left of it,
@@ -180,6 +183,55 @@ final class LabActions {
       throw StateError(
         'DELETE /$kind/$id failed: ${response.statusCode} ${response.body}',
       );
+    }
+  }
+
+  /// Another device writes [count] todos, [concurrency] requests at a
+  /// time, and returns their ids. Their titles start with [prefix].
+  Future<List<String>> writeTodosElsewhere(
+    int count, {
+    String prefix = 'Written elsewhere',
+    int concurrency = 10,
+  }) async {
+    final ids = [for (var i = 0; i < count; i++) _uuid.v4()];
+    for (var start = 0; start < count; start += concurrency) {
+      await Future.wait([
+        for (var i = start; i < count && i < start + concurrency; i++)
+          _put('/todos/${ids[i]}', {
+            'id': ids[i],
+            'title': '$prefix #${i + 1}',
+            'completed': false,
+            'priority': 3,
+          }),
+      ]);
+    }
+    return ids;
+  }
+
+  /// Another device deletes the todos [ids] for good, [concurrency] at a
+  /// time.
+  Future<void> deleteTodosElsewhere(
+    List<String> ids, {
+    int concurrency = 10,
+  }) async {
+    for (var start = 0; start < ids.length; start += concurrency) {
+      await Future.wait([
+        for (final id in ids.skip(start).take(concurrency))
+          deleteElsewhere('todos', id),
+      ]);
+    }
+  }
+
+  Future<void> _put(String path, Map<String, Object?> body) async {
+    final response = await _send(
+      () => _client.put(
+        backendUrl.resolve(path),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode(body),
+      ),
+    );
+    if (response.statusCode >= 300) {
+      throw StateError('PUT $path failed: ${response.statusCode}');
     }
   }
 

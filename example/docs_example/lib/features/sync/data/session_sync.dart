@@ -32,8 +32,9 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 /// The screens read these through the session; the app bar's status reads
 /// [events], [link] and [watchQueued].
 final class SessionSync {
-  /// [client] is what the requests go through — the user's token on each
-  /// (`AuthorizedClient`); [network] switches them off. [settings] keeps the
+  /// [client] is what the requests go through, underneath [network], which
+  /// switches them off; the transport puts the user's token on each, and a
+  /// new one after a `401` ([credentials]). [settings] keeps the
   /// sync panel's switches; with [liveUpdates] false the live feed stays off
   /// (tests), and [connectLiveFeed] opens its socket (a fake, in tests).
   new({
@@ -54,6 +55,7 @@ final class SessionSync {
       db: _db,
       backendUrl: backendUrl,
       token: credentials.authorization,
+      refreshToken: credentials.renewedAuthorization,
       todoTable: todoTable,
       noteTable: noteTable,
       conflicts: conflicts,
@@ -68,6 +70,8 @@ final class SessionSync {
     itemStates = ItemSyncStateStore(
       db: _db,
       maxTryCount: service.maxOutboxTryCount,
+      kinds: SyncService.kinds,
+      watchEntries: service.watchOutboxEntries,
       conflicts: conflicts,
       events: service.events,
     );

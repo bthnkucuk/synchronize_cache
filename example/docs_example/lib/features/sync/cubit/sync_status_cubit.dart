@@ -24,6 +24,10 @@ enum SyncHealth {
   /// A sync is running.
   syncing,
 
+  /// Nothing runs but a sync that waits for the user's decision on a
+  /// conflict.
+  decision,
+
   /// The last sync failed for a reason that is not the connection: the
   /// server refused, answered with an error, or sent something unreadable.
   error,
@@ -53,6 +57,7 @@ final class SyncStatus {
       SyncHealth.online => 'Online',
       SyncHealth.offline => 'Offline',
       SyncHealth.syncing => 'Syncing',
+      SyncHealth.decision => 'Needs you',
       SyncHealth.error => 'Error',
     };
     return queued == 0 ? word : '$word · $queued queued';
@@ -110,6 +115,7 @@ final class SyncStatusCubit extends CubitSignal<SyncStatus> {
     link.addListener(_deriveAndEmit);
     _stopService = service?.state.subscribe((state) {
       _running = state.isSyncing;
+      _waiting = state.activity == SyncActivity.waiting;
       _deriveAndEmit();
     });
     _deriveAndEmit();
@@ -134,6 +140,9 @@ final class SyncStatusCubit extends CubitSignal<SyncStatus> {
   void Function()? _stopService;
 
   bool _running = false;
+
+  /// Whether the only run under way waits for the user's decision.
+  bool _waiting = false;
   SyncErrorInfo? _failure;
   int _queued = 0;
 
@@ -164,6 +173,11 @@ final class SyncStatusCubit extends CubitSignal<SyncStatus> {
     final failure = _failure;
     final (health, detail) = switch ((_running, failure, link.state)) {
       (true, _, _) => (SyncHealth.syncing, 'Syncing with the server…'),
+      _ when _waiting => (
+        SyncHealth.decision,
+        'A todo changed here and on another device: the sync waits for your '
+            'decision',
+      ),
       (_, final failure?, _)
           when failure.category == SyncErrorCategory.network =>
         (SyncHealth.offline, describeFailure(failure).words),

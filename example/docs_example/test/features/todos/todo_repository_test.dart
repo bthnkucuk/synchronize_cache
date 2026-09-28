@@ -204,18 +204,14 @@ void main() {
       expect(row.title, 'T1-title');
       expect(row.description, 'T2-desc');
 
-      // The create, then one edit per window, each naming only its own
-      // field — and the second carries the first one's title.
+      // Nothing was sent in between: both edits are folded into the create
+      // that waits in the outbox — one operation, one request, with both
+      // fields (the writer coalesces the edits of a row no push has taken).
       final ops = (await db.takeOutbox()).cast<UpsertOp>();
-      expect(
-        [for (final op in ops) op.changedFields],
-        [
-          null,
-          {'title'},
-          {'description'},
-        ],
-      );
-      expect(ops.last.payloadJson['title'], 'T1-title');
+      expect(ops, hasLength(1));
+      expect(ops.single.changedFields, isNull, reason: 'still a creation');
+      expect(ops.single.payloadJson['title'], 'T1-title');
+      expect(ops.single.payloadJson['description'], 'T2-desc');
     });
 
     test('two windows editing the same field: the later save wins', () async {

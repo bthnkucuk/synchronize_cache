@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/demo_window.dart';
 import '../../helpers/docs_bundle.dart';
+import '../../helpers/stacking.dart';
 import '../../helpers/test_app.dart';
 
 /// The sync panel: the window's sync status opens it; it says what waits
@@ -63,6 +64,28 @@ void main() {
     await app.close(tester);
   });
 
+  // App review 2026-09-28 #7: the switch promised "a burst of edits is one
+  // request" when every edit was a request of its own. The outbox folds the
+  // edits of one item now; several items are still a request each.
+  testWidgets('"Send right after every change" says what it sends: the '
+      'edits of one item as one request', (tester) async {
+    final app = await openPanel(tester);
+
+    expect(
+      find.textContaining('a burst of edits is one request'),
+      findsNothing,
+    );
+    expect(
+      find.text(
+        "Waits 250 ms after your last edit, then sends each item's edits as "
+        'one request. Receiving still waits for a sync.',
+      ),
+      findsOneWidget,
+    );
+
+    await app.close(tester);
+  });
+
   testWidgets('Send now sends what waits; how it went is said in the '
       'window once the panel is closed', (tester) async {
     final app = await openPanel(tester);
@@ -111,6 +134,55 @@ void main() {
     await app.settle(tester);
     expect(app.location.path, '/app/sync');
 
+    await app.close(tester);
+  });
+
+  // App fixes 2026-09-28 #0: a route opened over a sheet must never make the
+  // sheet vanish under it. The panel's "Discard stuck" pushes its question
+  // over the panel; checked frame by frame, as the user sheet's are.
+  testWidgets('"Discard stuck" asks over the panel: the panel stays under '
+      'the question at every frame, and "Keep them queued" comes back to '
+      'it', (tester) async {
+    final app = TestApp(bundle: bundle, signedIn: 'alice');
+    await app.pump(tester, location: '/app/todos');
+    final session = app.session.value.session!;
+    await TestApp.drive(tester, session.todos.create(title: 'Rejected'));
+    // Out of retries, as five rejections leave it.
+    await TestApp.drive(
+      tester,
+      session.db.customUpdate(
+        'UPDATE sync_outbox SET try_count = 5',
+        updates: {session.db.syncOutbox},
+      ),
+    );
+    await TestApp.drive(
+      tester,
+      app.coordinator.routerDelegate.setNewRoutePath(Uri.parse('/app/sync')),
+    );
+    await app.settle(tester);
+    expect(find.text('Discard stuck'), findsOneWidget);
+
+    await tester.tap(find.text('Discard stuck'));
+    await expectStaysUnder(
+      tester,
+      below: find.byType(SyncPanelView),
+      above: find.text('Discard the stuck changes?'),
+    );
+    expect(find.text('Discard the stuck changes?'), findsOneWidget);
+    expect(app.coordinator.module.demoPath.stack, [
+      isA<DemoTabsLayout>(),
+      SyncPanelSheetRoute(),
+      SyncDiscardDialogRoute(),
+    ]);
+
+    await tester.tap(find.text('Keep them queued'));
+    await app.settle(tester);
+    await tester.pump(const Duration(seconds: 1));
+    expect(app.location.path, '/app/sync');
+    expect(find.byType(SyncPanelView), findsOneWidget);
+    expect(find.text('Discard stuck'), findsOneWidget);
+
+    await TestApp.letToastsGo(tester);
     await app.close(tester);
   });
 }

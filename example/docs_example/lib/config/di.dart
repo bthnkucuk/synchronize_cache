@@ -5,6 +5,7 @@ import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/route_seo_sync.dart';
 import 'package:docs_example/config/theme/theme_mode_cubit.dart';
 import 'package:docs_example/core/device.dart';
+import 'package:docs_example/core/leave_guard.dart';
 import 'package:docs_example/core/logging/log_store_observer.dart';
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/core/seo/meta_sink.dart';
@@ -113,6 +114,11 @@ void registerDependencies({
     RouteSeoSync(coordinator: DI.coordinator, sink: meta ?? platformMetaSink())
       ..start(),
   );
+  // A refresh or a closed browser tab asks first while a demo tab holds an
+  // edit that is not saved: the drafts live in memory only.
+  DI.registerSingleton<LeaveGuard>(
+    LeaveGuard.ofPlatform(unsaved: () => DI.drafts.value.isNotEmpty),
+  );
 }
 
 /// Loads every part of the app that the web build downloads on demand —
@@ -177,6 +183,8 @@ Future<void> closeDependencies() async {
   await DI<DeviceDatabase>().close();
   DI<RouteSeoSync>().dispose();
   await DI.unregister<RouteSeoSync>();
+  DI<LeaveGuard>().dispose();
+  await DI.unregister<LeaveGuard>();
   await DI.unregister<AppCoordinator>();
   await DI.unregister<DemoDrafts>();
   await DI.unregister<DemoWindowCubit>();

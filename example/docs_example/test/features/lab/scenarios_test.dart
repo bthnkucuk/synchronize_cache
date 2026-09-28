@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:docs_example/database/database.dart';
 import 'package:docs_example/database/device_database.dart';
+import 'package:docs_example/features/lab/data/scenarios/edge_scenarios.dart';
 import 'package:docs_example/features/lab/data/scenarios/scenario.dart';
 import 'package:docs_example/features/lab/data/scenarios/search_scenarios.dart';
 import 'package:docs_example/features/lab/data/scenarios/sync_scenarios.dart';
@@ -139,7 +140,8 @@ void main() {
     late Directory files;
 
     setUp(() {
-      backend = FakeBackend();
+      // An armed delay is waited for, as the demo's backend does.
+      backend = FakeBackend()..delaysForReal = true;
       files = Directory.systemTemp.createTempSync('user_scenarios');
     });
 
@@ -178,5 +180,39 @@ void main() {
         expect(files.listSync(), isEmpty);
       });
     }
+  });
+
+  /// The edge cases of the app review of 2026-09-28 and the proofs of the
+  /// fixes of 2026-09-27 — `edgeScenarios`, at the end of the Sync lab's
+  /// list — against the backend in memory, as the lab runs them against the
+  /// demo's.
+  group('the edge scenarios', () {
+    for (final scenario in edgeScenarios) {
+      test('${scenario.id} passes: ${scenario.title}', () async {
+        final backend = FakeBackend()..delaysForReal = true;
+        final db = createTestDatabase();
+        addTearDown(db.close);
+        final runner = ScenarioRunner(
+          db: db,
+          backendUrl: '$backendUrl',
+          wipe: wipeScenarioDatabase,
+          client: backend.client,
+        );
+        addTearDown(runner.close);
+
+        final outcome = await runner.run(scenario);
+
+        expect(outcome.passed, isTrue, reason: outcome.details);
+      });
+    }
+
+    test('they are the last of the Sync lab\'s scenarios, with ids of their '
+        'own', () {
+      final ids = [for (final scenario in syncScenarios) scenario.id];
+      expect(ids.sublist(ids.length - edgeScenarios.length), [
+        for (final scenario in edgeScenarios) scenario.id,
+      ]);
+      expect(ids.toSet(), hasLength(ids.length));
+    });
   });
 }

@@ -58,10 +58,19 @@ final class TodoField {
 /// The two versions of a todo side by side — this device's and the
 /// server's — a changed field stamped CHANGED.
 final class DiffViewer extends StatelessWidget {
-  const new({super.key, required this.local, required this.server});
+  const new({
+    super.key,
+    required this.local,
+    required this.server,
+    this.serverLabel = 'The server',
+  });
 
   final Todo local;
   final Todo server;
+
+  /// What the server's column is called: "The server", or — for a todo the
+  /// other device deleted — what it held when it was deleted.
+  final String serverLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -93,7 +102,7 @@ final class DiffViewer extends StatelessWidget {
               children: [
                 Expanded(child: side(LucideIcons.smartphone, 'This device')),
                 const SizedBox(width: AppTokens.spaceSm),
-                Expanded(child: side(LucideIcons.cloud, 'The server')),
+                Expanded(child: side(LucideIcons.cloud, serverLabel)),
               ],
             ),
           ),

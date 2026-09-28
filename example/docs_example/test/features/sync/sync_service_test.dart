@@ -2,6 +2,7 @@ import 'package:docs_example/core/message/message.dart';
 import 'package:docs_example/database/database.dart';
 import 'package:docs_example/features/notes/data/note_repository.dart';
 import 'package:docs_example/features/sync/cubit/sync_service.dart';
+import 'package:docs_example/features/sync/data/sync_settings.dart';
 import 'package:docs_example/features/sync/failures/sync_message.dart';
 import 'package:docs_example/features/sync/model/auto_sync.dart';
 import 'package:docs_example/features/todos/data/todo_repository.dart';
@@ -272,6 +273,73 @@ void main() {
       await until(() => sent('todos', created.id));
       expect(backend.records['todos/${created.id}']!['completed'], isTrue);
       await until(() => sync.value.pending == 0);
+    });
+  });
+
+  // App review 2026-09-28 #10: what the sync did without a word.
+  group('said, not silent', () {
+    test('a full resync says it starts, and why', () async {
+      // This device has never synced: its first sync is a full resync.
+      await sync.getChanges();
+      expect(
+        harness.lines,
+        contains(
+          'Full resync: everything is read again — this device has not '
+          'read everything for a while, or never has',
+        ),
+      );
+
+      await sync.fullResync();
+      expect(
+        harness.lines,
+        contains('Full resync: everything is read again, as asked'),
+      );
+    });
+
+    test('with live updates off, a session starts with a pull: another '
+        'device\'s change is there without a button', () async {
+      await harness.close();
+      backend.write('todos', {
+        'id': 'from-the-laptop',
+        'title': 'Written on the laptop',
+        'completed': false,
+        'priority': 3,
+      }, userId: 'alice');
+      await SyncSettings(db).setLiveUpdates(value: false);
+
+      harness = TestSync(
+        db,
+        backend,
+        authorization: await signIn(backend, 'alice'),
+        settings: true,
+      );
+      sync = harness.sync;
+      await sync.start();
+
+      final todos = TodoRepository(db, sync.todoTable, userId: 'alice');
+      await until(() => sync.value.lastSync?.what == 'Pull at start');
+      expect(
+        (await todos.getById('from-the-laptop'))?.title,
+        'Written on the laptop',
+      );
+      expect(sync.value.message, isNull, reason: 'nobody asked for it');
+    });
+
+    test('with live updates on, the feed\'s catch-up is the pull: none of '
+        'its own at the start', () async {
+      await harness.close();
+      harness = TestSync(
+        db,
+        backend,
+        authorization: await signIn(backend, 'alice'),
+        settings: true,
+      );
+      sync = harness.sync;
+      backend.requests.clear();
+      await sync.start();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+
+      expect(backend.requests.where((r) => r.method == 'GET'), isEmpty);
     });
   });
 }

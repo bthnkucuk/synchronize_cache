@@ -4,6 +4,7 @@ import 'package:bloc_signals/bloc_signals.dart';
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/core/message/message.dart';
 import 'package:docs_example/database/database.dart';
+import 'package:docs_example/design/design.dart' show counted;
 import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
 import 'package:docs_example/features/sync/cubit/live_updates.dart';
 import 'package:docs_example/features/sync/cubit/network_switch.dart';
@@ -31,6 +32,11 @@ enum SyncActivity {
 
   /// A run is under way.
   syncing,
+
+  /// Nothing runs but what waits for the user: a todo's conflict, asked in
+  /// its dialog. Nothing else waits for it — the buttons work, other kinds
+  /// sync and live updates of other kinds arrive.
+  waiting,
 
   /// The last run failed.
   failed,
@@ -89,6 +95,9 @@ final class SyncServiceState {
   /// started by itself is not among them.
   final List<String> running;
 
+  /// Whether a run is doing something: the buttons wait for it. A run that
+  /// only waits for the user's decision ([SyncActivity.waiting]) holds
+  /// nothing up.
   bool get isSyncing => activity == SyncActivity.syncing;
 
   /// Whether a run of [what] is under way.
@@ -159,19 +168,45 @@ final class SyncServiceState {
 /// the sync panel drives — automatic sync and its countdown, "send right
 /// after every change", live updates, the buttons, the stuck list.
 ///
-/// The engine is `createRestSyncEngine`'s, its requests go through the
-/// session's client — the user's token on every request, a new one after a
-/// `401` (`AuthorizedClient`) — and through the device's [network] switch.
+/// The engine is `createRestSyncEngine`'s: the user's token on every
+/// request, and a request answered `401` sent again at once with a new one
+/// (`RestTransport.refreshToken`); its requests go through the device's
+/// [network] switch.
 /// Todos stop to ask when they conflict ([conflicts]); notes merge by
 /// themselves (`resolveNoteConflict`).
 ///
 /// A run somebody asked for — [sync], [sendNow], [getChanges], [fullResync]
 /// — leaves how it went in the state's `message`; nothing here shows it.
 /// Every run, and everything the engine reports, goes into the [SyncLog].
+///
+/// ### What is running
+///
+/// The engine names every run on its events: [SyncRunStarted] with a
+/// `runId`, its kinds and phases and what started it (`trigger`), and the
+/// [SyncCompleted] that ends it carries the same `runId`. The service
+/// follows the runs by that name — the ones it asked for (a button, a live
+/// update, the automatic sync, conflicts taken up again) and the ones the
+/// engine starts by itself (the push after a write, `SyncTrigger.enqueue`,
+/// and its retry, `SyncTrigger.retry`) alike — and each of its own calls
+/// until its future completes. It is syncing while any of them is under
+/// way; nothing is guessed from which run happened to report last.
+///
+/// A run that fails ends with a [SyncErrorEvent] that does not carry its
+/// `runId`. The service's own calls know their end from their future, and
+/// with it the runs they were made over; that is why the automatic sync is
+/// a timer of the service's own ([setAutoSync]) and not the engine's
+/// `startAuto`, whose failed runs would say nothing about which one ended.
+/// What is left — the engine's pushes after a write, which fail only when
+/// something is very wrong, since a failed operation is counted, not
+/// thrown — ends with its `SyncCompleted`, with the next run of its kind
+/// (the engine runs a kind one run at a time), or with a failure while it
+/// is the only one of its kind under way.
 final class SyncService extends CubitSignal<SyncServiceState> {
-  /// [token] is the `Authorization` header of each request. [client] is
-  /// what the requests go through, underneath [network]; without one, a
-  /// client of its own. [userId] is whose `/ws` frames wake this sync; with
+  /// [token] is the `Authorization` header of each request, and
+  /// [refreshToken] the new one after a `401` — the request is then sent
+  /// again with it, in the same run. [client] is what the requests go
+  /// through, underneath [network]; without one, a client of its own.
+  /// [userId] is whose `/ws` frames wake this sync; with
   /// [liveUpdates] false the feed stays off whatever the settings say, and
   /// [connectLiveFeed] opens its socket (a fake, in tests). [settings] keeps
   /// the panel's switches; `null` in tests that do not care.
@@ -179,6 +214,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     required this._db,
     required this._backendUrl,
     required this._token,
+    this._refreshToken,
     required this.todoTable,
     required this.noteTable,
     required this.conflicts,
@@ -206,10 +242,18 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     live = LiveUpdates(
       backendUrl: _backendUrl,
       userId: userId,
+      // What changed while the feed was down is not sent again: a
+      // reconnect pulls every kind, each on its own.
+      kinds: kinds,
       onChanged: (kind) => _pullBecauseServerSaidSo({kind}),
-      // What changed while the feed was down is not sent again.
-      onReconnected: () => _pullBecauseServerSaidSo(kinds),
       log: _log,
+      // The feed is signed in with the token every request carries.
+      token: () async {
+        final authorization = await _token();
+        return authorization.startsWith('Bearer ')
+            ? authorization.substring('Bearer '.length)
+            : null;
+      },
       connect: _openFeed,
     );
     // Switching the connection off drops the socket that is open, as losing
@@ -217,6 +261,11 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     _stopFollowingNetwork = this.network.state.subscribe((online) {
       if (!online) live.dropConnection();
     });
+    // A run that waits for the user is not syncing: what the state says
+    // follows the conflicts asked and answered.
+    _stopFollowingConflicts = conflicts.state.subscribe(
+      (_) => _settleAndEmit(),
+    );
   }
 
   /// The kinds this app syncs.
@@ -229,12 +278,28 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   static const getChangesRun = 'Get changes';
   static const fullResyncRun = 'Full resync';
 
+  /// The runs nobody pressed a button for.
+  static const liveUpdateRun = 'Live update';
+  static const autoSyncRun = 'Automatic sync';
+
+  /// The push that asks again, after a restart, about the conflicts left
+  /// without an answer.
+  static const unansweredRun = 'Unanswered conflicts';
+
+  /// The pull a session starts with while live updates are off.
+  static const startRun = 'Pull at start';
+
   /// How long [close] waits for a run that is under way.
   static const _closeTimeout = Duration(seconds: 30);
+
+  /// How many rows a pull asks for at a time: small enough that the Sync
+  /// lab's "many rows" show the pages, a request each.
+  static const pageSize = 50;
 
   final AppDatabase _db;
   final Uri _backendUrl;
   final AuthTokenProvider _token;
+  final AuthTokenProvider? _refreshToken;
   final SyncLog _log;
   final SyncSettings? _settings;
   final WebSocketChannel Function(Uri url)? _connectLiveFeed;
@@ -261,28 +326,41 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   late final LiveUpdates live;
 
   late final SwitchableClient _client;
-  late SyncEngine<AppDatabase> _engine;
+  late final SyncEngine<AppDatabase> _engine;
   StreamSubscription<SyncEvent>? _engineEvents;
   StreamSubscription<int>? _pendingCounts;
   StreamSubscription<int>? _stuckCounts;
   late final void Function() _stopFollowingNetwork;
+  late final void Function() _stopFollowingConflicts;
 
-  /// The engine's events, forwarded: the engine is built again when "send
-  /// right after every change" is switched, and a rebuild closes its stream
-  /// under anybody listening to it.
+  /// The engine's events, forwarded, and closed with the service.
   final _events = StreamController<SyncEvent>.broadcast();
 
-  /// Runs under way that this service started — a button, a live update.
-  /// Counted, because the engine runs every kind on its own and reports
-  /// each: its events alone cannot say when a run of two kinds is over.
-  int _requested = 0;
+  /// The runs under way, by the `runId` the engine gave them.
+  final Map<int, _Run> _runs = {};
 
-  /// Whether a run the engine started by itself — automatic sync, "send
-  /// right after every change" — is under way, as far as its events say.
-  bool _background = false;
+  /// The highest `runId` heard of.
+  int _lastRunId = -1;
+
+  /// The calls of this service's own that are in flight.
+  final List<_Call> _calls = [];
+
+  /// How the last run that ended went: [SyncActivity.idle] or
+  /// [SyncActivity.failed] — what the state says once nothing runs.
+  SyncActivity _outcome = SyncActivity.idle;
 
   /// Completes when nothing is running any more; `null` while nothing is.
   Completer<void>? _idle;
+
+  /// What waits for runs to be over ([_until]).
+  final List<({bool Function() over, Completer<void> done})> _waiters = [];
+
+  /// The automatic sync's timer, while it is on.
+  Timer? _autoTimer;
+
+  /// How far this device's clock is off, as the engine reads it — the Sync
+  /// lab's experiment ([setClockSkew]).
+  Duration _clockSkew = Duration.zero;
 
   bool _started = false;
   bool _closed = false;
@@ -295,7 +373,8 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   int get maxOutboxTryCount => const SyncConfig().maxOutboxTryCount;
 
   /// How long the engine waits after a write before pushing it, with "send
-  /// right after every change" on: a burst of edits becomes one request.
+  /// right after every change" on. Edits of one item made meanwhile are one
+  /// operation in the outbox, and one request (the writer folds them).
   Duration get pushDebounce => const SyncConfig().enqueuePushDebounce;
 
   /// How long until the next automatic sync, or `null` while it is off.
@@ -326,8 +405,8 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     final pushOnChange = await settings?.pushOnChange() ?? false;
     final liveUpdates = await settings?.liveUpdates() ?? true;
     if (_closed) return;
+    _engine.setPushOnEnqueue(pushOnChange);
     _emitState(value.copyWith(pushOnChange: pushOnChange));
-    if (pushOnChange) await _rebuildEngine();
     await live.setEnabled(enabled: _liveUpdatesAllowed && liveUpdates);
     _emitState(
       value.copyWith(
@@ -335,6 +414,51 @@ final class SyncService extends CubitSignal<SyncServiceState> {
         autoSyncStartedAt: Value(_restartAutoSync(autoSync)),
       ),
     );
+    // With live updates on, the feed's catch-up after it connects is the
+    // pull a session starts with. Off, nothing would pull until a button,
+    // the automatic sync or a write: a device the user comes back to would
+    // show what it had.
+    if (!liveUpdates) unawaited(_pullAtStart());
+    unawaited(_askAgainAboutUnanswered());
+  }
+
+  Future<void> _pullAtStart() async {
+    try {
+      await _run(startRun, pushKinds: const {}, announce: false);
+    } on Object {
+      // Said in the log and the pill; the data on this device is there.
+    }
+  }
+
+  /// The conflicts a session before this one left without an answer — the
+  /// page was refreshed or closed over the dialog, the user signed out —
+  /// are asked again, against what the server has now. The outbox kept
+  /// them (`SyncEngine.getUnresolvedConflicts`); their items say "Conflict"
+  /// meanwhile.
+  Future<void> _askAgainAboutUnanswered() async {
+    final List<Conflict> unanswered;
+    try {
+      unanswered = await _engine.getUnresolvedConflicts();
+    } on Object {
+      return;
+    }
+    if (unanswered.isEmpty || _closed) return;
+    _log.add(
+      '${counted(unanswered.length, 'conflict')} left without an answer '
+      'before: asking again',
+      level: SyncLogLevel.warning,
+    );
+    try {
+      await _call(
+        unansweredRun,
+        kinds: {for (final conflict in unanswered) conflict.kind},
+        trigger: SyncTrigger.manual,
+        announce: false,
+        work: _engine.resumeConflicts,
+      );
+    } on Object {
+      // Said in the log; the items still say "Conflict".
+    }
   }
 
   // ---------------------------------------------------------------------
@@ -360,10 +484,15 @@ final class SyncService extends CubitSignal<SyncServiceState> {
 
   /// Sends every change right after it is made, or waits for a sync;
   /// remembered on this device.
+  ///
+  /// At once, whatever is running: the engine switches its push after a
+  /// write on or off while it runs (`SyncEngine.setPushOnEnqueue`) — off,
+  /// the pushes waiting for their debounce, and its retries, are dropped; a
+  /// push already under way finishes.
   Future<void> setPushOnChange({required bool enabled}) async {
-    if (value.pushOnChange == enabled) return;
+    if (value.pushOnChange == enabled || _closed) return;
+    _engine.setPushOnEnqueue(enabled);
     _emitState(value.copyWith(pushOnChange: enabled));
-    await _rebuildEngine();
     await _settings?.setPushOnChange(value: enabled);
     _log.add(
       enabled
@@ -371,6 +500,36 @@ final class SyncService extends CubitSignal<SyncServiceState> {
                 '${pushDebounce.inMilliseconds} ms after you make it'
           : 'Changes now wait for a sync',
     );
+  }
+
+  /// Puts the engine's clock [skew] off the device's — the Sync lab's "this
+  /// device's clock is off". The engine reads the time through its
+  /// `SyncConfig.clock`: whether a full resync is due, when a run started
+  /// and ended, when an operation was tried and is tried again. Versions
+  /// are the server's either way. For this session only.
+  void setClockSkew(Duration skew) {
+    if (_clockSkew == skew) return;
+    _clockSkew = skew;
+    _log.add(
+      skew == Duration.zero
+          ? "The engine's clock is the device's again"
+          : "The engine's clock is ${_describeSkew(skew)}",
+      level: SyncLogLevel.warning,
+    );
+  }
+
+  /// How far the engine's clock is off the device's.
+  Duration get clockSkew => _clockSkew;
+
+  static String _describeSkew(Duration skew) {
+    final ahead = !skew.isNegative;
+    final size = skew.abs();
+    final words = size.inDays >= 1
+        ? counted(size.inDays, 'day')
+        : size.inHours >= 1
+        ? counted(size.inHours, 'hour')
+        : counted(size.inMinutes, 'minute');
+    return '$words ${ahead ? 'ahead' : 'behind'}';
   }
 
   /// Follows the backend's live feed, or stops; remembered on this device.
@@ -400,35 +559,26 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   ///
   /// Nothing tells the search index about any of this: the rows a pull
   /// writes reach the engine's queue through SQLite triggers.
-  Future<SyncStats> fullResync({bool clearData = false}) async {
-    const what = fullResyncRun;
-    _beginAndEmit(what, announce: true);
-    // `fullResync` answers with the totals only. What went wrong on the way
-    // — a pulled row this device could not store — is read off the events
-    // while it runs, the way `syncRun` reads it for the other buttons.
-    SyncErrorInfo? firstError;
-    final errors = _engine.events.listen((event) {
-      firstError ??= switch (event) {
-        SyncErrorEvent(:final errorInfo) ||
-        OperationFailedEvent(:final errorInfo) => errorInfo,
-        _ => null,
-      };
-    });
-    try {
-      final stats = await _engine.fullResync(clearData: clearData);
-      final stuck = (await _engine.getStuckOperations()).length;
-      _finishAndEmit(what, stats, firstError, stuck, announce: true);
-      return stats;
-    } on Object catch (error) {
-      _failAndEmit(what, error, announce: true);
-      rethrow;
-    } finally {
-      unawaited(errors.cancel());
-    }
-  }
+  Future<SyncStats> fullResync({bool clearData = false}) => _call(
+    fullResyncRun,
+    kinds: kinds,
+    trigger: SyncTrigger.manual,
+    announce: true,
+    // The run's result — its counts, the operations left stuck and the
+    // first thing that went wrong on the way (a pulled row this device could
+    // not store) — as `syncRun` has it for the other buttons.
+    work: () => _engine.fullResyncRun(clearData: clearData),
+  );
 
   /// The operations that ran out of retries.
   Future<List<Op>> stuckOperations() => _engine.getStuckOperations();
+
+  /// The outbox entries of [kinds] and [ids], as they change — with when
+  /// the engine tries each again by itself: what the chips follow.
+  Stream<List<OutboxEntry>> watchOutboxEntries({
+    Set<String>? kinds,
+    Set<String>? ids,
+  }) => _engine.watchOutboxEntries(kinds: kinds, ids: ids);
 
   /// Puts the stuck operations back in the queue with a fresh budget.
   Future<void> retryStuck() async {
@@ -453,15 +603,38 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     Set<String>? pushKinds,
     Set<String>? pullKinds,
     bool announce = true,
+    SyncTrigger trigger = SyncTrigger.manual,
+  }) => _call(
+    what,
+    kinds: {...pushKinds ?? kinds, ...pullKinds ?? kinds},
+    trigger: trigger,
+    announce: announce,
+    work: () => _engine.syncRun(
+      pushKinds: pushKinds,
+      pullKinds: pullKinds,
+      trigger: trigger,
+    ),
+  );
+
+  /// Runs [work] — a run of the engine's, of [kinds] — as a call of [what],
+  /// and says how it went.
+  Future<SyncStats> _call(
+    String what, {
+    required Set<String> kinds,
+    required SyncTrigger trigger,
+    required bool announce,
+    required Future<SyncRunResult> Function() work,
   }) async {
-    _beginAndEmit(what, announce: announce);
+    final call = _begin(
+      what,
+      kinds: kinds,
+      trigger: trigger,
+      announce: announce,
+    );
     try {
-      final result = await _engine.syncRun(
-        pushKinds: pushKinds,
-        pullKinds: pullKinds,
-      );
+      final result = await work();
       _finishAndEmit(
-        what,
+        call,
         result.stats,
         result.firstError,
         result.stuckOpsCount,
@@ -469,22 +642,56 @@ final class SyncService extends CubitSignal<SyncServiceState> {
       );
       return result.stats;
     } on Object catch (error) {
-      _failAndEmit(what, error, announce: announce);
+      _failAndEmit(call, error, announce: announce);
       rethrow;
     }
   }
 
-  void _beginAndEmit(String what, {required bool announce}) {
-    _requested++;
+  // ---------------------------------------------------------------------
+  // What is running
+  // ---------------------------------------------------------------------
+
+  /// A call of [what], over [kinds], under way from now on: the runs under
+  /// way now are ones it joins or waits for.
+  _Call _begin(
+    String what, {
+    required Set<String> kinds,
+    required SyncTrigger trigger,
+    required bool announce,
+  }) {
+    final call = _Call(
+      what: what,
+      kinds: kinds,
+      trigger: trigger,
+      underWay: {..._runs.keys},
+      lastRunId: _lastRunId,
+    );
+    _calls.add(call);
     _settleIdle();
     _emitState(
       value.copyWith(
-        activity: SyncActivity.syncing,
+        activity: _activity,
         progress: 0,
         message: announce ? const Value(null) : const Value.absent(),
         running: [...value.running, what],
       ),
     );
+    return call;
+  }
+
+  /// [call] is over, and with it every run it was made over: the runs of
+  /// its kinds that were under way when it was made — it joined them, or
+  /// waited for them — and its own, which carry its trigger. One of them
+  /// that failed said so without its `runId`.
+  void _end(_Call call) {
+    _calls.remove(call);
+    _runs.removeWhere(
+      (id, run) =>
+          run.kinds.any(call.kinds.contains) &&
+          (call.underWay.contains(id) ||
+              (id > call.lastRunId && run.trigger == call.trigger)),
+    );
+    _settleIdle();
   }
 
   /// [SyncServiceState.running] without one run of [what].
@@ -495,25 +702,25 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   }
 
   void _finishAndEmit(
-    String what,
+    _Call call,
     SyncStats stats,
     SyncErrorInfo? firstError,
     int stuckOps, {
     required bool announce,
   }) {
     final summary = LastSyncSummary(
-      what: what,
+      what: call.what,
       at: _now(),
       stats: stats,
       stuckOps: stuckOps,
       firstError: firstError == null ? null : describeFailure(firstError),
     );
-    _requested--;
-    _settleIdle();
+    _end(call);
+    _outcome = SyncActivity.idle;
     _log.add(summary.headline);
     _emitState(
       value.copyWith(
-        activity: _busy ? SyncActivity.syncing : SyncActivity.idle,
+        activity: _activity,
         progress: 1,
         lastSync: Value(summary),
         autoSyncStartedAt: value.autoSync.enabled
@@ -522,33 +729,68 @@ final class SyncService extends CubitSignal<SyncServiceState> {
         message: announce
             ? Value(SyncRanMessage(summary))
             : const Value.absent(),
-        running: _without(what),
+        running: _without(call.what),
       ),
     );
   }
 
-  void _failAndEmit(String what, Object error, {required bool announce}) {
-    _requested--;
-    _settleIdle();
+  void _failAndEmit(_Call call, Object error, {required bool announce}) {
+    _end(call);
+    _outcome = SyncActivity.failed;
     _log.add(
-      '$what failed: '
+      '${call.what} failed: '
       '${describeFailure(SyncErrorInfo.fromError(error)).words}',
       level: SyncLogLevel.error,
     );
     _emitState(
       value.copyWith(
-        activity: _busy ? SyncActivity.syncing : SyncActivity.failed,
+        activity: _activity,
         message: announce
-            ? Value(SyncFailedMessage(error, what: what))
+            ? Value(SyncFailedMessage(error, what: call.what))
             : const Value.absent(),
-        running: _without(what),
+        running: _without(call.what),
       ),
     );
   }
 
-  bool get _busy => _requested > 0 || _background;
+  /// Whether anything is under way: a call of this service's own, or a run
+  /// the engine announced and has not ended — waiting for the user
+  /// included. [close] waits for it.
+  bool get _busy => _calls.isNotEmpty || _runs.isNotEmpty;
 
-  /// Keeps [_idle] in step with what is running; emits nothing.
+  /// Whether something is under way that does not only wait for the user:
+  /// what "syncing" means to the pill and the buttons.
+  bool get _working {
+    final waiting = conflicts.waitingKinds;
+    return _runs.values.any((run) => !_waitsForTheUser(run, waiting)) ||
+        _calls.any((call) => !_callWaitsForTheUser(call, waiting));
+  }
+
+  /// A run that pushes a kind whose conflict is being asked stands still in
+  /// the resolver until the user answers.
+  static bool _waitsForTheUser(_Run run, Set<String> waiting) =>
+      run.push && run.kinds.any(waiting.contains);
+
+  /// A call whose kinds are either done or wait for the user: every request
+  /// of a kind whose run waits joins it, or waits after it.
+  static bool _callWaitsForTheUser(_Call call, Set<String> waiting) =>
+      waiting.isNotEmpty &&
+      call.kinds.any(waiting.contains) &&
+      call.kinds.every(
+        (kind) => waiting.contains(kind) || call.done.contains(kind),
+      );
+
+  /// What the state says: syncing while anything but a question to the user
+  /// is under way, waiting while only that is, otherwise how the last run
+  /// went.
+  SyncActivity get _activity => _working
+      ? SyncActivity.syncing
+      : _busy
+      ? SyncActivity.waiting
+      : _outcome;
+
+  /// Keeps [_idle] in step with what is running, and lets go of what waits
+  /// for something to be over ([_until]); emits nothing.
   void _settleIdle() {
     if (_busy) {
       _idle ??= Completer<void>();
@@ -556,10 +798,84 @@ final class SyncService extends CubitSignal<SyncServiceState> {
       _idle?.complete();
       _idle = null;
     }
+    for (final waiter in [..._waiters]) {
+      if (_closed || waiter.over()) {
+        _waiters.remove(waiter);
+        waiter.done.complete();
+      }
+    }
+  }
+
+  /// Completes once [over] holds — checked whenever a run or a call starts
+  /// or ends — or the service closes.
+  Future<void> _until(bool Function() over) {
+    if (_closed || over()) return Future.value();
+    final waiter = (over: over, done: Completer<void>());
+    _waiters.add(waiter);
+    return waiter.done.future;
   }
 
   void _emitState(SyncServiceState state) {
     if (!isClosed) emit(state);
+  }
+
+  /// A run the engine announced: under way until its [SyncCompleted].
+  ///
+  /// A kind runs one run at a time, and a full resync waits for them: a run
+  /// still open for one of these kinds has ended by now — it failed, and a
+  /// failure does not carry the `runId`.
+  void _runStarted(SyncRunStarted run) {
+    _runs.removeWhere((_, open) => open.kinds.any(run.kinds.contains));
+    _runs[run.runId] = (
+      kinds: run.kinds,
+      push: run.push,
+      pull: run.pull,
+      trigger: run.trigger,
+    );
+    if (run.runId > _lastRunId) _lastRunId = run.runId;
+    _settleAndEmit();
+  }
+
+  void _runCompleted(SyncCompleted run) {
+    final id = run.runId;
+    if (id == null) return;
+    // The calls this run was for — it was under way when they were made, or
+    // started since — have that much done.
+    for (final call in _calls) {
+      if (call.underWay.contains(id) || id > call.lastRunId) {
+        call.done.addAll(run.kinds ?? const {});
+      }
+    }
+    if (_runs.remove(id) == null) return;
+    _outcome = SyncActivity.idle;
+    _settleAndEmit();
+  }
+
+  /// A failure while a run the engine started by itself — the push after a
+  /// write, or its retry — is the only one of its phase under way, and
+  /// nothing of this service's own is: that run has ended. A row the pull
+  /// or a discard could not store ([ParseException]) is reported on the way,
+  /// and ends nothing.
+  void _runFailed(SyncErrorEvent event) {
+    if (_calls.isNotEmpty || event.error is ParseException) return;
+    final failing = [
+      for (final MapEntry(key: id, value: run) in _runs.entries)
+        if (_startedByTheEngine(run.trigger) &&
+            (event.phase == SyncPhase.push ? run.push : run.pull))
+          id,
+    ];
+    if (failing.length != 1) return;
+    _runs.remove(failing.single);
+    _outcome = SyncActivity.failed;
+    _settleAndEmit();
+  }
+
+  static bool _startedByTheEngine(SyncTrigger trigger) =>
+      trigger == SyncTrigger.enqueue || trigger == SyncTrigger.retry;
+
+  void _settleAndEmit() {
+    _settleIdle();
+    _emitState(value.copyWith(activity: _activity));
   }
 
   // ---------------------------------------------------------------------
@@ -571,6 +887,9 @@ final class SyncService extends CubitSignal<SyncServiceState> {
       db: _db,
       base: _backendUrl,
       token: _token,
+      // A request answered `401` — a token the server forgot, signed out,
+      // expired — is sent again in the same run with a new one.
+      refreshToken: _refreshToken,
       client: _client,
       tables: [todoTable, noteTable],
       // An interactive app must answer "Send now" quickly, also when it
@@ -588,7 +907,9 @@ final class SyncService extends CubitSignal<SyncServiceState> {
         conflictStrategy: ConflictStrategy.manual,
         conflictResolver: conflicts.resolve,
         maxPushRetries: _maxPushRetries,
-        pushOnEnqueue: value.pushOnChange,
+        pageSize: pageSize,
+        // The device's clock, as far off as the Sync lab puts it.
+        clock: () => DateTime.now().add(_clockSkew),
       ),
       tableConflictConfigs: {
         // `manual` with an automatic resolver rather than `autoPreserve`,
@@ -604,35 +925,30 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     return engine;
   }
 
-  /// Builds the engine again: the only way to change its `SyncConfig`.
-  Future<void> _rebuildEngine() async {
-    // A run under way holds the old engine; it finishes first, or its end
-    // would land on a disposed one.
-    for (var idle = _idle; idle != null; idle = _idle) {
-      await idle.future;
-    }
-    if (_closed) return;
-    unawaited(_engineEvents?.cancel());
-    _engine
-      ..stopAuto()
-      ..dispose();
-    _engine = _buildEngine();
-    if (value.autoSync.enabled) {
-      _emitState(
-        value.copyWith(
-          autoSyncStartedAt: Value(_restartAutoSync(value.autoSync)),
-        ),
-      );
-    }
+  /// Starts the automatic sync as [settings] say, and returns when its
+  /// timer started — `null` when it is off. Emits nothing.
+  ///
+  /// The timer is the service's, not the engine's `startAuto`: its runs are
+  /// calls of the service's own, whose future says when one ended — also
+  /// when it failed, which the events do not say of a run by its `runId`.
+  /// They carry `SyncTrigger.auto` all the same.
+  DateTime? _restartAutoSync(AutoSyncSettings settings) {
+    _autoTimer?.cancel();
+    _autoTimer = null;
+    if (!settings.enabled || _closed) return null;
+    _autoTimer = Timer.periodic(settings.interval, (_) => _syncAutomatically());
+    return _now();
   }
 
-  /// Starts the engine's automatic sync as [settings] say, and returns when
-  /// its timer started — `null` when it is off. Emits nothing.
-  DateTime? _restartAutoSync(AutoSyncSettings settings) {
-    _engine.stopAuto();
-    if (!settings.enabled || _closed) return null;
-    _engine.startAuto(interval: settings.interval);
-    return _now();
+  void _syncAutomatically() {
+    if (_closed) return;
+    unawaited(
+      _run(
+        autoSyncRun,
+        announce: false,
+        trigger: SyncTrigger.auto,
+      ).then<void>((_) {}, onError: (Object _) {}),
+    );
   }
 
   /// Opens the live feed's socket through the network switch, like every
@@ -651,53 +967,50 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   /// A pull of [woken], because the server said they changed — or, after
   /// the feed reconnected, because anything may have.
   ///
-  /// A run already under way may have pulled before the change, so this one
-  /// waits for it instead of being dropped; the feed runs one such pull at a
-  /// time.
+  /// A pull of those kinds that is under way may have read before the
+  /// change, and the engine would join this one to it: this one waits for
+  /// it and pulls afterwards. Nothing else is waited for — a run of another
+  /// kind, a push (the engine runs this pull after a push of its kind that
+  /// is under way by itself).
   Future<void> _pullBecauseServerSaidSo(Set<String> woken) async {
     final pull = woken.intersection(kinds);
-    if (pull.isEmpty) return;
-    for (var idle = _idle; idle != null && !_closed; idle = _idle) {
-      await idle.future;
-    }
+    if (pull.isEmpty || _closed) return;
+    await _until(
+      () =>
+          !_runs.values.any((run) => run.pull && run.kinds.any(pull.contains)),
+    );
     if (_closed) return;
     await _run(
-      'Live update',
+      liveUpdateRun,
       pushKinds: const {},
       pullKinds: pull,
       announce: false,
+      trigger: SyncTrigger.wake,
     );
   }
 
   void _handleEvent(SyncEvent event) {
     if (!_events.isClosed) _events.add(event);
-    // A run this service started says for itself when it begins and ends;
-    // the events speak for the runs the engine starts by itself.
-    final background = _requested == 0;
     switch (event) {
+      case SyncRunStarted():
+        _runStarted(event);
+        log(LogTopic.sync, '$event', level: LogLevel.verbose);
+      case FullResyncStarted(:final reason):
+        _log.add(switch (reason) {
+          FullResyncReason.scheduled =>
+            'Full resync: everything is read again — this device has not '
+                'read everything for a while, or never has',
+          FullResyncReason.manual =>
+            'Full resync: everything is read again, as asked',
+        });
       case SyncStarted(:final phase):
-        if (background && !_background) {
-          _background = true;
-          _settleIdle();
-          _emitState(
-            value.copyWith(activity: SyncActivity.syncing, progress: 0),
-          );
-        }
         _log.add('Sync ${phase.name} started…', verbose: true);
       case SyncProgress(:final done, :final total):
         if (total > 0) _emitState(value.copyWith(progress: done / total));
       case SyncCompleted():
-        if (background && _background) {
-          _background = false;
-          _settleIdle();
-          _emitState(value.copyWith(activity: SyncActivity.idle, progress: 1));
-        }
+        _runCompleted(event);
       case SyncErrorEvent(:final phase, :final error):
-        if (background && _background) {
-          _background = false;
-          _settleIdle();
-          _emitState(value.copyWith(activity: SyncActivity.failed));
-        }
+        _runFailed(event);
         // The whole text: for a pulled row this device could not store, the
         // engine names the row's id in it, and this line is the only place
         // that says which row never arrived.
@@ -713,6 +1026,12 @@ final class SyncService extends CubitSignal<SyncServiceState> {
           '$kind: ${describeFailure(errorInfo).words}',
           level: SyncLogLevel.warning,
         );
+      case PullPageProcessedEvent(
+        :final kind,
+        :final pageSize,
+        :final totalDone,
+      ):
+        _log.add('Pulled a page of $pageSize $kind ($totalDone so far)');
       case CacheUpdateEvent(:final kind, :final upserts, :final deletes):
         _log.add(
           'Cache: $kind - $upserts upserts, $deletes deletes',
@@ -758,9 +1077,12 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   Future<void> close() async {
     if (isClosed) return;
     _closed = true;
-    _engine.stopAuto();
+    _autoTimer?.cancel();
+    _autoTimer = null;
     _stopFollowingNetwork();
+    _stopFollowingConflicts();
     await live.close();
+    _settleIdle();
     // Bounded: every request of a run has its own timeout, so a run still
     // going after this is not going to end by itself.
     await _idle?.future.timeout(_closeTimeout, onTimeout: () {});
@@ -775,4 +1097,40 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     if (_ownsNetwork) await network.close();
     await super.close();
   }
+}
+
+/// A run the engine announced, while it is under way: its kinds, its
+/// phases, and what started it.
+typedef _Run = ({Set<String> kinds, bool push, bool pull, SyncTrigger trigger});
+
+/// A call of the service's own — a button, a live update, the automatic
+/// sync — while its future has not completed.
+final class _Call {
+  new({
+    required this.what,
+    required this.kinds,
+    required this.trigger,
+    required this.underWay,
+    required this.lastRunId,
+  });
+
+  /// What it is called: `Sync`, `Live update`, …
+  final String what;
+
+  /// The kinds it pushes or pulls.
+  final Set<String> kinds;
+
+  /// What its runs say started them.
+  final SyncTrigger trigger;
+
+  /// The runs under way when it was made: it joined them, or waits for
+  /// them.
+  final Set<int> underWay;
+
+  /// The highest `runId` heard of when it was made: a run of its trigger
+  /// after that one may be its own.
+  final int lastRunId;
+
+  /// The kinds whose run for it has ended.
+  final Set<String> done = {};
 }

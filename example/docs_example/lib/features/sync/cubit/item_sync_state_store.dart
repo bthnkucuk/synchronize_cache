@@ -5,7 +5,6 @@ import 'package:docs_example/database/database.dart';
 import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
 import 'package:docs_example/features/sync/model/failure_reason.dart';
 import 'package:docs_example/features/sync/model/item_sync_state.dart';
-import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show VoidCallback, mapEquals;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:signals_core/signals_core.dart' show SignalOptions;
@@ -16,19 +15,31 @@ import 'package:signals_core/signals_core.dart' show SignalOptions;
 /// synced, by `(kind, id)`.
 ///
 /// A card [track]s its item while it is shown. The store watches the outbox
-/// rows of exactly those items (`WHERE kind = ? AND entity_id IN …`, read
-/// through the outbox's `(kind, entity_id)` index), so what it holds and
-/// what a write to the outbox costs are bounded by the screen, not by the
-/// queue: a device with fifty thousand queued operations shows a dozen cards
-/// and reads a dozen items' rows. One query for every card on screen.
+/// entries of exactly those items — the library's view of the outbox
+/// (`SyncEngine.watchOutboxEntries`, read through the outbox's
+/// `(kind, entity_id)` index) — so what it holds and what a write to the
+/// outbox costs are bounded by the screen, not by the queue: a device with
+/// fifty thousand queued operations shows a dozen cards and reads a dozen
+/// items' rows. One query for every card on screen.
 final class ItemSyncStateStore
     extends CubitSignal<Map<ItemKey, ItemSyncState>> {
-  /// [conflicts] marks the items waiting for a decision; [events] — the
-  /// sync's — brings the precise reason of a failed operation while it is
-  /// still in memory.
+  /// [_watchEntries] is the engine's `watchOutboxEntries` — with the time of
+  /// each retry the engine scheduled; without it, the database's own, which
+  /// knows no retries. [conflicts] marks the items waiting for a decision;
+  /// [events] — the sync's — brings the precise reason of a failed
+  /// operation while it is still in memory.
+  ///
+  /// [kinds] are the kinds the app syncs: every read asks for all of them,
+  /// with the ids on screen. SQLite answers `kind IN (…) AND entity_id IN
+  /// (…)` from the `(kind, entity_id)` index when the kinds are several;
+  /// asked for one kind alone, it walks that kind's queue in time order
+  /// (`(kind, ts)`, which spares it a sort) — ten thousand rows for three
+  /// items on screen.
   new({
     required this.db,
     required this.maxTryCount,
+    this.kinds = const {},
+    this._watchEntries,
     ConflictHandler? conflicts,
     Stream<SyncEvent>? events,
   }) : super(
@@ -52,6 +63,11 @@ final class ItemSyncStateStore
 
   /// The retry budget after which an operation is stuck.
   final int maxTryCount;
+
+  /// The kinds every read asks for, the ones on screen or not.
+  final Set<String> kinds;
+
+  final OutboxEntriesWatch? _watchEntries;
 
   void Function()? _stopFollowingConflicts;
   StreamSubscription<SyncEvent>? _failures;
@@ -162,38 +178,23 @@ final class ItemSyncStateStore
   }
 
   /// The queued operations of [keys], with what the outbox remembers about
-  /// their last attempt.
+  /// their last attempt and when the engine tries them again.
   ///
-  /// One `(kind = ? AND entity_id IN (…))` term per kind: SQLite answers
-  /// each from the `(kind, entity_id)` index, so the read costs what the
-  /// screen shows and does not grow with the queue.
+  /// One read for every item on screen: the kinds and the ids they have,
+  /// which SQLite answers from the `(kind, entity_id)` index, so it costs
+  /// what the screen shows and does not grow with the queue.
   Stream<List<QueuedOperation>> _watchOperations(List<ItemKey> keys) {
-    final idsByKind = <String, List<String>>{};
-    for (final (kind, id) in keys) {
-      idsByKind.putIfAbsent(kind, () => []).add(id);
-    }
-
-    final outbox = db.syncOutbox;
-    final query =
-        db.select(outbox).join([
-          leftOuterJoin(
-            db.syncOutboxMeta,
-            db.syncOutboxMeta.opId.equalsExp(outbox.opId),
-          ),
-        ])..where(
-          Expression.or([
-            for (final MapEntry(key: kind, value: ids) in idsByKind.entries)
-              outbox.kind.equals(kind) & outbox.entityId.isIn(ids),
-          ]),
-        );
-
-    return query.watch().map(
-      (rows) => [
-        for (final row in rows)
-          queuedOperationFrom(
-            row.readTable(outbox),
-            row.readTableOrNull(db.syncOutboxMeta),
-          ),
+    final wanted = keys.toSet();
+    final kinds = {...this.kinds, for (final (kind, _) in keys) kind};
+    final ids = {for (final (_, id) in keys) id};
+    final entries =
+        _watchEntries?.call(kinds: kinds, ids: ids) ??
+        db.watchOutboxEntries(kinds: kinds, ids: ids, stuckAt: maxTryCount);
+    return entries.map(
+      (entries) => [
+        for (final entry in entries)
+          if (wanted.contains((entry.kind, entry.entityId)))
+            queuedOperationFrom(entry),
       ],
     );
   }
@@ -228,3 +229,9 @@ final class ItemSyncStateStore
     await super.close();
   }
 }
+
+/// What reads the outbox entries of some items: `SyncEngine.watchOutboxEntries`.
+typedef OutboxEntriesWatch = Stream<List<OutboxEntry>> Function({
+  Set<String>? kinds,
+  Set<String>? ids,
+});

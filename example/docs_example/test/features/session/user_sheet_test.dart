@@ -7,11 +7,12 @@ import 'package:docs_example/features/notes/views/notes_view.dart';
 import 'package:docs_example/features/session/views/another_user_sheet_view.dart';
 import 'package:docs_example/features/session/views/forget_user_dialog_view.dart';
 import 'package:docs_example/features/session/views/user_sheet_view.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:zenrouter/zenrouter.dart';
 
 import '../../helpers/docs_bundle.dart';
+import '../../helpers/stacking.dart';
 import '../../helpers/test_app.dart';
 
 /// The signed-in user's sheet, `/app/user`: the user pill of the window's
@@ -82,30 +83,76 @@ void main() {
     await app.close(tester);
   });
 
-  testWidgets('"Another user…" and "Forget …" take its place: back from them '
-      'returns to the window', (tester) async {
-    var app = await openSheet(tester);
+  // The user, 2026-09-28: "Another user…" opened its sheet, and a moment
+  // later the sheet under it vanished at once; "Forget alice" did the same
+  // under its dialog. Both took this sheet's place (`pushReplacement`): the
+  // navigator keeps a replaced route until the new one has come in, then
+  // drops it in one frame.
+  testWidgets('"Another user…" opens its sheet over this one: the user sheet '
+      'stays under it, at every frame, and back from it comes back '
+      'here', (tester) async {
+    final app = await openSheet(tester);
     await tester.tap(find.text('Another user…'));
-    await app.settle(tester);
+    await expectStaysUnder(
+      tester,
+      below: find.text('Signed in as alice'),
+      above: find.text('Sign in as'),
+    );
+    expect(find.text('Sign in as'), findsOneWidget);
     expect(app.location.path, '/app/users/new');
     expect(app.coordinator.module.demoPath.stack, [
       isA<DemoTabsLayout>(),
+      UserSheetRoute(),
       AnotherUserSheetRoute(),
     ]);
-    expect(
-      app.coordinator.lastNavigationCommit!.historyIntent,
-      NavigationHistoryIntent.replace,
-    );
-    await app.close(tester);
 
-    app = await openSheet(tester);
-    await tester.tap(find.text('Forget alice on this device'));
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Cancel'));
     await app.settle(tester);
+    await tester.pump(const Duration(seconds: 1));
+    expect(app.location.path, '/app/user');
+    expect(app.coordinator.module.demoPath.stack, [
+      isA<DemoTabsLayout>(),
+      UserSheetRoute(),
+    ]);
+    expect(find.text('Signed in as alice'), findsOneWidget);
+    expect(find.text('Sign in as'), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    await app.close(tester);
+  });
+
+  testWidgets('"Forget …" asks in a dialog over this sheet: the dialog stays '
+      'until it is answered, the sheet under it, and "Cancel" comes back to '
+      'the sheet', (tester) async {
+    final app = await openSheet(tester);
+    await tester.tap(find.text('Forget alice on this device'));
+    await expectStaysUnder(
+      tester,
+      below: find.text('Signed in as alice'),
+      above: find.text('Forget alice on this device?'),
+      frames: 60,
+    );
+    // Two seconds on, nothing answered it: it is still asking.
+    expect(find.text('Forget alice on this device?'), findsOneWidget);
     expect(app.location.path, '/app/users/alice/forget');
     expect(app.coordinator.module.demoPath.stack, [
       isA<DemoTabsLayout>(),
+      UserSheetRoute(),
       ForgetUserDialogRoute(userId: 'alice'),
     ]);
+
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await app.settle(tester);
+    await tester.pump(const Duration(seconds: 1));
+    expect(app.location.path, '/app/user');
+    expect(app.coordinator.module.demoPath.stack, [
+      isA<DemoTabsLayout>(),
+      UserSheetRoute(),
+    ]);
+    expect(find.text('Signed in as alice'), findsOneWidget);
+    expect(app.session.value.userId, 'alice');
+    expect(tester.takeException(), isNull);
+
     await app.close(tester);
   });
 

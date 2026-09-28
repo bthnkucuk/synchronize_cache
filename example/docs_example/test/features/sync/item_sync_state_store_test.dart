@@ -46,6 +46,8 @@ final class _SelectProbe extends QueryInterceptor {
       selects.where((select) => select.sql.contains('sync_outbox'));
 }
 
+const _kinds = {'todos', 'notes'};
+
 void main() {
   late _SelectProbe probe;
   late AppDatabase db;
@@ -54,7 +56,8 @@ void main() {
   setUp(() {
     probe = _SelectProbe();
     db = AppDatabase(NativeDatabase.memory().interceptWith(probe));
-    store = ItemSyncStateStore(db: db, maxTryCount: 5);
+    // The kinds the app syncs, as the session hands them in.
+    store = ItemSyncStateStore(db: db, maxTryCount: 5, kinds: _kinds);
   });
 
   tearDown(() async {
@@ -222,7 +225,12 @@ void main() {
       await conflicts.close();
       await log.close();
     });
-    store = ItemSyncStateStore(db: db, maxTryCount: 5, conflicts: conflicts);
+    store = ItemSyncStateStore(
+      db: db,
+      maxTryCount: 5,
+      kinds: _kinds,
+      conflicts: conflicts,
+    );
     await queueCreates(1);
     store
       ..track(('todos', 'todo-0'))
@@ -264,7 +272,12 @@ void main() {
     await store.close();
     final events = StreamController<SyncEvent>.broadcast(sync: true);
     addTearDown(events.close);
-    store = ItemSyncStateStore(db: db, maxTryCount: 5, events: events.stream);
+    store = ItemSyncStateStore(
+      db: db,
+      maxTryCount: 5,
+      kinds: _kinds,
+      events: events.stream,
+    );
     await queueCreates(1);
     store
       ..track(('todos', 'todo-0'))

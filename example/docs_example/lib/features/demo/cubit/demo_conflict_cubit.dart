@@ -15,9 +15,12 @@ import 'package:signals_core/signals_core.dart' show SignalOptions;
 /// come back to the demo, instead of pulling them out of the page they are
 /// reading. It waits the same way while a sheet or a dialog of theirs is
 /// open over the window. The sync panel is the exception: it is where a
-/// run was asked for, the run waits for the answer, and the question takes
-/// the panel's place ([openQuestion]) — it used to open over the panel,
-/// which then came back after the answer (QA 2026-09-28 #6).
+/// run was asked for, the run waits for the answer, and the question opens
+/// over the panel ([openQuestion]), which stays under it; the answer closes
+/// both (`TodoConflictDialogRoute.settle`) — the panel used to come back
+/// after it (QA 2026-09-28 #6). It never takes the panel's place: a
+/// replaced sheet is dropped by the navigator in one frame, a moment after
+/// the dialog came in.
 final class DemoConflictCubit extends CubitSignal<ConflictInfo?> {
   new(this._conflicts, this._coordinator)
     : super(
@@ -47,14 +50,11 @@ final class DemoConflictCubit extends CubitSignal<ConflictInfo?> {
     emit(current != null && onScreen && free && !asking ? current : null);
   }
 
-  /// Opens the dialog that asks about [conflict] — in the sync panel's
-  /// place when the panel is open.
-  Future<void> openQuestion(ConflictInfo conflict) {
-    final dialog = TodoConflictDialogRoute(id: conflict.conflict.entityId);
-    return _coordinator.module.demoPath.activeRoute is SyncPanelSheetRoute
-        ? _coordinator.pushReplacement(dialog)
-        : _coordinator.push(dialog);
-  }
+  /// Opens the dialog that asks about [conflict], over the window — or over
+  /// the sync panel, when it is open.
+  Future<void> openQuestion(ConflictInfo conflict) => _coordinator.push(
+    TodoConflictDialogRoute(id: conflict.conflict.entityId),
+  );
 
   @override
   Future<void> close() async {

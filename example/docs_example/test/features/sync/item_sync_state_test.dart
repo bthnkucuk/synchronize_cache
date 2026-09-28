@@ -217,27 +217,29 @@ void main() {
     });
   });
 
+  // The outbox is read through the library's own view of it (P7): its
+  // timestamp codec — microsecond bases, millisecond rows of older
+  // versions — is the library's, and is tested there.
   group('queuedOperationFrom', () {
-    test('decodes the outbox row, including microsecond base versions', () {
+    test('takes the library\'s outbox entry as it is', () {
       final base = DateTime.utc(2026, 9, 20, 10, 0, 0, 123, 456);
-      final row = SyncOutboxData(
-        opId: 'op-1',
-        kind: 'todos',
-        entityId: 'todo-1',
-        op: OpType.upsert,
-        payload: '{}',
-        ts: queuedAt.millisecondsSinceEpoch,
-        tryCount: 2,
-        baseUpdatedAt: base.microsecondsSinceEpoch,
-        changedFields: '["title","description"]',
-      );
+      final retry = queuedAt.add(const Duration(seconds: 4));
 
       final parsed = queuedOperationFrom(
-        row,
-        SyncOutboxMetaData(
+        OutboxEntry(
           opId: 'op-1',
-          lastTriedAt: queuedAt.millisecondsSinceEpoch,
+          kind: 'todos',
+          entityId: 'todo-1',
+          operationType: OpType.upsert,
+          queuedAt: queuedAt,
+          tryCount: 2,
+          stuck: false,
+          baseUpdatedAt: base,
+          changedFields: const {'title', 'description'},
           lastError: 'boom',
+          lastTriedAt: queuedAt,
+          nextAttemptAt: retry,
+          hasUnresolvedConflict: true,
         ),
       );
 
@@ -247,14 +249,32 @@ void main() {
       expect(parsed.changedFields, {'title', 'description'});
       expect(parsed.lastError, 'boom');
       expect(parsed.queuedAt, queuedAt);
+      expect(parsed.lastTriedAt, queuedAt);
+      expect(parsed.nextAttemptAt, retry);
+      expect(parsed.hasUnresolvedConflict, isTrue);
+    });
+  });
+
+  // App review 2026-09-28 #7: what a state said that was not so.
+  group('what a state says', () {
+    test('waiting to retry does not promise a retry of its own: when it goes '
+        'is the sheet\'s "When will it be sent?"', () {
+      final words = ItemSyncStatus.waitingToRetry.explanation;
+
+      expect(words, isNot(contains('as soon as that clears up')));
+      expect(words, contains('not counted'));
     });
 
-    test('a millisecond base version from an older row still decodes', () {
-      final base = DateTime.utc(2026, 9, 20, 10, 0, 0, 123);
-      expect(decodeOutboxTimestamp(base.microsecondsSinceEpoch), base);
-      // 1970: small enough that it was stored as milliseconds.
-      final old = DateTime.utc(1970, 1, 2);
-      expect(decodeOutboxTimestamp(old.millisecondsSinceEpoch), old);
+    test('changes not sent say where the edit is, not what the server holds '
+        'for everyone', () {
+      final words = ItemSyncStatus.changesNotSent.explanation;
+
+      expect(words, isNot(contains('everyone else sees')));
+      expect(
+        words,
+        'Your edit is saved on this device and has not reached '
+        'the server yet.',
+      );
     });
   });
 }

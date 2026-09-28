@@ -12,10 +12,10 @@ void main() {
 
   setUp(() => hub = ChangeHub());
 
-  /// A connected client, as the `/ws` route registers it.
-  List<String> connect() {
+  /// A connected client of [user], as the `/ws` route registers it.
+  List<String> connect([String user = 'alice']) {
     final frames = <String>[];
-    hub.add(frames.add);
+    hub.add(user, frames.add);
     return frames;
   }
 
@@ -23,17 +23,40 @@ void main() {
       jsonDecode(frame) as Map<String, dynamic>;
 
   group('ChangeHub', () {
-    test('hello counts the client that is connecting', () {
-      expect(decode(hub.helloFrame()), {'type': 'hello', 'clients': 0});
+    test('hello counts the apps of the user who is connecting — this one '
+        'too — and nobody else\'s', () {
+      expect(decode(hub.helloFrame('alice')), {'type': 'hello', 'clients': 0});
 
-      hub.add((_) {});
-      expect(decode(hub.helloFrame()), {'type': 'hello', 'clients': 1});
+      hub.add('alice', (_) {});
+      expect(decode(hub.helloFrame('alice')), {'type': 'hello', 'clients': 1});
 
-      hub.add((_) {});
-      expect(decode(hub.helloFrame()), {'type': 'hello', 'clients': 2});
+      hub
+        ..add('alice', (_) {})
+        ..add('bob', (_) {});
+      expect(decode(hub.helloFrame('alice')), {'type': 'hello', 'clients': 2});
+      expect(decode(hub.helloFrame('bob')), {'type': 'hello', 'clients': 1});
+      expect(hub.clientCount, 3);
     });
 
-    test('a change reaches every connected client', () {
+    // App review 2026-09-28 #4: every app heard every user's changes — the
+    // kind, the id, the user — and filtered them itself.
+    test("a change reaches the apps of the record's user, and only "
+        'them', () {
+      final alices = connect();
+      final bobs = connect('bob');
+
+      hub.recordChanged(
+        kind: 'todos',
+        id: 'todo-1',
+        userId: 'alice',
+        at: DateTime.utc(2026, 9, 28),
+      );
+
+      expect(alices, hasLength(1));
+      expect(bobs, isEmpty);
+    });
+
+    test('a change reaches every connected client of its user', () {
       final a = connect();
       final b = connect();
 
@@ -71,7 +94,7 @@ void main() {
 
     test('a removed client hears nothing more', () {
       final frames = <String>[];
-      final token = hub.add(frames.add);
+      final token = hub.add('alice', frames.add);
 
       hub
         ..remove(token)
@@ -91,8 +114,8 @@ void main() {
     test('one dead socket does not stop the others', () {
       final alive = <String>[];
       hub
-        ..add((_) => throw StateError('socket closed'))
-        ..add(alive.add);
+        ..add('alice', (_) => throw StateError('socket closed'))
+        ..add('alice', alive.add);
 
       hub.recordChanged(
         kind: 'todos',
@@ -110,7 +133,7 @@ void main() {
   group('repositories wired to the hub', () {
     test('every write to either kind wakes the clients', () {
       final frames = <String>[];
-      hub.add(frames.add);
+      hub.add('alice', frames.add);
 
       final todos = TodoRepository(onChanged: hub.recordChanged);
       final notes = NoteRepository(onChanged: hub.recordChanged);
@@ -151,10 +174,13 @@ void main() {
       ]);
     });
 
-    test('the frame names the user whose record changed, so an app can '
-        'ignore the other users\' changes', () {
+    test('the frame names the user whose record changed, and goes to that '
+        "user's apps", () {
       final frames = <String>[];
-      hub.add(frames.add);
+      final bobs = <String>[];
+      hub
+        ..add('alice', frames.add)
+        ..add('bob', bobs.add);
       TodoRepository(onChanged: hub.recordChanged)
         ..create(
           Todo(
@@ -175,13 +201,15 @@ void main() {
 
       expect(frames.map((f) => (decode(f)['userId'], decode(f)['id'])), [
         ('alice', 'todo-a'),
+      ]);
+      expect(bobs.map((f) => (decode(f)['userId'], decode(f)['id'])), [
         ('bob', 'todo-b'),
       ]);
     });
 
     test('a write that changed nothing is not announced', () {
       final frames = <String>[];
-      hub.add(frames.add);
+      hub.add('alice', frames.add);
       final todos = TodoRepository(onChanged: hub.recordChanged);
 
       todos.create(

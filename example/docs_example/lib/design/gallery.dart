@@ -782,6 +782,7 @@ class _ChipsState extends State<_Chips> {
               onTap: noop,
             ),
             const AppStatusPill(connection: AppConnection.offline, pending: 12),
+            const AppStatusPill(connection: AppConnection.decision, pending: 1),
             const AppStatusPill(connection: AppConnection.error, pending: 1),
           ],
         ),

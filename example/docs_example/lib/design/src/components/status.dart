@@ -391,6 +391,9 @@ enum AppConnection {
   online('Online', AppTone.positive, LucideIcons.wifi),
   syncing('Syncing', AppTone.info, LucideIcons.refreshCw),
   offline('Offline', AppTone.neutral, LucideIcons.wifiOff),
+
+  /// Nothing runs but a sync that waits for the user to settle a conflict.
+  decision('Needs you', AppTone.caution, LucideIcons.gitMerge),
   error('Sync failed', AppTone.negative, LucideIcons.cloudAlert);
 
   const new(this.label, this.tone, this.icon);

@@ -8,8 +8,9 @@ import 'package:docs_example/features/sync/cubit/sync_status_cubit.dart';
 import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
 import 'package:flutter/material.dart';
 
-/// The demo window's word on sync — Online, Offline, Syncing or "Sync
-/// failed", and how many changes wait — as the design's status pill, with
+/// The demo window's word on sync — Online, Offline, Syncing, "Needs you"
+/// (a conflict waits for an answer) or "Sync failed", and how many changes
+/// wait — as the design's status pill, with
 /// the reason in its tooltip. A tap opens the sync panel
 /// ([SyncPanelSheetRoute]): what is queued, when it goes, and the buttons
 /// that send it now.
@@ -30,6 +31,7 @@ final class SyncStatusPill extends StatelessWidget {
           SyncHealth.online => AppConnection.online,
           SyncHealth.offline => AppConnection.offline,
           SyncHealth.syncing => AppConnection.syncing,
+          SyncHealth.decision => AppConnection.decision,
           SyncHealth.error => AppConnection.error,
         },
         pending: status.queued,

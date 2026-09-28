@@ -62,41 +62,37 @@ void main() {
     expect((await alice.notes.getById(note.id))?.userId, 'alice');
   });
 
-  test('a token the server refuses is renewed, and the next sync carries '
-      'the new one', () async {
+  // The transport renews the token inside the request that was refused
+  // (`RestTransport.refreshToken`): the sync goes through in the same run.
+  test('a token the server refuses is renewed inside the request, and the '
+      'same sync goes through with the new one', () async {
     final alice = await open('alice');
     await alice.todos.create(title: 'Queued before the token expired');
     final expired = alice.credentials.token!;
     backend.tokens.remove(expired);
 
-    try {
-      await alice.sync.service.sync();
-    } on Object {
-      // Refused: what matters is what happens next.
-    }
+    final stats = await alice.sync.service.sync();
 
     expect(alice.credentials.token, isNot(expired));
-    final stats = await alice.sync.service.sync();
     expect(stats.pushed, 1);
     expect(await alice.db.takeOutbox(), isEmpty);
+    // Refused once, sent again with the new token.
+    expect(backend.callersOf('/todos'), contains('alice'));
   });
 
-  test('without a connection the data still opens, and the first 401 after '
-      'it signs in', () async {
+  test('without a connection the data still opens, and the first request '
+      'after it signs in and goes through', () async {
     backend.reachable = false;
     final alice = await open('alice');
     expect(alice.credentials.token, isNull);
     await alice.todos.create(title: 'Written offline');
 
     backend.reachable = true;
-    try {
-      await alice.sync.service.sync();
-    } on Object {
-      // Refused without a token: the refusal is what signs in.
-    }
+    final stats = await alice.sync.service.sync();
 
     expect(alice.credentials.token, isNotNull);
-    expect((await alice.sync.service.sync()).pushed, 1);
+    expect(stats.pushed, 1);
+    expect(await alice.db.takeOutbox(), isEmpty);
   });
 
   test("an attachment is downloaded with the user's token", () async {

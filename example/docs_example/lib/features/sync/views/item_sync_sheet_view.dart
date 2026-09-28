@@ -67,9 +67,12 @@ final class ItemSyncSheetRoute extends AppRoute
     }
   }
 
-  /// "Discard change": the confirm, in this sheet's place.
+  /// "Discard change": the confirm, over this sheet, which stays under it
+  /// — and shows where the item stands once the dialog has answered. Never
+  /// in its place: a replaced sheet is dropped by the navigator in one
+  /// frame, a moment after the dialog came in.
   Future<void> discard(AppCoordinator coordinator) =>
-      coordinator.pushReplacement(SyncDiscardDialogRoute());
+      coordinator.push(SyncDiscardDialogRoute());
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) {
@@ -145,6 +148,11 @@ final class ItemSyncSheetView extends StatelessWidget {
   }
 
   /// The one sentence the sheet is for: when does this actually leave?
+  ///
+  /// A send that failed for a reason that is not the item's is tried again
+  /// by the engine itself while "send right after every change" is on — at
+  /// the time it scheduled ([QueuedOperation.nextAttemptAt]). "About 250 ms
+  /// after your last edit" is what a change that was never sent waits for.
   static String whenSentence(
     SyncService sync,
     SyncServiceState syncState,
@@ -161,8 +169,17 @@ final class ItemSyncSheetView extends StatelessWidget {
       return 'It will not be tried again on its own. Retry puts it back in '
           'the queue; Discard change throws it away.';
     }
+    final retryAt = [for (final op in state.operations) ?op.nextAttemptAt]
+        .firstOrNull;
+    final tried = state.operations.any(
+      (op) => op.lastTriedAt != null || op.lastError != null,
+    );
     final parts = <String>[
-      if (syncState.pushOnChange)
+      if (syncState.pushOnChange && retryAt != null)
+        'the last attempt failed, and the engine tries it again by itself at '
+            '${_time(retryAt)}'
+            '${retryAt.isAfter(now) ? ' (in ${formatCountdown(retryAt.difference(now))})' : ''}'
+      else if (syncState.pushOnChange && !tried)
         'Send right after every change is on, so it goes out about '
             '${sync.pushDebounce.inMilliseconds} ms after your last edit',
       if (sync.timeUntilNextAutoSync(now) case final remaining?)
@@ -170,11 +187,20 @@ final class ItemSyncSheetView extends StatelessWidget {
             '(${describeInterval(syncState.autoSync.interval)})',
     ];
     if (parts.isEmpty) {
-      return 'Automatic sync is off and changes are not sent as they are '
-          'made, so this stays on this device until you press Send now in '
-          'the sync panel.';
+      return 'Automatic sync is off and ${syncState.pushOnChange ? 'the next '
+                    'change sends it again' : 'changes are not sent as they are '
+                    'made'}, so this stays on this device until you press Send '
+          'now in the sync panel.';
     }
-    return '${parts.join('; ')}. Send now does it at once.';
+    final sentence = parts.join('; ');
+    return '${sentence[0].toUpperCase()}${sentence.substring(1)}. Send now '
+        'does it at once.';
+  }
+
+  static String _time(DateTime value) {
+    final local = value.toLocal();
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${two(local.hour)}:${two(local.minute)}:${two(local.second)}';
   }
 }
 

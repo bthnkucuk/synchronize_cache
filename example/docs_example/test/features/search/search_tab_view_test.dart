@@ -182,6 +182,62 @@ void main() {
     await app.close(tester);
   });
 
+  // App review 2026-09-28 #10: a kind the index could not read was left out
+  // of the results, and the line said nothing — the engine names it in
+  // `SearchResults.failedKinds`.
+  testWidgets('a kind whose index cannot be read is left out, and the line '
+      'says which, and that it is being repaired', (tester) async {
+    final (app, session) = await open(tester);
+    await type(tester, app, 'harbour');
+    expect(status('3 results'), findsOneWidget);
+    expect(status('left out'), findsNothing);
+
+    // The notes' index table, damaged: its data blocks gone — what the
+    // engine's own tests do to it.
+    final damaged = await TestApp.drive(tester, () async {
+      final tables = await session.db
+          .customSelect(
+            "SELECT name FROM sqlite_master WHERE name LIKE "
+            "'global_search__notes__%_data'",
+          )
+          .get();
+      for (final table in tables) {
+        await session.db.customStatement(
+          'DELETE FROM "${table.read<String>('name')}"',
+        );
+      }
+      return tables.length;
+    }());
+    expect(damaged, isPositive);
+    // The next search leaves the notes out, and says so; the engine then
+    // builds their index again by itself, and the note is found again.
+    await tester.enterText(field(), 'harbour notes');
+    final lines = <String>{};
+    for (var frame = 0; frame < 40; frame++) {
+      await tester.pump(const Duration(milliseconds: 50));
+      if (frame % 5 == 4) await TestApp.realTurn(tester);
+      for (final text in tester.widgetList<Text>(status(' ms'))) {
+        lines.add(text.data!);
+      }
+    }
+
+    expect(
+      lines,
+      contains(
+        matches(
+          RegExp(
+            r'^0 results · [\d.]+ ms · Notes left out: their index is '
+            r'being repaired$',
+          ),
+        ),
+      ),
+    );
+    expect(status('1 result ·'), findsOneWidget, reason: 'repaired');
+    expect(status('left out'), findsNothing);
+
+    await app.close(tester);
+  });
+
   testWidgets('a typed word finds every kind it is in, grouped, the '
       'matched run marked — and the URL says what was typed', (tester) async {
     final (app, _) = await open(tester);

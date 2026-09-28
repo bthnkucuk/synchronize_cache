@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:docs_example/features/sync/model/failure_reason.dart';
 import 'package:flutter/foundation.dart' show immutable, listEquals;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
@@ -49,14 +47,14 @@ enum ItemSyncStatus {
       'You created this here and it has never reached the server. No other '
           'device can see it yet.',
     changesNotSent =>
-      'Your edit is saved here. The server still has the version everyone '
-          'else sees.',
+      'Your edit is saved on this device and has not reached the server '
+          'yet.',
     deleteNotSent =>
       'You deleted this here. It is still on the server until the delete is '
           'sent.',
     waitingToRetry =>
       "The last attempt failed for a reason that is not this item's fault, "
-          'so it was not counted. It will go out as soon as that clears up.',
+          'so it was not counted against it.',
     stuck =>
       'The server rejected this change until the retry budget ran out. It '
           'will not be sent again until you retry it.',
@@ -66,7 +64,8 @@ enum ItemSyncStatus {
   };
 }
 
-/// One operation waiting in the outbox for an item.
+/// One operation waiting in the outbox for an item — the library's
+/// [OutboxEntry], as the chips and the item's sheet read it.
 @immutable
 final class QueuedOperation {
   const new({
@@ -80,6 +79,8 @@ final class QueuedOperation {
     this.changedFields,
     this.lastError,
     this.lastTriedAt,
+    this.nextAttemptAt,
+    this.hasUnresolvedConflict = false,
   });
 
   final String opId;
@@ -97,7 +98,19 @@ final class QueuedOperation {
   final Set<String>? changedFields;
 
   final String? lastError;
+
+  /// When a push last took it to send it — also one that went through and
+  /// is not acknowledged yet — or recorded its failure.
   final DateTime? lastTriedAt;
+
+  /// When the engine tries it again by itself, after a send that failed for
+  /// a reason that is not its own ("send right after every change" on);
+  /// `null` when nothing is scheduled.
+  final DateTime? nextAttemptAt;
+
+  /// Whether it ran into a conflict that waits for a decision — known after
+  /// a restart too.
+  final bool hasUnresolvedConflict;
 
   ItemKey get key => (kind, entityId);
 
@@ -124,7 +137,9 @@ final class QueuedOperation {
           other.baseUpdatedAt == baseUpdatedAt &&
           _sameFields(other.changedFields, changedFields) &&
           other.lastError == lastError &&
-          other.lastTriedAt == lastTriedAt;
+          other.lastTriedAt == lastTriedAt &&
+          other.nextAttemptAt == nextAttemptAt &&
+          other.hasUnresolvedConflict == hasUnresolvedConflict;
 
   @override
   int get hashCode => Object.hash(
@@ -138,6 +153,8 @@ final class QueuedOperation {
     changedFields == null ? null : Object.hashAllUnordered(changedFields!),
     lastError,
     lastTriedAt,
+    nextAttemptAt,
+    hasUnresolvedConflict,
   );
 
   static bool _sameFields(Set<String>? a, Set<String>? b) => a == null
@@ -224,6 +241,10 @@ Map<ItemKey, ItemSyncState> deriveItemSyncStates({
   for (final MapEntry(key: key, value: queued) in byItem.entries) {
     final ops = queued.toList()
       ..sort((a, b) => a.queuedAt.compareTo(b.queuedAt));
+    // Waiting for a decision: asked now ([conflicted]), or left unanswered
+    // earlier — the outbox keeps the mark across a restart.
+    final isConflicted =
+        conflicted.contains(key) || ops.any((op) => op.hasUnresolvedConflict);
 
     // The freshest thing known about why it is not through yet: the live
     // event if there is one, otherwise what the outbox stored.
@@ -238,7 +259,7 @@ Map<ItemKey, ItemSyncState> deriveItemSyncStates({
 
     final status = _statusFor(
       ops: ops,
-      isConflicted: conflicted.contains(key),
+      isConflicted: isConflicted,
       reason: reason,
       maxTryCount: maxTryCount,
     );
@@ -278,40 +299,18 @@ ItemSyncStatus _statusFor({
   return ItemSyncStatus.changesNotSent;
 }
 
-/// A [QueuedOperation] out of an outbox row joined with its meta row.
-QueuedOperation queuedOperationFrom(
-  SyncOutboxData row,
-  SyncOutboxMetaData? meta,
-) => QueuedOperation(
-  opId: row.opId,
-  kind: row.kind,
-  entityId: row.entityId,
-  isDelete: row.op == OpType.delete,
-  queuedAt: DateTime.fromMillisecondsSinceEpoch(row.ts, isUtc: true),
-  tryCount: row.tryCount,
-  baseUpdatedAt: row.baseUpdatedAt == null
-      ? null
-      : decodeOutboxTimestamp(row.baseUpdatedAt!),
-  changedFields: _decodeChangedFields(row.changedFields),
-  lastError: meta?.lastError,
-  lastTriedAt: meta?.lastTriedAt == null
-      ? null
-      : DateTime.fromMillisecondsSinceEpoch(meta!.lastTriedAt!, isUtc: true),
+/// A [QueuedOperation] out of the library's view of the outbox.
+QueuedOperation queuedOperationFrom(OutboxEntry entry) => QueuedOperation(
+  opId: entry.opId,
+  kind: entry.kind,
+  entityId: entry.entityId,
+  isDelete: entry.isDelete,
+  queuedAt: entry.queuedAt,
+  tryCount: entry.tryCount,
+  baseUpdatedAt: entry.baseUpdatedAt,
+  changedFields: entry.changedFields,
+  lastError: entry.lastError,
+  lastTriedAt: entry.lastTriedAt,
+  nextAttemptAt: entry.nextAttemptAt,
+  hasUnresolvedConflict: entry.hasUnresolvedConflict,
 );
-
-/// `sync_outbox.base_updated_at` holds microseconds for anything after 1973
-/// and milliseconds for older rows, so that the column could gain precision
-/// without a schema change. The library keeps the codec internal; reading
-/// the column for display means applying the same rule here.
-DateTime decodeOutboxTimestamp(int stored) => stored.abs() >= 100000000000000
-    ? DateTime.fromMicrosecondsSinceEpoch(stored, isUtc: true)
-    : DateTime.fromMillisecondsSinceEpoch(stored, isUtc: true);
-
-Set<String>? _decodeChangedFields(String? raw) {
-  if (raw == null || raw.isEmpty) return null;
-  try {
-    return (jsonDecode(raw) as List).cast<String>().toSet();
-  } on Object {
-    return null;
-  }
-}

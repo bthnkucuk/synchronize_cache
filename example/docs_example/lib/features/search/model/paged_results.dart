@@ -34,6 +34,11 @@ final class PagedResults({
   /// so nothing was searched at all.
   bool get tooShort => first.tooShort;
 
+  /// The kinds the search could not read — a kind whose index table is
+  /// damaged, which the engine builds again at its next pass. They are
+  /// left out of the results, and not counted.
+  Iterable<String> get failedKinds => first.failedKinds.keys;
+
   /// How many pages are on screen.
   int get pages => 1 + more.length;
 

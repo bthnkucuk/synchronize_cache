@@ -25,7 +25,9 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 /// It offers the other users by name — the demo's and whoever signed in on
 /// this device before — "Another user…" (a sheet of its own), "Sign out",
 /// and "Forget … on this device" (a confirm dialog). The sheet and the
-/// dialog take this sheet's place: back from them returns to the window.
+/// dialog open over this one, which stays under them: back from them — or
+/// their Cancel — comes back here, and what they do closes both
+/// ([StackedRoute.closeWith]).
 final class UserSheetRoute extends AppRoute
     with RequiresSignIn, StackedRoute, RouteSheet {
   @override
@@ -49,10 +51,11 @@ final class UserSheetRoute extends AppRoute
     await DI.session.signIn(user);
   }
 
-  /// "Another user…": the sheet that asks for any name, in this one's
-  /// place.
+  /// "Another user…": the sheet that asks for any name, over this one.
+  /// It never takes this one's place: a replaced sheet is dropped by the
+  /// navigator in one frame, a moment after the next one came in.
   Future<void> anotherUser(AppCoordinator coordinator) =>
-      coordinator.pushReplacement(AnotherUserSheetRoute());
+      coordinator.push(AnotherUserSheetRoute());
 
   /// Closes the sheet, then signs out: the demo shows its sign-in.
   Future<void> signOut(AppCoordinator coordinator) async {
@@ -60,9 +63,9 @@ final class UserSheetRoute extends AppRoute
     await DI.session.signOut();
   }
 
-  /// "Forget … on this device": the confirm, in this sheet's place.
+  /// "Forget … on this device": the confirm, over this sheet.
   Future<void> forget(AppCoordinator coordinator, String userId) =>
-      coordinator.pushReplacement(ForgetUserDialogRoute(userId: userId));
+      coordinator.push(ForgetUserDialogRoute(userId: userId));
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>

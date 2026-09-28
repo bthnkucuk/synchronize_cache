@@ -54,6 +54,31 @@ mixin StackedRoute on AppRoute implements RouteDeepLink {
     _openedFromUrl = true;
     await coordinator.pushSilently(this);
   }
+
+  /// Closes this route — the one on top — with [result], and then the route
+  /// it lies over when [alsoClose] says that one goes with it: the sheet
+  /// whose question this dialog answered, the sheet whose "Another user…"
+  /// this sheet signed in.
+  ///
+  /// A route opened over another is pushed over it (`coordinator.push`),
+  /// never in its place: a replaced route is kept by the navigator until
+  /// the new one has come in, and then dropped in one frame, under it — the
+  /// sheet the user came from vanished a moment after the next one opened.
+  /// Closing the two is one step of the history, and they go a frame
+  /// apart, so each slides or fades away on its own; taken off in one
+  /// frame, the one below would be dropped at once, under the one still
+  /// closing.
+  Future<void> closeWith(
+    BaseCoordinator<AppRoute> coordinator, {
+    required bool Function(AppRoute below) alsoClose,
+    Object? result,
+  }) => coordinator.runNavigationTransaction(() async {
+    await coordinator.pop(result);
+    final below = coordinator.activePath.activeRoute;
+    if (below is! AppRoute || !alsoClose(below)) return;
+    await WidgetsBinding.instance.endOfFrame;
+    await coordinator.pop();
+  }, historyIntent: .replace);
 }
 
 /// A route shown as a sheet — ire's `XSheetRoute extends AppRoute with

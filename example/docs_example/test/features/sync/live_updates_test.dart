@@ -15,7 +15,6 @@ void main() {
 
   late FakeFeedChannel channel;
   late List<String> pulled;
-  late int caughtUp;
   late SyncLog log;
   late LiveUpdates live;
 
@@ -25,8 +24,8 @@ void main() {
   }) => LiveUpdates(
     backendUrl: Uri.parse('http://localhost:8080'),
     userId: userId,
+    kinds: const {'todos', 'notes'},
     onChanged: onChanged ?? (kind) async => pulled.add(kind),
-    onReconnected: () async => caughtUp++,
     log: log,
     connect: (_) => channel,
     debounce: const Duration(milliseconds: 10),
@@ -34,19 +33,19 @@ void main() {
 
   Iterable<String> lines() => log.value.map((entry) => entry.message);
 
-  /// Switches [feed] on and lets the catch-up after connecting run, so what
-  /// a test sends next is news.
+  /// Switches [feed] on and lets the catch-up after connecting run — a pull
+  /// of every kind — so what a test sends next is news.
   Future<void> connect([LiveUpdates? feed]) async {
     await (feed ?? live).setEnabled(enabled: true);
     channel.emit(jsonEncode({'type': 'hello', 'clients': 1}));
     await Future<void>.delayed(const Duration(milliseconds: 40));
-    expect(caughtUp, 1);
+    expect(pulled, unorderedEquals(['todos', 'notes']));
+    pulled.clear();
   }
 
   setUp(() {
     channel = FakeFeedChannel();
     pulled = [];
-    caughtUp = 0;
     log = SyncLog();
     live = build();
   });
@@ -91,8 +90,8 @@ void main() {
     );
     await Future<void>.delayed(const Duration(milliseconds: 40));
 
-    expect(caughtUp, 1);
-    expect(pulled, isEmpty);
+    // One pull of each kind: the frame did not add one of its own.
+    expect(pulled, unorderedEquals(['todos', 'notes']));
   });
 
   test('a changed frame pulls that kind and logs why', () async {
@@ -111,42 +110,53 @@ void main() {
     expect(lines(), contains('Woken by the server: todos changed elsewhere'));
   });
 
-  test(
-    'a burst of frames becomes one pull per kind, one after the other',
-    () async {
-      final order = <String>[];
-      final todos = Completer<void>();
-      await live.close();
-      live = build(
-        onChanged: (kind) async {
-          order.add('$kind started');
-          if (kind == 'todos') await todos.future;
-          order.add('$kind done');
-        },
-      );
-      await connect();
+  // App review 2026-09-28 #9: the feed pulled the kinds one after the
+  // other, so a pull of the todos that waited — for a conflict's answer —
+  // held the notes' live updates too.
+  test('a burst of frames becomes one pull per kind, and a kind\'s pull '
+      'that waits holds up that kind only', () async {
+    final order = <String>[];
+    final todos = Completer<void>();
+    await live.close();
+    live = build(
+      onChanged: (kind) async {
+        order.add('$kind started');
+        if (kind == 'todos') await todos.future;
+        order.add('$kind done');
+      },
+    );
+    await live.setEnabled(enabled: true);
+    channel.emit(jsonEncode({'type': 'hello', 'clients': 1}));
+    // The catch-up: the notes go, the todos wait.
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(
+      order,
+      unorderedEquals(['todos started', 'notes started', 'notes done']),
+    );
+    order.clear();
 
-      for (var i = 0; i < 5; i++) {
-        channel.emit(
-          jsonEncode({'type': 'changed', 'kind': 'todos', 'id': 'todo-$i'}),
-        );
-      }
+    for (var i = 0; i < 5; i++) {
       channel.emit(
-        jsonEncode({'type': 'changed', 'kind': 'notes', 'id': 'note-1'}),
+        jsonEncode({'type': 'changed', 'kind': 'todos', 'id': 'todo-$i'}),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 40));
-      expect(order, ['todos started']);
+    }
+    channel.emit(
+      jsonEncode({'type': 'changed', 'kind': 'notes', 'id': 'note-1'}),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    // The notes are pulled again at once; the todos wait their turn.
+    expect(order, ['notes started', 'notes done']);
 
-      todos.complete();
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-      expect(order, [
-        'todos started',
-        'todos done',
-        'notes started',
-        'notes done',
-      ]);
-    },
-  );
+    todos.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(order, [
+      'notes started',
+      'notes done',
+      'todos done',
+      'todos started',
+      'todos done',
+    ]);
+  });
 
   group('signed in as one user', () {
     late LiveUpdates alices;

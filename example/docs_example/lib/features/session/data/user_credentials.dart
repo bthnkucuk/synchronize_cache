@@ -40,6 +40,15 @@ final class UserCredentials {
   Future<bool> renew() =>
       _renewing ??= _signIn().whenComplete(() => _renewing = null);
 
+  /// Signs in again and returns the `Authorization` header that follows —
+  /// what the sync's transport asks for when a request was answered `401`
+  /// (`RestTransport.refreshToken`), and sends that request again with. Off
+  /// line, the header stays what it was, and the request is not sent twice.
+  Future<String> renewedAuthorization() async {
+    await renew();
+    return authorization();
+  }
+
   /// Like [renew], but only when [rejected] is still the current token: a
   /// `401` that arrives after another request already renewed it is about a
   /// token that is gone.

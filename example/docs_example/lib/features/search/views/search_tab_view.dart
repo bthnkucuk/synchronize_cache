@@ -443,13 +443,18 @@ class _Status extends StatelessWidget {
       line = 'Type at least $minQueryLength characters';
     } else {
       final total = results.total;
+      final failed = results.failedKinds.map(SearchKind.labelOf).toList();
       line =
           '${groupDigits(total)} ${total == 1 ? 'result' : 'results'} · '
           '${(results.took.inMicroseconds / 1000).toStringAsFixed(1)} ms'
           // What is on screen, because a limit that counts per kind means
           // "51,024 results", and twenty rows would otherwise look like a
           // bug.
-          '${total == results.shown ? '' : ' · showing ${groupDigits(results.shown)}'}';
+          '${total == results.shown ? '' : ' · showing ${groupDigits(results.shown)}'}'
+          // A kind whose index could not be read is not in the results:
+          // saying nothing would make "no notes" look like an answer.
+          '${failed.isEmpty ? '' : ' · ${failed.join(', ')} left out: their '
+                    'index is being repaired'}';
     }
     return Semantics(
       liveRegion: true,

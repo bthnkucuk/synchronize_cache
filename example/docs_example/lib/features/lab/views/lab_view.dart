@@ -18,9 +18,13 @@ import 'package:docs_example/features/lab/views/users_lab_view.dart';
 import 'package:docs_example/features/lab/widgets/experiment_card.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/data/session.dart';
+import 'package:docs_example/features/session/model/user_names.dart';
+import 'package:docs_example/features/sync/cubit/sync_service.dart';
+import 'package:docs_example/features/sync/views/item_sync_sheet_view.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 /// `/app/lab`: the experiments — a pinned tab of the demo's window.
 final class LabTab extends AppRoute with RequiresSignIn, DemoTab, RouteSeo {
@@ -51,6 +55,10 @@ final class LabScope extends StatelessWidget {
   final Session session;
   final Widget child;
 
+  /// Another user than the one signed in, for experiment 15.
+  String get _anotherUser =>
+      demoUsers.firstWhere((user) => user != session.userId);
+
   @override
   Widget build(BuildContext context) => BlocSignalProvider<LabCubit>(
     create: (_) => LabCubit(
@@ -59,6 +67,7 @@ final class LabScope extends StatelessWidget {
       network: session.sync.network,
       todos: session.todos,
       notes: session.notes,
+      switchUser: () => DI.session.signIn(_anotherUser),
     ),
     child: BlocSignalListener<LabCubit, LabState>(
       listenWhen: (previous, current) =>
@@ -205,9 +214,12 @@ class _Automated extends StatelessWidget {
   }
 }
 
-/// The nine experiments, as todo_advanced has them.
+/// The nine experiments todo_advanced has, and nine more — the edge cases
+/// of the app review of 2026-09-28 (#8), each with the scenario that checks
+/// it by itself: E1, E2, E5, E13, E15, E12, E11 and E22 on the Sync
+/// scenarios page, U6 on the Users lab's.
 abstract final class _Experiments {
-  static const count = 9;
+  static const count = 18;
 
   static List<Widget> cards(BuildContext context, LabState state) {
     final lab = context.read<LabCubit>();
@@ -387,7 +399,9 @@ abstract final class _Experiments {
             'Press the button: it edits the first todo twice in a row '
             'without syncing in between, then sends.',
         youShouldSee:
-            'Both edits are accepted and the final text is the second one.',
+            'The two edits are one change in the outbox — an edit is folded '
+            'into the one that waits — and one request carries the second: '
+            'the final text is the second one.',
         mustNotHappen:
             'You must never conflict with yourself — the app stamps a new '
             'updatedAt on every edit, but the base it sends is the version '
@@ -434,6 +448,210 @@ abstract final class _Experiments {
         control: LabButtons(
           children: [
             tonal(lab.deleteWhatWasEdited, 'Edit elsewhere, delete here'),
+          ],
+        ),
+      ),
+      ExperimentCard(
+        key: const ValueKey('experiment 10'),
+        number: 10,
+        title: 'Offline: made, edited and deleted before a sync',
+        doThis:
+            'Press the button: it switches the connection off, then makes a '
+            'todo, edits it and deletes it. Its sheet opens: switch the '
+            'connection on (experiment 1) and press Send now.',
+        youShouldSee:
+            'Two operations wait for it: the creation — with the edit folded '
+            'into it, since it had not left yet — and the delete. Send now '
+            'sends them in that order, a PUT and then a DELETE, and the todo '
+            'is deleted on the server too (the sync log has both lines).',
+        mustNotHappen:
+            'The delete going before the creation, or the edit costing a '
+            'request of its own.',
+        control: LabButtons(
+          children: [
+            tonal(() async {
+              final id = await lab.createEditDeleteOffline();
+              if (id == null) return;
+              await DI.coordinator.push(
+                ItemSyncSheetRoute(kind: 'todos', id: id),
+              );
+            }, 'Make, edit and delete offline'),
+          ],
+        ),
+      ),
+      ExperimentCard(
+        key: const ValueKey('experiment 11'),
+        number: 11,
+        title: 'Edit here what another device deleted',
+        doThis:
+            'Press a button: another device deletes the first todo — or '
+            'note — and this device edits it. Press Send now.',
+        youShouldSee:
+            'A todo asks "Edited here, deleted elsewhere": bring it back — '
+            'with your version, or a merge — or let it go. A note answers by '
+            'itself: an edit beats a delete, the note comes back with your '
+            'edit, and the sync log says it had been deleted.',
+        mustNotHappen:
+            'The edit vanishing into the deleted item, or the item coming '
+            'back without a word.',
+        control: LabButtons(
+          children: [
+            tonal(lab.editWhatWasDeletedElsewhere, 'For a todo'),
+            tonal(lab.editNoteWhatWasDeletedElsewhere, 'For a note'),
+          ],
+        ),
+      ),
+      ExperimentCard(
+        key: const ValueKey('experiment 12'),
+        number: 12,
+        title: 'Two devices, two fields',
+        doThis:
+            'Press the button: another device changes the first todo\'s '
+            'priority, this device its title. Press Send now.',
+        youShouldSee:
+            'The question shows both changes — the title changed here, the '
+            'priority there. Merge keeps both. (Notes do that by themselves: '
+            'try experiment 5.)',
+        mustNotHappen:
+            'Either change lost without the question; "Use local" is the '
+            'answer that puts the other device\'s priority back.',
+        control: LabButtons(
+          children: [
+            tonal(lab.differentFieldsOnTwoDevices, 'Edit on both devices'),
+          ],
+        ),
+      ),
+      ExperimentCard(
+        key: const ValueKey('experiment 13'),
+        number: 13,
+        title: 'A burst of edits',
+        doThis:
+            'Press the button: it switches "send right after every change" on '
+            'and edits the first todo five times in a row.',
+        youShouldSee:
+            'One request for the five: the sync log has one "upsert todos" '
+            'line, and the server has the fifth title. The outbox folded '
+            'each edit into the one waiting for its 250 ms.',
+        mustNotHappen: 'Five requests, or an edit lost on the way.',
+        control: LabButtons(
+          children: [tonal(lab.burstOfEdits, 'Edit five times')],
+        ),
+      ),
+      ExperimentCard(
+        key: const ValueKey('experiment 14'),
+        number: 14,
+        title: 'A change elsewhere while a push is under way',
+        doThis:
+            'With live updates on and two todos synced, press the button: '
+            'the server is slowed down for the push of an edit of the first '
+            'todo, and meanwhile another device changes the second.',
+        youShouldSee:
+            'About three seconds later the push is through, and right after '
+            'it the second todo\'s new priority arrives by itself: the wake '
+            'the server sent waited for the push, and then pulled.',
+        mustNotHappen:
+            'The change waiting for the next sync: a wake that joined a push '
+            'which does not pull.',
+        control: LabButtons(
+          children: [
+            tonal(lab.wakeDuringPush, 'Push slowly, change elsewhere'),
+          ],
+        ),
+      ),
+      ExperimentCard(
+        key: const ValueKey('experiment 15'),
+        number: 15,
+        title: 'Switch user while a slow sync runs',
+        doThis:
+            'Press the button: the server is slowed down, a todo is made, a '
+            'sync starts, and another user signs in while it runs.',
+        youShouldSee:
+            'The switch waits for the sync under way — about six seconds, the '
+            'server\'s time — and then shows the other user\'s data; the '
+            'todo reached the server as the first user\'s. Switch back to '
+            'see it.',
+        mustNotHappen:
+            'Waiting half a minute; the other user seeing the todo; the '
+            'todo lost.',
+        control: LabButtons(
+          children: [tonal(lab.switchDuringSlowRun, 'Sync slowly and switch')],
+        ),
+      ),
+      ExperimentCard(
+        key: const ValueKey('experiment 16'),
+        number: 16,
+        title: 'Many rows from another device',
+        doThis:
+            'Press the first button: another device writes '
+            '${LabCubit.manyRows} todos. Press Get changes. The second '
+            'button takes them away again.',
+        youShouldSee:
+            'The pull reads them ${SyncService.pageSize} at a time — a '
+            'request per page, each after the one before — and the sync log '
+            'says every page. After the second button, Get changes takes '
+            'them off this device.',
+        mustNotHappen:
+            'A pull that stops after its first page, or a row twice.',
+        control: LabButtons(
+          children: [
+            tonal(lab.writeManyElsewhere, 'Write ${LabCubit.manyRows}'),
+            outlined(lab.deleteManyElsewhere, 'Delete them'),
+          ],
+        ),
+      ),
+      ExperimentCard(
+        key: const ValueKey('experiment 17'),
+        number: 17,
+        title: 'This device\'s clock is off',
+        doThis:
+            'Switch the engine\'s clock a week ahead, then press Sync now; '
+            'switch it back when you are done. (The server\'s clock cannot '
+            'be moved: the backend has no hook for it.)',
+        youShouldSee:
+            'The sync log says a full resync starts: the engine reads the '
+            'time through SyncConfig.clock, and a week has gone by since the '
+            'last one. Conflicts still come from the server\'s versions: '
+            'edit a todo here after experiment 5, and it is asked.',
+        mustNotHappen:
+            'The device\'s clock deciding which edit wins: that is the '
+            'server\'s version, never the time on a device.',
+        armed: state.clockAhead,
+        // A list tile inks on the nearest Material: its own, over the card.
+        control: Material(
+          type: MaterialType.transparency,
+          child: SwitchListTile(
+            contentPadding: .zero,
+            value: state.clockAhead,
+            onChanged: (ahead) => lab.setClockAhead(ahead: ahead),
+            title: Text(
+              state.clockAhead
+                  ? 'The engine\'s clock is a week ahead'
+                  : 'The engine\'s clock is the device\'s',
+            ),
+          ),
+        ),
+      ),
+      ExperimentCard(
+        key: const ValueKey('experiment 18'),
+        number: 18,
+        title: 'Two tabs of this device',
+        doThis:
+            'Open the demo in a second tab of this browser — the button — '
+            'and add a todo in one of them.',
+        youShouldSee:
+            'It is in the other tab at once: the tabs share this device\'s '
+            'database. Each runs a sync of its own: a change from another '
+            'device is pulled by both, and a conflict can be asked in both — '
+            'answer it in one.',
+        mustNotHappen:
+            'A change lost, or applied twice: a send the other tab repeats '
+            'carries the same idempotency key, which the server knows.',
+        control: LabButtons(
+          children: [
+            outlined(
+              () async => launchUrl(Uri.base, webOnlyWindowName: '_blank'),
+              'Open a second tab',
+            ),
           ],
         ),
       ),

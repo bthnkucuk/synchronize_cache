@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:docs_example/database/database.dart';
+import 'package:docs_example/features/lab/data/scenarios/edge_scenarios.dart';
 import 'package:docs_example/features/lab/data/scenarios/recording_client.dart';
 import 'package:docs_example/features/lab/data/scenarios/scenario.dart';
 import 'package:docs_example/features/notes/data/note_sync.dart';
@@ -204,6 +205,7 @@ final List<Scenario> syncScenarios = [
   ),
   // The review of 2026-09-28's edge cases, and the proofs of 2026-09-27's
   // fixes a browser can run.
+  ...edgeScenarios,
 ];
 
 const _queuedOps = 5000;

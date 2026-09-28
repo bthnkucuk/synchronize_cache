@@ -23,6 +23,7 @@ final class LabState {
     this.armed = ArmedSimulations.none,
     this.online = true,
     this.busy = false,
+    this.clockAhead = false,
     this.message,
   });
 
@@ -36,21 +37,34 @@ final class LabState {
   /// Whether a button's work is under way.
   final bool busy;
 
+  /// Whether the sync engine's clock is a week ahead of the device's.
+  final bool clockAhead;
+
   /// How the last button went — shown once, then cleared.
   final Message? message;
 
   /// A copy with the given parts changed; the message stays.
-  LabState copyWith({ArmedSimulations? armed, bool? online, bool? busy}) =>
-      LabState(
-        armed: armed ?? this.armed,
-        online: online ?? this.online,
-        busy: busy ?? this.busy,
-        message: message,
-      );
+  LabState copyWith({
+    ArmedSimulations? armed,
+    bool? online,
+    bool? busy,
+    bool? clockAhead,
+  }) => LabState(
+    armed: armed ?? this.armed,
+    online: online ?? this.online,
+    busy: busy ?? this.busy,
+    clockAhead: clockAhead ?? this.clockAhead,
+    message: message,
+  );
 
   /// A copy saying [message] — or nothing.
-  LabState withMessage(Message? message) =>
-      LabState(armed: armed, online: online, busy: busy, message: message);
+  LabState withMessage(Message? message) => LabState(
+    armed: armed,
+    online: online,
+    busy: busy,
+    clockAhead: clockAhead,
+    message: message,
+  );
 
   @override
   bool operator ==(Object other) =>
@@ -58,10 +72,11 @@ final class LabState {
       other.armed == armed &&
       other.online == online &&
       other.busy == busy &&
+      other.clockAhead == clockAhead &&
       other.message == message;
 
   @override
-  int get hashCode => Object.hash(armed, online, busy, message);
+  int get hashCode => Object.hash(armed, online, busy, clockAhead, message);
 }
 
 /// The lab's buttons: what they do to the server, as another device of the
@@ -74,16 +89,21 @@ final class LabState {
 /// forgets whatever a page knew. So the state is read again after every
 /// button and after every sync that finished.
 final class LabCubit extends CubitSignal<LabState> {
+  /// [switchUser] signs another user in on this device — experiment 15.
   new({
     required this._actions,
     required this._sync,
     required this._network,
     required this._todos,
     required this._notes,
+    this._switchUser,
     DateTime Function()? clock,
   }) : _now = clock ?? DateTime.now,
        super(
-         initialState: LabState(online: _network.online),
+         initialState: LabState(
+           online: _network.online,
+           clockAhead: _sync.clockSkew != Duration.zero,
+         ),
          options: const SignalOptions(name: 'LabCubit'),
        ) {
     _seenSync = _sync.value.lastSync;
@@ -104,7 +124,14 @@ final class LabCubit extends CubitSignal<LabState> {
   final NetworkSwitch _network;
   final TodoRepository _todos;
   final NoteRepository _notes;
+  final Future<void> Function()? _switchUser;
   final DateTime Function() _now;
+
+  /// How many todos another device writes for experiment 16.
+  static const manyRows = 120;
+
+  /// The ids of what [writeManyElsewhere] wrote, for [deleteManyElsewhere].
+  final List<String> _writtenElsewhere = [];
   late final void Function() _stopSync;
   late final void Function() _stopNetwork;
   LastSyncSummary? _seenSync;
@@ -210,9 +237,10 @@ final class LabCubit extends CubitSignal<LabState> {
   }
 
   /// Edits the first todo twice without a sync in between, then sends —
-  /// experiment 7. The second edit is based on the first one's local row,
-  /// but the *base* sent to the server is still the version it last
-  /// returned, which is why this is no conflict with yourself.
+  /// experiment 7. The outbox folds the second edit into the first, which
+  /// waits: one change, one request, carrying the second. Its *base* is
+  /// still the version the server last returned, which is why this is no
+  /// conflict with yourself.
   Future<void> twoQuickEdits() async {
     final todo = await _firstTodo();
     if (todo == null) return;
@@ -221,7 +249,7 @@ final class LabCubit extends CubitSignal<LabState> {
       final first = await _todos.update(todo, title: '$original (1)');
       await _todos.update(first, title: '$original (2)');
       await _sync.sendNow();
-    }, done: 'Both edits sent');
+    }, done: 'Both edits sent, as one request');
   }
 
   /// Another device edits the first todo, then this device deletes it —
@@ -238,6 +266,179 @@ final class LabCubit extends CubitSignal<LabState> {
       done: 'Edited elsewhere, deleted here',
       next: 'Press Send now.',
     );
+  }
+
+  // --- The edge cases (app review 2026-09-28 #8).
+
+  /// Switches this device's connection off, and makes, edits and deletes a
+  /// todo — experiment 10. Returns its id, for its sheet: two operations
+  /// wait, the creation with the edit folded into it, and the delete.
+  Future<String?> createEditDeleteOffline() async {
+    String? id;
+    await _act(
+      'Working offline',
+      () async {
+        _network.online = false;
+        final made = await _todos.create(title: 'Made offline ${_clockTime()}');
+        final edited = await _todos.update(
+          made,
+          title: '${made.title}, edited',
+        );
+        await _todos.delete(edited);
+        id = made.id;
+      },
+      done: 'Offline: one todo made, edited and deleted',
+      next:
+          'Its sheet lists what waits. Switch the connection on and press '
+          'Send now.',
+    );
+    return id;
+  }
+
+  /// Another device deletes the first todo, then this device edits it —
+  /// experiment 11.
+  Future<void> editWhatWasDeletedElsewhere() async {
+    final todo = await _firstTodo();
+    if (todo == null) return;
+    await _act(
+      'Deleting elsewhere and editing here',
+      () async {
+        await _actions.deleteElsewhere('todos', todo.id);
+        await _todos.update(todo, title: '${todo.title} (edited here)');
+      },
+      done: 'Deleted elsewhere, edited here',
+      next: 'Press Send now.',
+    );
+  }
+
+  /// Another device deletes the first note, then this device edits it —
+  /// experiment 11, for a note.
+  Future<void> editNoteWhatWasDeletedElsewhere() async {
+    final note = await _firstNote();
+    if (note == null) return;
+    await _act(
+      'Deleting elsewhere and editing here',
+      () async {
+        await _actions.deleteElsewhere('notes', note.id);
+        await _notes.update(note, title: '${note.title} (edited here)');
+      },
+      done: 'Deleted elsewhere, edited here',
+      next: 'Press Send now: the note settles it by itself.',
+    );
+  }
+
+  /// Another device changes the first todo's priority; this one its title
+  /// — experiment 12.
+  Future<void> differentFieldsOnTwoDevices() async {
+    final todo = await _firstTodo();
+    if (todo == null) return;
+    await _act(
+      'Editing on two devices',
+      () async {
+        await _actions.editTodoElsewhere(todo.id);
+        await _todos.update(todo, title: '${todo.title} (renamed here)');
+      },
+      done: 'The priority changed elsewhere, the title here',
+      next: 'Press Send now.',
+    );
+  }
+
+  /// Switches "send right after every change" on and edits the first todo
+  /// five times in a row — experiment 13.
+  Future<void> burstOfEdits() async {
+    final todo = await _firstTodo();
+    if (todo == null) return;
+    await _act(
+      'Editing five times',
+      () async {
+        await _sync.setPushOnChange(enabled: true);
+        final title = todo.title;
+        var current = todo;
+        for (var i = 1; i <= 5; i++) {
+          current = await _todos.update(current, title: '$title $i');
+        }
+      },
+      done: 'Five edits, in a burst',
+      next: 'The sync log: one "upsert todos" for the five.',
+    );
+  }
+
+  /// Slows the server down, sends an edit of the first todo — the push
+  /// after a write — and has another device change the second one while
+  /// that push is under way: the wake the server sends waits for the push
+  /// and then pulls — experiment 14.
+  Future<void> wakeDuringPush() async {
+    final todos = await _todos.getAll();
+    if (todos.length < 2) {
+      _say(
+        LabNeedsMessage(
+          'Add two todos first',
+          detail: 'and sync them: one is sent, the other changes elsewhere.',
+        ),
+      );
+      return;
+    }
+    final (pushed, other) = (todos[0], todos[1]);
+    await _act(
+      'Pushing slowly',
+      () async {
+        await _actions.delayNextRequest(milliseconds: 3000);
+        await _sync.setPushOnChange(enabled: true);
+        await _todos.update(pushed, title: '${pushed.title} (sent slowly)');
+        // The push goes after its debounce and waits on the server; then
+        // the other device writes, and the server wakes this one.
+        await Future<void>.delayed(const Duration(milliseconds: 800));
+        await _actions.editTodoElsewhere(other.id);
+      },
+      done: '“${other.title}” changed elsewhere while a push was under way',
+      next:
+          'Its new priority arrives about 3 s from now, right after the '
+          'push — with live updates on.',
+    );
+  }
+
+  /// Slows the server down, starts a sync and switches to another user
+  /// while it runs — experiment 15.
+  Future<void> switchDuringSlowRun() async {
+    final switchUser = _switchUser;
+    if (switchUser == null) return;
+    await _act('Switching during a slow sync', () async {
+      await _actions.delayNextRequest();
+      await _todos.create(title: 'On its way ${_clockTime()}');
+      unawaited(_sync.sync().then<void>((_) {}, onError: (Object _) {}));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await switchUser();
+    }, done: 'Switched while a sync was under way');
+  }
+
+  /// Another device writes [manyRows] todos — experiment 16.
+  Future<void> writeManyElsewhere() => _act(
+    'Writing $manyRows todos elsewhere',
+    () async =>
+        _writtenElsewhere.addAll(await _actions.writeTodosElsewhere(manyRows)),
+    done: 'Another device wrote $manyRows todos',
+    next: 'Press Get changes: pages of ${SyncService.pageSize}.',
+  );
+
+  /// Another device deletes what [writeManyElsewhere] wrote.
+  Future<void> deleteManyElsewhere() => _act(
+    'Deleting them elsewhere',
+    () async {
+      await _actions.deleteTodosElsewhere([..._writtenElsewhere]);
+      _writtenElsewhere.clear();
+    },
+    done: 'Another device deleted them',
+    next: 'Press Get changes.',
+  );
+
+  /// Whether this device's clock — as the sync engine reads it — is a week
+  /// ahead: experiment 17.
+  bool get clockAhead => _sync.clockSkew != Duration.zero;
+
+  /// Puts the engine's clock a week ahead, or back — experiment 17.
+  void setClockAhead({required bool ahead}) {
+    _sync.setClockSkew(ahead ? const Duration(days: 8) : Duration.zero);
+    if (!isClosed) emit(value.copyWith(clockAhead: ahead));
   }
 
   // --- The attachments (the Search lab's card).

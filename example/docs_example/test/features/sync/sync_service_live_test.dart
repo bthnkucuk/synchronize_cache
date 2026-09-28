@@ -19,6 +19,7 @@ void main() {
   late FakeBackend backend;
   late AppDatabase db;
   late List<FakeFeedChannel> sockets;
+  late List<Uri> addresses;
   late TestSync harness;
 
   FakeFeedChannel feed() => sockets.single;
@@ -27,11 +28,13 @@ void main() {
     backend = FakeBackend();
     db = createTestDatabase();
     sockets = [];
+    addresses = [];
     harness = TestSync(
       db,
       backend,
       authorization: await signIn(backend, 'alice'),
-      connectLiveFeed: (_) {
+      connectLiveFeed: (url) {
+        addresses.add(url);
         final socket = FakeFeedChannel();
         sockets.add(socket);
         return socket;
@@ -52,6 +55,16 @@ void main() {
   test('one connection, and it counts the other apps', () {
     expect(sockets, hasLength(1));
     expect(harness.sync.live.value.clients, 2);
+  });
+
+  // App review 2026-09-28 #4: the feed signed nobody in, and carried every
+  // user's changes to every app.
+  test("the feed is signed in with the user's token: a browser's WebSocket "
+      'carries it in the address', () {
+    final address = addresses.single;
+    expect(address.path, '/ws');
+    expect(address.scheme, 'ws');
+    expect(address.queryParameters['token'], 'token-1');
   });
 
   test('a write on another of her devices, announced on /ws, ends in a pull '

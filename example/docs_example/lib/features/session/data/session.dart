@@ -141,15 +141,22 @@ final class Session {
 
     final databaseName = environment.device.databaseNameFor(userId);
     final db = environment.openDatabase(databaseName);
-    // Everything this session sends carries the user's token.
-    final client = AuthorizedClient(credentials, inner: environment.client);
+    // What this session sends to the backend carries the user's token: the
+    // sync's own requests from its transport, which renews the token after
+    // a `401` inside the request; the attachments and the lab through this
+    // client, which carries it to the backend and nowhere else.
+    final client = AuthorizedClient(
+      credentials,
+      backendUrl: environment.backendUrl,
+      inner: environment.client,
+    );
     final sync = SessionSync(
       db: db,
       backendUrl: environment.backendUrl,
       credentials: credentials,
       userId: userId,
       network: environment.network,
-      client: client,
+      client: environment.client,
       settings: SyncSettings(db),
       liveUpdates: environment.liveUpdates,
       connectLiveFeed: environment.connectLiveFeed,
@@ -259,9 +266,9 @@ final class Session {
     // are not waited for. Bounded all the same — a sign-out or a switch of
     // user does not wait on the index: it is derived data, its queue is a
     // table, and a pass cut short is taken up again at this user's next
-    // start; `dispose` lets a pass that is still running finish quietly. (In
-    // a widget test's fake-async zone `stop` never returns: it waits for a
-    // drift stream to wind down, whose future completes in the root zone.)
+    // start; `dispose` lets a pass that is still running finish quietly.
+    // (`stop` itself completes on a widget test's fake clock now; it used to
+    // wait there for ever, on a stream cancel of the root zone.)
     await search.stop().timeout(_searchStopLimit, onTimeout: () {});
     search.dispose();
     _client.close();

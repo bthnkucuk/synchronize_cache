@@ -11,6 +11,7 @@ import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/cubit/user_name_field_cubit.dart';
+import 'package:docs_example/features/session/views/user_sheet_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
 import 'package:flutter/material.dart';
 
@@ -19,7 +20,9 @@ import 'package:flutter/material.dart';
 /// name it signs in, or `null` when it was closed.
 ///
 /// The sheet signs the name in itself, once it is closed: its URL can be
-/// opened by a link or a refresh, where nobody waits for the result.
+/// opened by a link or a refresh, where nobody waits for the result. Opened
+/// by the user sheet's "Another user…", it lies over that sheet, and a name
+/// signed in closes both.
 final class AnotherUserSheetRoute extends AppRoute
     with RequiresSignIn, StackedRoute, RouteSheet {
   @override
@@ -36,10 +39,14 @@ final class AnotherUserSheetRoute extends AppRoute
   @override
   Uri toUri() => appLocation(DemoRouteId.anotherUser);
 
-  /// Closes the sheet with [name], then signs it in — the demo's screens
-  /// change under no sheet.
+  /// Closes the sheet with [name] — and the user sheet it was opened over —
+  /// then signs it in: the demo's screens change under no sheet.
   Future<void> signIn(AppCoordinator coordinator, String name) async {
-    await coordinator.pop(name);
+    await closeWith(
+      coordinator,
+      result: name,
+      alsoClose: (below) => below is UserSheetRoute,
+    );
     await DI.session.signIn(name);
   }
 

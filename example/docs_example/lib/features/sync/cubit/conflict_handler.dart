@@ -9,7 +9,10 @@ import 'package:flutter/foundation.dart' show immutable, setEquals;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:signals_core/signals_core.dart' show SignalOptions;
 
-/// A conflict on a todo, as the dialog shows it.
+/// A conflict on a todo, as the dialog shows it. Three kinds of question:
+/// an edit here against an edit there ("whose text wins"), a delete here
+/// against an edit there ([isDelete]: "does it go"), and an edit here
+/// against a delete there ([isServerDeleted]: "does it come back").
 @immutable
 final class ConflictInfo {
   const new({
@@ -17,6 +20,7 @@ final class ConflictInfo {
     required this.localTodo,
     required this.serverTodo,
     this.isDelete = false,
+    this.isServerDeleted = false,
   });
 
   final Conflict conflict;
@@ -28,11 +32,19 @@ final class ConflictInfo {
   /// title means anything.
   final Todo localTodo;
 
-  /// What the server holds: the `current` record of its `409`.
+  /// What the server holds: the `current` record of its `409` — for
+  /// [isServerDeleted], its tombstone, with the fields as they were when
+  /// the other device deleted it.
   final Todo serverTodo;
 
-  /// Whether the queued operation was a delete rather than an edit.
+  /// Whether the queued operation was a delete rather than an edit
+  /// (`Conflict.isDelete`).
   final bool isDelete;
+
+  /// Whether the other device deleted the row this device edited: the
+  /// server's row is a tombstone (`Conflict.isServerDeleted`). This
+  /// device's version brings it back; the server's lets it go.
+  final bool isServerDeleted;
 
   /// The row the conflict is about.
   ItemKey get key => (conflict.kind, conflict.entityId);
@@ -52,7 +64,8 @@ final class ConflictInfo {
   @override
   String toString() =>
       'ConflictInfo(${conflict.kind}/${conflict.entityId}'
-      '${isDelete ? ', delete' : ''})';
+      '${isDelete ? ', delete' : ''}'
+      '${isServerDeleted ? ', deleted there' : ''})';
 }
 
 /// The conflicts waiting for the user: the one on screen, and how many wait
@@ -143,15 +156,26 @@ final class ConflictHandler extends CubitSignal<ConflictQueue> {
   /// Every `(kind, id)` waiting for a decision.
   Set<ItemKey> get conflictedItems => value.conflicted;
 
+  /// The kinds whose sync waits for a decision right now: a run of that kind
+  /// stands still in [resolve] until the user answers — and so does any
+  /// request for that kind, which the engine joins to it or queues after
+  /// it. Nothing else waits: a conflict of a todo holds the todos, never the
+  /// notes.
+  Set<String> get waitingKinds => {
+    for (final open in [?_current, ..._pending])
+      if (!open.answer.isCompleted && !open.syncGaveUp) open.info.conflict.kind,
+  };
+
   /// The resolver the engine calls for a todo that conflicts.
   Future<ConflictResolution> resolve(Conflict conflict) async {
     if (_closing) return const DeferResolution();
 
-    // A queued *delete* carries no payload, so `localData` is empty — the
-    // only way a resolver can tell a delete from an edit. The two need
-    // different questions: an edit is "whose text wins", a delete is "does
-    // it go or does it come back".
-    final isDelete = conflict.localData.isEmpty;
+    // Three questions: an edit is "whose text wins", a delete here is "does
+    // it go", an edit of a row the other device deleted is "does it come
+    // back". The conflict says which: the operation's type, and whether the
+    // server's row is a tombstone.
+    final isDelete = conflict.isDelete;
+    final isServerDeleted = !isDelete && conflict.isServerDeleted;
 
     final Todo serverTodo;
     final Todo localTodo;
@@ -174,11 +198,14 @@ final class ConflictHandler extends CubitSignal<ConflictQueue> {
       localTodo: localTodo,
       serverTodo: serverTodo,
       isDelete: isDelete,
+      isServerDeleted: isServerDeleted,
     );
     _log.add(
       isDelete
           ? 'You deleted "${serverTodo.title}" while another device was '
                 'still editing it'
+          : isServerDeleted
+          ? 'You edited "${localTodo.title}" while another device deleted it'
           : 'Conflict detected for "${localTodo.title}"',
       level: SyncLogLevel.warning,
     );
@@ -200,6 +227,7 @@ final class ConflictHandler extends CubitSignal<ConflictQueue> {
     return open.answer.future.timeout(
       _resolutionTimeout,
       onTimeout: () {
+        open.syncGaveUp = true;
         _log.add(
           'Conflict resolution timed out for "${info.localTodo.title}"',
           level: SyncLogLevel.warning,
@@ -209,35 +237,47 @@ final class ConflictHandler extends CubitSignal<ConflictQueue> {
     );
   }
 
-  /// Keeps what this device wants: force-pushes the local version, or — for
-  /// a delete — force-deletes.
+  /// Keeps what this device wants: force-pushes the local version — which,
+  /// for a row the other device deleted, brings it back — or, for a delete,
+  /// force-deletes.
   void resolveWithLocal() {
     final current = _current;
     if (current == null) return;
+    final info = current.info;
     _log.add(
-      current.info.isDelete
-          ? 'Deleted anyway: "${current.info.serverTodo.title}"'
-          : 'Resolved with local: "${current.info.localTodo.title}"',
+      info.isDelete
+          ? 'Deleted anyway: "${info.serverTodo.title}"'
+          : info.isServerDeleted
+          ? 'Brought back: "${info.localTodo.title}", with this device\'s '
+                'version'
+          : 'Resolved with local: "${info.localTodo.title}"',
     );
     _completeAndEmit(const AcceptClient());
   }
 
-  /// Takes the other device's version. For a delete this brings the row
-  /// back: the queued delete is dropped and the server's record is written.
+  /// Takes the other device's side. For a delete this brings the row back:
+  /// the queued delete is dropped and the server's record is written. For
+  /// a row the other device deleted, the deletion stands: the edit made
+  /// here is dropped, and the row goes here too.
   void resolveWithServer() {
     final current = _current;
     if (current == null) return;
+    final info = current.info;
     _log.add(
-      current.info.isDelete
+      info.isDelete
           ? "Kept the other device's version of "
-                '"${current.info.serverTodo.title}"; the delete was dropped'
-          : 'Resolved with server: "${current.info.serverTodo.title}"',
+                '"${info.serverTodo.title}"; the delete was dropped'
+          : info.isServerDeleted
+          ? 'Let "${info.localTodo.title}" go: deleted, as the other device '
+                'did'
+          : 'Resolved with server: "${info.serverTodo.title}"',
     );
     _completeAndEmit(const AcceptServer());
   }
 
   /// Settles the conflict on screen with [merged], what the user put
-  /// together.
+  /// together. For a row the other device deleted, the merge brings it
+  /// back: what goes out is not deleted, whatever the fields picked.
   void resolveWithMerged(Todo merged) {
     final current = _current;
     if (current == null) return;
@@ -248,8 +288,19 @@ final class ConflictHandler extends CubitSignal<ConflictQueue> {
       resolveWithServer();
       return;
     }
-    _log.add('Resolved with merge: "${merged.title}"');
-    _completeAndEmit(AcceptMerged(merged.toJson().cast<String, Object?>()));
+    final revived = current.info.isServerDeleted;
+    _log.add(
+      revived
+          ? 'Brought back with a merge: "${merged.title}"'
+          : 'Resolved with merge: "${merged.title}"',
+    );
+    final data = merged.toJson().cast<String, Object?>();
+    if (revived) {
+      data
+        ..['deleted_at'] = null
+        ..['deleted_at_local'] = null;
+    }
+    _completeAndEmit(AcceptMerged(data));
   }
 
   /// Skips the conflict on screen: the server's version is kept.
@@ -315,6 +366,10 @@ final class _OpenConflict {
 
   /// Completed once, with the decision or a deferral.
   final Completer<ConflictResolution> answer = Completer();
+
+  /// Whether the sync that asked stopped waiting for [answer] — deferred
+  /// after the resolution timeout.
+  bool syncGaveUp = false;
 
   void decide(ConflictResolution resolution) {
     if (!answer.isCompleted) answer.complete(resolution);

@@ -238,8 +238,11 @@ void main() {
     await close(tester, app, lab);
   });
 
-  testWidgets('07 — two quick edits before a sync: both are accepted, the '
-      'second one stays, and nothing conflicts with itself', (tester) async {
+  // The outbox folds an edit into the one that waits: two quick edits are
+  // one change, sent as one request carrying the second.
+  testWidgets('07 — two quick edits before a sync: they go out as one '
+      'request, the second one stays, and nothing conflicts with '
+      'itself', (tester) async {
     final (app, session, lab) = await open(tester);
     final todo = await synced(tester, app, session, 'Twice');
     app.backend.requests.clear();
@@ -250,7 +253,7 @@ void main() {
       for (final request in app.backend.requests)
         if (request.method == 'PUT') request,
     ];
-    expect(puts, hasLength(2));
+    expect(puts, hasLength(1));
     expect(app.backend.records['todos/${todo.id}']!['title'], 'Twice (2)');
     expect(session.sync.conflicts.hasConflicts, isFalse);
     expect(find.byType(AlertDialog), findsNothing);
@@ -324,5 +327,168 @@ void main() {
     expect(find.text('Contested'), findsOneWidget);
 
     await close(tester, app, lab);
+  });
+
+  // App review 2026-09-28 #8: the edge cases no card let a reader try.
+  group('the edge cases', () {
+    List<String> requestsFor(TestApp app, String id) => [
+      for (final request in app.backend.requests)
+        if (request.url.path.endsWith('/$id')) request.method,
+    ];
+
+    testWidgets('10 — offline, one todo made, edited and deleted: two '
+        'operations wait — the creation carrying the edit, and the delete — '
+        'and Send now sends them in that order', (tester) async {
+      final (app, session, lab) = await open(tester);
+
+      final id = await drive(tester, app, lab.createEditDeleteOffline());
+      expect(session.sync.network.online, isFalse);
+      final queued = await TestApp.drive(
+        tester,
+        session.sync.service
+            .watchOutboxEntries(kinds: {'todos'}, ids: {id!})
+            .first,
+      );
+      expect([for (final op in queued) op.operationType], ['upsert', 'delete']);
+      expect(queued.first.isCreate, isTrue);
+
+      lab.setOnline(online: true);
+      await sendNow(tester, app, session);
+      expect(requestsFor(app, id), ['PUT', 'DELETE']);
+      expect(app.backend.records['todos/$id']!['title'], endsWith(', edited'));
+      expect(app.backend.records['todos/$id']!['deleted_at'], isNotNull);
+
+      await close(tester, app, lab);
+    });
+
+    testWidgets('11 — an edit of a todo another device deleted: Send now '
+        'asks whether it comes back; a note comes back by itself', (
+      tester,
+    ) async {
+      final (app, session, lab) = await open(tester);
+      final todo = await synced(tester, app, session, 'Gone there');
+
+      await drive(tester, app, lab.editWhatWasDeletedElsewhere());
+      expect(app.backend.records['todos/${todo.id}']!['deleted_at'], isNotNull);
+      unawaited(session.sync.service.sendNow());
+      await app.settleSync(tester);
+      await app.settle(tester);
+      expect(find.text('Edited here, deleted elsewhere'), findsOneWidget);
+      await tester.tap(find.text('Bring it back'));
+      await app.settleSync(tester);
+      final server = app.backend.records['todos/${todo.id}']!;
+      expect(server['deleted_at'], isNull);
+      expect(server['title'], 'Gone there (edited here)');
+      await TestApp.letToastsGo(tester);
+
+      final note = await drive(
+        tester,
+        app,
+        session.notes.create(title: 'Gone there too', body: ''),
+      );
+      await drive(tester, app, session.sync.service.sync());
+      await drive(tester, app, lab.editNoteWhatWasDeletedElsewhere());
+      await sendNow(tester, app, session);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(app.backend.records['notes/${note.id}']!['deleted_at'], isNull);
+      expect(
+        session.sync.log.value.map((line) => line.message),
+        contains(contains('the edit wins and the note comes back')),
+      );
+
+      await close(tester, app, lab);
+    });
+
+    testWidgets('12 — two devices, two fields: the other device\'s priority '
+        'and this one\'s title meet in the question', (tester) async {
+      final (app, session, lab) = await open(tester);
+      final todo = await synced(tester, app, session, 'Two fields');
+
+      await drive(tester, app, lab.differentFieldsOnTwoDevices());
+      unawaited(session.sync.service.sendNow());
+      await app.settleSync(tester);
+      await app.settle(tester);
+
+      expect(find.text('Changed here and elsewhere'), findsOneWidget);
+      expect(find.text('CHANGED'), findsNWidgets(2));
+      await tester.tap(find.text('Use server'));
+      await app.settleSync(tester);
+      expect(app.backend.records['todos/${todo.id}']!['priority'], 1);
+
+      await TestApp.letToastsGo(tester);
+      await close(tester, app, lab);
+    });
+
+    testWidgets('13 — a burst of edits with "send right after every change": '
+        'one request, carrying the last', (tester) async {
+      final (app, session, lab) = await open(tester);
+      final todo = await synced(tester, app, session, 'Burst');
+      app.backend.requests.clear();
+
+      await drive(tester, app, lab.burstOfEdits());
+      expect(session.sync.service.value.pushOnChange, isTrue);
+      await tester.pump(const Duration(milliseconds: 400));
+      await app.settleSync(tester);
+
+      expect(requestsFor(app, todo.id), ['PUT']);
+      expect(app.backend.records['todos/${todo.id}']!['title'], 'Burst 5');
+
+      await TestApp.letToastsGo(tester);
+      await close(tester, app, lab);
+    });
+
+    testWidgets('16 — many rows written elsewhere: Get changes pulls them in '
+        'pages, and another device takes them away again', (tester) async {
+      final (app, session, lab) = await open(tester);
+      app.backend.requests.clear();
+
+      await drive(tester, app, lab.writeManyElsewhere());
+      app.backend.requests.clear();
+      await drive(tester, app, session.sync.service.getChanges());
+
+      final pages = [
+        for (final request in app.backend.requests)
+          if (request.method == 'GET' && request.url.path == '/todos') request,
+      ];
+      expect(pages.length, greaterThanOrEqualTo(3));
+      expect(
+        (await TestApp.drive(tester, session.todos.getAll())).length,
+        LabCubit.manyRows,
+      );
+      expect(
+        session.sync.log.value.map((line) => line.message),
+        contains(startsWith('Pulled a page of 50 todos')),
+      );
+
+      await drive(tester, app, lab.deleteManyElsewhere());
+      await drive(tester, app, session.sync.service.getChanges());
+      expect(await TestApp.drive(tester, session.todos.getAll()), isEmpty);
+
+      await close(tester, app, lab);
+    });
+
+    testWidgets('17 — this device\'s clock a week ahead: the next sync reads '
+        'everything again', (tester) async {
+      final (app, session, lab) = await open(tester);
+      await drive(tester, app, session.sync.service.sync());
+      session.sync.log.clear();
+
+      lab.setClockAhead(ahead: true);
+      await drive(tester, app, session.sync.service.sync());
+      expect(
+        session.sync.log.value.map((line) => line.message),
+        contains(startsWith('Full resync: everything is read again')),
+      );
+
+      lab.setClockAhead(ahead: false);
+      session.sync.log.clear();
+      await drive(tester, app, session.sync.service.sync());
+      expect(
+        session.sync.log.value.map((line) => line.message),
+        isNot(contains(startsWith('Full resync'))),
+      );
+
+      await close(tester, app, lab);
+    });
   });
 }

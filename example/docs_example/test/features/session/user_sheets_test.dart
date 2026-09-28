@@ -2,10 +2,12 @@ import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/session/views/another_user_sheet_view.dart';
 import 'package:docs_example/features/session/views/forget_user_dialog_view.dart';
+import 'package:docs_example/features/session/views/user_sheet_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/docs_bundle.dart';
+import '../../helpers/stacking.dart';
 import '../../helpers/test_app.dart';
 
 /// The user menu's sheet and dialog are routes with URLs of their own,
@@ -36,8 +38,10 @@ void main() {
     await tester.tap(find.text('Another user…'));
     await app.settle(tester);
     expect(app.location.path, '/app/users/new');
+    // Over the user sheet, which stays under it.
     expect(app.coordinator.module.demoPath.stack, [
       isA<DemoTabsLayout>(),
+      UserSheetRoute(),
       AnotherUserSheetRoute(),
     ]);
 
@@ -49,8 +53,15 @@ void main() {
 
     await tester.enterText(inSheet(find.byType(TextField)), 'dora');
     await tester.tap(inSheet(find.widgetWithText(FilledButton, 'Sign in')));
+    // Both sheets close, each sliding away: the user sheet never vanishes
+    // under the other one while that one is still on screen.
+    await expectStaysUnder(
+      tester,
+      below: find.byType(UserSheetView),
+      above: find.byType(AnotherUserSheetView),
+    );
     await app.settle(tester);
-    await tester.pump(const Duration(seconds: 1)); // the sheet slides away
+    await tester.pump(const Duration(seconds: 1)); // the sheets slide away
     expect(app.session.value.userId, 'dora');
     expect(app.location.path, '/app/todos');
     expect(find.byType(AppSheetLayout), findsNothing);
@@ -98,6 +109,14 @@ void main() {
     expect(inDialog(find.text('Forget alice on this device?')), findsOneWidget);
 
     await tester.tap(inDialog(find.widgetWithText(FilledButton, 'Forget')));
+    // The dialog and the sheet under it close together, the sheet never
+    // vanishing under the dialog.
+    await expectStaysUnder(
+      tester,
+      below: find.byType(UserSheetView),
+      above: find.byType(AlertDialog),
+      frames: 10,
+    );
     await app.settle(tester);
     await tester.pump(const Duration(seconds: 1));
     expect(app.session.value.signedIn, isFalse);

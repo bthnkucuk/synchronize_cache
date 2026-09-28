@@ -28,6 +28,7 @@ void main() {
     String localTitle = 'Local Title',
     String serverTitle = 'Server Title',
     bool delete = false,
+    bool deletedThere = false,
   }) {
     final now = DateTime.now().toUtc();
     return Conflict(
@@ -49,9 +50,11 @@ void main() {
         'completed': true,
         'priority': 1,
         'updated_at': now.toIso8601String(),
+        if (deletedThere) 'deleted_at': now.toIso8601String(),
       },
       localTimestamp: now,
       serverTimestamp: now,
+      operationType: delete ? OpType.delete : OpType.upsert,
     );
   }
 
@@ -144,8 +147,8 @@ void main() {
   });
 
   group('a delete that meets an edit', () {
-    test('is told apart — an empty payload — and asks whether it goes or '
-        'comes back', () async {
+    test('is told apart — the conflict says it is a delete — and asks '
+        'whether it goes or comes back', () async {
       final answer = handler.resolve(conflict(delete: true));
 
       expect(handler.currentConflict!.isDelete, isTrue);
@@ -172,6 +175,68 @@ void main() {
       );
 
       expect(await answer, isA<AcceptServer>());
+    });
+  });
+
+  // App review 2026-09-28 #3: an edit that met a deletion on the other
+  // device was asked as a plain "changed here and elsewhere", and "Use
+  // server" made the todo vanish while "Use local" or a merge brought it
+  // back without a word.
+  group('an edit that meets a deletion on the other device', () {
+    test('is told apart — the server holds a tombstone — and says so in '
+        'the log', () async {
+      final answer = handler.resolve(conflict(deletedThere: true));
+
+      final info = handler.currentConflict!;
+      expect(info.isDelete, isFalse);
+      expect(info.isServerDeleted, isTrue);
+      expect(info.serverTodo.deletedAt, isNotNull);
+      expect(
+        lines(),
+        contains('You edited "Local Title" while another device deleted it'),
+      );
+
+      handler.resolveWithServer();
+      expect(await answer, isA<AcceptServer>());
+    });
+
+    test("keeping this device's version brings the todo back", () async {
+      final answer = handler.resolve(conflict(deletedThere: true));
+
+      handler.resolveWithLocal();
+
+      expect(await answer, isA<AcceptClient>());
+      expect(
+        lines(),
+        contains('Brought back: "Local Title", with this device\'s version'),
+      );
+    });
+
+    test('taking the other device\'s side lets the deletion stand, and the '
+        'edit goes', () async {
+      final answer = handler.resolve(conflict(deletedThere: true));
+
+      handler.resolveWithServer();
+
+      expect(await answer, isA<AcceptServer>());
+      expect(
+        lines(),
+        contains('Let "Local Title" go: deleted, as the other device did'),
+      );
+    });
+
+    test('a merge brings it back too: what goes out is not deleted', () async {
+      final answer = handler.resolve(conflict(deletedThere: true));
+      final info = handler.currentConflict!;
+
+      handler.resolveWithMerged(
+        info.localTodo.copyWith(priority: info.serverTodo.priority),
+      );
+
+      final merged = await answer as AcceptMerged;
+      expect(merged.mergedData['deleted_at'], isNull);
+      expect(merged.mergedData['priority'], 1);
+      expect(lines(), contains('Brought back with a merge: "Local Title"'));
     });
   });
 

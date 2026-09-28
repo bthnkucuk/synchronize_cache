@@ -3,6 +3,7 @@ import 'package:docs_example/database/database.dart';
 import 'package:docs_example/features/session/data/auth_client.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
+import 'package:docs_example/features/sync/cubit/sync_service.dart';
 import 'package:docs_example/features/sync/model/item_sync_state.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
@@ -158,7 +159,11 @@ void main() {
       await chip(phone, 'todos', created.id, becomes: ItemSyncStatus.conflict),
       ItemSyncStatus.conflict,
     );
-    expect(phone.sync.service.value.isSyncing, isTrue, reason: 'it waits');
+    // The run waits for her; nothing else does.
+    await until(
+      () => phone.sync.service.value.activity == SyncActivity.waiting,
+    );
+    expect(phone.sync.service.value.isSyncing, isFalse);
 
     conflicts.resolveWithMerged(
       info.serverTodo.copyWith(description: Value(info.localTodo.description)),
@@ -241,6 +246,104 @@ void main() {
     );
     final note = (await phone.notes.getById(created.id))!;
     expect((note.title, note.body), ('Shopping', 'Milk, bread'));
+  });
+
+  // App review 2026-09-28 #3: an edit that met a deletion made elsewhere.
+  group('an edit here that another device deleted', () {
+    Future<void> deleteOnTheLaptop(String kind, String id) async {
+      final laptopSync = laptop.sync.service;
+      if (kind == 'todos') {
+        await laptop.todos.delete((await laptop.todos.getById(id))!);
+      } else {
+        await laptop.notes.delete((await laptop.notes.getById(id))!);
+      }
+      await laptopSync.sendNow();
+      expect(backend.records['$kind/$id']!['deleted_at'], isNotNull);
+    }
+
+    test('a todo asks, and "bring it back" revives it on the server with '
+        'this device\'s edit', () async {
+      final created = await phone.todos.create(title: 'Call Ann');
+      await phone.sync.service.sync();
+      await laptop.sync.service.sync();
+      await deleteOnTheLaptop('todos', created.id);
+      await phone.todos.update(
+        (await phone.todos.getById(created.id))!,
+        title: 'Call Ann today',
+      );
+
+      final run = phone.sync.service.sendNow();
+      final conflicts = phone.sync.conflicts;
+      await until(() => conflicts.value.current != null);
+      final info = conflicts.value.current!;
+      expect(info.isServerDeleted, isTrue);
+      expect(info.isDelete, isFalse);
+      expect(info.localTodo.title, 'Call Ann today');
+
+      conflicts.resolveWithLocal();
+      await run;
+
+      final stored = backend.records['todos/${created.id}']!;
+      expect(stored['deleted_at'], isNull);
+      expect(stored['title'], 'Call Ann today');
+      expect((await phone.todos.getById(created.id))!.deletedAt, isNull);
+      expect(await phone.todos.getAll(), hasLength(1));
+      await laptop.sync.service.getChanges();
+      expect((await laptop.todos.getAll()).single.title, 'Call Ann today');
+    });
+
+    test('a todo let go stays deleted, here too', () async {
+      final created = await phone.todos.create(title: 'Call Ann');
+      await phone.sync.service.sync();
+      await laptop.sync.service.sync();
+      await deleteOnTheLaptop('todos', created.id);
+      await phone.todos.update(
+        (await phone.todos.getById(created.id))!,
+        title: 'Call Ann today',
+      );
+
+      final run = phone.sync.service.sendNow();
+      await until(() => phone.sync.conflicts.value.current != null);
+      phone.sync.conflicts.resolveWithServer();
+      await run;
+
+      expect(backend.records['todos/${created.id}']!['deleted_at'], isNotNull);
+      expect(await phone.todos.getAll(), isEmpty);
+      expect(await phone.db.takeOutbox(), isEmpty);
+    });
+
+    test('a note comes back by itself with the edit, and the log says it had '
+        'been deleted there', () async {
+      final created = await phone.notes.create(
+        title: 'Groceries',
+        body: 'Milk',
+      );
+      await phone.sync.service.sync();
+      await laptop.sync.service.sync();
+      await deleteOnTheLaptop('notes', created.id);
+      await phone.notes.update(
+        (await phone.notes.getById(created.id))!,
+        title: 'Shopping',
+      );
+
+      await phone.sync.service.sync();
+
+      expect(phone.sync.conflicts.value.hasConflicts, isFalse);
+      final stored = backend.records['notes/${created.id}']!;
+      expect(stored['deleted_at'], isNull);
+      expect(stored['title'], 'Shopping');
+      final note = (await phone.notes.getById(created.id))!;
+      expect((note.title, note.deletedAt), ('Shopping', null));
+      expect(await phone.notes.getAll(), hasLength(1));
+      expect(
+        phone.sync.log.value.map((entry) => entry.message),
+        contains(
+          'Note "Shopping" was deleted on another device while you edited it '
+          'here — the edit wins and the note comes back. Delete it again if '
+          'you still want it gone.',
+        ),
+      );
+    });
   });
 
   test('a user\'s pull brings only their own records', () async {

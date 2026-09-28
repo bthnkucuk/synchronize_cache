@@ -10,6 +10,7 @@ import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
+import 'package:docs_example/features/session/views/user_sheet_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
 import 'package:flutter/material.dart';
 import 'package:zenrouter/zenrouter.dart';
@@ -22,7 +23,8 @@ import 'package:zenrouter/zenrouter.dart';
 /// The dialog forgets the user itself, once it is closed: its URL can be
 /// opened by a link or a refresh, where nobody waits for the answer. Only
 /// for the signed-in user: a URL naming anybody else goes to the first tab
-/// ([SignedInUserOnlyRule]).
+/// ([SignedInUserOnlyRule]). Asked from the user sheet, it lies over that
+/// sheet: "Cancel" comes back to it, "Forget" closes both.
 final class ForgetUserDialogRoute extends AppRoute
     with RequiresSignIn, StackedRoute, RouteDialog {
   new({required this.userId});
@@ -57,13 +59,19 @@ final class ForgetUserDialogRoute extends AppRoute
   Uri toUri() =>
       appLocation(DemoRouteId.forgetUser, pathParameters: {'id': userId});
 
-  /// Closes the dialog with `true`, then forgets the user.
+  /// Closes the dialog with `true` — and the user sheet it was asked from —
+  /// then forgets the user.
   Future<void> confirm(AppCoordinator coordinator) async {
-    await coordinator.pop(true);
+    await closeWith(
+      coordinator,
+      result: true,
+      alsoClose: (below) => below is UserSheetRoute,
+    );
     await DI.session.forget(userId);
   }
 
-  /// Closes the dialog with `false`: the user stays.
+  /// Closes the dialog with `false`: the user stays, and the sheet it was
+  /// asked from, if any, is back.
   Future<void> cancel(AppCoordinator coordinator) => coordinator.pop(false);
 
   @override

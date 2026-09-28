@@ -133,4 +133,33 @@ void main() {
     service.say(const SyncServiceState());
     expect(withService.value.health, SyncHealth.online);
   });
+
+  // App review 2026-09-28 #9: a run that waited for the user's answer said
+  // "Syncing" for as long as nobody answered.
+  test('a run that waits for the user\'s decision says so, and is not '
+      'Syncing', () async {
+    final service = _Service();
+    final withService = SyncStatusCubit(
+      events: events.stream,
+      link: link,
+      queued: const Stream.empty(),
+      sync: () async => const SyncStats(),
+      service: service,
+    );
+    addTearDown(service.close);
+    addTearDown(withService.close);
+
+    service.say(const SyncServiceState(activity: SyncActivity.waiting));
+
+    expect(withService.value.health, SyncHealth.decision);
+    expect(withService.value.label, 'Needs you');
+    expect(
+      withService.value.detail,
+      'A todo changed here and on another device: the sync waits for your '
+      'decision',
+    );
+
+    service.say(const SyncServiceState(activity: SyncActivity.syncing));
+    expect(withService.value.health, SyncHealth.syncing);
+  });
 }

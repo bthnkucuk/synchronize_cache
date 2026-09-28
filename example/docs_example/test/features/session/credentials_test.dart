@@ -126,7 +126,11 @@ void main() {
         'one', () async {
       final credentials = UserCredentials(userId: 'alice', auth: auth);
       await credentials.renew();
-      final client = AuthorizedClient(credentials, inner: backend.client);
+      final client = AuthorizedClient(
+        credentials,
+        backendUrl: Uri.parse('http://backend.test'),
+        inner: backend.client,
+      );
       backend.tokens.remove(credentials.token);
 
       final refused = await client.get(
@@ -143,7 +147,11 @@ void main() {
 
     test('without a token it sends none, and the 401 signs in', () async {
       final credentials = UserCredentials(userId: 'alice', auth: auth);
-      final client = AuthorizedClient(credentials, inner: backend.client);
+      final client = AuthorizedClient(
+        credentials,
+        backendUrl: Uri.parse('http://backend.test'),
+        inner: backend.client,
+      );
 
       final refused = await client.get(Uri.parse('http://backend.test/todos'));
 
