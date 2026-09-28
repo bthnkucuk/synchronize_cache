@@ -76,6 +76,7 @@ void main() {
       expect(json, {
         'id': 'test-id',
         'user_id': null,
+        'device_id': null,
         'title': 'Test Todo',
         'description': null,
         'completed': false,

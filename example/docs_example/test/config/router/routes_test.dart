@@ -1,6 +1,8 @@
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/sticky_query.dart';
+import 'package:docs_example/features/cases/views/case_preferences_sheet_view.dart';
+import 'package:docs_example/features/cases/views/cases_lab_view.dart';
 import 'package:docs_example/features/demo/views/close_tab_dialog_view.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
@@ -38,6 +40,7 @@ import 'package:docs_example/features/sync/views/item_sync_sheet_view.dart';
 import 'package:docs_example/features/sync/views/sync_discard_dialog_view.dart';
 import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
 import 'package:docs_example/features/sync_log/views/sync_log_view.dart';
+import 'package:docs_example/features/sync_log/views/sync_run_sheet_view.dart';
 import 'package:docs_example/features/todos/views/todo_conflict_dialog_view.dart';
 import 'package:docs_example/features/todos/views/todo_delete_dialog_view.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
@@ -61,7 +64,7 @@ void main() {
   group('the manifest', () {
     test('is composed of one fragment per feature, and validates', () {
       final manifest = AppRouteModule.manifest;
-      expect(manifest.routes, hasLength(45));
+      expect(manifest.routes, hasLength(48));
       expect(manifest.layouts, hasLength(6));
       // The composed codec scopes each id by its fragment: the graph goes
       // through JSON and comes back the same.
@@ -204,7 +207,21 @@ void main() {
       '/app/lab/search': isA<SearchLabRoute>(),
       '/app/lab/search/new': isA<LabNewItemSheetRoute>(),
       '/app/lab/users': isA<UsersLabRoute>(),
+      '/app/lab/cases': isA<CasesLabRoute>(),
+      '/app/lab/cases/preferences': isA<CasePreferencesSheetRoute>(),
       '/app/sync-log': isA<SyncLogTab>(),
+      '/app/sync-log/0192f0c4-7b1e-7cc3-9a52-1c2d3e4f5a6b':
+          isA<SyncRunSheetRoute>().having(
+            (r) => r.runId,
+            'runId',
+            '0192f0c4-7b1e-7cc3-9a52-1c2d3e4f5a6b',
+          ),
+      '/app/sync-log/0192f0c4-7b1e-7cc3-9a52-1c2d3e4f5a6b?op=3':
+          isA<SyncRunSheetRoute>().having(
+            (r) => SyncRunSheetRoute.pageOf(r.queries),
+            'page',
+            2,
+          ),
       '/logs': isA<LogsRoute>(),
       '/logs?q=cursor&levels=error+warning&types=sync&since=1h&order=oldest&page=2':
           isA<LogsRoute>()

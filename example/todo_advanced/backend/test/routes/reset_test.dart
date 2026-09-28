@@ -5,9 +5,11 @@ import 'package:dart_frog/dart_frog.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:test/test.dart';
 import 'package:todo_advanced_backend/auth/authentication.dart';
+import 'package:todo_advanced_backend/models/case_record.dart';
 import 'package:todo_advanced_backend/models/note.dart';
 import 'package:todo_advanced_backend/models/todo.dart';
 import 'package:todo_advanced_backend/repositories/attachment_store.dart';
+import 'package:todo_advanced_backend/repositories/case_record_repository.dart';
 import 'package:todo_advanced_backend/repositories/note_repository.dart';
 import 'package:todo_advanced_backend/repositories/todo_repository.dart';
 import 'package:todo_advanced_backend/services/simulation_service.dart';
@@ -20,6 +22,7 @@ void main() {
   late TodoRepository todos;
   late NoteRepository notes;
   late AttachmentStore attachments;
+  late CaseRecords cases;
   late SimulationService simulations;
   late _MockRequestContext context;
 
@@ -27,11 +30,13 @@ void main() {
     todos = TodoRepository();
     notes = NoteRepository();
     attachments = AttachmentStore();
-    simulations = SimulationService(todos, notes, attachments);
+    cases = CaseRecords();
+    simulations = SimulationService(todos, notes, attachments, cases);
     context = _MockRequestContext();
     when(() => context.read<TodoRepository>()).thenReturn(todos);
     when(() => context.read<NoteRepository>()).thenReturn(notes);
     when(() => context.read<AttachmentStore>()).thenReturn(attachments);
+    when(() => context.read<CaseRecords>()).thenReturn(cases);
     when(() => context.read<SimulationService>()).thenReturn(simulations);
     when(() => context.read<AuthenticatedUser?>()).thenReturn(null);
   });
@@ -46,12 +51,21 @@ void main() {
       Note(id: '$user-note', userId: user, title: 'Note', updatedAt: now),
     );
     attachments.put('$user-note', 'The transcript.');
+    cases['tags']!.create(
+      CaseRecord(
+        id: '$user-tag',
+        userId: user,
+        fields: const {'name': 'work'},
+        updatedAt: now,
+      ),
+    );
     simulations.failNextWrites(user: user, status: 503);
   }
 
   bool hasData(String user) =>
       todos.list(userId: user, includeDeleted: true).isNotEmpty ||
       notes.list(userId: user, includeDeleted: true).isNotEmpty ||
+      cases['tags']!.list(userId: user, includeDeleted: true).isNotEmpty ||
       attachments.get('$user-note') != null ||
       simulations.armedFor(user).isNotEmpty;
 
@@ -80,10 +94,12 @@ void main() {
       'user': 'alice',
       'todos': 1,
       'notes': 1,
+      'cases': 1,
     });
     expect(hasData('alice'), isFalse);
     expect(todos.get('bob-todo'), isNotNull);
     expect(notes.get('bob-note'), isNotNull);
+    expect(cases['tags']!.get('bob-tag'), isNotNull);
     expect(attachments.get('bob-note'), 'The transcript.');
     expect(simulations.armedFor('bob'), contains('fail_writes'));
   });

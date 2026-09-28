@@ -1,0 +1,668 @@
+import 'package:flutter/foundation.dart' show immutable;
+
+/// A family of cases: one part of the sync packages.
+enum CaseFamily {
+  conflicts('Conflicts', 'One table per strategy, and the rest of a conflict'),
+  outbox(
+    'Writing and the outbox',
+    'What a local write queues, and how it goes',
+  ),
+  pulling('Pulling', 'Pages, cursors, tombstones, full resyncs'),
+  live('Live updates', 'The wake listener over the backend\'s /ws'),
+  failures('Failures', 'What fails, what waits, what costs an attempt'),
+  users('Users', 'A database per user on each device'),
+  search('Search', 'search_engine over the same tables'),
+  missing('Not here yet', 'Features without a case, and why');
+
+  const new(this.title, this.subtitle);
+
+  final String title;
+  final String subtitle;
+}
+
+/// Where a case is run in the demo.
+enum CasePlace {
+  /// On the Cases page itself: a card with its own buttons.
+  here,
+
+  /// A card of the Lab: an experiment, by its number.
+  experiment,
+
+  /// The Sync scenarios page: a scenario, by its id.
+  syncScenarios,
+
+  /// The Users lab.
+  usersLab,
+
+  /// The Search lab.
+  searchLab,
+
+  /// The Search tab.
+  searchTab,
+
+  /// The sync panel (the status pill).
+  syncPanel,
+
+  /// Nowhere: the case says why.
+  nowhere,
+}
+
+/// One case of the catalogue: a feature of the sync packages, the API that
+/// does it, where it runs in the demo, what the sync log's run says about
+/// it, and the code to read — `docs/cases.md` tells the same, under
+/// [heading].
+@immutable
+final class SyncCase {
+  const new({
+    required this.id,
+    required this.family,
+    required this.title,
+    required this.feature,
+    required this.api,
+    required this.place,
+    required this.steps,
+    required this.log,
+    required this.code,
+    this.at,
+  });
+
+  /// `C3`: the family's letter and a number — stable, for links.
+  final String id;
+  final CaseFamily family;
+  final String title;
+
+  /// What the feature does, in a sentence.
+  final String feature;
+
+  /// The package API it demonstrates.
+  final String api;
+  final CasePlace place;
+
+  /// The experiment's number or the scenario's id, for [place]s that have
+  /// one.
+  final String? at;
+
+  /// How to run it, in words.
+  final String steps;
+
+  /// What the sync log shows of it.
+  final String log;
+
+  /// The file to read.
+  final String code;
+
+  /// Its heading in `docs/cases.md`.
+  String get heading => '$id $title';
+}
+
+/// Every case, in the order of `docs/cases.md`.
+const syncCases = <SyncCase>[
+  // --- Conflicts
+  SyncCase(
+    id: 'C1',
+    family: CaseFamily.conflicts,
+    title: 'manual: the todos ask you',
+    feature:
+        'A conflict is handed to the app, which asks the user and answers '
+        'with a resolution.',
+    api:
+        'ConflictStrategy.manual, conflictResolver, AcceptServer / '
+        'AcceptClient / AcceptMerged / DeferResolution',
+    place: CasePlace.experiment,
+    at: '5',
+    steps:
+        'Lab, experiment 5: "Another device edits a todo", then edit the same '
+        'todo here and press Send now. The dialog asks.',
+    log:
+        'One page: the edit sent, the other device\'s version, your answer, '
+        'and field by field who won — "you changed it here — your choice '
+        'keeps it".',
+    code: 'lib/features/sync/cubit/conflict_handler.dart',
+  ),
+  SyncCase(
+    id: 'C2',
+    family: CaseFamily.conflicts,
+    title: 'autoPreserve: the notes merge by themselves',
+    feature:
+        'Both versions are merged field by field: the fields this device '
+        'changed from here, every other field from the server.',
+    api: 'ConflictUtils.preservingMerge, MergeInfo, changedFields',
+    place: CasePlace.experiment,
+    at: '5',
+    steps:
+        'Lab, experiment 5: "Another device edits a note" (its body), then '
+        'change the note\'s title here and press Send now.',
+    log:
+        'title: yours — you changed it here; body: server — changed by the '
+        'other device, not here.',
+    code: 'lib/features/sync/data/notes_conflict_policy.dart',
+  ),
+  SyncCase(
+    id: 'C3',
+    family: CaseFamily.conflicts,
+    title: 'serverWins: the tags the server keeps',
+    feature:
+        'On a conflict the server\'s version replaces this device\'s edit, '
+        'every field of it, and the queued edit is dropped.',
+    api: "TableConflictConfig(strategy: ConflictStrategy.serverWins)",
+    place: CasePlace.here,
+    steps:
+        'Cases, serverWins: Set up, Rename here, Another device renames it, '
+        'Send now.',
+    log:
+        'name: server — "you changed it here, but serverWins keeps the '
+        'server\'s"; the row here reads as the other device wrote it.',
+    code: 'lib/features/cases/data/case_sync.dart',
+  ),
+  SyncCase(
+    id: 'C4',
+    family: CaseFamily.conflicts,
+    title: "clientWins: this device's preferences",
+    feature:
+        'On a conflict this device\'s version is forced onto the server '
+        '(X-Force-Update), every field of it — a change made elsewhere to '
+        'another field is overwritten.',
+    api:
+        'ConflictStrategy.clientWins, forcePush, X-Idempotency-Key '
+        '{opId}:force:{fingerprint}',
+    place: CasePlace.here,
+    steps:
+        'Cases, clientWins: Set up, Edit (a sheet), Another device changes '
+        'them, Send now.',
+    log:
+        'Every field: yours; the other device\'s change to theme and '
+        'notifications "is overwritten — the price of this strategy"; the '
+        'forced push and its key.',
+    code: 'lib/features/cases/data/case_sync.dart',
+  ),
+  SyncCase(
+    id: 'C5',
+    family: CaseFamily.conflicts,
+    title: 'lastWriteWins: a reading position, and the clocks',
+    feature:
+        'The later write wins, whole — later by the clocks: the edit\'s time '
+        'on the device that made it against the server\'s time of its '
+        'version. A device whose clock runs behind loses with a later edit.',
+    api:
+        'ConflictStrategy.lastWriteWins, Conflict.localTimestamp / '
+        'serverTimestamp, SyncWriter(clock:), SyncConfig(clock:)',
+    place: CasePlace.here,
+    steps:
+        'Cases, lastWriteWins: set this device\'s clock (2 h behind, on '
+        'time, 2 h ahead), Read 10 pages here, Another device turns pages, '
+        'Send now.',
+    log:
+        'Both times side by side and the verdict: "The server\'s is later, '
+        'so its version wins, whole" — or this device\'s, forced.',
+    code: 'lib/features/cases/data/case_repository.dart',
+  ),
+  SyncCase(
+    id: 'C6',
+    family: CaseFamily.conflicts,
+    title: 'merge: a tally both devices add to',
+    feature:
+        'The table\'s own merge function decides, field by field, and the '
+        'result is forced onto the server. Each device counts in its own '
+        'slot, the merge keeps every slot\'s higher count: no increment is '
+        'lost.',
+    api: 'ConflictStrategy.merge, TableConflictConfig.mergeFunction',
+    place: CasePlace.here,
+    steps: 'Cases, merge: Set up, +1 here, Another device +2, Send now.',
+    log: 'counts: merged — "A 1" and "A 0 · LAB 2" became "A 1 · LAB 2".',
+    code: 'lib/features/cases/data/case_sync.dart',
+  ),
+  SyncCase(
+    id: 'C7',
+    family: CaseFamily.conflicts,
+    title: 'deleted here, changed elsewhere',
+    feature:
+        'A delete based on an old version meets an edit: the merging '
+        'strategies keep the edit (an edit beats a delete), the dialog asks.',
+    api: 'Conflict.isDelete, DeleteOp, AcceptServer / AcceptClient',
+    place: CasePlace.experiment,
+    at: '9',
+    steps: 'Lab, experiment 9: "Edit elsewhere, delete here", then Send now.',
+    log: 'deleted: here yes, server no — and who won the row.',
+    code: 'lib/features/sync/cubit/conflict_handler.dart',
+  ),
+  SyncCase(
+    id: 'C8',
+    family: CaseFamily.conflicts,
+    title: 'changed here, deleted elsewhere',
+    feature:
+        'An edit meets a tombstone: the server answers with the deleted '
+        'record, and the strategy decides whether the row comes back.',
+    api: 'Conflict.isServerDeleted, Conflict.serverDeletedAt',
+    place: CasePlace.experiment,
+    at: '6',
+    steps:
+        'Edit a todo with the connection off (experiment 1), press '
+        '"Another device deletes a todo" (experiment 6), switch the '
+        'connection on and press Send now.',
+    log:
+        '"meanwhile the Lab\'s other device had deleted this todo", and '
+        'deleted: who won.',
+    code: 'lib/features/sync_log/model/run_story.dart',
+  ),
+  SyncCase(
+    id: 'C9',
+    family: CaseFamily.conflicts,
+    title: 'a decision left for later',
+    feature:
+        'A conflict nobody answers stays queued and asks again at the next '
+        'sync — also after a restart.',
+    api:
+        'DeferResolution, SyncEngine.getUnresolvedConflicts / '
+        'resumeConflicts, OutboxEntry.hasUnresolvedConflict',
+    place: CasePlace.experiment,
+    at: '5',
+    steps:
+        'Start C1, and sign out while the dialog asks: the conflict is '
+        'deferred, and the next Send now asks again.',
+    log: '"Conflict — left for later": nobody decided.',
+    code: 'lib/features/sync/cubit/conflict_handler.dart',
+  ),
+  // --- The outbox
+  SyncCase(
+    id: 'W1',
+    family: CaseFamily.outbox,
+    title: 'a write and its operation in one transaction',
+    feature:
+        'A local write and the operation that sends it are stored together, '
+        'or neither is.',
+    api:
+        'SyncWriter.forTable → insertAndEnqueue, replaceAndEnqueue, '
+        'writeAndEnqueueDelete',
+    place: CasePlace.experiment,
+    at: '1',
+    steps:
+        'Switch the connection off (experiment 1) and add a todo: its chip '
+        'says "Only on this device". Switch it on, press Send now.',
+    log: '"Created on the server", with every field it was created with.',
+    code: 'lib/features/todos/data/todo_repository.dart',
+  ),
+  SyncCase(
+    id: 'W2',
+    family: CaseFamily.outbox,
+    title: 'edits coalesce into one operation',
+    feature:
+        'Edits of one row that no push has taken yet fold into its queued '
+        'operation: three edits before a sync are one request.',
+    api:
+        'SyncWriter(coalesce: true), enqueueCoalescing, '
+        'watchPendingPushCount',
+    place: CasePlace.experiment,
+    at: '7',
+    steps: 'Lab, experiment 7: "Edit twice, then send".',
+    log:
+        'One page, "Sent and accepted", the edit of every field the edits '
+        'changed — one request.',
+    code: 'lib/features/sync/data/edit_writer.dart',
+  ),
+  SyncCase(
+    id: 'W3',
+    family: CaseFamily.outbox,
+    title: 'the fields a change names',
+    feature:
+        'Every operation says which fields it changed: what a merge is '
+        'decided by, and what a queued edit keeps when it is re-based onto '
+        'a newer version.',
+    api: 'UpsertOp.changedFields, ChangedFieldsTracker, rebaseQueuedOutboxOps',
+    place: CasePlace.experiment,
+    at: '5',
+    steps: 'Run C2: only the title is this device\'s change.',
+    log: '"This device changed title and sent that edit" — the fields sent.',
+    code: 'lib/features/notes/data/note_repository.dart',
+  ),
+  SyncCase(
+    id: 'W4',
+    family: CaseFamily.outbox,
+    title: 'send right after every change',
+    feature:
+        'Every write starts a short timer; a burst of writes is one push '
+        'of that kind.',
+    api:
+        'SyncConfig.pushOnEnqueue, enqueuePushDebounce, '
+        'SyncEngine.setPushOnEnqueue, SyncTrigger.enqueue',
+    place: CasePlace.syncPanel,
+    steps:
+        'Sync panel: switch on "Send right after every change", then tick a '
+        'todo.',
+    log: 'A run named "Sent after a change".',
+    code: 'lib/features/sync/cubit/sync_service.dart',
+  ),
+  SyncCase(
+    id: 'W5',
+    family: CaseFamily.outbox,
+    title: 'automatic sync',
+    feature: 'A timer runs a sync every interval while the app is open.',
+    api: 'SyncEngine.startAuto, SyncTrigger.auto',
+    place: CasePlace.syncPanel,
+    steps: 'Sync panel: switch on automatic sync, pick an interval.',
+    log: 'Runs named "Automatic sync".',
+    code: 'lib/features/sync/cubit/sync_service.dart',
+  ),
+  SyncCase(
+    id: 'W6',
+    family: CaseFamily.outbox,
+    title: 'a failed send is retried by itself',
+    feature:
+        'With push-on-change on, a send that failed for want of a '
+        'connection is tried again, backing off.',
+    api:
+        'SyncTrigger.retry, SyncConfig.backoffMin / backoffMax, '
+        'OutboxEntry.nextAttemptAt',
+    place: CasePlace.experiment,
+    at: '1',
+    steps:
+        'Switch on "Send right after every change", switch the connection '
+        'off (experiment 1), tick a todo; switch the connection on.',
+    log: 'Runs named "Retry after a failure", until one gets through.',
+    code: 'lib/features/sync/cubit/sync_service.dart',
+  ),
+  SyncCase(
+    id: 'W7',
+    family: CaseFamily.outbox,
+    title: 'a change the server keeps refusing gets stuck',
+    feature:
+        'An operation refused for its own fault uses up its retry budget and '
+        'is not sent any more, until it is retried or discarded.',
+    api:
+        'SyncConfig.maxOutboxTryCount, getStuckOperations, '
+        'retryStuckOperations, dropStuckOperations',
+    place: CasePlace.experiment,
+    at: '4',
+    steps:
+        'Lab, experiment 4: poison the first todo, edit it, press Send now '
+        'five times; then Retry or Discard from its chip.',
+    log: '"attempt 3 of 5", then "Stuck: out of attempts".',
+    code: 'lib/features/sync/views/item_sync_sheet_view.dart',
+  ),
+  SyncCase(
+    id: 'W8',
+    family: CaseFamily.outbox,
+    title: 'a forced push has a key of its own',
+    feature:
+        'A resolution forced onto the server carries its own idempotency '
+        'key, so a server that replays answers by key cannot replay the '
+        '409.',
+    api: 'X-Force-Update, X-Force-Delete, X-Idempotency-Key',
+    place: CasePlace.here,
+    steps: 'Run C4 or C6.',
+    log: '"forced onto the server (X-Force-Update, key …:force:…)".',
+    code: 'lib/features/sync_log/data/sync_wire.dart',
+  ),
+  // --- Pulling
+  SyncCase(
+    id: 'P1',
+    family: CaseFamily.pulling,
+    title: 'many rows arrive page by page',
+    feature:
+        'A pull asks for a page at a time; every stored page moves the '
+        'cursor (updatedSince + afterId), so ties of a timestamp are never '
+        'skipped.',
+    api:
+        'SyncConfig.pageSize, PullPage.nextPageToken, cursors, '
+        'PullPageProcessedEvent',
+    place: CasePlace.here,
+    steps: 'Cases, many pages: "Another device adds 1,200 tags", Get changes.',
+    log: '"Pulled page by page — tags: 500 · 500 · 200".',
+    code: 'lib/features/cases/views/cases_lab_view.dart',
+  ),
+  SyncCase(
+    id: 'P2',
+    family: CaseFamily.pulling,
+    title: 'an interrupted pull goes on where it stopped',
+    feature:
+        'A pull cut off after a page has stored that page and moved its '
+        'cursor; the next one asks for what follows.',
+    api: 'cursors, fullResyncRun (resumable)',
+    place: CasePlace.here,
+    steps:
+        'Cases, many pages: arm "cut after the first page", add the rows, '
+        'Get changes twice.',
+    log: 'The first run fails after one page; the second pulls the rest.',
+    code: 'lib/features/cases/views/cases_lab_view.dart',
+  ),
+  SyncCase(
+    id: 'P3',
+    family: CaseFamily.pulling,
+    title: 'a delete elsewhere arrives as a tombstone',
+    feature:
+        'A pull brings deleted rows with their deleted_at, so a delete '
+        'reaches every device.',
+    api: 'includeDeleted, deleted_at',
+    place: CasePlace.experiment,
+    at: '6',
+    steps: 'Lab, experiment 6, then Get changes.',
+    log: '"Deleted by the Lab\'s other device".',
+    code: 'lib/features/todos/data/todo_repository.dart',
+  ),
+  SyncCase(
+    id: 'P4',
+    family: CaseFamily.pulling,
+    title: 'a row the app cannot read is skipped',
+    feature:
+        'One unreadable row does not stop its kind: it is reported and '
+        'skipped, the page is stored, the cursor moves on.',
+    api: 'SyncConfig.skipInvalidPulledRows, ParseException',
+    place: CasePlace.syncScenarios,
+    at: 'K1-13',
+    steps: 'Sync scenarios, K1-13.',
+    log: 'A "Skipped" page with the reason.',
+    code: 'lib/features/lab/data/scenarios/sync_scenarios.dart',
+  ),
+  SyncCase(
+    id: 'P5',
+    family: CaseFamily.pulling,
+    title: 'a full resync',
+    feature:
+        'Every row read again, from the start of each kind: asked for, or '
+        'due (the first sync of a database, then every seven days); '
+        'resumable.',
+    api:
+        'SyncEngine.fullResync / fullResyncRun, fullResyncInterval, '
+        'FullResyncStarted(reason)',
+    place: CasePlace.syncPanel,
+    steps: 'Sync panel: Full resync. Or sign in as a new user and sync.',
+    log: '"Full resync", or "Sync · full resync" when it was due.',
+    code: 'lib/features/sync/cubit/sync_service.dart',
+  ),
+  SyncCase(
+    id: 'P6',
+    family: CaseFamily.pulling,
+    title: 'a pull over a change still queued here',
+    feature:
+        'The pull writes the server\'s version over the row; the queued '
+        'change stays and meets it as a conflict at the next push.',
+    api: 'pull upsert, the outbox',
+    place: CasePlace.experiment,
+    at: '5',
+    steps:
+        'Edit a todo with the connection off, press "Another device edits a '
+        'todo", switch on, press Get changes — not Send now.',
+    log: '"This device still had a change of it queued…".',
+    code: 'lib/features/sync_log/data/sync_wire.dart',
+  ),
+  // --- Live updates
+  SyncCase(
+    id: 'L1',
+    family: CaseFamily.live,
+    title: 'a change on another device arrives in a second',
+    feature: 'The backend says which kind changed; the app pulls that kind.',
+    api: 'SocketWakeListener.channel, WebSocketWakeChannel, SyncTrigger.wake',
+    place: CasePlace.syncPanel,
+    steps: 'Open the demo in a second tab with ?device=B; change a todo there.',
+    log: 'A run named "Live update".',
+    code: 'lib/features/sync/cubit/live_updates.dart',
+  ),
+  SyncCase(
+    id: 'L2',
+    family: CaseFamily.live,
+    title: 'a burst of changes is one pull',
+    feature:
+        'Wakes are collected for a moment, then one pull runs per kind; '
+        'wakes during it cause exactly one more.',
+    api: 'SocketWakeListener(debounce:), onWake',
+    place: CasePlace.here,
+    steps: 'Cases, a burst: "Another device makes 5 changes at once".',
+    log: 'One or two "Live update" runs for the five rows, not five.',
+    code: 'lib/features/sync/cubit/live_updates.dart',
+  ),
+  SyncCase(
+    id: 'L3',
+    family: CaseFamily.live,
+    title: 'a reconnect catches up',
+    feature: 'After every (re)connect one pull of every kind catches up.',
+    api: 'SocketWakeListener catchUp',
+    place: CasePlace.experiment,
+    at: '1',
+    steps: 'Switch the connection off and on again (experiment 1).',
+    log: 'A "Live update" run of every kind after the reconnect.',
+    code: 'lib/features/sync/cubit/live_updates.dart',
+  ),
+  // --- Failures
+  SyncCase(
+    id: 'F1',
+    family: CaseFamily.failures,
+    title: 'no connection',
+    feature:
+        'A failure that is not the change\'s fault costs no attempt: it '
+        'waits, however long.',
+    api: 'SyncErrorInfo.isEnvironmental, NetworkException',
+    place: CasePlace.experiment,
+    at: '1',
+    steps: 'Lab, experiment 1.',
+    log: '"Not sent: waiting … costs no attempt".',
+    code: 'lib/features/sync/data/switchable_client.dart',
+  ),
+  SyncCase(
+    id: 'F2',
+    family: CaseFamily.failures,
+    title: 'an expired sign-in',
+    feature:
+        'A 401 is renewed once in the request and never counted against '
+        'the change.',
+    api: 'RestTransport(refreshToken:), AuthorizedClient',
+    place: CasePlace.experiment,
+    at: '2',
+    steps: 'Lab, experiment 2.',
+    log: 'The attempt\'s HTTP 401 and that it costs nothing.',
+    code: 'lib/features/session/data/authorized_client.dart',
+  ),
+  SyncCase(
+    id: 'F3',
+    family: CaseFamily.failures,
+    title: 'a server that is down, or slow',
+    feature:
+        'A 5xx is retried with backoff; a request past its timeout is '
+        'aborted and retried.',
+    api: 'RestTransport(maxRetries, backoffMin/Max, requestTimeout)',
+    place: CasePlace.experiment,
+    at: '3',
+    steps: 'Lab, experiments 3 and 8.',
+    log: '"It took 2 requests: … first, then a retry got through".',
+    code: 'lib/features/sync/cubit/sync_service.dart',
+  ),
+  SyncCase(
+    id: 'F4',
+    family: CaseFamily.failures,
+    title: 'what a server can answer',
+    feature:
+        'A 409 without the record is an error, a 404 edit stays queued, an '
+        'id is one URL segment.',
+    api: 'PushConflict, PushNotFound, TransportException',
+    place: CasePlace.syncScenarios,
+    at: 'K1-8',
+    steps: 'Sync scenarios: K1-8, K2-48, K1-4.',
+    log: 'Scenario evidence.',
+    code: 'lib/features/lab/data/scenarios/sync_scenarios.dart',
+  ),
+  // --- Users
+  SyncCase(
+    id: 'U1',
+    family: CaseFamily.users,
+    title: 'a database per user on each device',
+    feature:
+        'Every user has a database of their own; a switch costs no pull, '
+        'and one user\'s queued changes wait for them.',
+    api: 'one SyncEngine per user database',
+    place: CasePlace.usersLab,
+    steps: 'Users lab, U1–U5.',
+    log: 'Each user\'s log is their own.',
+    code: 'lib/features/session/data/session.dart',
+  ),
+  // --- Search
+  SyncCase(
+    id: 'S1',
+    family: CaseFamily.search,
+    title: 'every write indexed, whoever made it',
+    feature:
+        'SQLite triggers queue every write — a pull, a resolution, this '
+        'device — and the engine indexes it.',
+    api: 'Searchable, SearchableTable.of, SearchEngine.results',
+    place: CasePlace.searchTab,
+    steps: 'Search for a todo another device changed.',
+    log: '—',
+    code: 'lib/features/search/data/app_search.dart',
+  ),
+  SyncCase(
+    id: 'S2',
+    family: CaseFamily.search,
+    title: 'text that is not in the row',
+    feature:
+        'A content callback downloads a note\'s attachment; failures are '
+        'retried, the document is never withheld.',
+    api: 'SearchableTable.of(content:), SearchRetryLater, contentTimeout',
+    place: CasePlace.searchLab,
+    steps: 'Search lab: the attachments card; scenario S3.',
+    log: '—',
+    code: 'lib/features/search/data/attachment_text.dart',
+  ),
+  SyncCase(
+    id: 'S3',
+    family: CaseFamily.search,
+    title: 'rebuild, verify, stuck documents',
+    feature:
+        'A rebuild is built beside the live index and swapped in; verify '
+        'finds damage; documents that keep failing are stuck.',
+    api: 'SearchEngine.rebuild / verify / optimize, getStuckDocuments',
+    place: CasePlace.searchLab,
+    steps: 'Search lab: Rebuild, Verify; the stuck card.',
+    log: '—',
+    code: 'lib/features/lab/cubit/search_lab_runner.dart',
+  ),
+  SyncCase(
+    id: 'S4',
+    family: CaseFamily.search,
+    title: 'scopes, #tags and foldings',
+    feature:
+        'A search narrowed to channels by chips or #tags; "sehir" finds '
+        '"şehir", "igdir" finds "Iğdır".',
+    api: 'scopesOf, parseScopeTags, SearchConfig.foldings / queryVariants',
+    place: CasePlace.searchTab,
+    steps: 'Search tab: #destek sunucu; sehir.',
+    log: '—',
+    code: 'lib/features/search/cubit/search_cubit.dart',
+  ),
+  // --- Not here yet
+  SyncCase(
+    id: 'X1',
+    family: CaseFamily.missing,
+    title: 'what has no case yet',
+    feature:
+        'Batch push and push concurrency (the backend has no /batch), '
+        'Retry-After (the backend never sends it), socket.io (no socket.io '
+        'server), the lifecycle and network handlers, composite keys and '
+        'foreign-key children (a schema of their own), purgeOlderThan '
+        '(destructive), failedKinds and short queries.',
+    api:
+        'enableBatch, pushConcurrency, AppLifecycleSyncHandler, '
+        'NetworkSyncHandler, entityIdColumn, purgeOlderThan, failedKinds, '
+        'minQueryLength',
+    place: CasePlace.nowhere,
+    steps: '—',
+    log: '—',
+    code: 'docs/cases.md',
+  ),
+];

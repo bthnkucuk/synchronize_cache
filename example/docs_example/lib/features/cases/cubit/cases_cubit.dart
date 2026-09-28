@@ -1,0 +1,415 @@
+import 'dart:async';
+
+import 'package:bloc_signals/bloc_signals.dart';
+import 'package:docs_example/core/message/message.dart';
+import 'package:docs_example/database/database.dart';
+import 'package:docs_example/features/cases/data/case_repository.dart';
+import 'package:docs_example/features/cases/data/case_sync.dart';
+import 'package:docs_example/features/lab/data/lab_actions.dart';
+import 'package:docs_example/features/lab/failures/lab_message.dart';
+import 'package:docs_example/features/sync/cubit/sync_service.dart';
+import 'package:flutter/foundation.dart' show immutable, listEquals;
+import 'package:signals_core/signals_core.dart' show SignalOptions;
+
+/// What the runnable cases stand on: the records of the four strategy
+/// cases as this device has them, this device's clock, and what a button
+/// is doing.
+@immutable
+final class CasesState {
+  const new({
+    this.tags = const [],
+    this.preference,
+    this.progress,
+    this.counter,
+    this.skew = Duration.zero,
+    this.busy = false,
+    this.message,
+  });
+
+  /// The tags (serverWins), by name.
+  final List<Tag> tags;
+
+  /// This device's preferences (clientWins); `null` until set up.
+  final Preference? preference;
+
+  /// The reading position (lastWriteWins); `null` until set up.
+  final ReadingProgress? progress;
+
+  /// The tally (merge); `null` until set up.
+  final Counter? counter;
+
+  /// How far this device's clock is off, for lastWriteWins.
+  final Duration skew;
+
+  /// Whether a button's work is under way.
+  final bool busy;
+
+  /// How the last button went — shown once, then cleared.
+  final Message? message;
+
+  CasesState copyWith({
+    List<Tag>? tags,
+    Preference? preference,
+    ReadingProgress? progress,
+    Counter? counter,
+    Duration? skew,
+    bool? busy,
+  }) => CasesState(
+    tags: tags ?? this.tags,
+    preference: preference ?? this.preference,
+    progress: progress ?? this.progress,
+    counter: counter ?? this.counter,
+    skew: skew ?? this.skew,
+    busy: busy ?? this.busy,
+    message: message,
+  );
+
+  CasesState withMessage(Message? message) => CasesState(
+    tags: tags,
+    preference: preference,
+    progress: progress,
+    counter: counter,
+    skew: skew,
+    busy: busy,
+    message: message,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CasesState &&
+          listEquals(other.tags, tags) &&
+          other.preference == preference &&
+          other.progress == progress &&
+          other.counter == counter &&
+          other.skew == skew &&
+          other.busy == busy &&
+          other.message == message;
+
+  @override
+  int get hashCode => Object.hash(
+    Object.hashAll(tags),
+    preference,
+    progress,
+    counter,
+    skew,
+    busy,
+    message,
+  );
+}
+
+/// The Cases page's buttons: what this device does to its records of the
+/// strategy cases ([CaseRepository]), what the Lab's other device does to
+/// them on the server ([LabActions]), and the sends that make them meet —
+/// each ending in a run of the sync log that tells how the strategy
+/// settled it.
+final class CasesCubit extends CubitSignal<CasesState> {
+  new({required this._cases, required this._actions, required this._sync})
+    : super(
+        initialState: CasesState(skew: _cases.clockSkew),
+        options: const SignalOptions(name: 'CasesCubit'),
+      ) {
+    _subscriptions = [
+      _cases.watchTags().listen((tags) => _emit(value.copyWith(tags: tags))),
+      _cases.watchPreferences().listen(
+        (preference) => _emit(
+          CasesState(
+            tags: value.tags,
+            preference: preference,
+            progress: value.progress,
+            counter: value.counter,
+            skew: value.skew,
+            busy: value.busy,
+            message: value.message,
+          ),
+        ),
+      ),
+      _cases.watchProgress().listen(
+        (progress) => _emit(
+          CasesState(
+            tags: value.tags,
+            preference: value.preference,
+            progress: progress,
+            counter: value.counter,
+            skew: value.skew,
+            busy: value.busy,
+            message: value.message,
+          ),
+        ),
+      ),
+      _cases.watchCounter().listen(
+        (counter) => _emit(
+          CasesState(
+            tags: value.tags,
+            preference: value.preference,
+            progress: value.progress,
+            counter: counter,
+            skew: value.skew,
+            busy: value.busy,
+            message: value.message,
+          ),
+        ),
+      ),
+    ];
+  }
+
+  final CaseRepository _cases;
+  final LabActions _actions;
+  final SyncService _sync;
+  late final List<StreamSubscription<Object?>> _subscriptions;
+
+  /// The tags the serverWins case starts from.
+  static const tagNames = ['home', 'urgent', 'work'];
+
+  /// How many rows the paging case writes: three pages of the engine's
+  /// 500.
+  static const manyRows = 1200;
+
+  /// How many changes the burst case makes at once.
+  static const burst = 5;
+
+  // --- Setting up
+
+  /// Makes every case's records here — three tags, this device's
+  /// preferences, a book, a tally — and sends them, so that the other
+  /// device has something to change.
+  Future<void> setUp() => _act('Setting up the cases', () async {
+    for (final name in tagNames) {
+      if (value.tags.every((tag) => tag.id != _cases.tagId(name))) {
+        await _cases.addTag(name, id: _cases.tagId(name));
+      }
+    }
+    await _cases.ensurePreferences();
+    await _cases.ensureProgress();
+    await _cases.ensureCounter();
+    await _sync.sendNow();
+  }, done: 'The cases are set up, and on the server');
+
+  // --- serverWins
+
+  /// Renames the first tag here.
+  Future<void> renameTagHere() => _withTag(
+    (tag) => _act(
+      'Renaming the tag',
+      () async {
+        await _cases.renameTag(tag, tag.name == 'office' ? 'desk' : 'office');
+      },
+      done: 'Renamed here',
+      next: 'Now let the other device rename it too.',
+    ),
+  );
+
+  /// The other device renames the first tag on the server.
+  Future<void> renameTagElsewhere() => _withTag(
+    (tag) => _act(
+      'Renaming the tag elsewhere',
+      () => _actions.editElsewhere(CaseKinds.tags, tag.id, {'name': 'team'}),
+      done: 'Another device renamed “${tag.name}” to “team”',
+      next: 'Press Send now: serverWins keeps “team”.',
+    ),
+  );
+
+  // --- clientWins
+
+  /// This device's preferences, changed here.
+  Future<void> setPreferences({
+    String? theme,
+    bool? compact,
+    bool? notifications,
+  }) => _act(
+    'Changing the preferences',
+    () => _cases.setPreferences(
+      theme: theme,
+      compact: compact,
+      notifications: notifications,
+    ),
+    done: 'Changed here',
+  );
+
+  /// The other device changes this device's preferences on the server.
+  Future<void> changePreferencesElsewhere() => _act(
+    'Changing the preferences elsewhere',
+    () async {
+      final id = (await _cases.ensurePreferences()).id;
+      await _actions.editElsewhere(CaseKinds.preferences, id, {
+        'theme': 'dark',
+        'notifications': false,
+      });
+    },
+    done: 'Another device set the theme to dark and notifications off',
+    next:
+        'Change a preference here, and press Send now: clientWins forces '
+        'yours.',
+  );
+
+  // --- lastWriteWins
+
+  /// How far this device's clock is off from now on.
+  void setSkew(Duration skew) {
+    _cases.clockSkew = skew;
+    _emit(value.copyWith(skew: skew));
+  }
+
+  /// Ten pages read here, stamped with this device's clock.
+  Future<void> readHere() => _act('Turning pages', () async {
+    final progress = await _cases.ensureProgress();
+    await _cases.setPage(progress.page + 10);
+  }, done: 'Ten pages read here');
+
+  /// The other device turns 25 pages on the server.
+  Future<void> readElsewhere() => _act(
+    'Turning pages elsewhere',
+    () async {
+      final progress = await _cases.ensureProgress();
+      await _actions.editElsewhere(CaseKinds.progress, progress.id, {
+        'page': (progress.page + 25).clamp(0, progress.pages),
+      });
+    },
+    done: 'Another device turned 25 pages',
+    next: 'Press Send now.',
+  );
+
+  // --- merge
+
+  /// One more here, in this device's slot.
+  Future<void> incrementHere() =>
+      _act('Counting', _cases.increment, done: 'One more here');
+
+  /// Two more on the other device, in its own slot.
+  Future<void> incrementElsewhere() => _act(
+    'Counting elsewhere',
+    () async {
+      final counter = await _cases.ensureCounter();
+      final server = await _actions.fetch(CaseKinds.counters, counter.id);
+      final counts = slotsOf(server?['counts']);
+      await _actions.editElsewhere(CaseKinds.counters, counter.id, {
+        'counts': {
+          ...counts,
+          LabActions.device: (counts[LabActions.device] ?? 0) + 2,
+        },
+      });
+    },
+    done: 'Two more on the other device',
+    next: 'Press Send now.',
+  );
+
+  // --- Pulling and live updates
+
+  /// The other device writes [manyRows] tags at once.
+  ///
+  /// Cases P1 and P2 (docs/cases.md): three pages of 500, each moving the
+  /// cursor — so a pull cut off after one goes on where it stopped.
+  Future<void> addManyElsewhere() => _act(
+    'Adding the tags elsewhere',
+    () => _actions.seed(CaseKinds.tags, manyRows, prefix: 'bulk'),
+    done: 'Another device added ${_count(manyRows)} tags',
+    next: 'Press Get changes: they arrive page by page.',
+  );
+
+  /// The next pull after the first page fails.
+  Future<void> cutAfterFirstPage() => _act(
+    'Arming the cut',
+    () => _actions.failListsAfter(),
+    done: 'Armed: the connection drops after the next page',
+    next: 'Add the tags, then press Get changes twice.',
+  );
+
+  /// The other device makes [burst] changes at once.
+  ///
+  /// Case L2 (docs/cases.md): five frames on `/ws` are collected by the wake
+  /// listener into one pull of the kind.
+  Future<void> burstElsewhere() => _act(
+    'Changing tags elsewhere',
+    () => _actions.seed(
+      CaseKinds.tags,
+      burst,
+      prefix: 'burst-${DateTime.now().millisecondsSinceEpoch}',
+    ),
+    done: 'Another device made $burst changes at once',
+    next: 'With live updates on, watch the sync log: one pull, not five.',
+  );
+
+  // --- Sending
+
+  /// Sends what is queued: the case's conflict happens here.
+  Future<void> sendNow() => _quietly(_sync.sendNow);
+
+  /// Pulls what changed.
+  Future<void> getChanges() => _quietly(_sync.getChanges);
+
+  /// The page showed the message.
+  void clearMessage() {
+    if (!isClosed && value.message != null) emit(value.withMessage(null));
+  }
+
+  /// The tag the serverWins case renames: the one that started as "work".
+  Tag? get caseTag {
+    final id = _cases.tagId('work');
+    for (final tag in value.tags) {
+      if (tag.id == id) return tag;
+    }
+    return null;
+  }
+
+  Future<void> _withTag(Future<void> Function(Tag tag) then) async {
+    final tag = caseTag;
+    if (tag == null) {
+      _emit(
+        value.withMessage(
+          LabNeedsMessage(
+            'Set the cases up first',
+            detail: 'The other device can only rename a tag the server has.',
+          ),
+        ),
+      );
+      return;
+    }
+    await then(tag);
+  }
+
+  /// A run of the sync: how it went is the sync's own message.
+  Future<void> _quietly(Future<Object?> Function() run) async {
+    if (isClosed || value.busy) return;
+    _emit(value.copyWith(busy: true));
+    try {
+      await run();
+    } on Object {
+      // The run said how it failed, in the sync's message.
+    }
+    _emit(value.copyWith(busy: false));
+  }
+
+  Future<void> _act(
+    String what,
+    Future<void> Function() action, {
+    required String done,
+    String next = '',
+  }) async {
+    if (isClosed || value.busy) return;
+    _emit(value.copyWith(busy: true));
+    Message message;
+    try {
+      await action();
+      message = LabDoneMessage(done, next: next);
+    } on Object catch (error) {
+      message = LabFailedMessage(what, error);
+    }
+    _emit(value.copyWith(busy: false).withMessage(message));
+  }
+
+  void _emit(CasesState state) {
+    if (!isClosed) emit(state);
+  }
+
+  static String _count(int n) =>
+      n < 1000 ? '$n' : '${n ~/ 1000},${(n % 1000).toString().padLeft(3, '0')}';
+
+  @override
+  Future<void> close() async {
+    if (isClosed) return;
+    for (final subscription in _subscriptions) {
+      unawaited(subscription.cancel());
+    }
+    await super.close();
+  }
+}

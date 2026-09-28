@@ -1,0 +1,207 @@
+import 'dart:io';
+
+import 'package:docs_example/features/cases/data/case_catalogue.dart';
+import 'package:docs_example/features/cases/views/cases_lab_view.dart';
+import 'package:docs_example/features/sync_log/model/sync_run.dart';
+import 'package:docs_example/features/sync_log/views/sync_run_sheet_view.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
+
+import '../../helpers/docs_bundle.dart';
+import '../../helpers/test_app.dart';
+
+/// The Cases page, `/app/lab/cases`: the catalogue of cases — every feature
+/// of the sync packages, family by family — whose runnable cases have their
+/// own buttons, and the rest the way to where they run. `docs/cases.md`
+/// tells the same, case by case.
+void main() {
+  late DocsTestBundle bundle;
+  setUpAll(() => bundle = DocsTestBundle.load());
+
+  test('every case of the catalogue has its entry in docs/cases.md, in the '
+      'same order', () {
+    final headings = [
+      for (final line in File('assets/docs/cases.md').readAsLinesSync())
+        if (line.startsWith('### ')) line.substring(4),
+    ];
+    expect(headings, [for (final sync in syncCases) sync.heading]);
+    expect({
+      for (final sync in syncCases) sync.id,
+    }, hasLength(syncCases.length));
+  });
+
+  Future<TestApp> open(WidgetTester tester) async {
+    final app = TestApp(bundle: bundle, signedIn: 'alice');
+    await app.pump(tester, location: '/app/lab/cases');
+    // Tall, so the lazy list builds every case.
+    tester.view.physicalSize = const Size(1440, 20000);
+    await app.settle(tester);
+    return app;
+  }
+
+  Finder inCases(Finder finder) =>
+      find.descendant(of: find.byType(CasesLabView), matching: finder);
+
+  Finder inCase(String id, Finder finder) =>
+      find.descendant(of: find.byKey(ValueKey('case $id')), matching: finder);
+
+  Future<void> press(WidgetTester tester, TestApp app, Finder button) async {
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await app.settleSync(tester);
+  }
+
+  testWidgets('it lists every family and every case; the runnable ones have '
+      'their buttons, the others the way to where they run', (tester) async {
+    final app = await open(tester);
+
+    // Each family's head ("Search" is also where two cases run).
+    for (final family in CaseFamily.values) {
+      expect(
+        inCases(find.text(family.title)),
+        findsAtLeastNWidgets(1),
+        reason: family.title,
+      );
+    }
+    for (final sync in syncCases) {
+      expect(
+        find.byKey(ValueKey('case ${sync.id}')),
+        findsOneWidget,
+        reason: sync.id,
+      );
+    }
+    expect(inCase('C3', find.text('Rename here')), findsOneWidget);
+    expect(inCase('C5', find.text('2 h behind')), findsOneWidget);
+    expect(inCase('C6', find.text('Another device +2')), findsOneWidget);
+    expect(inCase('C7', find.text('Lab · experiment 9')), findsOneWidget);
+    expect(inCase('P4', find.text('Sync scenarios · K1-13')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await app.close(tester);
+  });
+
+  testWidgets('serverWins from the page: set up, rename here, the other device '
+      'renames it, Send now — the server\'s name stays, and the last run says '
+      'why', (tester) async {
+    final app = await open(tester);
+    final session = app.session.value.session!;
+
+    await press(tester, app, inCases(find.text('Set up the cases')));
+    expect(
+      await TestApp.drive(tester, session.db.select(session.db.tags).get()),
+      hasLength(3),
+    );
+    await press(tester, app, inCase('C3', find.text('Rename here')));
+    await press(
+      tester,
+      app,
+      inCase('C3', find.text('Another device renames it')),
+    );
+    await press(tester, app, inCase('C3', find.text('Send now')));
+
+    final tag = await TestApp.drive(
+      tester,
+      session.db.select(session.db.tags).get(),
+    ).then((tags) => tags.singleWhere((tag) => tag.id == 'tag-alice-work'));
+    expect(tag.name, 'team');
+    final run = session.sync.runs.value.runs.first;
+    final op = run.operations.single;
+    expect(op.strategy, ConflictStrategy.serverWins);
+    expect(op.outcome, SyncOpOutcome.resolved);
+
+    await press(tester, app, inCase('C3', find.text('Open the last run')));
+    expect(find.byType(SyncRunSheetView), findsOneWidget);
+    expect(
+      find.text("Conflict — the Lab's other device's version kept"),
+      findsOneWidget,
+    );
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  testWidgets("the clientWins case edits this device's preferences in a sheet "
+      'of its own, each pick written at once', (tester) async {
+    final app = await open(tester);
+    final session = app.session.value.session!;
+    await press(tester, app, inCases(find.text('Set up the cases')));
+
+    await press(tester, app, inCase('C4', find.text('Edit here')));
+    expect(app.location.path, '/app/lab/cases/preferences');
+    await tester.tap(find.text('dark'));
+    await app.settle(tester);
+
+    final preference = await TestApp.drive(
+      tester,
+      session.db.select(session.db.preferences).getSingle(),
+    );
+    expect(preference.theme, 'dark');
+    expect(preference.id, 'prefs-alice-a');
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  testWidgets("the lastWriteWins case sets how far this device's clock is "
+      'off', (tester) async {
+    final app = await open(tester);
+    final session = app.session.value.session!;
+
+    await tester.ensureVisible(inCase('C5', find.text('2 h behind')));
+    await tester.tap(inCase('C5', find.text('2 h behind')));
+    await app.settle(tester);
+
+    expect(session.cases.clockSkew, const Duration(hours: -2));
+
+    await app.close(tester);
+  });
+
+  testWidgets('at 320 wide with text at 1.5× nothing overflows', (
+    tester,
+  ) async {
+    final app = TestApp(bundle: bundle, signedIn: 'alice');
+    await app.pump(
+      tester,
+      location: '/app/lab/cases',
+      screen: TestScreen.narrow,
+    );
+    tester.view.physicalSize = const Size(320, 30000);
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await app.settle(tester);
+
+    expect(tester.takeException(), isNull);
+    // Down to the last case, every one laid out on the way.
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('case X1')),
+      2000,
+      scrollable: find
+          .descendant(
+            of: find.byType(CasesLabView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await app.settle(tester);
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const ValueKey('case X1')), findsOneWidget);
+
+    await app.close(tester);
+  });
+
+  testWidgets("the Lab's Cases card opens the catalogue in a tab", (
+    tester,
+  ) async {
+    final app = TestApp(bundle: bundle, signedIn: 'alice');
+    await app.pump(tester, location: '/app/lab');
+
+    await tester.tap(find.text('Cases — every feature, one runnable example'));
+    await app.settle(tester);
+
+    expect(app.location.path, '/app/lab/cases');
+    expect(find.byType(CasesLabView), findsOneWidget);
+
+    await app.close(tester);
+  });
+}

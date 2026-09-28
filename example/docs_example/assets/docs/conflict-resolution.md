@@ -348,6 +348,44 @@ final engine = SyncEngine(
 
 Per-table config takes priority. Tables without an entry use the global `conflictStrategy`.
 
+## Every Strategy in the Demo
+
+The demo app syncs six kinds with one engine, each settling a conflict its own way — one table per
+strategy — and its sync log tells, for every conflict, which strategy settled it and, field by field,
+whose value won and why. Each is a case you can run ([Cases](./cases.md)):
+
+| Kind | Strategy | Configured as | Case | The sync log says |
+|---|---|---|---|---|
+| `todos` | `manual` | `conflictResolver`: the dialog | [C1](./cases.md#c1-manual-the-todos-ask-you) | your answer, and every field it took |
+| `notes` | `manual` + an automatic resolver | `preservingMerge`, an edit beats a delete | [C2](./cases.md#c2-autopreserve-the-notes-merge-by-themselves) | "title: yours", "body: server" |
+| `tags` | `serverWins` | `TableConflictConfig(strategy: serverWins)` | [C3](./cases.md#c3-serverwins-the-tags-the-server-keeps) | "you changed it here, but serverWins keeps the server's" |
+| `preferences` | `clientWins` | `TableConflictConfig(strategy: clientWins)` | [C4](./cases.md#c4-clientwins-this-devices-preferences) | the other device's changes "overwritten — the price of this strategy" |
+| `progress` | `lastWriteWins` | `TableConflictConfig(strategy: lastWriteWins)` | [C5](./cases.md#c5-lastwritewins-a-reading-position-and-the-clocks) | both times, and which is later |
+| `counters` | `merge` | `TableConflictConfig(strategy: merge, mergeFunction: mergeCounts)` | [C6](./cases.md#c6-merge-a-tally-both-devices-add-to) | "counts: merged" — every device's increments kept |
+
+`counters` shows why `merge` exists: a tally each device adds to keeps a slot per device, and the
+merge function keeps every slot's higher count —
+
+```dart
+Map<String, Object?> mergeCounts(
+  Map<String, Object?> local,
+  Map<String, Object?> server,
+) {
+  final mine = slotsOf(local['counts']);
+  final theirs = slotsOf(server['counts']);
+  return {
+    ...server,
+    'counts': {
+      for (final device in {...theirs.keys, ...mine.keys})
+        device: math.max(mine[device] ?? 0, theirs[device] ?? 0),
+    },
+  };
+}
+```
+
+— where `serverWins` would drop this device's increment, `clientWins` the other device's, and
+`lastWriteWins` one of the two by the clocks.
+
 ## Building Conflict Resolution UI
 
 When using `manual` strategy, you need a UI for users to resolve conflicts.
@@ -593,11 +631,29 @@ config: SyncConfig(
 
 ### Clock Skew with lastWriteWins
 
-Device clocks can differ by minutes or hours. Mitigations:
+Device clocks can differ by minutes or hours, and `lastWriteWins` decides by them. It compares two
+times from two clocks:
 
-- The server sets `updatedAt` on write, not the client — so server timestamps are reliable
-- The risk is in the **local** timestamp (`localTimestamp` in `Conflict`), which comes from `DateTime.now()` at enqueue time
-- For `lastWriteWins`, the comparison uses server's `updatedAt` vs client's `baseUpdatedAt` — both are server-originated, so clock skew is minimal in practice
+- `Conflict.localTimestamp` — when the edit was made, **by the clock of the device that made it**:
+  the operation's time in the outbox, which the writer stamps (`SyncWriter(clock:)`, the device's
+  clock by default);
+- `Conflict.serverTimestamp` — the server's time of its version (the `409`'s `serverTimestamp`, else
+  the record's `updated_at`).
+
+The server sets `updated_at` on every write, so the server side is reliable; the local side is not.
+A device whose clock runs behind loses to an earlier edit made elsewhere; one whose clock runs ahead
+wins with an edit that really came first. Two details move the local time further from "when the
+user made this edit":
+
+- an edit folded into an operation still waiting in the outbox (coalescing) keeps that operation's
+  time — the time of the first edit;
+- the outbox never goes backwards: an operation stamped before the latest queued one takes that one's
+  time plus a millisecond.
+
+Use `lastWriteWins` where "most recent" is good enough and the clocks are trusted (a reading position,
+a last-opened timestamp); inject a clock to test it (`SyncWriter(clock:)` for the stamps,
+`SyncConfig(clock:)` for the engine's own times). The demo's case **C5** runs it with this device's
+clock set 2 h behind or ahead — see [Cases](./cases.md#c5-lastwritewins-a-reading-position-and-the-clocks).
 
 ### An Edit Against a Tombstone
 

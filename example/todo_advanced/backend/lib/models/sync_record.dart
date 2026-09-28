@@ -26,6 +26,13 @@ abstract interface class const SyncRecord() {
   /// so other devices learn about the delete.
   DateTime? get deletedAt;
 
+  /// The device that wrote this version (`device_id`): the `X-Device-Id`
+  /// header of the request that stored it, else the `device_id` its body
+  /// named — a tombstone the device that deleted it. `null` when nobody
+  /// said. Clients show where a change came from with it; nothing here
+  /// decides anything by it.
+  String? get deviceId;
+
   /// The record on the wire, in snake_case (`updated_at`, `deleted_at`).
   Map<String, dynamic> toJson();
 }

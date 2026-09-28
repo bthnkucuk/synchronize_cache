@@ -5,7 +5,9 @@
 //
 // Version 1 is what phase 1 of the demo created on every device it ran on:
 // the settings, the outbox, the search engine's tables. Version 2 adds the
-// demo's kinds. A new version: see `AppDatabase.schemaVersion`.
+// demo's kinds. Version 3 adds the device stamp to todos and notes, the sync
+// log's runs and the kinds of the conflict-strategy cases. A new version:
+// see `AppDatabase.schemaVersion`.
 import 'package:docs_example/database/database.dart';
 import 'package:drift/native.dart';
 import 'package:drift_dev/api/migrations_native.dart';
@@ -14,26 +16,88 @@ import 'package:flutter_test/flutter_test.dart';
 import 'generated_migrations/schema.dart';
 import 'generated_migrations/schema_v1.dart' as v1;
 import 'generated_migrations/schema_v2.dart' as v2;
+import 'generated_migrations/schema_v3.dart' as v3;
 
 void main() {
   late SchemaVerifier verifier;
 
   setUpAll(() => verifier = SchemaVerifier(GeneratedHelper()));
 
-  test('a new database has exactly the schema dumped for version 2', () async {
+  test('a new database has exactly the schema dumped for version 3', () async {
     final db = AppDatabase(NativeDatabase.memory());
     addTearDown(db.close);
 
-    await verifier.migrateAndValidate(db, 2);
+    await verifier.migrateAndValidate(db, 3);
     final version = await db.customSelect('PRAGMA user_version').getSingle();
-    expect(version.read<int>('user_version'), 2);
+    expect(version.read<int>('user_version'), 3);
   });
 
-  test('version 1 is migrated into exactly the schema of version 2', () async {
+  test('version 1 is migrated into exactly the schema of version 3', () async {
     final db = AppDatabase(await verifier.startAt(1));
     addTearDown(db.close);
 
-    await verifier.migrateAndValidate(db, 2);
+    await verifier.migrateAndValidate(db, 3);
+  });
+
+  test('version 2 is migrated into exactly the schema of version 3', () async {
+    final db = AppDatabase(await verifier.startAt(2));
+    addTearDown(db.close);
+
+    await verifier.migrateAndValidate(db, 3);
+  });
+
+  test('the migration from 2 keeps the todos, the notes and the queued '
+      'changes; their device is not known', () async {
+    await verifier.testWithDataIntegrity(
+      oldVersion: 2,
+      newVersion: 3,
+      createOld: v2.DatabaseAtV2.new,
+      createNew: v3.DatabaseAtV3.new,
+      openTestedDatabase: AppDatabase.new,
+      createItems: (batch, old) {
+        batch
+          ..insert(
+            old.todos,
+            v2.TodosCompanion.insert(
+              id: 'todo-1',
+              title: 'Water the plants',
+              updatedAt: '2026-09-28T12:00:00.000Z',
+            ),
+          )
+          ..insert(
+            old.notes,
+            v2.NotesCompanion.insert(
+              id: 'note-1',
+              title: 'Groceries',
+              updatedAt: '2026-09-28T12:00:00.000Z',
+            ),
+          )
+          ..insert(
+            old.syncOutbox,
+            v2.SyncOutboxCompanion.insert(
+              opId: 'op-1',
+              kind: 'todos',
+              entityId: 'todo-1',
+              op: 'upsert',
+              ts: 1700000000000,
+            ),
+          );
+      },
+      validateItems: (db) async {
+        final todo = await db.select(db.todos).getSingle();
+        expect(todo.title, 'Water the plants');
+        expect(todo.deviceId, isNull);
+        final note = await db.select(db.notes).getSingle();
+        expect(note.title, 'Groceries');
+        expect(note.deviceId, isNull);
+        expect(
+          [for (final op in await db.select(db.syncOutbox).get()) op.opId],
+          ['op-1'],
+        );
+        expect(await db.select(db.syncLog).get(), isEmpty);
+        expect(await db.select(db.tags).get(), isEmpty);
+      },
+    );
   });
 
   test('the migration from 1 keeps the settings and the queued changes of '
@@ -80,7 +144,7 @@ void main() {
   test('a database migrated from 1 takes the demo\'s rows', () async {
     final db = AppDatabase(await verifier.startAt(1));
     addTearDown(db.close);
-    await verifier.migrateAndValidate(db, 2);
+    await verifier.migrateAndValidate(db, 3);
 
     final updatedAt = DateTime.utc(2026, 9, 28, 12, 0, 0, 123, 456);
     await db
@@ -104,8 +168,20 @@ void main() {
           ),
         );
 
+    await db
+        .into(db.counters)
+        .insert(
+          Counter(
+            id: 'water',
+            name: 'Glasses of water',
+            counts: const {'A': 2, 'LAB': 3},
+            updatedAt: updatedAt,
+          ).toInsertable(),
+        );
+
     final todo = await db.select(db.todos).getSingle();
     expect(todo.title, 'Water the plants');
+    expect((await db.select(db.counters).getSingle()).total, 5);
     // Stored as text (`store_date_time_values_as_text`), so the server's
     // version comes back to the microsecond — what `_baseUpdatedAt` is
     // compared with.

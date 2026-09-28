@@ -31,6 +31,7 @@ const sidebar = <String, ({String group, String label})>{
   'flutter-integration': (group: 'Guides', label: 'Flutter Integration'),
   'testing': (group: 'Guides', label: 'Testing'),
   'search-engine': (group: 'Guides', label: 'Search'),
+  'cases': (group: 'Guides', label: 'Cases'),
   'sync-engine': (group: 'Deep Dive', label: 'SyncEngine Lifecycle'),
   'events-exceptions': (group: 'Deep Dive', label: 'Events & Exceptions'),
   'performance': (group: 'Deep Dive', label: 'Performance & Optimization'),

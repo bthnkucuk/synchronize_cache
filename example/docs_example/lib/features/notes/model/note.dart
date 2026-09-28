@@ -17,6 +17,7 @@ final class Note {
   const new({
     required this.id,
     this.userId,
+    this.deviceId,
     required this.title,
     this.body,
     this.pinned = false,
@@ -39,6 +40,10 @@ final class Note {
   /// from the token of every write; the app fills it in for the rows it
   /// creates, so the search index files them under the signed-in user.
   final String? userId;
+
+  /// The device that wrote this version (`device_id` on the wire) — see
+  /// `Todo.deviceId`.
+  final String? deviceId;
 
   /// 1 to [maxTitleLength] characters.
   final String title;
@@ -79,6 +84,7 @@ final class Note {
   Note copyWith({
     String? id,
     Value<String?> userId = const Value.absent(),
+    Value<String?> deviceId = const Value.absent(),
     String? title,
     Value<String?> body = const Value.absent(),
     bool? pinned,
@@ -89,6 +95,7 @@ final class Note {
   }) => Note(
     id: id ?? this.id,
     userId: userId.present ? userId.value : this.userId,
+    deviceId: deviceId.present ? deviceId.value : this.deviceId,
     title: title ?? this.title,
     body: body.present ? body.value : this.body,
     pinned: pinned ?? this.pinned,
@@ -108,6 +115,7 @@ final class Note {
       other is Note &&
           other.id == id &&
           other.userId == userId &&
+          other.deviceId == deviceId &&
           other.title == title &&
           other.body == body &&
           other.pinned == pinned &&
@@ -120,6 +128,7 @@ final class Note {
   int get hashCode => Object.hash(
     id,
     userId,
+    deviceId,
     title,
     body,
     pinned,

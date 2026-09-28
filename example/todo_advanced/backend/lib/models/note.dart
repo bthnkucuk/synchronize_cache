@@ -15,6 +15,7 @@ class Note implements SyncRecord {
   Note({
     required this.id,
     required this.userId,
+    this.deviceId,
     required this.title,
     this.body,
     this.pinned = false,
@@ -29,6 +30,8 @@ class Note implements SyncRecord {
   final String id;
   @override
   final String userId;
+  @override
+  final String? deviceId;
   final String title;
   final String? body;
   final bool pinned;
@@ -62,11 +65,13 @@ class Note implements SyncRecord {
     String? attachmentUrl,
     DateTime? updatedAt,
     DateTime? deletedAt,
+    String? deviceId,
   }) {
     return Note(
       id: id ?? this.id,
       // Not a parameter: a copy never changes hands.
       userId: userId,
+      deviceId: deviceId ?? this.deviceId,
       title: title ?? this.title,
       body: body ?? this.body,
       pinned: pinned ?? this.pinned,

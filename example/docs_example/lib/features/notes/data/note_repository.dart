@@ -9,9 +9,10 @@ import 'package:uuid/uuid.dart';
 /// hand `replaceAndEnqueue` the version that was edited (`baseUpdatedAt`)
 /// and the fields that actually changed.
 final class NoteRepository {
-  /// [userId] is the signed-in user, stamped on every note created here —
-  /// see `TodoRepository`.
-  new(this._db, SyncableTable<Note> syncTable, {this.userId})
+  /// [userId] is the signed-in user, stamped on every note created here,
+  /// and [deviceId] this device, stamped on every note it writes — see
+  /// `TodoRepository`.
+  new(this._db, SyncableTable<Note> syncTable, {this.userId, this.deviceId})
     : _writer = SyncWriter<AppDatabase>(_db).forTable(syncTable),
       _edits = EditWriter<Note>(_db, syncTable);
 
@@ -19,6 +20,13 @@ final class NoteRepository {
 
   /// Whose notes these are; `null` in tests that do not care.
   final String? userId;
+
+  /// Which device writes them; `null` in tests that do not care.
+  final String? deviceId;
+
+  /// [deviceId] as a row's new device — the row's own when there is none.
+  Value<String?> get _stamp =>
+      deviceId == null ? const Value.absent() : Value(deviceId);
 
   final SyncEntityWriter<Note, AppDatabase> _writer;
   final EditWriter<Note> _edits;
@@ -58,6 +66,7 @@ final class NoteRepository {
     final note = Note(
       id: _uuid.v4(),
       userId: userId,
+      deviceId: deviceId,
       title: title,
       body: body,
       pinned: pinned,
@@ -82,6 +91,8 @@ final class NoteRepository {
     Value<String?> body = const Value.absent(),
     bool? pinned,
   }) {
+    // Case W3 (docs/cases.md): the operation names the fields this edit
+    // changed — what the notes' merge keeps from this device.
     final changedFields = {
       if (title != null && title != note.title) 'title',
       if (body.present && body.value != note.body) 'body',
@@ -100,6 +111,7 @@ final class NoteRepository {
         title: changed('title') ? title : null,
         body: changed('body') ? body : const Value.absent(),
         pinned: changed('pinned') ? pinned : null,
+        deviceId: _stamp,
         updatedAt: now,
       ),
     );
@@ -124,7 +136,11 @@ final class NoteRepository {
   Future<void> delete(Note note) async {
     final now = DateTime.now().toUtc();
     // `updatedAt` moves forward too — see `TodoRepository.delete`.
-    final deleted = note.copyWith(deletedAtLocal: Value(now), updatedAt: now);
+    final deleted = note.copyWith(
+      deletedAtLocal: Value(now),
+      deviceId: _stamp,
+      updatedAt: now,
+    );
     await _writer.writeAndEnqueueDelete(
       localWrite: () async {
         await _db.update(_db.notes).replace(deleted.toInsertable());

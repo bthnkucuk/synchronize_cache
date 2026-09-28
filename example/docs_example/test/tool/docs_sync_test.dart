@@ -179,6 +179,6 @@ void main() {
       check: true,
     );
     expect(report.stale, isEmpty, reason: 'run tool/sync_docs.dart');
-    expect(report.files, hasLength(17));
+    expect(report.files, hasLength(18));
   });
 }

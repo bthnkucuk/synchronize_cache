@@ -11,6 +11,7 @@ class Todo implements SyncRecord {
   Todo({
     required this.id,
     required this.userId,
+    this.deviceId,
     required this.title,
     this.description,
     this.completed = false,
@@ -24,6 +25,8 @@ class Todo implements SyncRecord {
   final String id;
   @override
   final String userId;
+  @override
+  final String? deviceId;
   final String title;
   final String? description;
   final bool completed;
@@ -48,11 +51,13 @@ class Todo implements SyncRecord {
     DateTime? dueDate,
     DateTime? updatedAt,
     DateTime? deletedAt,
+    String? deviceId,
   }) {
     return Todo(
       id: id ?? this.id,
       // Not a parameter: a copy never changes hands.
       userId: userId,
+      deviceId: deviceId ?? this.deviceId,
       title: title ?? this.title,
       description: description ?? this.description,
       completed: completed ?? this.completed,

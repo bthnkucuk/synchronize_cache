@@ -80,7 +80,10 @@ void main() {
     DemoRouteId.searchLab: '/app/lab/search',
     DemoRouteId.labNewItem: '/app/lab/search/new',
     DemoRouteId.usersLab: '/app/lab/users',
+    DemoRouteId.casesLab: '/app/lab/cases',
+    DemoRouteId.casePreferences: '/app/lab/cases/preferences',
     DemoRouteId.syncLog: '/app/sync-log',
+    DemoRouteId.syncRun: '/app/sync-log/0192f0c4-7b1e-7cc3-9a52-1c2d3e4f5a6b',
     LogsRouteId.logs: '/logs?q=cursor&levels=error',
     LogsRouteId.entry: '/logs/0192f0c4-7b1e-7cc3-9a52-1c2d3e4f5a6b',
     LogsRouteId.clear: '/logs/clear',
@@ -271,6 +274,7 @@ void main() {
           '/app/lab/sync',
           '/app/lab/search',
           '/app/lab/users',
+          '/app/lab/cases',
         ])
           url: (await seoAt(url)).title.replaceAll(' · ${Site.name}', ''),
       };
@@ -287,6 +291,7 @@ void main() {
         '/app/lab/sync': 'Sync scenarios · Demo',
         '/app/lab/search': 'Search lab · Demo',
         '/app/lab/users': 'Users lab · Demo',
+        '/app/lab/cases': 'Cases · Demo',
       });
     });
 

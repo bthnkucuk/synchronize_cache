@@ -1,0 +1,969 @@
+import 'package:docs_example/design/design.dart' show counted, groupDigits;
+import 'package:docs_example/features/sync_log/model/sync_run.dart';
+import 'package:flutter/foundation.dart' show immutable, listEquals;
+import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
+
+/// How a story reads: the tone its verdict is printed in.
+enum StoryMood { good, info, caution, conflict, bad, quiet }
+
+/// Who a field's value in the end is.
+enum FieldWinner {
+  /// This device's value.
+  yours,
+
+  /// The server's — the other device's.
+  theirs,
+
+  /// Neither: the merge function computed it.
+  merged,
+
+  /// Both sides had it the same.
+  same,
+
+  /// A pull: the value arrived (a new row, or a field that changed).
+  arrived,
+}
+
+/// One field of a record in a story: what each side had, what it is now,
+/// who won, and why.
+@immutable
+final class FieldStory {
+  const new({
+    required this.name,
+    required this.winner,
+    required this.why,
+    this.here,
+    this.server,
+    this.result,
+  });
+
+  /// The field, in words (`due date`).
+  final String name;
+
+  /// This device's value (a pull: the value before), in words; `null` when
+  /// this side has none.
+  final String? here;
+
+  /// The server's value, in words.
+  final String? server;
+
+  /// The value now.
+  final String? result;
+  final FieldWinner winner;
+
+  /// Why, in a few words.
+  final String why;
+
+  @override
+  bool operator ==(Object other) =>
+      other is FieldStory &&
+      other.name == name &&
+      other.here == here &&
+      other.server == server &&
+      other.result == result &&
+      other.winner == winner &&
+      other.why == why;
+
+  @override
+  int get hashCode => Object.hash(name, here, server, result, winner, why);
+
+  @override
+  String toString() => 'FieldStory($name: ${winner.name} — $why)';
+}
+
+/// One record of a run, told: a headline, a verdict, the story in
+/// sentences, and its fields.
+@immutable
+final class OperationStory {
+  const new({
+    required this.headline,
+    required this.verdict,
+    required this.mood,
+    required this.sentences,
+    this.fields = const [],
+    this.from,
+  });
+
+  /// `Sent and accepted`, `Conflict — serverWins kept the server's version`.
+  final String headline;
+
+  /// The stamp: SENT, RECEIVED, CONFLICT, STUCK…
+  final String verdict;
+  final StoryMood mood;
+  final List<String> sentences;
+  final List<FieldStory> fields;
+
+  /// Where the other side's data came from, in words (`device B`).
+  final String? from;
+
+  @override
+  bool operator ==(Object other) =>
+      other is OperationStory &&
+      other.headline == headline &&
+      other.verdict == verdict &&
+      other.mood == mood &&
+      listEquals(other.sentences, sentences) &&
+      listEquals(other.fields, fields) &&
+      other.from == from;
+
+  @override
+  int get hashCode => Object.hash(
+    headline,
+    verdict,
+    mood,
+    Object.hashAll(sentences),
+    Object.hashAll(fields),
+    from,
+  );
+}
+
+/// The device id the Sync lab's pretend other device sends.
+const labDevice = 'LAB';
+
+/// The device id the backend stamps on changes of its own (jobs, and hooks
+/// that were not told a device).
+const serverDevice = 'SERVER';
+
+/// [device] in words, from the side of [self]: `this device`, `device B`.
+String deviceName(String? device, {required String self}) {
+  if (device == null || device.isEmpty) return 'a device that did not say';
+  if (device == self) return 'this device';
+  return switch (device) {
+    labDevice => "the Lab's other device",
+    serverDevice => 'the server itself',
+    _ => 'device $device',
+  };
+}
+
+/// What a run is called — what started it.
+String runTitle(SyncRun run) {
+  final title = switch (run.trigger) {
+    SyncTrigger.manual when run.fullResync == FullResyncReason.manual =>
+      'Full resync',
+    SyncTrigger.manual when run.push && run.pull => 'Sync',
+    SyncTrigger.manual when run.push => 'Send now',
+    SyncTrigger.manual => 'Get changes',
+    SyncTrigger.auto => 'Automatic sync',
+    SyncTrigger.enqueue => 'Sent after a change',
+    SyncTrigger.wake => 'Live update',
+    SyncTrigger.retry => 'Retry after a failure',
+  };
+  return run.fullResync == FullResyncReason.scheduled
+      ? '$title · full resync'
+      : title;
+}
+
+/// The kinds of [run] in the order the app lists them.
+List<String> runKinds(SyncRun run) => [
+  for (final kind in _kindOrder)
+    if (run.kinds.contains(kind)) kind,
+  ...(run.kinds.where((kind) => !_kindOrder.contains(kind)).toList()..sort()),
+];
+
+const _kindOrder = [
+  'todos',
+  'notes',
+  'tags',
+  'preferences',
+  'progress',
+  'counters',
+];
+
+/// What started [run] and what it did, in one sentence.
+String runCause(SyncRun run) {
+  final kinds = _list(runKinds(run));
+  final what = switch ((run.push, run.pull)) {
+    (true, true) => 'sent what was queued and pulled what changed',
+    (true, false) => 'sent what was queued',
+    (false, true) => 'pulled what changed',
+    (false, false) => 'did nothing',
+  };
+  final cause = switch (run.trigger) {
+    SyncTrigger.manual => 'You asked for it',
+    SyncTrigger.auto => 'The automatic sync started it',
+    SyncTrigger.enqueue =>
+      'A change was made here, and "Send right after every change" sent it',
+    SyncTrigger.wake =>
+      'The server said something changed elsewhere (a live update)',
+    SyncTrigger.retry =>
+      'The engine tried again by itself after a send that failed for want '
+          'of a connection',
+  };
+  final full = switch (run.fullResync) {
+    FullResyncReason.manual =>
+      ' — a full resync: every row read again, from the start of each kind',
+    FullResyncReason.scheduled =>
+      ' — as a full resync, which was due: every row read again',
+    null => '',
+  };
+  return '$cause: it $what, of $kinds$full.';
+}
+
+/// `2 sent · 3 received · 1 conflict · no errors`.
+String runCounts(SyncRun run) {
+  final counts = run.counts;
+  return [
+    '${counts.sent} sent',
+    counts.deletions == 0
+        ? '${counts.received} received'
+        : '${counts.received} received '
+              '(${counted(counts.deletions, 'deletion')})',
+    counted(counts.conflicts, 'conflict'),
+    if (counts.skipped > 0) '${counts.skipped} skipped',
+    counts.errors == 0 ? 'no errors' : counted(counts.errors, 'error'),
+  ].join(' · ');
+}
+
+/// The pages a run pulled: `tags: 500 · 500 · 200`; `null` for one page of
+/// each kind or none.
+String? runPages(SyncRun run) {
+  final byKind = <String, List<int>>{};
+  for (final page in run.pages) {
+    (byKind[page.kind] ??= []).add(page.rows);
+  }
+  if (byKind.values.every((pages) => pages.length < 2)) return null;
+  return [
+    for (final MapEntry(key: kind, value: pages) in byKind.entries)
+      '$kind: ${pages.map(groupDigits).join(' · ')}',
+  ].join('; ');
+}
+
+/// How long [run] took, in words: `240 ms`, `6.1 s`.
+String? runTook(SyncRun run) {
+  final took = run.took;
+  if (took == null) return null;
+  final ms = took.inMilliseconds;
+  return ms < 1000 ? '$ms ms' : '${(ms / 1000).toStringAsFixed(1)} s';
+}
+
+/// A time as the log prints it: `14:03:27`, this device's time.
+String clockTime(DateTime time) {
+  final local = time.toLocal();
+  String two(int value) => value.toString().padLeft(2, '0');
+  return '${two(local.hour)}:${two(local.minute)}:${two(local.second)}';
+}
+
+/// How [kind] settles a conflict, in words.
+String strategyOfKind(String kind) => switch (kind) {
+  'todos' => 'the conflict dialog (manual)',
+  'notes' => 'the notes\' automatic merge (autoPreserve)',
+  'tags' => 'serverWins',
+  'preferences' => 'clientWins',
+  'progress' => 'lastWriteWins',
+  'counters' => 'merge',
+  _ => 'its strategy',
+};
+
+/// What one record of [kind] is called.
+String nounOfKind(String kind) => switch (kind) {
+  'todos' => 'todo',
+  'notes' => 'note',
+  'tags' => 'tag',
+  'preferences' => 'preferences',
+  'progress' => 'reading position',
+  'counters' => 'tally',
+  _ => 'record',
+};
+
+/// The fields that say where a record is in the sync, not what it holds.
+const _meta = {
+  'id',
+  'user_id',
+  'device_id',
+  'updated_at',
+  'deleted_at',
+  'deleted_at_local',
+  'created_at',
+  'userId',
+  'deviceId',
+  'updatedAt',
+  'deletedAt',
+  'deletedAtLocal',
+  'createdAt',
+  '_baseUpdatedAt',
+};
+
+/// [field] in words.
+String fieldName(String field) => switch (field) {
+  'completed' => 'done',
+  'due_date' => 'due date',
+  'attachment_url' => 'attachment',
+  _ => field.replaceAll('_', ' '),
+};
+
+/// [value] in words.
+String showValue(Object? value) {
+  if (value == null) return '(empty)';
+  if (value is bool) return value ? 'yes' : 'no';
+  if (value is Map) {
+    if (value.isEmpty) return '(none)';
+    return value.entries.map((e) => '${e.key} ${e.value}').join(' · ');
+  }
+  if (value is List) return value.isEmpty ? '(none)' : value.join(', ');
+  if (value is String) {
+    if (value.isEmpty) return '(empty)';
+    if (_isoDate.hasMatch(value)) return value.substring(0, 10);
+    return '“$value”';
+  }
+  return '$value';
+}
+
+final _isoDate = RegExp(r'^\d{4}-\d{2}-\d{2}T');
+
+/// The story of [op], a record of [run].
+OperationStory storyOf(SyncRunOperation op, SyncRun run) =>
+    switch (op.direction) {
+      SyncOpDirection.pull => _pullStory(op, run),
+      SyncOpDirection.push => _pushStory(op, run),
+    };
+
+// ---------------------------------------------------------------------------
+// Pulls
+// ---------------------------------------------------------------------------
+
+OperationStory _pullStory(SyncRunOperation op, SyncRun run) {
+  final self = run.device;
+  final from = op.fromDevice;
+  final who = deviceName(from, self: self);
+  final noun = nounOfKind(op.kind);
+  final queued = op.queuedHere
+      ? 'This device still had a change of it queued: the pull wrote '
+            "$who's version over the row here, and the queued change meets it "
+            'as a conflict at the next push — settled by '
+            '${strategyOfKind(op.kind)}.'
+      : null;
+
+  if (op.outcome == SyncOpOutcome.skipped) {
+    return OperationStory(
+      headline: 'Skipped: this app cannot read it',
+      verdict: 'Skipped',
+      mood: StoryMood.bad,
+      sentences: [
+        'The server sent a $noun this app cannot read'
+            '${op.error == null ? '' : ' — ${op.error}'}.',
+        'It was skipped (skipInvalidPulledRows) and the rest of the page '
+            'was stored: the cursor moved past it, so one bad row never '
+            'stops the kind from syncing.',
+      ],
+    );
+  }
+
+  final pulled = op.pulled ?? const {};
+  final before = op.before;
+  if (op.tombstone) {
+    return OperationStory(
+      headline: 'Deleted by $who',
+      verdict: 'Deleted',
+      mood: StoryMood.quiet,
+      from: who,
+      sentences: [
+        '${_capital(who)} deleted this $noun. The pull brought its '
+            'tombstone — a pull that simply left it out would say nothing — '
+            'so it disappears from this device too.',
+        if (before == null) 'This device never had it.',
+        ?queued,
+      ],
+      fields: [
+        FieldStory(
+          name: 'deleted',
+          here: 'no',
+          server: 'yes',
+          result: 'yes',
+          winner: FieldWinner.theirs,
+          why: '$who deleted it',
+        ),
+      ],
+    );
+  }
+
+  if (before == null) {
+    return OperationStory(
+      headline: from == self ? 'Back from the server' : 'New from $who',
+      verdict: 'New',
+      mood: StoryMood.info,
+      from: who,
+      sentences: [
+        from == self
+            ? 'This device wrote it, and the server sent it back — a full '
+                  'resync reads every row again, this device\'s own ones too.'
+            : '${_capital(who)} created this $noun; this device had never '
+                  'had it.',
+        ?queued,
+      ],
+      fields: [
+        for (final field in _fieldsOf([pulled]))
+          if (_hasValue(pulled[field]))
+            FieldStory(
+              name: fieldName(field),
+              server: showValue(pulled[field]),
+              result: showValue(pulled[field]),
+              winner: FieldWinner.arrived,
+              why: 'new here',
+            ),
+      ],
+    );
+  }
+
+  final changed = [
+    for (final field in _fieldsOf([before, pulled]))
+      if (!_same(before[field], pulled[field])) field,
+  ];
+  if (changed.isEmpty) {
+    return OperationStory(
+      headline: 'Already as the server has it',
+      verdict: 'Same',
+      mood: StoryMood.quiet,
+      from: who,
+      sentences: [
+        from == self
+            ? 'This is this device\'s own change coming back from the server: '
+                  'nothing it shows changed.'
+            : 'A newer version arrived, and nothing this device shows '
+                  'changed — a change that was undone, or only the version '
+                  'moved.',
+        ?queued,
+      ],
+    );
+  }
+  return OperationStory(
+    headline: 'Changed by $who',
+    verdict: 'Changed',
+    mood: StoryMood.info,
+    from: who,
+    sentences: [
+      '${_capital(who)} changed ${_list(changed.map(fieldName).toList())}; '
+          'the pull wrote its version here.',
+      ?queued,
+    ],
+    fields: [
+      for (final field in changed)
+        FieldStory(
+          name: fieldName(field),
+          here: showValue(before[field]),
+          server: showValue(pulled[field]),
+          result: showValue(pulled[field]),
+          winner: FieldWinner.arrived,
+          why: 'changed by $who',
+        ),
+    ],
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Pushes
+// ---------------------------------------------------------------------------
+
+OperationStory _pushStory(SyncRunOperation op, SyncRun run) {
+  if (op.strategy != null ||
+      op.outcome == SyncOpOutcome.conflict ||
+      op.server != null) {
+    return _conflictStory(op, run);
+  }
+  final noun = nounOfKind(op.kind);
+  final sent = op.sent ?? const {};
+  final changed = _changedOf(op);
+  final base = op.base;
+  final accepted = _time(op.accepted?['updated_at']);
+  final what = op.isDelete
+      ? 'the delete'
+      : base == null
+      ? 'the new $noun'
+      : 'the edit of ${_list(changed.map(fieldName).toList())}';
+  final before = _before(op);
+  final fields = op.isDelete
+      ? const <FieldStory>[]
+      : [
+          for (final field in base == null ? _fieldsOf([sent]) : changed)
+            if (base != null || _hasValue(sent[field]))
+              FieldStory(
+                name: fieldName(field),
+                here: showValue(sent[field]),
+                result: showValue(sent[field]),
+                winner: FieldWinner.yours,
+                why: base == null ? 'created here' : 'changed here',
+              ),
+        ];
+
+  switch (op.outcome) {
+    case SyncOpOutcome.failed:
+      final attempt = _attempt(op);
+      return OperationStory(
+        headline: op.environmental ? 'Not sent: waiting' : 'Not sent',
+        verdict: op.environmental ? 'Waiting' : 'Failed',
+        mood: StoryMood.caution,
+        fields: fields,
+        sentences: [
+          'This device tried to send $what.',
+          if (op.environmental)
+            '${op.error ?? 'It did not get through'}. That is not the '
+                "change's fault, so it costs no attempt: it stays queued and "
+                'goes at the next sync.'
+          else
+            'The server refused it: ${op.error ?? 'HTTP ${op.status}'}.'
+                '${attempt == null ? '' : ' That was $attempt.'} It stays '
+                'queued and is tried again at the next sync.',
+          ?before,
+        ],
+      );
+    case SyncOpOutcome.stuck:
+      return OperationStory(
+        headline: 'Stuck: out of attempts',
+        verdict: 'Stuck',
+        mood: StoryMood.bad,
+        fields: fields,
+        sentences: [
+          'This device tried to send $what, and the server refused it again: '
+              '${op.error ?? 'HTTP ${op.status}'}.',
+          'That was ${_attempt(op) ?? 'its last attempt'} — its last: it is '
+              'not sent any more. Retry gives it a new budget; Discard puts '
+              'the row back the way the server has it. Both are on the '
+              "item's sync sheet.",
+        ],
+      );
+    case SyncOpOutcome.sending:
+      return OperationStory(
+        headline: 'Being sent',
+        verdict: 'Sending',
+        mood: StoryMood.info,
+        fields: fields,
+        sentences: ['This device is sending $what.'],
+      );
+    default:
+      break;
+  }
+
+  final retried = op.requests > 1
+      ? 'It took ${op.requests} requests: '
+            '${op.error == null ? 'the first ones got no answer' : '${op.error} first'}'
+            ', then a retry got through — with the same idempotency key, so '
+            'the server could tell a repeat from a new change.'
+      : null;
+  return OperationStory(
+    headline: op.isDelete
+        ? 'Deleted on the server'
+        : base == null
+        ? 'Created on the server'
+        : 'Sent and accepted',
+    verdict: 'Sent',
+    mood: StoryMood.good,
+    fields: fields,
+    sentences: [
+      if (op.isDelete)
+        'This device deleted it and sent the delete'
+            '${base == null ? '' : ', based on the version of ${clockTime(base)}'}. '
+            'The server keeps a tombstone, so every other device learns of it '
+            'at its next pull.'
+      else if (base == null)
+        'This device created it and sent it; the server stored it'
+            '${accepted == null ? '' : ' as its version of ${clockTime(accepted)}'}.'
+      else
+        'This device changed ${_list(changed.map(fieldName).toList())} and sent '
+            'that edit, based on the server\'s version of ${clockTime(base)}. '
+            'Nobody had changed it since, so the server took it'
+            '${accepted == null ? '' : ' as its version of ${clockTime(accepted)}'}.',
+      ?retried,
+      ?before,
+    ],
+  );
+}
+
+OperationStory _conflictStory(SyncRunOperation op, SyncRun run) {
+  final self = run.device;
+  final who = deviceName(op.fromDevice, self: self);
+  final noun = nounOfKind(op.kind);
+  final server = op.server ?? const {};
+  final changed = _changedOf(op);
+  final strategy = op.strategy;
+  final resolution = op.resolution;
+  final base = op.base;
+  final serverTime = op.serverTime ?? _time(server['updated_at']);
+
+  // What the conflict was.
+  // Cases C7 and C8 (docs/cases.md): a delete meeting an edit, an edit
+  // meeting a tombstone — each told in its own words.
+  final intro = op.isDelete
+      ? 'This device deleted this $noun'
+            '${base == null ? '' : ', based on the version of ${clockTime(base)}'}; '
+            'meanwhile $who had changed it. The server refused the delete with '
+            'a conflict and sent its version.'
+      : op.serverDeleted
+      ? 'This device sent its edit of ${_list(changed.map(fieldName).toList())}; '
+            'meanwhile $who had deleted this $noun. The server answered with '
+            'its tombstone.'
+      : 'This device sent its edit of ${_list(changed.map(fieldName).toList())}'
+            '${base == null ? '' : ', based on the version of ${clockTime(base)}'}; '
+            'meanwhile $who had written a newer one'
+            '${serverTime == null ? '' : ' (${clockTime(serverTime)})'}. The '
+            'server refused the edit with a conflict'
+            '${op.status == null ? '' : ' (HTTP ${op.status})'} and sent its '
+            'version.';
+
+  final decided = _decision(op, run, who);
+  final headline = switch (op.outcome) {
+    SyncOpOutcome.conflict when strategy == ConflictStrategy.manual =>
+      'Conflict — waiting for a decision',
+    SyncOpOutcome.conflict => 'Conflict — being settled',
+    SyncOpOutcome.unresolved when resolution == 'deferred' =>
+      'Conflict — left for later',
+    SyncOpOutcome.unresolved => 'Conflict — not settled yet',
+    _ => 'Conflict — ${_resolutionWords(resolution, who)}',
+  };
+  final mood = switch (op.outcome) {
+    SyncOpOutcome.resolved => StoryMood.conflict,
+    SyncOpOutcome.unresolved => StoryMood.caution,
+    _ => StoryMood.conflict,
+  };
+  return OperationStory(
+    headline: headline,
+    verdict: switch (op.outcome) {
+      SyncOpOutcome.resolved => 'Settled',
+      SyncOpOutcome.unresolved => 'Queued',
+      _ => 'Conflict',
+    },
+    mood: mood,
+    from: who,
+    sentences: [intro, ...decided],
+    fields: _conflictFields(op, run, who),
+  );
+}
+
+/// What settled the conflict of [op], in sentences.
+List<String> _decision(SyncRunOperation op, SyncRun run, String who) {
+  final strategy = op.strategy;
+  final resolution = op.resolution;
+  final forced = op.forced
+      ? ' (X-Force-${op.isDelete ? 'Delete' : 'Update'}'
+            '${op.forceKey == null ? '' : ', key ${_shortKey(op.forceKey!)}'})'
+      : '';
+  if (op.outcome == SyncOpOutcome.conflict) {
+    return [
+      if (strategy == ConflictStrategy.manual && op.kind == 'todos')
+        'The conflict dialog is asking you which version to keep.'
+      else
+        'Its strategy is settling it.',
+    ];
+  }
+  if (op.outcome == SyncOpOutcome.unresolved) {
+    if (resolution == 'deferred') {
+      return [
+        'Nobody decided: the change stays queued, and the conflict asks '
+            'again at the next sync — also after a restart.',
+      ];
+    }
+    return [
+      'The resolution could not be sent'
+          '${op.unresolvedReason == null ? '' : ': ${op.unresolvedReason}'}',
+    ];
+  }
+  final otherFields = _otherSideFields(op);
+  switch (strategy) {
+    case ConflictStrategy.serverWins:
+      return [
+        'The table\'s strategy is serverWins: the server\'s version is kept, '
+            'every field of it, and this device\'s '
+            '${op.isDelete ? 'delete is dropped — the row stays' : 'edit is dropped'}. '
+            'The row here now reads as $who wrote it.',
+      ];
+    case ConflictStrategy.clientWins:
+      return [
+        'The table\'s strategy is clientWins: this device\'s version is '
+            'forced onto the server$forced, every field of it.',
+        if (otherFields.isNotEmpty)
+          "${_capital(who)}'s change to "
+              '${_list(otherFields.map(fieldName).toList())} is overwritten — '
+              'the price of this strategy.',
+      ];
+    case ConflictStrategy.lastWriteWins:
+      final mine = op.localTime;
+      final theirs = op.serverTime;
+      final mineLater = mine != null && theirs != null && mine.isAfter(theirs);
+      return [
+        'The table\'s strategy is lastWriteWins: it compares when each '
+            'version was written — this edit at '
+            '${mine == null ? '?' : clockTime(mine)} by this device\'s clock, '
+            'the server\'s version at '
+            '${theirs == null ? '?' : clockTime(theirs)} by the server\'s. '
+            '${mineLater ? 'This device\'s is later, so its version wins, whole: forced onto the server$forced.' : 'The server\'s is later, so its version wins, whole, and this edit is dropped.'}',
+        'The clocks decide, not the order the edits really happened in: a '
+            'device whose clock runs behind loses to an earlier edit, one '
+            'whose clock runs ahead wins with a later one.',
+      ];
+    case ConflictStrategy.merge:
+      return [
+        'The table\'s strategy is merge: its merge function decided, field '
+            'by field, and the result was forced onto the server$forced.',
+        if (op.kind == 'counters')
+          'Each device counts in a slot of its own, and the merge keeps '
+              'every slot\'s higher count — so no device\'s increment is lost.',
+      ];
+    case ConflictStrategy.autoPreserve:
+      return [
+        'Merged by itself (autoPreserve): the fields this device changed are '
+            'this device\'s, every other field the server\'s, and the result '
+            'was forced onto the server$forced.',
+      ];
+    case ConflictStrategy.manual || null:
+      if (op.kind == 'notes' || op.kind != 'todos' && resolution == 'merged') {
+        return [
+          switch (resolution) {
+            'server' when op.isDelete =>
+              'The notes settle this by themselves: an edit beats a delete, '
+                  'so the note comes back with $who\'s text.',
+            'server' =>
+              'The notes settled it by themselves by keeping the server\'s '
+                  'version.',
+            'client' =>
+              'The notes settled it by themselves by keeping this device\'s '
+                  'version, forced onto the server$forced.',
+            _ =>
+              'The notes merge by themselves (autoPreserve): the fields this '
+                  'device changed are this device\'s, every other field the '
+                  'server\'s; the result was forced onto the server$forced.',
+          },
+        ];
+      }
+      return [
+        switch (resolution) {
+          'server' when op.isDelete =>
+            "You kept the other device's version in the dialog: the delete "
+                'is dropped and the row stays.',
+          'server' =>
+            "You chose $who's version in the dialog: this device's edit is "
+                'dropped.',
+          'client' when op.isDelete =>
+            'You deleted it anyway: the delete was forced onto the '
+                'server$forced.',
+          'client' =>
+            "You kept this device's version: it was forced onto the "
+                'server$forced.',
+          'merged' =>
+            'You merged it field by field in the dialog; the result was '
+                'forced onto the server$forced.',
+          'discarded' => 'The change was thrown away.',
+          _ => 'It was settled.',
+        },
+      ];
+  }
+}
+
+String _resolutionWords(String? resolution, String who) => switch (resolution) {
+  'server' => "$who's version kept",
+  'client' => "this device's version forced",
+  'merged' => 'merged',
+  'discarded' => 'change thrown away',
+  _ => 'settled',
+};
+
+/// The fields of a conflict, each with who won and why.
+List<FieldStory> _conflictFields(SyncRunOperation op, SyncRun run, String who) {
+  final sent = op.sent ?? const {};
+  final server = op.server ?? const {};
+  final changed = _changedOf(op).toSet();
+  final settled = op.outcome == SyncOpOutcome.resolved;
+  final result = !settled
+      ? null
+      : switch (op.resolution) {
+          'server' => server,
+          'client' => sent,
+          _ => op.result,
+        };
+  final stories = <FieldStory>[];
+  final strategy = _strategyWords(op);
+
+  if (op.isDelete || op.serverDeleted) {
+    final deletedNow = switch (op.resolution) {
+      'server' => op.serverDeleted,
+      'client' => op.isDelete,
+      'merged' when op.serverDeleted => (result?['deleted_at']) != null,
+      _ => null,
+    };
+    stories.add(
+      FieldStory(
+        name: 'deleted',
+        here: op.isDelete ? 'yes' : 'no',
+        server: op.serverDeleted ? 'yes' : 'no',
+        result: deletedNow == null ? null : (deletedNow ? 'yes' : 'no'),
+        winner: deletedNow == null
+            ? FieldWinner.same
+            : (deletedNow == op.isDelete
+                  ? FieldWinner.yours
+                  : FieldWinner.theirs),
+        why: op.isDelete
+            ? (deletedNow == false
+                  ? 'deleted here, changed by $who — the edit wins'
+                  : 'deleted here')
+            : (deletedNow == false
+                  ? 'deleted by $who — this device\'s version brings it back'
+                  : 'deleted by $who'),
+      ),
+    );
+  }
+  if (op.isDelete) return stories;
+
+  for (final field in _fieldsOf([sent, server, ?result])) {
+    final mine = sent[field];
+    final theirs = server[field];
+    final now = result?[field];
+    final same = _same(mine, theirs);
+    final changedHere = changed.contains(field);
+    final name = fieldName(field);
+    if (same && (result == null || _same(now, mine))) {
+      if (!changedHere) continue;
+      stories.add(
+        FieldStory(
+          name: name,
+          here: showValue(mine),
+          server: showValue(theirs),
+          result: result == null ? null : showValue(now),
+          winner: FieldWinner.same,
+          why: 'changed here to what the server has too',
+        ),
+      );
+      continue;
+    }
+    final FieldWinner winner;
+    final String why;
+    if (result == null) {
+      winner = FieldWinner.same;
+      why = changedHere ? 'changed here' : 'changed by $who';
+    } else if (_same(now, mine) && !_same(now, theirs)) {
+      winner = FieldWinner.yours;
+      why = changedHere
+          ? 'you changed it here — $strategy keeps it'
+          : 'not changed here, but $strategy takes this device\'s whole '
+                'version: $who\'s value is overwritten';
+    } else if (_same(now, theirs) && !_same(now, mine)) {
+      winner = FieldWinner.theirs;
+      why = changedHere
+          ? 'you changed it here, but $strategy keeps the server\'s'
+          : 'changed by $who, not here — the server\'s value';
+    } else {
+      winner = FieldWinner.merged;
+      why = 'computed by the merge function from both';
+    }
+    stories.add(
+      FieldStory(
+        name: name,
+        here: showValue(mine),
+        server: showValue(theirs),
+        result: result == null ? null : showValue(now),
+        winner: winner,
+        why: why,
+      ),
+    );
+  }
+  return stories;
+}
+
+String _strategyWords(SyncRunOperation op) => switch (op.strategy) {
+  ConflictStrategy.manual when op.kind == 'todos' => 'your choice',
+  ConflictStrategy.manual when op.kind == 'notes' => 'the notes\' merge',
+  final ConflictStrategy strategy => strategy.name,
+  null => 'the resolution',
+};
+
+/// The fields the other side changed and this device did not, which a
+/// forced version of this device overwrites.
+List<String> _otherSideFields(SyncRunOperation op) {
+  final sent = op.sent ?? const {};
+  final server = op.server ?? const {};
+  final changed = _changedOf(op).toSet();
+  return [
+    for (final field in _fieldsOf([sent, server]))
+      if (!changed.contains(field) && !_same(sent[field], server[field])) field,
+  ];
+}
+
+/// The fields [op] changed, in words' order; every field it sent when it
+/// did not say.
+List<String> _changedOf(SyncRunOperation op) {
+  final fields = op.changedFields;
+  if (fields == null) return _fieldsOf([op.sent ?? const {}]);
+  return [
+    for (final field in fields)
+      if (!_meta.contains(field)) field,
+  ];
+}
+
+/// The earlier failure of [op], when it had one.
+String? _before(SyncRunOperation op) {
+  final last = op.lastError;
+  final attempt = op.attempt;
+  if (last == null || last.isEmpty) return null;
+  if (last.startsWith('Unresolved conflict')) {
+    return 'It had run into a conflict before, which waited for a decision; '
+        'this time it was asked again against what the server has now.';
+  }
+  if (attempt != null && attempt > 1) {
+    return 'It had failed ${counted(attempt - 1, 'time')} before '
+        '(${_shortError(last)}).';
+  }
+  return 'The last attempt had failed (${_shortError(last)}).';
+}
+
+String? _attempt(SyncRunOperation op) {
+  final attempt = op.attempt;
+  final max = op.maxAttempts;
+  if (attempt == null) return null;
+  return max == null ? 'attempt $attempt' : 'attempt $attempt of $max';
+}
+
+String _shortError(String error) {
+  final line = error.split('\n').first;
+  return line.length <= 80 ? line : '${line.substring(0, 80)}…';
+}
+
+String _shortKey(String key) {
+  final at = key.indexOf(':force:');
+  if (at < 0 || at < 8) return key;
+  return '${key.substring(0, 8)}…${key.substring(at)}';
+}
+
+/// The ordered union of the fields of [records] that say what a record
+/// holds.
+List<String> _fieldsOf(List<Map<String, Object?>> records) {
+  final fields = <String>[];
+  for (final record in records) {
+    for (final field in record.keys) {
+      if (!_meta.contains(field) && !fields.contains(field)) fields.add(field);
+    }
+  }
+  return fields;
+}
+
+/// Whether [value] says something: not null, not an empty text.
+bool _hasValue(Object? value) =>
+    value != null && !(value is String && value.isEmpty);
+
+bool _same(Object? a, Object? b) {
+  if (a is Map && b is Map) {
+    if (a.length != b.length) return false;
+    for (final MapEntry(:key, :value) in a.entries) {
+      if (!b.containsKey(key) || !_same(value, b[key])) return false;
+    }
+    return true;
+  }
+  if (a is num && b is num) return a == b;
+  if (a is String &&
+      b is String &&
+      _isoDate.hasMatch(a) &&
+      _isoDate.hasMatch(b)) {
+    final at = DateTime.tryParse(a);
+    final bt = DateTime.tryParse(b);
+    if (at != null && bt != null) return at.isAtSameMomentAs(bt);
+  }
+  return a == b;
+}
+
+DateTime? _time(Object? value) =>
+    value is String ? DateTime.tryParse(value) : null;
+
+/// `title`, `title and done`, `title, done and priority`.
+String _list(List<String> words) {
+  if (words.isEmpty) return 'nothing';
+  if (words.length == 1) return words.single;
+  return '${words.sublist(0, words.length - 1).join(', ')} and ${words.last}';
+}
+
+String _capital(String text) =>
+    text.isEmpty ? text : '${text[0].toUpperCase()}${text.substring(1)}';

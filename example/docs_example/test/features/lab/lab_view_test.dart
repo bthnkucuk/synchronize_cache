@@ -69,15 +69,33 @@ void main() {
   Finder toast(String text) =>
       find.descendant(of: DemoWindowFinder.window, matching: find.text(text));
 
-  testWidgets('it offers the eighteen experiments and the three pages that '
-      'check by themselves, each in a tab of its own', (tester) async {
+  testWidgets('it offers the cases, the eighteen experiments and the three '
+      'pages that check by themselves, each in a tab of its own', (
+    tester,
+  ) async {
     final app = await open(tester);
 
     expect(find.text('Make the sync misbehave'), findsOneWidget);
-    expect(find.text('No connection'), findsOneWidget);
+    expect(
+      find.text('Cases — every feature, one runnable example'),
+      findsOneWidget,
+    );
     for (final title in ['Sync scenarios', 'Search lab', 'Users lab']) {
       expect(find.text(title), findsOneWidget, reason: title);
     }
+    // The experiments come after the cases card and the pages: the list
+    // builds their header as it scrolls in.
+    await tester.scrollUntilVisible(
+      find.text('Experiments'),
+      300,
+      scrollable: find
+          .descendant(
+            of: find.byType(LabView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await app.settle(tester);
     expect(
       tester
           .widgetList<AppSectionHeader>(find.byType(AppSectionHeader))

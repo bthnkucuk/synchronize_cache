@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:docs_example/database/database.dart';
+import 'package:docs_example/features/cases/data/case_sync.dart';
 import 'package:docs_example/features/notes/data/note_sync.dart';
 import 'package:docs_example/features/session/data/user_credentials.dart';
 import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
@@ -10,6 +11,9 @@ import 'package:docs_example/features/sync/cubit/network_switch.dart';
 import 'package:docs_example/features/sync/cubit/sync_log.dart';
 import 'package:docs_example/features/sync/cubit/sync_service.dart';
 import 'package:docs_example/features/sync/data/sync_settings.dart';
+import 'package:docs_example/features/sync_log/cubit/sync_run_log.dart';
+import 'package:docs_example/features/sync_log/data/sync_run_store.dart';
+import 'package:docs_example/features/sync_log/data/sync_wire.dart';
 import 'package:docs_example/features/todos/data/todo_sync.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:http/http.dart' as http;
@@ -26,7 +30,10 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 ///   connection;
 /// - [conflicts]: the todos that wait for the user's decision;
 /// - [itemStates]: where each item on screen stands, for its chip;
-/// - [log]: what the sync did, in words — the sync log tab;
+/// - [log]: what the sync did, in words — the sync log's lines;
+/// - [runs]: every run of the sync with every record it touched — the sync
+///   log tab and its sheet per run, told from the engine's events and from
+///   its traffic ([SyncWire]);
 /// - [network]: the device's airplane mode, shared by every session.
 ///
 /// The screens read these through the session; the app bar's status reads
@@ -37,6 +44,8 @@ final class SessionSync {
   /// new one after a `401` ([credentials]). [settings] keeps the
   /// sync panel's switches; with [liveUpdates] false the live feed stays off
   /// (tests), and [connectLiveFeed] opens its socket (a fake, in tests).
+  /// [device] is this device (`Device.id`): every request of the sync says
+  /// it (`X-Device-Id`), and the sync log tells runs from its side.
   new({
     required this._db,
     required Uri backendUrl,
@@ -47,9 +56,34 @@ final class SessionSync {
     SyncSettings? settings,
     this.liveUpdates = true,
     WebSocketChannel Function(Uri url)? connectLiveFeed,
+    this.device,
   }) : todoTable = todoSyncTable(_db),
-       noteTable = noteSyncTable(_db) {
+       noteTable = noteSyncTable(_db),
+       caseTables = caseSyncTables(_db) {
     log = SyncLog();
+    runs = SyncRunLog(
+      device: device ?? '',
+      store: SyncRunStore(_db),
+      maxAttempts: const SyncConfig().maxOutboxTryCount,
+    );
+    // The sync's own client: what it sends and what comes back is told to
+    // the run log, and every request says which device it comes from.
+    _wire = SyncWire(
+      backendUrl: backendUrl,
+      kinds: {
+        todoTable.kind,
+        noteTable.kind,
+        for (final table in caseTables) table.kind,
+      },
+      inner: client,
+      device: device,
+      reads: SyncWireReads(_db, {
+        'todos': rowReaderOf(_db, todoTable),
+        'notes': rowReaderOf(_db, noteTable),
+        ...caseRowReaders(_db),
+      }),
+      onFact: runs.recordWire,
+    );
     conflicts = ConflictHandler(log: log);
     service = SyncService(
       db: _db,
@@ -60,17 +94,22 @@ final class SessionSync {
       noteTable: noteTable,
       conflicts: conflicts,
       log: log,
-      client: client,
+      client: _wire,
       network: network,
       settings: settings,
       userId: userId,
       liveUpdates: liveUpdates,
       connectLiveFeed: connectLiveFeed,
+      extraTables: caseTables,
+      extraConflictConfigs: caseConflictConfigs,
     );
+    runs
+      ..follow(service.events)
+      ..followLines(log);
     itemStates = ItemSyncStateStore(
       db: _db,
       maxTryCount: service.maxOutboxTryCount,
-      kinds: SyncService.kinds,
+      kinds: service.kinds,
       watchEntries: service.watchOutboxEntries,
       conflicts: conflicts,
       events: service.events,
@@ -85,6 +124,9 @@ final class SessionSync {
   /// Whether the session follows the backend's `/ws` feed at all.
   final bool liveUpdates;
 
+  /// This device; `null` in tests that do not care.
+  final String? device;
+
   /// The device's airplane mode.
   final NetworkSwitch network;
 
@@ -94,7 +136,15 @@ final class SessionSync {
   /// The engine's table of notes — `NoteRepository` writes through it.
   final SyncableTable<Note> noteTable;
 
+  /// The engine's tables of the conflict-strategy cases' kinds.
+  final List<SyncableTable<dynamic>> caseTables;
+
   late final SyncLog log;
+
+  /// Every run of the sync, with every record it touched.
+  late final SyncRunLog runs;
+
+  late final SyncWire _wire;
   late final ConflictHandler conflicts;
   late final SyncService service;
   late final ItemSyncStateStore itemStates;
@@ -102,7 +152,7 @@ final class SessionSync {
   bool _closed = false;
 
   /// The kinds the engine syncs.
-  Set<String> get kinds => SyncService.kinds;
+  Set<String> get kinds => service.kinds;
 
   /// What the engine does: runs starting and ending, their errors.
   Stream<SyncEvent> get events => service.events;
@@ -121,6 +171,9 @@ final class SessionSync {
   Future<void> start() async {
     await service.start();
     itemStates.start();
+    // The runs kept from before come when they come: the log waits for
+    // them, the sync does not.
+    unawaited(runs.load());
   }
 
   /// Pushes what is queued and pulls what changed, now — the app bar's
@@ -138,6 +191,8 @@ final class SessionSync {
     await conflicts.close();
     await service.close();
     await itemStates.close();
+    await runs.close();
     await log.close();
+    _wire.close();
   }
 }

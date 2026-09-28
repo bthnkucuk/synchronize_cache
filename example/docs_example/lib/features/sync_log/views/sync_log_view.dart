@@ -7,6 +7,7 @@ import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
+import 'package:docs_example/core/value_cubit.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/model/demo_section.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
@@ -14,7 +15,10 @@ import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/sync/cubit/sync_log.dart';
 import 'package:docs_example/features/sync/cubit/sync_service.dart';
+import 'package:docs_example/features/sync_log/cubit/sync_run_log.dart';
+import 'package:docs_example/features/sync_log/views/sync_run_sheet_view.dart';
 import 'package:docs_example/features/sync_log/widgets/sync_log_row.dart';
+import 'package:docs_example/features/sync_log/widgets/sync_run_row.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
@@ -33,102 +37,231 @@ final class SyncLogTab extends AppRoute with RequiresSignIn, DemoTab, RouteSeo {
 
   @override
   String get description =>
-      "What the demo's sync did on this device, newest first: every push, "
-      'pull and conflict of the signed-in user.';
+      "What the demo's sync did on this device, run by run: every change "
+      'sent and received, which device it came from, and how each conflict '
+      'was settled.';
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>
       const SyncLogView();
 }
 
-/// The session's [SyncLog]: every run, every operation sent, every
-/// conflict and how it was settled, the live feed coming and going — the
-/// last hundred lines, newest first, each also in the app's log (`/logs`).
+/// What the sync log shows: its runs, or every line it wrote.
+enum SyncLogShown { runs, lines }
+
+/// The session's sync log: every run of the sync, newest first — what
+/// started it, what it sent and received, how long it took — each opening a
+/// sheet with a page per record it touched ([SyncRunSheetRoute]). "Every
+/// line" shows the log's lines instead, as they were written; each is also
+/// in the app's log (`/logs`).
 ///
 /// "Sync now" runs a sync as the sync panel's button does: how it went is
 /// the sync's message, which the window shows as a toast. "Clear" forgets
-/// the lines; the app's log keeps them.
+/// the runs — here and in the database — and the lines; the app's log keeps
+/// its own.
 final class const SyncLogView({super.key}) extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final session = DI.session.value.session;
     if (session == null) return const SizedBox.shrink();
-    return BlocSignalBuilder<SyncLog, List<SyncLogEntry>>(
-      bloc: session.sync.log,
-      builder: (context, entries) => Stack(
-        children: [
-          Positioned.fill(
-            child: CustomScrollView(
-              slivers: [
-                SliverPadding(
-                  padding: const .fromLTRB(
-                    AppTokens.spaceMd,
-                    AppTokens.spaceMd,
-                    AppTokens.spaceMd,
-                    AppTokens.spaceSm,
-                  ),
-                  sliver: SliverToBoxAdapter(
-                    child: AppSectionHeader(
-                      title: 'Sync log',
-                      subtitle:
-                          'What the sync of ${session.userId} did on this '
-                          'device, newest first.',
-                      count: entries.length,
-                      trailing: entries.isEmpty
-                          ? null
-                          : IconButton(
-                              tooltip: 'Clear the log',
-                              icon: const Icon(LucideIcons.listX),
-                              onPressed: session.sync.log.clear,
-                            ),
+    return BlocSignalProvider<ValueCubit<SyncLogShown>>(
+      create: (_) => ValueCubit(SyncLogShown.runs, name: 'SyncLogShown'),
+      child: BlocSignalBuilder<SyncRunLog, SyncRunLogState>(
+        bloc: session.sync.runs,
+        builder: (context, runs) =>
+            BlocSignalBuilder<SyncLog, List<SyncLogEntry>>(
+              bloc: session.sync.log,
+              builder: (context, entries) =>
+                  BlocSignalBuilder<ValueCubit<SyncLogShown>, SyncLogShown>(
+                    builder: (context, shown) => Stack(
+                      children: [
+                        Positioned.fill(
+                          child: CustomScrollView(
+                            slivers: [
+                              SliverPadding(
+                                padding: const .fromLTRB(
+                                  AppTokens.spaceMd,
+                                  AppTokens.spaceMd,
+                                  AppTokens.spaceMd,
+                                  AppTokens.spaceSm,
+                                ),
+                                sliver: SliverToBoxAdapter(
+                                  child: _Header(
+                                    session: session,
+                                    shown: shown,
+                                    runs: runs.runs.length,
+                                    lines: entries.length,
+                                  ),
+                                ),
+                              ),
+                              if (shown == SyncLogShown.runs)
+                                ..._runs(context, runs)
+                              else
+                                ..._lines(entries),
+                            ],
+                          ),
+                        ),
+                        PositionedDirectional(
+                          end: AppTokens.spaceMd,
+                          bottom: AppTokens.spaceMd,
+                          child: _SyncNow(session: session),
+                        ),
+                      ],
                     ),
                   ),
-                ),
-                if (entries.isEmpty)
-                  const SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: AppEmptyState(
-                      icon: LucideIcons.history,
-                      title: 'No sync events yet',
-                      message:
-                          'Every sync, every change sent, every conflict '
-                          'and how it was settled shows up here — press '
-                          'Sync now, or change a todo.',
-                    ),
-                  )
-                else
-                  SliverPadding(
-                    padding: const .fromLTRB(
-                      AppTokens.spaceMd,
-                      0,
-                      AppTokens.spaceMd,
-                      AppTokens.space2xl + AppTokens.spaceXl,
-                    ),
-                    sliver: SuperSliverList.builder(
-                      itemCount: entries.length,
-                      itemBuilder: (context, index) {
-                        // Newest first.
-                        final entry = entries[entries.length - 1 - index];
-                        return SyncLogRow(
-                          key: ObjectKey(entry),
-                          entry: entry,
-                          showDivider: index < entries.length - 1,
-                        );
-                      },
-                    ),
-                  ),
-              ],
             ),
-          ),
-          PositionedDirectional(
-            end: AppTokens.spaceMd,
-            bottom: AppTokens.spaceMd,
-            child: _SyncNow(session: session),
-          ),
-        ],
       ),
     );
   }
+
+  static const _listPadding = EdgeInsets.fromLTRB(
+    AppTokens.spaceMd,
+    0,
+    AppTokens.spaceMd,
+    AppTokens.space2xl + AppTokens.spaceXl,
+  );
+
+  List<Widget> _runs(BuildContext context, SyncRunLogState state) {
+    final runs = state.runs;
+    if (runs.isEmpty) {
+      return [
+        SliverFillRemaining(
+          hasScrollBody: false,
+          // The runs kept from before are read when the session opens: a
+          // read that lasts shows the loading stamp, a quick one nothing.
+          child: AppPending(
+            pending: !state.loaded,
+            label: 'Loading the runs',
+            builder: (_) => const AppEmptyState(
+              icon: LucideIcons.history,
+              title: 'No runs yet',
+              message:
+                  'Every sync shows up here as one row: what started it and '
+                  'what it sent and received. Tap one to see every record it '
+                  'touched — press Sync now, or change a todo.',
+            ),
+          ),
+        ),
+      ];
+    }
+    return [
+      SliverPadding(
+        padding: _listPadding,
+        sliver: SuperSliverList.builder(
+          itemCount: runs.length,
+          itemBuilder: (context, index) {
+            final run = runs[index];
+            return SyncRunRow(
+              key: ValueKey(run.id),
+              run: run,
+              showDivider: index < runs.length - 1,
+              onTap: () => unawaited(
+                DI.coordinator.push(SyncRunSheetRoute(runId: run.id)),
+              ),
+            );
+          },
+        ),
+      ),
+    ];
+  }
+
+  List<Widget> _lines(List<SyncLogEntry> entries) {
+    if (entries.isEmpty) {
+      return const [
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: AppEmptyState(
+            icon: LucideIcons.history,
+            title: 'No sync events yet',
+            message:
+                'Every sync, every change sent, every conflict and how it '
+                'was settled shows up here — press Sync now, or change a '
+                'todo.',
+          ),
+        ),
+      ];
+    }
+    return [
+      SliverPadding(
+        padding: _listPadding,
+        sliver: SuperSliverList.builder(
+          itemCount: entries.length,
+          itemBuilder: (context, index) {
+            // Newest first.
+            final entry = entries[entries.length - 1 - index];
+            return SyncLogRow(
+              key: ObjectKey(entry),
+              entry: entry,
+              showDivider: index < entries.length - 1,
+            );
+          },
+        ),
+      ),
+    ];
+  }
+}
+
+/// The log's head: its title and count, Clear, and what it shows.
+class _Header extends StatelessWidget {
+  const new({
+    required this.session,
+    required this.shown,
+    required this.runs,
+    required this.lines,
+  });
+
+  final Session session;
+  final SyncLogShown shown;
+  final int runs;
+  final int lines;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: .stretch,
+    children: [
+      AppSectionHeader(
+        title: 'Sync log',
+        subtitle: shown == SyncLogShown.runs
+            ? 'What the sync of ${session.userId} did on this device, run by '
+                  'run, newest first.'
+            : 'Every line the sync of ${session.userId} wrote on this '
+                  'device, newest first.',
+        count: shown == SyncLogShown.runs ? runs : lines,
+        trailing: runs == 0 && lines == 0
+            ? null
+            : IconButton(
+                tooltip: 'Clear the log',
+                icon: const Icon(LucideIcons.listX),
+                onPressed: () {
+                  session.sync.log.clear();
+                  unawaited(session.sync.runs.clear());
+                },
+              ),
+      ),
+      const SizedBox(height: AppTokens.spaceSm),
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: SegmentedButton<SyncLogShown>(
+          showSelectedIcon: false,
+          segments: const [
+            ButtonSegment(
+              value: SyncLogShown.runs,
+              icon: Icon(LucideIcons.history),
+              label: Text('Runs'),
+            ),
+            ButtonSegment(
+              value: SyncLogShown.lines,
+              icon: Icon(LucideIcons.list),
+              label: Text('Every line'),
+            ),
+          ],
+          selected: {shown},
+          onSelectionChanged: (picked) =>
+              context.read<ValueCubit<SyncLogShown>>().set(picked.first),
+        ),
+      ),
+    ],
+  );
 }
 
 /// The sync panel's "Sync now", on the log it fills: no second run while

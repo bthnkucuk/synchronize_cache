@@ -209,7 +209,9 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   /// [userId] is whose `/ws` frames wake this sync; with
   /// [liveUpdates] false the feed stays off whatever the settings say, and
   /// [connectLiveFeed] opens its socket (a fake, in tests). [settings] keeps
-  /// the panel's switches; `null` in tests that do not care.
+  /// the panel's switches; `null` in tests that do not care. [extraTables]
+  /// are synced beside the todos and the notes, each settling a conflict as
+  /// [extraConflictConfigs] says — the conflict-strategy cases' kinds.
   new({
     required this._db,
     required this._backendUrl,
@@ -229,6 +231,8 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     this._maxPushRetries = 5,
     this._requestTimeout = const Duration(seconds: 10),
     DateTime Function()? clock,
+    this._extraTables = const [],
+    this._extraConflictConfigs = const {},
   }) : network = network ?? NetworkSwitch(),
        _ownsNetwork = network == null,
        _liveUpdatesAllowed = liveUpdates,
@@ -268,8 +272,16 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     );
   }
 
-  /// The kinds this app syncs.
-  static const kinds = {'todos', 'notes'};
+  /// The kinds this service syncs: the todos, the notes, and the kinds of
+  /// the tables it was given beside them ([extraTables] — the conflict-
+  /// strategy cases' in the app; none in a test that does not care). A run
+  /// is accounted for by these kinds, so they are the engine's tables and
+  /// nothing more.
+  late final Set<String> kinds = {
+    todoTable.kind,
+    noteTable.kind,
+    for (final table in _extraTables) table.kind,
+  };
 
   /// What the runs the buttons start are called — in the state's
   /// [SyncServiceState.running], in the last run's summary, in the log.
@@ -309,6 +321,8 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   final DateTime Function() _now;
   final bool _liveUpdatesAllowed;
   final bool _ownsNetwork;
+  final List<SyncableTable<dynamic>> _extraTables;
+  final Map<String, TableConflictConfig> _extraConflictConfigs;
 
   /// The engine's table of todos — the repository writes through it.
   final SyncableTable<Todo> todoTable;
@@ -891,7 +905,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
       // expired — is sent again in the same run with a new one.
       refreshToken: _refreshToken,
       client: _client,
-      tables: [todoTable, noteTable],
+      tables: [todoTable, noteTable, ..._extraTables],
       // An interactive app must answer "Send now" quickly, also when it
       // cannot get through. RestTransport's defaults (5 retries backing off
       // 1 s → 16 s) are meant for unattended background syncs: a tap
@@ -912,6 +926,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
         clock: () => DateTime.now().add(_clockSkew),
       ),
       tableConflictConfigs: {
+        ..._extraConflictConfigs,
         // `manual` with an automatic resolver rather than `autoPreserve`,
         // which cannot resolve a conflicting delete — see
         // `resolveNoteConflict`.
@@ -980,6 +995,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
           !_runs.values.any((run) => run.pull && run.kinds.any(pull.contains)),
     );
     if (_closed) return;
+    // Named as the run a wake starts: the sync log calls it a live update.
     await _run(
       liveUpdateRun,
       pushKinds: const {},

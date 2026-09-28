@@ -13,9 +13,11 @@ import 'package:uuid/uuid.dart';
 final class TodoRepository {
   /// [userId] is the signed-in user, stamped on every todo created here; the
   /// server stamps the same one from the token anyway, and the search index
-  /// files the row under it. [syncTable] is the table the engine syncs, so
-  /// the queued operations are the engine's own.
-  new(this._db, SyncableTable<Todo> syncTable, {this.userId})
+  /// files the row under it. [deviceId] is this device (`Device.id`),
+  /// stamped on every row this device writes — created, edited, deleted.
+  /// [syncTable] is the table the engine syncs, so the queued operations are
+  /// the engine's own.
+  new(this._db, SyncableTable<Todo> syncTable, {this.userId, this.deviceId})
     : _writer = SyncWriter<AppDatabase>(_db).forTable(syncTable),
       _edits = EditWriter<Todo>(_db, syncTable);
 
@@ -23,6 +25,15 @@ final class TodoRepository {
 
   /// Whose todos these are; `null` in tests that do not care.
   final String? userId;
+
+  /// Which device writes them; `null` in tests that do not care. The row
+  /// says it until the server's version comes back, which says it too:
+  /// the server stamps what it stores with the device that sent it.
+  final String? deviceId;
+
+  /// [deviceId] as a row's new device — the row's own when there is none.
+  Value<String?> get _stamp =>
+      deviceId == null ? const Value.absent() : Value(deviceId);
 
   final SyncEntityWriter<Todo, AppDatabase> _writer;
   final EditWriter<Todo> _edits;
@@ -66,6 +77,7 @@ final class TodoRepository {
     final todo = Todo(
       id: _uuid.v4(),
       userId: userId,
+      deviceId: deviceId,
       title: title,
       description: description,
       completed: completed,
@@ -73,6 +85,8 @@ final class TodoRepository {
       dueDate: dueDate,
       updatedAt: now,
     );
+    // Case W1 (docs/cases.md): the row and the operation that sends it are
+    // written in one transaction — both, or neither.
     await _writer.insertAndEnqueue(todo, localTimestamp: now);
     return todo;
   }
@@ -132,6 +146,7 @@ final class TodoRepository {
         completed: changed('completed') ? completed : null,
         priority: changed('priority') ? validPriority : null,
         dueDate: changed('due_date') ? dueDate : const Value.absent(),
+        deviceId: _stamp,
         updatedAt: now,
       ),
     );
@@ -161,7 +176,11 @@ final class TodoRepository {
     // server is still the one below: a server-side tombstone carries a new
     // `updated_at`, and anything derived from this table — the search index
     // above all — only notices a row whose version moved forward.
-    final deleted = todo.copyWith(deletedAtLocal: Value(now), updatedAt: now);
+    final deleted = todo.copyWith(
+      deletedAtLocal: Value(now),
+      deviceId: _stamp,
+      updatedAt: now,
+    );
     await _writer.writeAndEnqueueDelete(
       localWrite: () async {
         await _db.update(_db.todos).replace(deleted.toInsertable());

@@ -1,13 +1,16 @@
 import 'dart:convert';
 
 import 'package:dart_frog/dart_frog.dart';
+import 'package:todo_advanced_backend/api/sync_api.dart' show deviceOf;
 import 'package:todo_advanced_backend/auth/authentication.dart';
 import 'package:todo_advanced_backend/services/simulation_service.dart';
 
 /// `POST /simulate/prioritize` — body:
 /// `{"id": "<todo id>", "priority": 1, "user"?: "alice"}`.
 ///
-/// "Another device changed this todo's priority." With a token or a `user`
+/// "Another device changed this todo's priority." The record is stamped with
+/// the device the request names (`X-Device-Id`, or `"device"`), else as the
+/// server's own change. With a token or a `user`
 /// the todo has to be that user's, otherwise `404` — the answer the sync API
 /// gives for somebody else's record.
 Future<Response> onRequest(RequestContext context) async {
@@ -41,7 +44,12 @@ Future<Response> onRequest(RequestContext context) async {
       );
     }
 
-    final todo = simulationService.changePriority(id, priority, user: user);
+    final todo = simulationService.changePriority(
+      id,
+      priority,
+      user: user,
+      device: deviceOf(context.request, json['device']),
+    );
 
     if (todo == null) {
       return Response(

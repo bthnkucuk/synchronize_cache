@@ -42,6 +42,9 @@ void main() {
       '/app/lab/search/new',
       '/app/lab/sync',
       '/app/lab/users',
+      '/app/lab/cases',
+      '/app/lab/cases/preferences',
+      '/app/sync-log/0192f0c4-no-such-run',
       '/app/sync-log',
       '/app/sync',
       '/app/user',
@@ -71,6 +74,9 @@ void main() {
 /// The names the demo's own containers give themselves.
 const _ours = {
   'SessionCubit',
+  'SyncRunLog',
+  'SyncLogShown',
+  'CasesCubit',
   'UserNameFieldCubit',
   'DemoWindowCubit',
   'DemoDrafts',

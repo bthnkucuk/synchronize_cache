@@ -1,8 +1,10 @@
 import 'package:docs_example/database/database.drift.dart';
 import 'package:docs_example/database/database.steps.dart';
 import 'package:docs_example/database/tables/app_settings.dart';
+import 'package:docs_example/database/tables/cases.dart';
 import 'package:docs_example/database/tables/notes.dart';
 import 'package:docs_example/database/tables/search_lab.dart';
+import 'package:docs_example/database/tables/sync_log.dart';
 import 'package:docs_example/database/tables/todos.dart';
 import 'package:docs_example/database/web_options.dart';
 import 'package:drift/drift.dart';
@@ -11,9 +13,12 @@ import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:search_engine/search_engine.dart';
 
 export 'package:docs_example/database/tables/app_settings.drift.dart';
+export 'package:docs_example/database/tables/cases.drift.dart';
 export 'package:docs_example/database/tables/notes.drift.dart';
 export 'package:docs_example/database/tables/search_lab.drift.dart';
+export 'package:docs_example/database/tables/sync_log.drift.dart';
 export 'package:docs_example/database/tables/todos.drift.dart';
+export 'package:docs_example/features/cases/model/case_records.dart';
 export 'package:docs_example/features/notes/model/note.dart';
 export 'package:docs_example/features/todos/model/todo.dart';
 
@@ -26,9 +31,11 @@ export 'package:docs_example/features/todos/model/todo.dart';
 /// Both arrive with the `include:` below and are not listed in `tables:`.
 ///
 /// The app's own tables: the two synced kinds of the demo ([Todos],
-/// [Notes]), the user's sync preferences on this device ([AppSettings]), and
-/// the Search lab's local-only kinds ([Articles] with their
-/// [ArticleSections], [Quotes], [Messages]).
+/// [Notes]), the four small synced kinds of the conflict-strategy cases
+/// ([Tags], [Preferences], [Progress], [Counters]), the user's sync
+/// preferences on this device ([AppSettings]), the sync log's runs
+/// ([SyncLogRuns]), and the Search lab's local-only kinds ([Articles] with
+/// their [ArticleSections], [Quotes], [Messages]).
 @DriftDatabase(
   include: {
     'package:offline_first_sync_drift/src/sync_tables.drift',
@@ -42,6 +49,11 @@ export 'package:docs_example/features/todos/model/todo.dart';
     ArticleSections,
     Quotes,
     Messages,
+    SyncLogRuns,
+    Tags,
+    Preferences,
+    Progress,
+    Counters,
   ],
 )
 class AppDatabase extends $AppDatabase
@@ -68,7 +80,9 @@ class AppDatabase extends $AppDatabase
   }
 
   /// 1: phase 1 of the demo — the settings, the outbox and the search
-  /// engine's tables. 2: the demo's kinds.
+  /// engine's tables. 2: the demo's kinds. 3: the device stamp on todos and
+  /// notes (`device_id`), the sync log's runs (`sync_log`), and the four
+  /// kinds of the conflict-strategy cases.
   ///
   /// Every version is dumped in `drift_schemas/app_database/`, the steps
   /// between them are generated into `database.steps.dart`, and
@@ -81,7 +95,7 @@ class AppDatabase extends $AppDatabase
   ///
   /// and write its `fromNToN+1` below and its test.
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -100,6 +114,20 @@ class AppDatabase extends $AppDatabase
         await m.createIndex(schema.idxArticlesUpdatedAt);
         await m.createIndex(schema.idxArticleSectionsArticle);
         await m.createIndex(schema.idxMessagesChannel);
+      },
+      // Where a record came from — the device stamp — on the two kinds
+      // there were; the sync log's runs, kept across a refresh; and the
+      // kinds of the conflict-strategy cases. A row written before has no
+      // device: the sync log says so.
+      from2To3: (m, schema) async {
+        await m.addColumn(schema.todos, schema.todos.deviceId);
+        await m.addColumn(schema.notes, schema.notes.deviceId);
+        await m.createTable(schema.syncLog);
+        await m.createIndex(schema.idxSyncLogStartedAt);
+        await m.createTable(schema.tags);
+        await m.createTable(schema.preferences);
+        await m.createTable(schema.progress);
+        await m.createTable(schema.counters);
       },
     ),
   );

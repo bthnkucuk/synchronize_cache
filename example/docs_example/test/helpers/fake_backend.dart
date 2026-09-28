@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:docs_example/features/cases/data/case_sync.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 /// The example backend (`example/todo_advanced/backend`) in memory, as far
 /// as the tests need it: sign-in, sign-out, `401` without a valid token, the
-/// attachments, and the sync API of `todos` and `notes` — pull with
+/// attachments, and the sync API of `todos`, `notes` and the cases' kinds
+/// (`CaseKinds.all`) — pull with
 /// `updatedSince` / `limit` / `pageToken`, upsert and delete with the
 /// `_baseUpdatedAt` version check (`409` with the `current` record), the
 /// force headers, tombstones. Every record belongs to the user whose token
@@ -15,8 +17,13 @@ import 'package:http/testing.dart';
 /// `POST /reset` forgets what the caller wrote, and an attachment is as
 /// private as its note. And the lab's `/simulate/*` hooks, per user: `state`, `fail_writes`
 /// (every write, or one record's), `delay` (armed and used up, but the fake
-/// answers at once), `fail_attachments`, and the other device's
-/// `prioritize`, `edit_note` and `attach`.
+/// answers at once), `fail_attachments`, `fail_lists`, and the other
+/// device's `prioritize`, `edit_note`, `attach`, `edit` (any kind) and
+/// `seed` (many records at once).
+///
+/// Every record says which device wrote it (`device_id`): the request's
+/// `X-Device-Id`, else the body's `device_id`; a tombstone the device that
+/// deleted it; a hook's change the device it names, else `SERVER`.
 ///
 /// [client] answers every request and records it in [requests].
 final class FakeBackend {
@@ -140,7 +147,7 @@ final class FakeBackend {
         headers: {'content-type': 'text/plain; charset=utf-8'},
       );
     }
-    if (!const {'todos', 'notes'}.contains(segments.first)) {
+    if (!_kinds.contains(segments.first)) {
       return _json({'error': 'not found'}, 404);
     }
     final kind = segments.first;
@@ -152,6 +159,11 @@ final class FakeBackend {
         (request.method == 'PUT' || request.method == 'DELETE')) {
       if (_useUp(caller, 'fail_writes', id: segments[1]) case final status?) {
         return _json({'error': 'simulated failure'}, status);
+      }
+    }
+    if (segments.length == 1 && request.method == 'GET') {
+      if (_useUp(caller, 'fail_lists', lists: true) case final status?) {
+        return _json({'error': 'simulated $status'}, status);
       }
     }
     return switch ((segments.length, request.method)) {
@@ -221,9 +233,10 @@ final class FakeBackend {
       return _json({'error': 'conflict', 'current': current}, 409);
     }
     final stored = {
-      ...body,
+      ...body..remove('deleted_at_local'),
       'id': id,
       'user_id': caller,
+      'device_id': _deviceOf(request, body['device_id']),
       'updated_at': _tick().toIso8601String(),
     };
     records['$kind/$id'] = stored;
@@ -246,7 +259,12 @@ final class FakeBackend {
       return _json({'error': 'conflict', 'current': current}, 409);
     }
     final now = _tick().toIso8601String();
-    records['$kind/$id'] = {...current, 'updated_at': now, 'deleted_at': now};
+    records['$kind/$id'] = {
+      ...current,
+      'updated_at': now,
+      'deleted_at': now,
+      'device_id': _deviceOf(request, current['device_id']),
+    };
     return http.Response('', 204);
   }
 
@@ -259,6 +277,17 @@ final class FakeBackend {
         .cast<String, Object?>();
     final slots = armed.putIfAbsent(caller, () => {});
     switch (hook) {
+      case 'fail_lists':
+        if (body['requests'] == 0) {
+          slots.remove(hook);
+        } else {
+          slots[hook] = {
+            'status': body['status'] ?? 503,
+            'requests': body['requests'] ?? 1,
+            'after': body['after'] ?? 0,
+          };
+        }
+        return _json({'message': 'armed'});
       case 'fail_writes' || 'fail_attachments':
         if (body['requests'] == 0) {
           slots.remove(hook);
@@ -282,17 +311,48 @@ final class FakeBackend {
         }
         return _json({'message': 'armed'});
       case 'prioritize':
-        return _change('todos', body, caller, {'priority': body['priority']});
+        return _change('todos', body, caller, request, {
+          'priority': body['priority'],
+        });
       case 'edit_note':
-        return _change('notes', body, caller, {
+        return _change('notes', body, caller, request, {
           if (body['title'] != null) 'title': body['title'],
           if (body['body'] != null) 'body': body['body'],
         });
       case 'attach':
         attachments['${body['id']}'] = '${body['text']}';
-        return _change('notes', body, caller, {
+        return _change('notes', body, caller, request, {
           'attachment_url': 'http://backend.test/attachments/${body['id']}',
         });
+      case 'edit':
+        final kind = '${body['kind']}';
+        if (!_kinds.contains(kind)) return _json({'error': 'not found'}, 404);
+        return _change(
+          kind,
+          body,
+          caller,
+          request,
+          (body['fields']! as Map).cast<String, Object?>(),
+        );
+      case 'seed':
+        final kind = '${body['kind']}';
+        if (!_kinds.contains(kind)) return _json({'error': 'not found'}, 404);
+        final count = body['count']! as int;
+        final template = (body['fields'] as Map?)?.cast<String, Object?>();
+        final prefix = body['prefix'] as String? ?? 'seed';
+        for (var i = 1; i <= count; i++) {
+          final id = '$prefix-$i';
+          records['$kind/$id'] = {
+            ...?template,
+            'id': id,
+            'name': '${template?['name'] ?? prefix} $i',
+            'user_id': caller,
+            'device_id': _deviceOf(request, body['device']) ?? 'SERVER',
+            'updated_at': _tick().toIso8601String(),
+            'deleted_at': null,
+          };
+        }
+        return _json({'kind': kind, 'count': count});
     }
     return _json({'error': 'not found'}, 404);
   }
@@ -303,6 +363,7 @@ final class FakeBackend {
     String kind,
     Map<String, Object?> body,
     String caller,
+    http.Request request,
     Map<String, Object?> fields,
   ) {
     final current = _find(kind, '${body['id']}', caller);
@@ -312,6 +373,7 @@ final class FakeBackend {
     final stored = {
       ...current,
       ...fields,
+      'device_id': _deviceOf(request, body['device']) ?? 'SERVER',
       'updated_at': _tick().toIso8601String(),
     };
     records['$kind/${body['id']}'] = stored;
@@ -320,11 +382,33 @@ final class FakeBackend {
 
   /// Uses up one request of [caller]'s [hook], when it is armed — for
   /// [id], if the hook names a record; of [target], if it names one — and
-  /// returns its status.
-  int? _useUp(String caller, String hook, {String? id, String? target}) {
+  /// returns its status. With [lists], the hook's `after` lists go through
+  /// first (`fail_lists`).
+  int? _useUp(
+    String caller,
+    String hook, {
+    String? id,
+    String? target,
+    bool lists = false,
+  }) {
+    if (lists) {
+      final slot = armed[caller]?[hook];
+      final after = slot?['after'] as int? ?? 0;
+      if (slot != null && after > 0) {
+        slot['after'] = after - 1;
+        return null;
+      }
+    }
     final slot = _take(caller, hook, id: id, target: target);
     return slot == null ? null : slot['status'] as int? ?? 0;
   }
+
+  /// The kinds the fake serves.
+  static const _kinds = {'todos', 'notes', ...CaseKinds.all};
+
+  /// The device [request] comes from: its `X-Device-Id`, else [named].
+  static String? _deviceOf(http.BaseRequest request, Object? named) =>
+      request.headers['X-Device-Id'] ?? (named is String ? named : null);
 
   /// Uses up one request of [caller]'s [hook], as [_useUp] does, and
   /// returns the slot it came from.

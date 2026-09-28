@@ -77,6 +77,7 @@ void main() {
         DemoRouteId.syncLab,
         DemoRouteId.searchLab,
         DemoRouteId.usersLab,
+        DemoRouteId.casesLab,
       });
     });
 

@@ -13,6 +13,8 @@ import 'package:docs_example/database/tables/app_settings.drift.dart' as i8;
 import 'package:docs_example/database/tables/todos.drift.dart' as i9;
 import 'package:docs_example/database/tables/notes.drift.dart' as i10;
 import 'package:docs_example/database/tables/search_lab.drift.dart' as i11;
+import 'package:docs_example/database/tables/sync_log.drift.dart' as i12;
+import 'package:docs_example/database/tables/cases.drift.dart' as i13;
 
 abstract class $AppDatabase extends i0.GeneratedDatabase {
   $AppDatabase(i0.QueryExecutor e) : super(e);
@@ -34,6 +36,11 @@ abstract class $AppDatabase extends i0.GeneratedDatabase {
       .$ArticleSectionsTable(this);
   late final i11.$QuotesTable quotes = i11.$QuotesTable(this);
   late final i11.$MessagesTable messages = i11.$MessagesTable(this);
+  late final i12.$SyncLogRunsTable syncLogRuns = i12.$SyncLogRunsTable(this);
+  late final i13.$TagsTable tags = i13.$TagsTable(this);
+  late final i13.$PreferencesTable preferences = i13.$PreferencesTable(this);
+  late final i13.$ProgressTable progress = i13.$ProgressTable(this);
+  late final i13.$CountersTable counters = i13.$CountersTable(this);
   @override
   Iterable<i0.TableInfo<i0.Table, Object?>> get allTables =>
       allSchemaEntities.whereType<i0.TableInfo<i0.Table, Object?>>();
@@ -59,9 +66,15 @@ abstract class $AppDatabase extends i0.GeneratedDatabase {
     articleSections,
     quotes,
     messages,
+    syncLogRuns,
+    tags,
+    preferences,
+    progress,
+    counters,
     i11.idxArticlesUpdatedAt,
     i11.idxArticleSectionsArticle,
     i11.idxMessagesChannel,
+    i12.idxSyncLogStartedAt,
   ];
   @override
   i0.DriftDatabaseOptions get options =>
@@ -99,4 +112,14 @@ class $AppDatabaseManager {
       i11.$$QuotesTableTableManager(_db, _db.quotes);
   i11.$$MessagesTableTableManager get messages =>
       i11.$$MessagesTableTableManager(_db, _db.messages);
+  i12.$$SyncLogRunsTableTableManager get syncLogRuns =>
+      i12.$$SyncLogRunsTableTableManager(_db, _db.syncLogRuns);
+  i13.$$TagsTableTableManager get tags =>
+      i13.$$TagsTableTableManager(_db, _db.tags);
+  i13.$$PreferencesTableTableManager get preferences =>
+      i13.$$PreferencesTableTableManager(_db, _db.preferences);
+  i13.$$ProgressTableTableManager get progress =>
+      i13.$$ProgressTableTableManager(_db, _db.progress);
+  i13.$$CountersTableTableManager get counters =>
+      i13.$$CountersTableTableManager(_db, _db.counters);
 }

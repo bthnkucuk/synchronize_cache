@@ -6,6 +6,7 @@ import 'package:test/test.dart';
 import 'package:todo_advanced_backend/auth/authentication.dart';
 import 'package:todo_advanced_backend/auth/user_directory.dart';
 import 'package:todo_advanced_backend/repositories/attachment_store.dart';
+import 'package:todo_advanced_backend/repositories/case_record_repository.dart';
 import 'package:todo_advanced_backend/repositories/note_repository.dart';
 import 'package:todo_advanced_backend/repositories/todo_repository.dart';
 import 'package:todo_advanced_backend/services/change_hub.dart';
@@ -46,6 +47,7 @@ void main() {
     registerFallbackValue(TodoRepository.new);
     registerFallbackValue(NoteRepository.new);
     registerFallbackValue(AttachmentStore.new);
+    registerFallbackValue(CaseRecords.new);
     registerFallbackValue(ChangeHub.new);
     registerFallbackValue(
       () => SimulationService(
@@ -81,6 +83,7 @@ void main() {
     when(() => context.provide<TodoRepository>(any())).thenReturn(context);
     when(() => context.provide<NoteRepository>(any())).thenReturn(context);
     when(() => context.provide<AttachmentStore>(any())).thenReturn(context);
+    when(() => context.provide<CaseRecords>(any())).thenReturn(context);
     when(() => context.provide<ChangeHub>(any())).thenReturn(context);
     when(() => context.provide<SimulationService>(any())).thenAnswer((call) {
       final create =
@@ -132,7 +135,16 @@ void main() {
   });
 
   group('signing in', () {
-    for (final path in ['/todos', '/notes/note-1', '/attachments/note-1']) {
+    for (final path in [
+      '/todos',
+      '/notes/note-1',
+      '/attachments/note-1',
+      // The conflict-strategy cases' kinds are users' data like the todos.
+      '/tags',
+      '/preferences/prefs-a',
+      '/progress',
+      '/counters/tally-water',
+    ]) {
       test('$path without a token is refused with 401, and says how to sign '
           'in', () async {
         final response = await request(path, signedIn: false);
@@ -207,6 +219,8 @@ void main() {
       '/reset',
       '/auth/login',
       '/simulate/edit_note',
+      '/simulate/edit',
+      '/simulate/seed',
     ]) {
       test('$path needs no token', () async {
         final response = await request(path, method: 'POST', signedIn: false);

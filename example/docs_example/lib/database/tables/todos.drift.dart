@@ -12,6 +12,7 @@ typedef $$TodosTableCreateCompanionBuilder = i2.TodosCompanion Function({
   i0.Value<DateTime?> deletedAtLocal,
   required String id,
   i0.Value<String?> userId,
+  i0.Value<String?> deviceId,
   required String title,
   i0.Value<String?> description,
   i0.Value<bool> completed,
@@ -25,6 +26,7 @@ typedef $$TodosTableUpdateCompanionBuilder = i2.TodosCompanion Function({
   i0.Value<DateTime?> deletedAtLocal,
   i0.Value<String> id,
   i0.Value<String?> userId,
+  i0.Value<String?> deviceId,
   i0.Value<String> title,
   i0.Value<String?> description,
   i0.Value<bool> completed,
@@ -64,6 +66,11 @@ class $$TodosTableFilterComposer
 
   i0.ColumnFilters<String> get userId => $composableBuilder(
     column: $table.userId,
+    builder: (column) => i0.ColumnFilters(column),
+  );
+
+  i0.ColumnFilters<String> get deviceId => $composableBuilder(
+    column: $table.deviceId,
     builder: (column) => i0.ColumnFilters(column),
   );
 
@@ -127,6 +134,11 @@ class $$TodosTableOrderingComposer
     builder: (column) => i0.ColumnOrderings(column),
   );
 
+  i0.ColumnOrderings<String> get deviceId => $composableBuilder(
+    column: $table.deviceId,
+    builder: (column) => i0.ColumnOrderings(column),
+  );
+
   i0.ColumnOrderings<String> get title => $composableBuilder(
     column: $table.title,
     builder: (column) => i0.ColumnOrderings(column),
@@ -178,6 +190,9 @@ class $$TodosTableAnnotationComposer
 
   i0.GeneratedColumn<String> get userId =>
       $composableBuilder(column: $table.userId, builder: (column) => column);
+
+  i0.GeneratedColumn<String> get deviceId =>
+      $composableBuilder(column: $table.deviceId, builder: (column) => column);
 
   i0.GeneratedColumn<String> get title =>
       $composableBuilder(column: $table.title, builder: (column) => column);
@@ -233,6 +248,7 @@ class $$TodosTableTableManager
                 i0.Value<DateTime?> deletedAtLocal = const i0.Value.absent(),
                 i0.Value<String> id = const i0.Value.absent(),
                 i0.Value<String?> userId = const i0.Value.absent(),
+                i0.Value<String?> deviceId = const i0.Value.absent(),
                 i0.Value<String> title = const i0.Value.absent(),
                 i0.Value<String?> description = const i0.Value.absent(),
                 i0.Value<bool> completed = const i0.Value.absent(),
@@ -245,6 +261,7 @@ class $$TodosTableTableManager
                 deletedAtLocal: deletedAtLocal,
                 id: id,
                 userId: userId,
+                deviceId: deviceId,
                 title: title,
                 description: description,
                 completed: completed,
@@ -259,6 +276,7 @@ class $$TodosTableTableManager
                 i0.Value<DateTime?> deletedAtLocal = const i0.Value.absent(),
                 required String id,
                 i0.Value<String?> userId = const i0.Value.absent(),
+                i0.Value<String?> deviceId = const i0.Value.absent(),
                 required String title,
                 i0.Value<String?> description = const i0.Value.absent(),
                 i0.Value<bool> completed = const i0.Value.absent(),
@@ -271,6 +289,7 @@ class $$TodosTableTableManager
                 deletedAtLocal: deletedAtLocal,
                 id: id,
                 userId: userId,
+                deviceId: deviceId,
                 title: title,
                 description: description,
                 completed: completed,
@@ -373,6 +392,17 @@ class $TodosTable extends i3.Todos with i0.TableInfo<$TodosTable, i1.Todo> {
     type: i0.DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const i0.VerificationMeta _deviceIdMeta = const i0.VerificationMeta(
+    'deviceId',
+  );
+  @override
+  late final i0.GeneratedColumn<String> deviceId = i0.GeneratedColumn<String>(
+    'device_id',
+    aliasedName,
+    true,
+    type: i0.DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const i0.VerificationMeta _titleMeta = const i0.VerificationMeta(
     'title',
   );
@@ -446,6 +476,7 @@ class $TodosTable extends i3.Todos with i0.TableInfo<$TodosTable, i1.Todo> {
     deletedAtLocal,
     id,
     userId,
+    deviceId,
     title,
     description,
     completed,
@@ -496,6 +527,12 @@ class $TodosTable extends i3.Todos with i0.TableInfo<$TodosTable, i1.Todo> {
       context.handle(
         _userIdMeta,
         userId.isAcceptableOrUnknown(data['user_id']!, _userIdMeta),
+      );
+    }
+    if (data.containsKey('device_id')) {
+      context.handle(
+        _deviceIdMeta,
+        deviceId.isAcceptableOrUnknown(data['device_id']!, _deviceIdMeta),
       );
     }
     if (data.containsKey('title')) {
@@ -550,6 +587,10 @@ class $TodosTable extends i3.Todos with i0.TableInfo<$TodosTable, i1.Todo> {
         i0.DriftSqlType.string,
         data['${effectivePrefix}user_id'],
       ),
+      deviceId: attachedDatabase.typeMapping.read(
+        i0.DriftSqlType.string,
+        data['${effectivePrefix}device_id'],
+      ),
       title: attachedDatabase.typeMapping.read(
         i0.DriftSqlType.string,
         data['${effectivePrefix}title'],
@@ -597,6 +638,7 @@ class TodosCompanion extends i0.UpdateCompanion<i1.Todo> {
   final i0.Value<DateTime?> deletedAtLocal;
   final i0.Value<String> id;
   final i0.Value<String?> userId;
+  final i0.Value<String?> deviceId;
   final i0.Value<String> title;
   final i0.Value<String?> description;
   final i0.Value<bool> completed;
@@ -609,6 +651,7 @@ class TodosCompanion extends i0.UpdateCompanion<i1.Todo> {
     this.deletedAtLocal = const i0.Value.absent(),
     this.id = const i0.Value.absent(),
     this.userId = const i0.Value.absent(),
+    this.deviceId = const i0.Value.absent(),
     this.title = const i0.Value.absent(),
     this.description = const i0.Value.absent(),
     this.completed = const i0.Value.absent(),
@@ -622,6 +665,7 @@ class TodosCompanion extends i0.UpdateCompanion<i1.Todo> {
     this.deletedAtLocal = const i0.Value.absent(),
     required String id,
     this.userId = const i0.Value.absent(),
+    this.deviceId = const i0.Value.absent(),
     required String title,
     this.description = const i0.Value.absent(),
     this.completed = const i0.Value.absent(),
@@ -637,6 +681,7 @@ class TodosCompanion extends i0.UpdateCompanion<i1.Todo> {
     i0.Expression<DateTime>? deletedAtLocal,
     i0.Expression<String>? id,
     i0.Expression<String>? userId,
+    i0.Expression<String>? deviceId,
     i0.Expression<String>? title,
     i0.Expression<String>? description,
     i0.Expression<bool>? completed,
@@ -650,6 +695,7 @@ class TodosCompanion extends i0.UpdateCompanion<i1.Todo> {
       if (deletedAtLocal != null) 'deleted_at_local': deletedAtLocal,
       if (id != null) 'id': id,
       if (userId != null) 'user_id': userId,
+      if (deviceId != null) 'device_id': deviceId,
       if (title != null) 'title': title,
       if (description != null) 'description': description,
       if (completed != null) 'completed': completed,
@@ -665,6 +711,7 @@ class TodosCompanion extends i0.UpdateCompanion<i1.Todo> {
     i0.Value<DateTime?>? deletedAtLocal,
     i0.Value<String>? id,
     i0.Value<String?>? userId,
+    i0.Value<String?>? deviceId,
     i0.Value<String>? title,
     i0.Value<String?>? description,
     i0.Value<bool>? completed,
@@ -678,6 +725,7 @@ class TodosCompanion extends i0.UpdateCompanion<i1.Todo> {
       deletedAtLocal: deletedAtLocal ?? this.deletedAtLocal,
       id: id ?? this.id,
       userId: userId ?? this.userId,
+      deviceId: deviceId ?? this.deviceId,
       title: title ?? this.title,
       description: description ?? this.description,
       completed: completed ?? this.completed,
@@ -704,6 +752,9 @@ class TodosCompanion extends i0.UpdateCompanion<i1.Todo> {
     }
     if (userId.present) {
       map['user_id'] = i0.Variable<String>(userId.value);
+    }
+    if (deviceId.present) {
+      map['device_id'] = i0.Variable<String>(deviceId.value);
     }
     if (title.present) {
       map['title'] = i0.Variable<String>(title.value);
@@ -734,6 +785,7 @@ class TodosCompanion extends i0.UpdateCompanion<i1.Todo> {
           ..write('deletedAtLocal: $deletedAtLocal, ')
           ..write('id: $id, ')
           ..write('userId: $userId, ')
+          ..write('deviceId: $deviceId, ')
           ..write('title: $title, ')
           ..write('description: $description, ')
           ..write('completed: $completed, ')
@@ -756,6 +808,7 @@ class _$TodoInsertable implements i0.Insertable<i1.Todo> {
       deletedAtLocal: i0.Value(_object.deletedAtLocal),
       id: i0.Value(_object.id),
       userId: i0.Value(_object.userId),
+      deviceId: i0.Value(_object.deviceId),
       title: i0.Value(_object.title),
       description: i0.Value(_object.description),
       completed: i0.Value(_object.completed),

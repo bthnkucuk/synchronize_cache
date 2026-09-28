@@ -2,6 +2,7 @@ import 'package:dart_frog/dart_frog.dart';
 import 'package:todo_advanced_backend/auth/authentication.dart';
 import 'package:todo_advanced_backend/auth/user_directory.dart';
 import 'package:todo_advanced_backend/repositories/attachment_store.dart';
+import 'package:todo_advanced_backend/repositories/case_record_repository.dart';
 import 'package:todo_advanced_backend/repositories/note_repository.dart';
 import 'package:todo_advanced_backend/repositories/todo_repository.dart';
 import 'package:todo_advanced_backend/services/change_hub.dart';
@@ -10,7 +11,7 @@ import 'package:todo_advanced_backend/services/simulation_service.dart';
 /// The kinds that take part in sync. The simulated write failures are
 /// scoped to these paths, so `/health`, `/reset` and `/ws` are never failed
 /// by an armed experiment.
-const _syncKinds = {'todos', 'notes'};
+const _syncKinds = {'todos', 'notes', ...caseKinds};
 
 final _changeHub = ChangeHub();
 
@@ -23,6 +24,8 @@ final _users = UserDirectory();
 // same repositories as a client push.
 final _todoRepository = TodoRepository(onChanged: _changeHub.recordChanged);
 final _noteRepository = NoteRepository(onChanged: _changeHub.recordChanged);
+// The kinds of the conflict-strategy cases: one generic store per kind.
+final _caseRecords = CaseRecords(onChanged: _changeHub.recordChanged);
 // The attachment texts live beside the records, not inside them: a note
 // carries only the URL of its attachment (see `routes/attachments/[id].dart`).
 final _attachmentStore = AttachmentStore();
@@ -30,6 +33,7 @@ final _simulationService = SimulationService(
   _todoRepository,
   _noteRepository,
   _attachmentStore,
+  _caseRecords,
 );
 
 /// The chain, outermost last: the providers, CORS (so a preflight never
@@ -47,6 +51,7 @@ Handler middleware(Handler handler) {
       .use(provider<UserDirectory>((_) => _users))
       .use(provider<TodoRepository>((_) => _todoRepository))
       .use(provider<NoteRepository>((_) => _noteRepository))
+      .use(provider<CaseRecords>((_) => _caseRecords))
       .use(provider<AttachmentStore>((_) => _attachmentStore))
       .use(provider<ChangeHub>((_) => _changeHub))
       .use(provider<SimulationService>((_) => _simulationService));
@@ -155,7 +160,10 @@ const _corsHeaders = {
   // used); without them here every browser request fails its CORS preflight.
   'Access-Control-Allow-Headers':
       'Origin, Content-Type, Accept, Authorization, If-Match, '
-      'X-Idempotency-Key, X-Force-Update, X-Force-Delete, X-Base-Updated-At',
+      'X-Idempotency-Key, X-Force-Update, X-Force-Delete, X-Base-Updated-At, '
+      // The device a request comes from, which the server keeps as the
+      // record's `device_id` (`deviceOf`).
+      'X-Device-Id',
   'Access-Control-Expose-Headers': 'X-Next-Page-Token',
 };
 

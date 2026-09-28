@@ -37,9 +37,11 @@ Todo parseTodo(
     dueDate = DateTime.tryParse(dueDateValue);
   }
 
+  final deviceId = json['device_id'];
   return Todo(
     id: id,
     userId: userId,
+    deviceId: deviceId is String ? deviceId : null,
     title: title,
     description: json['description'] as String?,
     completed: json['completed'] as bool? ?? false,

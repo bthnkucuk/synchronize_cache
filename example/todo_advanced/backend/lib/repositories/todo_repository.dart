@@ -18,6 +18,7 @@ class TodoRepository extends SyncRepository<Todo> {
   TodoRepository({super.onChanged})
     : super(
         kind: 'todos',
-        tombstone: (todo, at) => todo.copyWith(updatedAt: at, deletedAt: at),
+        tombstone: (todo, at, device) =>
+            todo.copyWith(updatedAt: at, deletedAt: at, deviceId: device),
       );
 }

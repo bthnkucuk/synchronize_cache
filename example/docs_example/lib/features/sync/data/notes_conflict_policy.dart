@@ -80,7 +80,7 @@ Future<ConflictResolution> resolveNoteConflict(
       conflict.localData[field] != conflict.serverData[field];
   log(
     'Note "${merged.data['title']}" merged automatically — '
-    '${_fields('this device', merged.localFields.where(differs))}, '
+    '${_fields('this device', merged.localFields.where((field) => differs(field) && _isUsers(field)))}, '
     '${_fields('the other device', merged.serverFields.where(_isUsers))}.',
   );
 
@@ -93,9 +93,14 @@ Future<ConflictResolution> resolveNoteConflict(
   );
 }
 
+/// The device that wrote the row's version: a stamp of the sync's, which
+/// every device writes as its own, not a field a user wrote.
+const _deviceStamp = 'device_id';
+
 /// A field a user wrote — not one of the fields the sync keeps for itself
-/// (the id, the versions, the tombstone).
-bool _isUsers(String field) => !ConflictUtils.systemFields.contains(field);
+/// (the id, the versions, the tombstone), nor the device stamp.
+bool _isUsers(String field) =>
+    !ConflictUtils.systemFields.contains(field) && field != _deviceStamp;
 
 String _fields(String who, Iterable<String> fields) =>
     fields.isEmpty ? 'nothing from $who' : '${fields.join(', ')} from $who';
