@@ -26,6 +26,10 @@ final class EnqueuePushScheduler {
   final Map<String, Timer> _timers = {};
   bool _disposed = false;
 
+  /// The zone the engine was built in — where the debounce timers are made,
+  /// whatever zone an enqueue happens to run in.
+  final Zone _zone = Zone.current;
+
   /// Stable closure registered as the hook, so that [dispose] can tell
   /// whether the database still points at this scheduler.
   late final OnOutboxCommittedCallback _hook = _schedule;
@@ -41,9 +45,11 @@ final class EnqueuePushScheduler {
     // own drift transaction, when the writer's transaction was nested in it
     // (read, edit, write in one). A timer made there would run the push in
     // that zone once the transaction is over, and every statement of the
-    // push would fail against the closed transaction. The root zone is
-    // where a push belongs.
-    _timers[kind] = Zone.root.createTimer(_config.enqueuePushDebounce, () {
+    // push would fail against the closed transaction. The timer is made in
+    // the zone the engine was built in instead: outside any transaction,
+    // and — in a widget test — the test's own, so its fake clock still
+    // drives the debounce.
+    _timers[kind] = _zone.createTimer(_config.enqueuePushDebounce, () {
       _timers.remove(kind);
       if (_disposed) return;
       _push(kind);
