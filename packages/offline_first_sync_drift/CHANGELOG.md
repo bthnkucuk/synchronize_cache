@@ -108,6 +108,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A pulled page is one commit: its rows and the cursor that moves past
+  them.** The rows were written in the batch's transaction and the cursor on
+  its own, two commits per page — on a device each is a write to storage, on
+  the web one to IndexedDB or OPFS — and the cursor could be committed apart
+  from the rows it stands for. A full resync writes its bookkeeping the same
+  way: the cursors reset, the tables cleared (`clearData`) and the "under
+  way" mark in one transaction, the time it finished and the mark removed in
+  another; they were one commit per statement. `CacheUpdateEvent` and the
+  `SyncErrorEvent` of a row that could not be stored are emitted once the
+  page is committed. Found by the docs app's probes P4, P11 and P13.
 - **`SyncWriter` folds an edit into the queued operation of the same row**
   (see Added): toggling a todo twice is one operation and one request, not
   two, and `watchPendingPushCount()` counts rows with changes waiting rather

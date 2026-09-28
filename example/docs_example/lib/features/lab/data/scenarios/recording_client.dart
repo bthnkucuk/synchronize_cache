@@ -22,6 +22,12 @@ class RecordingClient extends http.BaseClient {
   /// Every request sent so far, in order.
   final List<http.BaseRequest> requests = [];
 
+  /// When each of [requests] was sent, counted from the moment this client
+  /// was made.
+  final List<Duration> sentAt = [];
+
+  final Stopwatch _clock = Stopwatch()..start();
+
   /// The status the server answered each request with, in the order the
   /// answers arrived. A request that never got one is not here.
   final List<RecordedResponse> responses = [];
@@ -37,6 +43,7 @@ class RecordingClient extends http.BaseClient {
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
     requests.add(request);
+    sentAt.add(_clock.elapsed);
     final limit = maxRequests;
     if (limit != null && requests.length > limit) {
       guardTripped = true;
