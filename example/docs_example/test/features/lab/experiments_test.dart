@@ -1,0 +1,328 @@
+import 'dart:async';
+
+import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/lab/cubit/lab_cubit.dart';
+import 'package:docs_example/features/notes/model/note.dart';
+import 'package:docs_example/features/session/data/session.dart';
+import 'package:docs_example/features/sync/views/item_sync_sheet_view.dart';
+import 'package:docs_example/features/todos/model/todo.dart';
+import 'package:docs_example/features/todos/views/todos_view.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../helpers/demo_window.dart';
+import '../../helpers/docs_bundle.dart';
+import '../../helpers/test_app.dart';
+
+/// The lab's experiments 02 to 09, each done the way its card says — the
+/// lab's own buttons ([LabCubit]) against the backend's `/simulate/*` hooks
+/// (the backend in memory) — and checked against what its card says you
+/// should see, and what must not happen. Experiment 01 is the connection
+/// switch (`lab_view_test`), and 05's todo half is there too.
+///
+/// QA 2026-09-28 ran 05 only; these are the other eight.
+void main() {
+  late DocsTestBundle bundle;
+  setUpAll(() => bundle = DocsTestBundle.load());
+
+  /// The demo on its Todos tab, signed in, with the lab's buttons — the
+  /// cubit the lab tab builds.
+  Future<(TestApp, Session, LabCubit)> open(WidgetTester tester) async {
+    final app = TestApp(bundle: bundle, signedIn: 'alice');
+    await app.pump(tester, location: '/app/todos');
+    final session = app.session.value.session!;
+    final lab = LabCubit(
+      actions: session.labActions,
+      sync: session.sync.service,
+      network: session.sync.network,
+      todos: session.todos,
+      notes: session.notes,
+    );
+    return (app, session, lab);
+  }
+
+  Future<void> close(WidgetTester tester, TestApp app, LabCubit lab) async {
+    await TestApp.drive(tester, lab.close());
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  }
+
+  Future<T> drive<T>(WidgetTester tester, TestApp app, Future<T> work) async {
+    final value = await TestApp.drive(tester, work);
+    await app.settleSync(tester);
+    return value;
+  }
+
+  /// Send now, as the sync panel's button does; how it went is the state's.
+  Future<void> sendNow(WidgetTester tester, TestApp app, Session session) =>
+      drive(tester, app, session.sync.service.sendNow());
+
+  /// A todo that is on the server too, as this device has it now.
+  Future<Todo> synced(
+    WidgetTester tester,
+    TestApp app,
+    Session session,
+    String title,
+  ) async {
+    final todo = await drive(tester, app, session.todos.create(title: title));
+    await drive(tester, app, session.sync.service.sync());
+    final row = await TestApp.drive<Todo?>(
+      tester,
+      session.todos.getById(todo.id),
+    );
+    return row!;
+  }
+
+  Future<Todo> edit(
+    WidgetTester tester,
+    TestApp app,
+    Session session,
+    String id, {
+    required String title,
+  }) async {
+    final current = await TestApp.drive(tester, session.todos.getById(id));
+    return drive(tester, app, session.todos.update(current!, title: title));
+  }
+
+  /// Whether the row of [title] in the list wears the chip [chip].
+  bool chipped(WidgetTester tester, String title, String chip) => find
+      .descendant(
+        of: find
+            .ancestor(
+              of: find.descendant(
+                of: find.byType(TodosView),
+                matching: find.text(title),
+              ),
+              matching: find.byType(AppListRow),
+            )
+            .first,
+        matching: find.text(chip),
+      )
+      .evaluate()
+      .isNotEmpty;
+
+  Map<String, Object?>? armed(TestApp app, String hook) =>
+      app.backend.armed['alice']?[hook];
+
+  /// "What happens next?" for the todo [id], over the list — as a tap on
+  /// its chip opens it.
+  Future<void> openStory(WidgetTester tester, TestApp app, String id) async {
+    unawaited(app.coordinator.push(ItemSyncSheetRoute(kind: 'todos', id: id)));
+    await app.settle(tester);
+  }
+
+  Future<void> closeStory(WidgetTester tester, TestApp app) async {
+    await TestApp.drive(tester, app.coordinator.tryPop());
+    await app.settle(tester);
+    await tester.pump(const Duration(seconds: 1));
+  }
+
+  for (final (number, status, reason) in [
+    ('02', 401, 'Your sign-in has expired'),
+    ('03', 503, 'The server is having trouble (HTTP 503)'),
+  ]) {
+    testWidgets('$number — writes failing with $status: the change waits to '
+        'retry and says why, its attempts stay at 0, it never gets stuck, '
+        'and it goes once the server lets it', (tester) async {
+      final (app, session, lab) = await open(tester);
+      final todo = await synced(tester, app, session, 'Pay rent');
+
+      await drive(tester, app, lab.failWrites(status));
+      expect(armed(app, 'fail_writes'), {'status': status, 'requests': 6});
+
+      await edit(tester, app, session, todo.id, title: 'Pay rent today');
+      await sendNow(tester, app, session);
+      expect(chipped(tester, 'Pay rent today', 'Waiting to retry'), isTrue);
+      await openStory(tester, app, todo.id);
+      expect(find.textContaining(reason), findsWidgets);
+      expect(find.text('attempts 0 of 5'), findsOneWidget);
+      await closeStory(tester, app);
+
+      for (var i = 0; i < 6 && armed(app, 'fail_writes') != null; i++) {
+        await sendNow(tester, app, session);
+        expect(chipped(tester, 'Pay rent today', 'Stuck'), isFalse);
+      }
+      await sendNow(tester, app, session);
+      expect(
+        app.backend.records['todos/${todo.id}']!['title'],
+        'Pay rent today',
+      );
+      expect(chipped(tester, 'Pay rent today', 'Synced'), isTrue);
+
+      await close(tester, app, lab);
+    });
+  }
+
+  testWidgets('04 — the server rejects one item (422): after five attempts '
+      'only it is stuck, with the server\'s words; the other one syncs', (
+    tester,
+  ) async {
+    final (app, session, lab) = await open(tester);
+    final poisoned = await synced(tester, app, session, 'A poisoned');
+    final healthy = await synced(tester, app, session, 'B healthy');
+
+    await drive(tester, app, lab.poisonFirstTodo());
+    expect(armed(app, 'fail_writes'), containsPair('id', poisoned.id));
+    expect(armed(app, 'fail_writes'), containsPair('status', 422));
+
+    await edit(tester, app, session, poisoned.id, title: 'A poisoned, edited');
+    await edit(tester, app, session, healthy.id, title: 'B healthy, edited');
+    for (var i = 0; i < 5; i++) {
+      await sendNow(tester, app, session);
+    }
+
+    expect(chipped(tester, 'A poisoned, edited', 'Stuck'), isTrue);
+    expect(chipped(tester, 'B healthy, edited', 'Synced'), isTrue);
+    expect(
+      app.backend.records['todos/${healthy.id}']!['title'],
+      'B healthy, edited',
+    );
+    expect(app.backend.records['todos/${poisoned.id}']!['title'], 'A poisoned');
+    await openStory(tester, app, poisoned.id);
+    expect(find.textContaining('422'), findsWidgets);
+    await closeStory(tester, app);
+
+    await close(tester, app, lab);
+  });
+
+  testWidgets('05 — a note edited on another device merges by itself: no '
+      'question, both edits kept, and the sync log says which field came '
+      'from where', (tester) async {
+    final (app, session, lab) = await open(tester);
+    final created = await drive(
+      tester,
+      app,
+      session.notes.create(title: 'Shopping', body: 'milk'),
+    );
+    await drive(tester, app, session.sync.service.sync());
+
+    await drive(tester, app, lab.editFirstNoteElsewhere());
+    final Note current = (await TestApp.drive(
+      tester,
+      session.notes.getById(created.id),
+    ))!;
+    await drive(
+      tester,
+      app,
+      session.notes.update(current, title: 'Shopping list'),
+    );
+    await sendNow(tester, app, session);
+
+    expect(find.byType(AlertDialog), findsNothing);
+    final server = app.backend.records['notes/${created.id}']!;
+    expect(server['title'], 'Shopping list');
+    expect(server['body'], startsWith('Added by another device'));
+    expect(
+      session.sync.log.value.map((line) => line.message),
+      contains(contains('merged automatically')),
+    );
+
+    await close(tester, app, lab);
+  });
+
+  testWidgets('06 — deleted on another device: Get changes takes it off '
+      'this device, and the next sync does not bring it back', (tester) async {
+    final (app, session, lab) = await open(tester);
+    final todo = await synced(tester, app, session, 'Doomed');
+    expect(find.text('Doomed'), findsOneWidget);
+
+    await drive(tester, app, lab.deleteFirstTodoElsewhere());
+    expect(app.backend.records['todos/${todo.id}']!['deleted_at'], isNotNull);
+
+    await drive(tester, app, session.sync.service.getChanges());
+    expect(find.text('Doomed'), findsNothing);
+    await drive(tester, app, session.sync.service.sync());
+    expect(find.text('Doomed'), findsNothing);
+    expect(await TestApp.drive(tester, session.todos.getAll()), isEmpty);
+
+    await close(tester, app, lab);
+  });
+
+  testWidgets('07 — two quick edits before a sync: both are accepted, the '
+      'second one stays, and nothing conflicts with itself', (tester) async {
+    final (app, session, lab) = await open(tester);
+    final todo = await synced(tester, app, session, 'Twice');
+    app.backend.requests.clear();
+
+    await drive(tester, app, lab.twoQuickEdits());
+
+    final puts = [
+      for (final request in app.backend.requests)
+        if (request.method == 'PUT') request,
+    ];
+    expect(puts, hasLength(2));
+    expect(app.backend.records['todos/${todo.id}']!['title'], 'Twice (2)');
+    expect(session.sync.conflicts.hasConflicts, isFalse);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(chipped(tester, 'Twice (2)', 'Synced'), isTrue);
+
+    await close(tester, app, lab);
+  });
+
+  testWidgets('08 — a slow server: the app stays usable while the request '
+      'waits, and the sync finishes — it does not hang', (tester) async {
+    final (app, session, lab) = await open(tester);
+    app.backend.delaysForReal = true;
+    await drive(tester, app, lab.delayNextRequest());
+    expect(armed(app, 'delay'), containsPair('milliseconds', 6000));
+
+    final sync = session.sync.service;
+    final run = sync.sync(announce: false);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(sync.value.isSyncing, isTrue);
+
+    // Meanwhile: another tab.
+    await tester.tap(DemoWindowFinder.section('Notes'));
+    await app.settle(tester);
+    expect(app.location.path, '/app/notes');
+    expect(sync.value.isSyncing, isTrue);
+
+    // The server answers after six seconds, and the run ends.
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(seconds: 1));
+      await TestApp.realTurn(tester);
+    }
+    await TestApp.drive(tester, run);
+    await app.settleSync(tester);
+    expect(sync.value.isSyncing, isFalse);
+    expect(armed(app, 'delay'), isNull);
+
+    await close(tester, app, lab);
+  });
+
+  testWidgets('09 — deleted here after another device edited it: Send now '
+      'asks, and "Keep their version" keeps it on both sides', (tester) async {
+    final (app, session, lab) = await open(tester);
+    final todo = await synced(tester, app, session, 'Contested');
+
+    await drive(tester, app, lab.deleteWhatWasEdited());
+    expect(find.text('Contested'), findsNothing);
+
+    // The run waits for the answer.
+    final run = session.sync.service.sendNow();
+    for (
+      var i = 0;
+      i < 20 && find.byType(AlertDialog).evaluate().isEmpty;
+      i++
+    ) {
+      await tester.pump(const Duration(milliseconds: 50));
+      await TestApp.realTurn(tester);
+    }
+    await app.settle(tester);
+    expect(app.location.path, '/app/todos/${todo.id}/conflict');
+    expect(find.text('Deleted here, changed elsewhere'), findsOneWidget);
+    expect(find.text('Delete anyway'), findsOneWidget);
+
+    await tester.tap(find.text('Keep their version'));
+    await app.settle(tester);
+    await TestApp.drive(tester, run);
+    await app.settleSync(tester);
+
+    final server = app.backend.records['todos/${todo.id}']!;
+    expect(server['deleted_at'], isNull);
+    expect(server['priority'], 1);
+    expect(find.text('Contested'), findsOneWidget);
+
+    await close(tester, app, lab);
+  });
+}

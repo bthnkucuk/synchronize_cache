@@ -18,6 +18,30 @@ void main() {
     }
   });
 
+  // QA 2026-09-28 #14: the web build fetched Roboto from fonts.gstatic.com —
+  // CanvasKit's own fallback font, downloaded unless the app bundles a family
+  // by that name, whatever the app's styles name.
+  test("the web engine's fallback family is bundled under its name — "
+      "Inter's regular face — and loads", () async {
+    final pubspec = File('pubspec.yaml').readAsStringSync();
+    expect(
+      pubspec,
+      contains(
+        '- family: ${AppFonts.webFallback}\n'
+        '      fonts:\n'
+        '        - asset: ${AppFonts.webFallbackFile}',
+      ),
+    );
+    expect(AppFonts.webFallback, 'Roboto');
+    expect(AppFonts.files[AppFonts.text], contains(AppFonts.webFallbackFile));
+    final loader = FontLoader(AppFonts.webFallback)
+      ..addFont(rootBundle.load(AppFonts.webFallbackFile));
+    await loader.load();
+    // Not a family the app's styles may name: the existing test holds them
+    // to [AppFonts.files], which it is not in.
+    expect(AppFonts.files.keys, isNot(contains(AppFonts.webFallback)));
+  });
+
   test('the pubspec declares every family and every file', () {
     final pubspec = File('pubspec.yaml').readAsStringSync();
     for (final MapEntry(key: family, value: files) in AppFonts.files.entries) {

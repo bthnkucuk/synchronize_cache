@@ -518,8 +518,10 @@ final class AppRouteModule extends RouteModule<AppRoute>
       ),
       _inLogs(
         LogsRouteId.entry,
-        (match) =>
-            logs_part.LogEntrySheetRoute(id: match.pathParameters['id']!),
+        (match) => logs_part.LogEntrySheetRoute(
+          id: match.pathParameters['id']!,
+          queries: match.uri.queryParameters,
+        ),
       ),
       _inLogs(LogsRouteId.clear, (_) => logs_part.ClearLogsDialogRoute()),
       _inLogs(

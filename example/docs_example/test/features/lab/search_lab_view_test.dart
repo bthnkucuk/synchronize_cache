@@ -18,17 +18,19 @@ void main() {
   late DocsTestBundle bundle;
   setUpAll(() => bundle = DocsTestBundle.load());
 
-  /// The Search lab with nine generated items, indexed.
+  /// The Search lab with [items] generated items, indexed — nine unless
+  /// asked for.
   Future<(TestApp, Session)> open(
     WidgetTester tester, {
     String location = '/app/lab/search',
     TestScreen screen = TestScreen.desktop,
+    int items = 9,
   }) async {
     final app = TestApp(bundle: bundle, signedIn: 'alice');
     await app.pump(tester, location: location, screen: screen);
     final session = app.session.value.session!;
     Future<void> fill() async {
-      await session.labData.generate(count: 9);
+      await session.labData.generate(count: items);
       await session.search.indexNow();
       await session.labRunner.refresh();
     }
@@ -103,6 +105,22 @@ void main() {
 
     expect(inLab(find.textContaining('9 documents indexed')), findsOneWidget);
     expect(inLab(find.textContaining('4 quotes')), findsOneWidget);
+
+    await app.close(tester);
+  });
+
+  // QA 2026-09-28 #12: "1 documents indexed".
+  testWidgets('one item is one document, said in the singular', (tester) async {
+    final (app, _) = await open(tester, items: 1);
+
+    expect(inLab(find.textContaining('1 document indexed')), findsOneWidget);
+    expect(inLab(find.textContaining('documents')), findsNothing);
+    expect(
+      inLab(
+        find.textContaining(RegExp(r'Lab rows: 1 (article|quote|message)$')),
+      ),
+      findsOneWidget,
+    );
 
     await app.close(tester);
   });

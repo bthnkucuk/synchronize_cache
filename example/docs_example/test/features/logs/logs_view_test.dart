@@ -1,5 +1,6 @@
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/logs/cubit/logs_cubit.dart';
 import 'package:docs_example/features/logs/data/log_store.dart';
 import 'package:docs_example/features/logs/model/logs_query.dart';
 import 'package:docs_example/features/logs/views/clear_logs_dialog_view.dart';
@@ -97,6 +98,61 @@ void main() {
     await app.close(tester);
   });
 
+  testWidgets("a line opened from a filtered log keeps the filters in its "
+      'URL, and closed, leaves the log with them', (tester) async {
+    final app = await opened(tester);
+    await TestApp.drive(
+      tester,
+      app.coordinator.routerDelegate.setNewRoutePath(
+        Uri.parse('/logs?levels=error&since=1h'),
+      ),
+    );
+    await app.settle(tester);
+
+    await tester.tap(row('Push failed for the quokka outbox'));
+    await app.settle(tester);
+    await tester.pump(const Duration(seconds: 1));
+
+    final id =
+        (app.coordinator.module.logsPath.stack.last as LogEntrySheetRoute).id;
+    expect(app.location.path, '/logs/$id');
+    expect(app.location.queryParameters, {'levels': 'error', 'since': '1h'});
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await app.settle(tester);
+    await tester.pump(const Duration(seconds: 1));
+    expect(app.location.path, '/logs');
+    expect(app.location.queryParameters, {'levels': 'error', 'since': '1h'});
+
+    await app.close(tester);
+  });
+
+  testWidgets('a line opened by its URL with filters finds the log beneath '
+      'it filtered', (tester) async {
+    final app = TestApp(bundle: bundle);
+    app.logs.add(
+      TalkerLog('A filtered line', key: 'sync', logLevel: LogLevel.info),
+    );
+    await TestApp.drive(tester, app.logs.flush());
+    final id = (await TestApp.drive(
+      tester,
+      app.logs.latest(const LogFilter()),
+    )).single.id;
+    await app.pump(tester, location: '/logs/$id?levels=info&since=1h');
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(app.location.path, '/logs/$id');
+    expect(app.location.queryParameters, {'levels': 'info', 'since': '1h'});
+    final stack = app.coordinator.module.logsPath.stack;
+    expect(
+      (stack.first as LogsRoute).logs,
+      const LogsQuery(levels: {'info'}, since: LogsSince.hour),
+    );
+    expect(stack.last, isA<LogEntrySheetRoute>());
+
+    await app.close(tester);
+  });
+
   testWidgets('a line opened by its URL finds the log beneath it', (
     tester,
   ) async {
@@ -121,6 +177,125 @@ void main() {
     expect(find.text('A line with a URL'), findsWidgets);
 
     await app.close(tester);
+  });
+
+  // QA 2026-09-28, unverified: Esc on the clear confirm.
+  for (final cold in [false, true]) {
+    testWidgets(
+      'Esc closes the clear confirm${cold ? ' opened by its URL' : ''} '
+      'and keeps the log, and the keys still work after it',
+      (tester) async {
+        final app = await opened(tester);
+        if (cold) {
+          await TestApp.drive(
+            tester,
+            app.coordinator.routerDelegate.setNewRoutePath(
+              Uri.parse('/logs/clear'),
+            ),
+          );
+        } else {
+          await tester.tap(find.byTooltip('Clear the log'));
+        }
+        await app.settle(tester);
+        expect(app.location.path, '/logs/clear');
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await app.settle(tester);
+        await tester.pump(const Duration(seconds: 1));
+        expect(app.location.path, '/logs');
+        expect(app.coordinator.module.logsPath.stack.last, isA<LogsRoute>());
+        expect(
+          await TestApp.drive(
+            tester,
+            app.logs.count(const LogFilter(types: {'sync'})),
+          ),
+          1,
+        );
+
+        // `/` still reaches the log's own search field.
+        await tester.sendKeyEvent(LogicalKeyboardKey.slash, character: '/');
+        await tester.pump();
+        expect(
+          FocusManager.instance.primaryFocus?.context
+              ?.findAncestorWidgetOfExactType<LogsView>(),
+          isNotNull,
+        );
+
+        await app.close(tester);
+      },
+    );
+  }
+
+  // QA 2026-09-28, unverified: the .txt and .json downloads. In a browser
+  // the file goes to a `Blob` behind a link (`log_file_web.dart`), which
+  // only a browser runs; up to that, the whole way is here.
+  group('a download', () {
+    late List<(String, String, String)> saved;
+    setUp(() {
+      saved = [];
+      final before = LogsCubit.defaultSaver;
+      LogsCubit.defaultSaver = (name, content, {required mimeType}) async {
+        saved.add((name, content, mimeType));
+        return 'the test';
+      };
+      addTearDown(() => LogsCubit.defaultSaver = before);
+    });
+
+    testWidgets('from the toolbar: the sheet, the format picked, the file — '
+        'JSON, then text — and a toast that says where', (tester) async {
+      final app = await opened(tester);
+
+      for (final (format, extension, mimeType) in [
+        (LogsFormat.json, '.json', 'application/json'),
+        (LogsFormat.text, '.txt', 'text/plain'),
+      ]) {
+        await tester.tap(find.byTooltip('Download these lines'));
+        await app.settle(tester);
+        expect(app.location.path, '/logs/download');
+        await tester.tap(find.byKey(ValueKey(format)));
+        await tester.pump();
+        await tester.tap(find.widgetWithText(FilledButton, 'Download'));
+        await app.settle(tester);
+        await app.settle(tester);
+        expect(app.location.path, '/logs');
+        final (name, content, type) = saved.last;
+        expect(name, endsWith(extension));
+        expect(type, startsWith(mimeType));
+        expect(content, contains('Push failed for the quokka outbox'));
+        expect(content, contains('Read the wombat page'));
+      }
+      expect(saved, hasLength(2));
+      expect(find.textContaining('the test'), findsWidgets);
+
+      await TestApp.letToastsGo(tester);
+      await app.close(tester);
+    });
+
+    testWidgets('opened from its URL, nobody waits for the format: Download '
+        'saves the lines the URL asks for itself', (tester) async {
+      final app = await opened(tester);
+      await TestApp.drive(
+        tester,
+        app.coordinator.routerDelegate.setNewRoutePath(
+          Uri.parse('/logs/download?levels=error'),
+        ),
+      );
+      await app.settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      expect(app.location.path, '/logs/download');
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Download'));
+      await app.settle(tester);
+      await app.settle(tester);
+      expect(app.location.path, '/logs');
+      final (name, content, _) = saved.single;
+      expect(name, endsWith('.txt'));
+      expect(content, contains('Push failed for the quokka outbox'));
+      expect(content, isNot(contains('Read the wombat page')));
+
+      await TestApp.letToastsGo(tester);
+      await app.close(tester);
+    });
   });
 
   testWidgets('the clear confirm is a dialog route — /logs/clear — which '

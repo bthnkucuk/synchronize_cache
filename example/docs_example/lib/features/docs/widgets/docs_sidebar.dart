@@ -87,8 +87,10 @@ final class DocsGroupLabel extends StatelessWidget {
       AppTokens.spaceSm,
       AppTokens.spaceXs,
     ),
+    // A heading at its level: on the web `header` alone is a <header>.
     child: Semantics(
       header: true,
+      headingLevel: 2,
       child: Text(
         group.toUpperCase(),
         style: AppTypography.of(context).eyebrow
@@ -100,6 +102,11 @@ final class DocsGroupLabel extends StatelessWidget {
 
 /// A page in a list of the docs' pages, marked when it is [selected] —
 /// with [below] under it, the current page's headings in the sidebar.
+///
+/// To a screen reader it is a button, the page on screen selected. Not a
+/// link: on the web a link is announced as one only with its address, as
+/// an `<a href>`, and the browser then follows that address itself — a
+/// full load of the site — as well as the app.
 final class DocsPageLink extends StatelessWidget {
   const new({
     super.key,
@@ -116,12 +123,15 @@ final class DocsPageLink extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final link = AppListRow(
-      dense: true,
-      showDivider: false,
-      selected: selected,
-      title: Text(page.label),
-      onTap: onTap,
+    final link = Semantics(
+      button: true,
+      child: AppListRow(
+        dense: true,
+        showDivider: false,
+        selected: selected,
+        title: Text(page.label),
+        onTap: onTap,
+      ),
     );
     final below = this.below;
     if (below == null) return link;

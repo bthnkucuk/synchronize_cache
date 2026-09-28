@@ -41,6 +41,14 @@ void main() {
       ('the sign-in as alice', () => find.text('ALICE'), '/app/todos'),
       ('the Notes section', () => DemoWindowFinder.section('Notes'), null),
       ('the Todos section', () => DemoWindowFinder.section('Todos'), null),
+      // On a phone the site's bar steps aside while the demo's window is on
+      // screen: the window's close is the way back to the site.
+      if (screen == TestScreen.phone)
+        (
+          "the window's way back to the site",
+          () => find.byTooltip('Back to the site'),
+          '/docs/quick-start',
+        ),
       ('Home', () => destination('Home'), '/'),
       ('Logs', () => destination('Logs'), '/logs'),
     ];

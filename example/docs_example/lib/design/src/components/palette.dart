@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/components/masthead_action.dart';
+import 'package:docs_example/design/src/focus_return.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
@@ -291,8 +292,11 @@ class _PalettePlace extends StatelessWidget {
 /// The field of an [AppPalette]: the search icon, the text, and a way out
 /// — the `esc` key on a keyboard, a close button on a phone.
 ///
-/// No outline of its own: the palette is the frame. It says it is a search
-/// field to a screen reader, whatever [semanticsLabel] calls it.
+/// No outline of its own: the palette is the frame. To a screen reader the
+/// field is named by [semanticsLabel] (its placeholder when there is none),
+/// and the way out is a button of its own: a label around the field used
+/// to take the whole palette's words along into the field's name — the
+/// close key, the keys under the list (QA 2026-09-28 #8).
 class AppPaletteInput extends StatelessWidget {
   const new({
     super.key,
@@ -339,9 +343,11 @@ class AppPaletteInput extends StatelessWidget {
           Icon(LucideIcons.search, size: AppTokens.iconMd, color: colors.ink),
           const SizedBox(width: AppTokens.spaceSmPlus),
           Expanded(
+            // A node of its own: the field, named — also once something is
+            // typed, when the placeholder is gone — and nothing else.
             child: Semantics(
+              container: true,
               label: semanticsLabel ?? hintText,
-              textField: true,
               child: TextField(
                 controller: controller,
                 focusNode: focusNode,
@@ -351,8 +357,14 @@ class AppPaletteInput extends StatelessWidget {
                 textInputAction: TextInputAction.search,
                 style: style,
                 decoration: InputDecoration(
-                  hintText: hintText,
-                  hintStyle: style?.copyWith(color: colors.inkMuted),
+                  hint: ExcludeSemantics(
+                    child: Text(
+                      hintText,
+                      maxLines: 1,
+                      overflow: .ellipsis,
+                      style: style?.copyWith(color: colors.inkMuted),
+                    ),
+                  ),
                   filled: false,
                   border: InputBorder.none,
                   enabledBorder: InputBorder.none,
@@ -368,7 +380,9 @@ class AppPaletteInput extends StatelessWidget {
                     padding: const .symmetric(horizontal: AppTokens.spaceSm),
                     child: Tooltip(
                       message: 'Close (Esc)',
+                      excludeFromSemantics: true,
                       child: Semantics(
+                        container: true,
                         button: true,
                         label: 'Close',
                         child: InkWell(
@@ -448,7 +462,13 @@ class AppPalettePage<T> extends Page<T> {
 ///
 /// A tap on the scrim, Esc and the back button pop it. The page beneath
 /// does not move while it comes and goes.
-class AppPaletteRoute<T> extends PageRoute<T> {
+///
+/// It is modal for the keyboard too: the focus stays in the palette while
+/// it is open ([_PaletteFocusTrap]) — Tab and Shift+Tab go round inside it,
+/// and Esc, wherever the focus is in it, reaches the route — and once it
+/// has closed, the focus is back where it was when it opened
+/// ([AppFocusReturn]).
+class AppPaletteRoute<T> extends PageRoute<T> with AppFocusReturn<T> {
   new({
     required this.child,
     required this.barrierColor,
@@ -499,11 +519,14 @@ class AppPaletteRoute<T> extends PageRoute<T> {
     BuildContext context,
     Animation<double> animation,
     Animation<double> secondaryAnimation,
-  ) => _PalettePlace(
-    child: switch (settings) {
-      final AppPalettePage<T> page => page.child,
-      _ => child,
-    },
+  ) => _PaletteFocusTrap(
+    route: this,
+    child: _PalettePlace(
+      child: switch (settings) {
+        final AppPalettePage<T> page => page.child,
+        _ => child,
+      },
+    ),
   );
 
   @override
@@ -529,4 +552,63 @@ class AppPaletteRoute<T> extends PageRoute<T> {
       ),
     );
   }
+}
+
+/// Keeps the keyboard's focus in a palette while its route is the one on
+/// top.
+///
+/// The palette sits in a focus scope of its own, a closed loop: Tab and
+/// Shift+Tab go round inside it and never reach the page beneath. And when
+/// something beneath takes the focus anyway — Flutter hands a navigator's
+/// enclosing scope the focus a moment after a route is added to it, so a
+/// section of the site that adds a page while the palette covers it pulls
+/// the focus under the scrim, where Esc no longer reaches the palette — the
+/// palette takes it back. Focus outside the palette's navigator (the
+/// browser's own, a debug overlay) is left alone, and so is the focus
+/// while the palette is on its way out.
+class _PaletteFocusTrap extends StatefulWidget {
+  const new({required this.route, required this.child});
+
+  final ModalRoute<Object?> route;
+  final Widget child;
+
+  @override
+  State<_PaletteFocusTrap> createState() => _PaletteFocusTrapState();
+}
+
+class _PaletteFocusTrapState extends State<_PaletteFocusTrap> {
+  final _scope = FocusScopeNode(debugLabel: 'AppPalette');
+
+  @override
+  void initState() {
+    super.initState();
+    FocusManager.instance.addListener(_keepFocus);
+  }
+
+  void _keepFocus() {
+    final route = widget.route;
+    if (!route.isCurrent || !route.isActive) return;
+    final status = route.animation?.status;
+    if (status == AnimationStatus.reverse ||
+        status == AnimationStatus.dismissed) {
+      return;
+    }
+    final focus = FocusManager.instance.primaryFocus;
+    final beneath = route.navigator?.focusNode;
+    if (focus == null || beneath == null) return;
+    if (focus == _scope || focus.ancestors.contains(_scope)) return;
+    if (!focus.ancestors.contains(beneath)) return;
+    _scope.requestFocus();
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeListener(_keepFocus);
+    _scope.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      FocusScope(node: _scope, child: widget.child);
 }

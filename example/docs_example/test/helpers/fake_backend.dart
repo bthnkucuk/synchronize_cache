@@ -42,6 +42,11 @@ final class FakeBackend {
   /// that stays under way as long as a test needs.
   Future<void>? hold;
 
+  /// While true, an armed `/simulate/delay` makes the request that uses it
+  /// up wait that long — the lab's slow server, for real — rather than
+  /// answer at once.
+  bool delaysForReal = false;
+
   /// What each user has armed with `/simulate/*`: hook → what is left of
   /// it, in the shape of the body that armed it.
   final Map<String, Map<String, Map<String, Object?>>> armed = {};
@@ -139,7 +144,10 @@ final class FakeBackend {
       return _json({'error': 'not found'}, 404);
     }
     final kind = segments.first;
-    _useUp(caller, 'delay', target: 'api');
+    final delay = _take(caller, 'delay', target: 'api')?['milliseconds'];
+    if (delaysForReal && delay is int && delay > 0) {
+      await Future<void>.delayed(Duration(milliseconds: delay));
+    }
     if (segments.length == 2 &&
         (request.method == 'PUT' || request.method == 'DELETE')) {
       if (_useUp(caller, 'fail_writes', id: segments[1]) case final status?) {
@@ -314,6 +322,18 @@ final class FakeBackend {
   /// [id], if the hook names a record; of [target], if it names one — and
   /// returns its status.
   int? _useUp(String caller, String hook, {String? id, String? target}) {
+    final slot = _take(caller, hook, id: id, target: target);
+    return slot == null ? null : slot['status'] as int? ?? 0;
+  }
+
+  /// Uses up one request of [caller]'s [hook], as [_useUp] does, and
+  /// returns the slot it came from.
+  Map<String, Object?>? _take(
+    String caller,
+    String hook, {
+    String? id,
+    String? target,
+  }) {
     final slots = armed[caller];
     final slot = slots?[hook];
     if (slots == null || slot == null) return null;
@@ -325,7 +345,7 @@ final class FakeBackend {
     } else {
       slot['requests'] = left;
     }
-    return slot['status'] as int? ?? 0;
+    return slot;
   }
 
   Map<String, Object?>? _find(String kind, String id, String caller) {

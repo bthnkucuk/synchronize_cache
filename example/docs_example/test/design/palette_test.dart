@@ -1,6 +1,7 @@
 import 'package:docs_example/design/design.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -209,6 +210,52 @@ void main() {
     });
   }
 
+  // QA 2026-09-28 #2: Tab took the focus to the page under the scrim, and
+  // from there Esc no longer closed the palette.
+  testWidgets('the palette keeps the focus: Tab goes round inside it, the '
+      'page beneath cannot take it, and Esc closes it', (tester) async {
+    final removed = <Page<Object?>>[];
+    await pumpDesign(
+      tester,
+      _Host(onRemoved: removed.add),
+      size: desktop,
+      scaffold: false,
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TextField));
+    await tester.pump();
+
+    bool inPalette() {
+      final focus = FocusManager.instance.primaryFocus!;
+      return find
+          .ancestor(
+            of: find.byElementPredicate((e) => e == focus.context),
+            matching: find.byType(AppPalette),
+          )
+          .evaluate()
+          .isNotEmpty;
+    }
+
+    expect(inPalette(), isTrue);
+    for (var i = 0; i < 6; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      expect(inPalette(), isTrue, reason: 'after ${i + 1} Tab(s)');
+    }
+
+    // Something beneath asks for the focus — as a navigator does a moment
+    // after a route is added to it.
+    Focus.of(tester.element(find.text('Open'))).requestFocus();
+    await tester.pump();
+    expect(inPalette(), isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(AppPalette), findsNothing);
+    expect(removed.single.key, const ValueKey('palette'));
+  });
+
   testWidgets('the palette keeps clear of the keyboard', (tester) async {
     await pumpDesign(tester, const _Host(), size: phone, scaffold: false);
     tester.view.viewInsets = const FakeViewPadding(bottom: 300);
@@ -218,6 +265,44 @@ void main() {
 
     final panel = tester.getRect(find.byType(AppPalette));
     expect(panel.bottom, lessThanOrEqualTo(phone.height - 300));
+  });
+
+  // QA 2026-09-28 #8: the field's name was the whole palette's words.
+  testWidgets('the palette field is one node: a text field named by its '
+      'label, also with something typed; the close key a button of its '
+      'own', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await pumpDesign(
+      tester,
+      AppPaletteInput(
+        controller: TextEditingController(),
+        hintText: 'Search the docs…',
+        semanticsLabel: 'Search the docs',
+        autofocus: false,
+        onClose: () {},
+      ),
+      size: desktop,
+    );
+
+    final field = tester.getSemantics(find.byType(TextField));
+    expect(field, isSemantics(label: 'Search the docs', isTextField: true));
+    expect(field.childrenCount, 0);
+    final close = tester.getSemantics(
+      find.descendant(
+        of: find.byTooltip('Close (Esc)'),
+        matching: find.byType(InkWell),
+      ),
+    );
+    expect(close, isSemantics(label: 'Close', isButton: true));
+    expect(close.id, isNot(field.id));
+
+    await tester.enterText(find.byType(TextField), 'cursor');
+    await tester.pump();
+    expect(
+      tester.getSemantics(find.byType(TextField)),
+      isSemantics(label: 'Search the docs', value: 'cursor', isTextField: true),
+    );
+    semantics.dispose();
   });
 
   testWidgets('the key hints read as keys, and the palette field as a '

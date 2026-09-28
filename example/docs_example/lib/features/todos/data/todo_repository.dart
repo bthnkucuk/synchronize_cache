@@ -1,4 +1,5 @@
 import 'package:docs_example/database/database.dart';
+import 'package:docs_example/features/sync/data/edit_writer.dart';
 import 'package:drift/drift.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:uuid/uuid.dart';
@@ -15,7 +16,8 @@ final class TodoRepository {
   /// files the row under it. [syncTable] is the table the engine syncs, so
   /// the queued operations are the engine's own.
   new(this._db, SyncableTable<Todo> syncTable, {this.userId})
-    : _writer = SyncWriter<AppDatabase>(_db).forTable(syncTable);
+    : _writer = SyncWriter<AppDatabase>(_db).forTable(syncTable),
+      _edits = EditWriter<Todo>(_db, syncTable);
 
   final AppDatabase _db;
 
@@ -23,6 +25,7 @@ final class TodoRepository {
   final String? userId;
 
   final SyncEntityWriter<Todo, AppDatabase> _writer;
+  final EditWriter<Todo> _edits;
 
   static const _uuid = Uuid();
 
@@ -79,12 +82,13 @@ final class TodoRepository {
   ///
   /// [todo] is the row the user was shown — by a form, by the list — and a
   /// field whose value differs from it is the user's edit. The edits are
-  /// laid over the row as it is *now*, read again inside the write: another
-  /// window of the app on this database, or a pull, may have changed it
-  /// since [todo] was read. Writing [todo] back whole would quietly undo
-  /// that change, and the engine would push the undo as this device's own
-  /// edit. Two edits of the same field are last-write-wins: the later save
-  /// is what stays.
+  /// laid over the row as it is *now*, read again inside the write
+  /// ([EditWriter], which says why that is not one transaction around the
+  /// writer): another window of the app on this database, or a pull, may
+  /// have changed it since [todo] was read. Writing [todo] back whole would
+  /// quietly undo that change, and the engine would push the undo as this
+  /// device's own edit. Two edits of the same field are last-write-wins: the
+  /// later save is what stays.
   ///
   /// `null` leaves [title], [completed] and [priority] as they are. The
   /// nullable fields take a [Value], like a drift companion does:
@@ -114,18 +118,13 @@ final class TodoRepository {
       if (dueDate.present && dueDate.value != todo.dueDate) 'due_date',
     };
 
-    return _db.transaction(() async {
-      final current = await getById(todo.id);
-      if (current == null ||
-          current.deletedAt != null ||
-          current.deletedAtLocal != null) {
-        throw StateError('"${todo.title}" was deleted while it was edited');
-      }
-      if (changedFields.isEmpty) return current;
-
-      final now = DateTime.now().toUtc();
-      bool changed(String field) => changedFields.contains(field);
-      final updated = current.copyWith(
+    bool changed(String field) => changedFields.contains(field);
+    return _edits.write(
+      read: () => _editable(todo),
+      changedFields: changedFields,
+      // Queued against the row the edits were laid over, not the one [todo]
+      // was read at.
+      edit: (current, now) => current.copyWith(
         title: changed('title') ? title : null,
         description: changed('description')
             ? description
@@ -134,17 +133,19 @@ final class TodoRepository {
         priority: changed('priority') ? validPriority : null,
         dueDate: changed('due_date') ? dueDate : const Value.absent(),
         updatedAt: now,
-      );
+      ),
+    );
+  }
 
-      await _writer.replaceAndEnqueue(
-        updated,
-        // The row the edits were laid over, not the one [todo] was read at.
-        baseUpdatedAt: current.updatedAt,
-        changedFields: changedFields,
-        localTimestamp: now,
-      );
-      return updated;
-    });
+  /// [todo] as it is stored now; throws when it was deleted meanwhile.
+  Future<Todo> _editable(Todo todo) async {
+    final current = await getById(todo.id);
+    if (current == null ||
+        current.deletedAt != null ||
+        current.deletedAtLocal != null) {
+      throw StateError('"${todo.title}" was deleted while it was edited');
+    }
+    return current;
   }
 
   /// Flips completed — and only that: the description and the due date are

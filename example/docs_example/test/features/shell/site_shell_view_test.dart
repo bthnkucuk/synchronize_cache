@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
@@ -131,6 +132,49 @@ void main() {
 
     await app.close(tester);
   });
+
+  // Found on the way to the phone's single bottom bar (QA 2026-09-28,
+  // parity): the sections are an IndexedStack, which lays out its hidden
+  // children as well and visits only the shown one for semantics. A hidden
+  // page laid out again when the body changed size — the landing page at
+  // 320 wide, its install block's narrow header — left the next semantics
+  // pass a node without geometry: "Null check operator used on a null
+  // value" in `_buildSemanticsSubtree`. Maximizing the window did it before
+  // this round; the site's bar stepping aside for the window does it on
+  // every visit to the demo.
+  for (final (name, change) in <(String, Future<void> Function(TestApp))>[
+    ('the window maximized', (app) async => DI.demoWindow.setMaximized(true)),
+    ('the site\'s bar stepping aside', (app) async {}),
+  ]) {
+    testWidgets('on a 320 wide phone, after the landing page and the docs, '
+        '$name: the hidden pages are not laid out again, and nothing '
+        'throws', (tester) async {
+      final semantics = tester.ensureSemantics();
+      final app = TestApp(bundle: bundle, signedIn: 'alice');
+      await app.pump(tester, screen: TestScreen.narrow);
+      for (final location in ['/docs', '/app/todos']) {
+        await TestApp.drive(
+          tester,
+          app.coordinator.routerDelegate.setNewRoutePath(Uri.parse(location)),
+        );
+        await app.settle(tester);
+        expect(tester.takeException(), isNull, reason: location);
+      }
+      await change(app);
+      await app.settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byType(AppBottomBar), findsNothing);
+
+      DI.demoWindow.setMaximized(false);
+      await TestApp.drive(tester, app.coordinator.openSection(AppSection.home));
+      await app.settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byType(AppBottomBar), findsOneWidget);
+
+      await app.close(tester);
+      semantics.dispose();
+    });
+  }
 
   testWidgets('a phone gets the bottom bar, one masthead, one scaffold', (
     tester,

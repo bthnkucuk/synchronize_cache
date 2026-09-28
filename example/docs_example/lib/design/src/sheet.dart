@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/focus_return.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/material.dart';
@@ -158,8 +159,11 @@ class AppSheetPage<T> extends Page<T> {
 /// app's sheet around the content.
 ///
 /// A route made from an [AppSheetPage] reads its content from the page, so
-/// a router that rebuilds the page with new content updates the sheet.
-class AppSheetRoute<T> extends StupidSimpleSheetRoute<T> {
+/// a router that rebuilds the page with new content updates the sheet. Once
+/// it has closed, the keyboard's focus is back where it was when it opened
+/// ([AppFocusReturn]).
+class AppSheetRoute<T> extends StupidSimpleSheetRoute<T>
+    with AppFocusReturn<T> {
   new({
     required super.child,
     super.settings,

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:bloc_signals/bloc_signals.dart';
+import 'package:docs_example/design/design.dart' show nounOf;
 import 'package:docs_example/features/lab/data/search_lab_data.dart';
 import 'package:docs_example/features/search/data/app_search.dart';
 import 'package:flutter/foundation.dart';
@@ -159,10 +160,12 @@ final class SearchLabRunner extends CubitSignal<SearchLabRun> {
     final stats = await _search.indexNow();
 
     return '${inserted.cancelled ? 'Stopped after' : 'Wrote'} '
-        '${inserted.items} items (${inserted.rows} rows) in '
+        '${inserted.items} ${nounOf(inserted.items, 'item')} '
+        '(${inserted.rows} ${nounOf(inserted.rows, 'row')}) in '
         '${_ms(inserted.elapsed)}, ${inserted.rowsPerSecond.round()} rows/s, '
         '${indexWhileWriting ? 'indexing as they went' : 'with indexing paused'}. '
-        'Indexing finished ${stats.indexed} documents in '
+        'Indexing finished ${stats.indexed} '
+        '${nounOf(stats.indexed, 'document')} in '
         '${_ms(indexing.elapsed)}, '
         '${_perSecond(stats.indexed, indexing.elapsed)} documents/s. '
         '${inserted.markers} of the new items contain "$markerWord".';

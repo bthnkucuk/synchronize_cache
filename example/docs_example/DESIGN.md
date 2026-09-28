@@ -165,7 +165,9 @@ or loops for decoration.
 | toasts | zentoast's springs, then 5 s on screen | `AppToastLayer.duration` |
 
 What animates: a press sinks the face onto its shadow (buttons do it at once,
-cards over `fast`); hover lifts a chip's shadow; the navigation indicator;
+cards over `fast`); hover lifts a chip's shadow; the bottom bar's indicator
+(the rail's sticker does not: it is drawn with the selected icon, so it can
+never be left under a section that is no longer selected);
 pages fade in and rise 2 %; sheets and toasts slide; the tab strip scrolling
 the active tab into view (`base`, `move`; a jump with reduced motion); the
 syncing spinner in the status pill and on a running scenario; the hero
@@ -201,7 +203,11 @@ these pieces.
   body at full width, a bottom bar (`AppBottomBar`: 2 px rule on top; the
   selected destination on a yellow sticker). At most 5 destinations; the
   masthead holds the search icon and at most 2 actions — put the rest in a
-  menu (the demo's status pill shows its lamp and count only).
+  menu (the demo's status pill shows its lamp and count only). While the
+  demo's window is on screen the site's bottom bar steps aside: the window
+  has a bottom bar of its own, and two bars of tabs one over the other are
+  one too many at 390; the window's close button ("Back to the site") is the
+  way back.
 - **Tablet**: the masthead over a rail (`AppNavRail`: icons with labels,
   yellow sticker for the selected one, 2 px ink rule at its edge); the body at
   full width.
@@ -346,7 +352,9 @@ itself in a window — and the landing page and the docs never use one.
   of the demo: its device, user and sync status are pills in the window's
   title bar, its navigation is the window's sidebar or bottom bar, its toasts
   appear over the window's body, a floating action button sits in the body.
-  Sheets and dialogs stay routes over the page, as everywhere.
+  Sheets and dialogs stay routes over the page, as everywhere. On a phone
+  the site's bottom bar is not drawn while the window is: the window's own
+  bar is the only one.
 - **Title bar** (the wash, a 2 px ink rule under it): the mark and the app's
   name (`logo`, `title` in `titleMedium`); `leading` after them — the device
   stamp and the user pill; `trailing` before the window buttons — the
@@ -399,7 +407,9 @@ itself in a window — and the landing page and the docs never use one.
 - **Closing**: the × shows on hover and on the active tab with a pointer, on
   every closable tab on a touch screen; a middle click and Delete close too,
   and a screen reader gets a "Close tab" action. Closing the active tab
-  activates its right-hand neighbour, or the left one when it was the last.
+  activates its right-hand neighbour, or the left one when it was the last;
+  when that one is pinned, the tab it was opened from, if it is still open
+  (a todo opened from the search goes back to the search), else its section.
   A tab with unsaved changes (`dirty`: a small orange square after its title)
   asks before it closes, with a dialog route.
 - **Overflow**: the strip scrolls sideways — drag, mouse wheel, keyboard —
@@ -644,7 +654,11 @@ Every component is in `DesignGallery`; states are listed as they appear.
   tables above; asserted in `test/design/contrast_test.dart`). Color is never
   the only signal: every state also has an icon and words.
 - **Focus**: every control shows a 3 px focus-blue ring (`AppColors.focus`) —
-  buttons, chips, cards, rows, the pill. Nothing removes it.
+  buttons, chips, cards, rows, the pill. Nothing removes it. The palette
+  keeps the focus while it is open (Tab and Shift+Tab go round inside it,
+  Esc closes it wherever the focus is); a sheet, a dialog or the palette
+  that closes gives the focus back to what opened it (`AppFocusReturn`), so
+  the keys — ⌘K, Alt+W — work at once, with no click first.
 - **Targets**: 44 px minimum for everything tappable (`AppTokens.minTarget`;
   Material's padded tap target makes buttons 48). Small visuals like chips keep
   their size and take a 44 px hit area.
@@ -654,7 +668,13 @@ Every component is in `DesignGallery`; states are listed as they appear.
 - **Reduced motion**: see Motion.
 - **Semantics**: toasts are live regions; chips, the pill and result stamps
   read as one sentence ("S3 result: PASS", "Syncing, 3 waiting"); section
-  headers are headers; the logo reads as the package name.
+  headers are headers; the logo reads as the package name. The site's
+  navigation — the rail, the docs' pages, "On this page" — reads as buttons,
+  the one on screen selected; a page's headings are headings at their level.
+  A section's body is a semantics container of its own (a navigator's page
+  lies over a modal barrier, which hides what was painted before it in the
+  same container). A key hint is for the eyes: a screen reader does not
+  read it. A tab that is not on screen is not read.
 
 ## What the app root needs
 
@@ -727,4 +747,5 @@ MaterialApp.router(
 - [ ] No animation of your own; checked with reduced motion.
 - [ ] A demo screen lives in the window's body: no masthead, rail, bottom bar
       or toast layer of its own, and it lays out for `MediaQuery.sizeOf` — the
-      window's body — not for the browser.
+      window's body — not for the browser. On a phone the site's bottom bar
+      is not under the window's.

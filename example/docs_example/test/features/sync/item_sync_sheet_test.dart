@@ -1,6 +1,7 @@
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/sync/views/item_sync_sheet_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/docs_bundle.dart';
@@ -76,6 +77,66 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Create'), findsNothing);
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  // QA 2026-09-28 #1: the sheet said "about 250 ms after your last edit" and
+  // "attempts 0 of 5" minutes later — the tick was never sent.
+  testWidgets('with "send right after every change" on, a todo ticked off '
+      'in the list goes out by itself, and its sheet follows', (tester) async {
+    final app = TestApp(bundle: bundle, signedIn: 'alice');
+    await app.pump(tester, location: '/app/todos');
+    final sync = app.session.value.session!.sync.service;
+    final todo = await TestApp.drive(
+      tester,
+      app.session.value.session!.todos.create(title: 'Tick me off'),
+    );
+    await TestApp.drive(tester, sync.sendNow());
+    await TestApp.drive(tester, sync.setPushOnChange(enabled: true));
+    await app.settle(tester);
+    sync.clearMessage();
+    app.backend.requests.clear();
+    bool sent() => app.backend.requests.any(
+      (request) =>
+          request.method == 'PUT' && request.url.path == '/todos/${todo.id}',
+    );
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TodosView),
+        matching: find.byType(Checkbox),
+      ),
+    );
+    // Well within the debounce: queued, and the sheet says when it leaves.
+    await tester.pump(const Duration(milliseconds: 20));
+    await TestApp.drive(
+      tester,
+      app.coordinator.routerDelegate.setNewRoutePath(
+        Uri.parse('/app/todos/${todo.id}/sync'),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(sent(), isFalse);
+    expect(find.text('Edit'), findsOneWidget);
+    expect(find.text('attempts 0 of 5'), findsOneWidget);
+    expect(
+      find.textContaining('goes out about 250 ms after your last edit'),
+      findsOneWidget,
+    );
+
+    // The debounce, then the request.
+    await tester.pump(const Duration(milliseconds: 300));
+    await app.settleSync(tester);
+
+    expect(sent(), isTrue);
+    expect(app.backend.records['todos/${todo.id}']!['completed'], isTrue);
+    expect(
+      find.text('Nothing is waiting — it is already on the server.'),
+      findsOneWidget,
+    );
+    expect(find.text('Edit'), findsNothing);
 
     await TestApp.letToastsGo(tester);
     await app.close(tester);

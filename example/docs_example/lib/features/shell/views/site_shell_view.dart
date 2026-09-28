@@ -55,8 +55,9 @@ final class SiteShellLayout extends AppRoute with RouteLayout<AppRoute> {
 /// masthead with the logo, the sections (Home, Docs, App, Logs) on a rail or
 /// a bottom bar, and [body], the section on screen.
 ///
-/// Which section is selected is the router's — the branch that is active —
-/// so the browser's back button moves the selection too; a tap opens the
+/// Which section is selected is the router's — the branch that is active,
+/// none while it shows a URL nobody knew ([AppCoordinator.selectedSection])
+/// — so the browser's back button moves the selection too; a tap opens the
 /// section through the coordinator. Every section lays out its own columns
 /// and gets the whole width: the landing page, the docs, the log — and the
 /// demo, which is a window of its own that stops at its own width. The
@@ -68,7 +69,11 @@ final class SiteShellLayout extends AppRoute with RouteLayout<AppRoute> {
 /// user and sync status are in its window's title bar.
 ///
 /// While the demo's window is maximized and on screen, the masthead and the
-/// site's navigation step aside and the window fills the viewport.
+/// site's navigation step aside and the window fills the viewport. On a
+/// phone the site's bottom bar steps aside whenever the window is on
+/// screen: the window has a bottom bar of its own, the demo's sections, and
+/// its title bar's close goes back to the site — two bars, one on the
+/// other, took a phone's height for nothing (QA 2026-09-28).
 final class SiteShellView extends StatelessWidget {
   const new({super.key, required this.body});
 
@@ -110,6 +115,7 @@ final class SiteShellView extends StatelessWidget {
       builder: (context, window) => ListenableBuilder(
         listenable: Listenable.merge([
           module.sections,
+          module.homePath,
           module.docsPath,
           module.demoPath,
         ]),
@@ -127,16 +133,16 @@ final class SiteShellView extends StatelessWidget {
     final section = coordinator.section;
     final size = AppWindowSize.of(context);
     final phone = size == AppWindowSize.compact;
-    final selected = module.sections.activeIndex;
+    final selected = coordinator.selectedSection?.index ?? -1;
     void open(int index) =>
         unawaited(coordinator.openSection(AppSection.values[index]));
 
     // The demo's window fills the viewport while it is maximized and on
     // screen — not over the sign-in, which is a page of the site.
-    final maximized =
-        window.maximized &&
+    final windowOnScreen =
         section == AppSection.demo &&
         module.demoPath.stack.any((route) => route is DemoTabsLayout);
+    final maximized = window.maximized && windowOnScreen;
     final docsActions =
         section == AppSection.docs && !AppDocsColumns.of(context).showsSidebar;
     return Scaffold(
@@ -177,10 +183,17 @@ final class SiteShellView extends StatelessWidget {
               selectedIndex: selected,
               onDestinationSelected: open,
             ),
-          Expanded(key: _sectionKey, child: body),
+          // A semantics container of its own: every page of a section's
+          // navigator lies over a modal barrier, which drops whatever was
+          // painted before it in the same container — the rail, for a screen
+          // reader, was not there at all.
+          Expanded(
+            key: _sectionKey,
+            child: Semantics(container: true, child: body),
+          ),
         ],
       ),
-      bottomNavigationBar: phone && !maximized
+      bottomNavigationBar: phone && !windowOnScreen
           ? AppBottomBar(
               destinations: _destinations,
               selectedIndex: selected,

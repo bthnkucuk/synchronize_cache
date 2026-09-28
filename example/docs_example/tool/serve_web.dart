@@ -4,7 +4,7 @@
 /// of a 404.
 ///
 /// ```sh
-/// fvm flutter build web --release
+/// fvm flutter build web --release --no-web-resources-cdn
 /// fvm dart run tool/serve_web.dart                  # http://localhost:8092
 /// fvm dart run tool/serve_web.dart --port 9000 --dir build/web
 /// ```
@@ -21,7 +21,7 @@ Future<void> main(List<String> args) async {
   final directory = _option(args, 'dir') ?? 'build/web';
   if (!File('$directory/index.html').existsSync()) {
     stderr.writeln(
-      'No $directory/index.html: build first (fvm flutter build web).',
+      'No $directory/index.html: build first (fvm flutter build web --no-web-resources-cdn).',
     );
     exitCode = 1;
     return;

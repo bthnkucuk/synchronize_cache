@@ -184,3 +184,9 @@ flutter:
           weight: 400
         - asset: assets/design/fonts/jetbrains_mono/JetBrainsMono-Bold.ttf
           weight: 700
+    # The web engine's fallback family (AppFonts.webFallback): CanvasKit
+    # downloads a "Roboto" from fonts.gstatic.com unless one is bundled.
+    # Inter's regular face stands in for it; no style names it.
+    - family: Roboto
+      fonts:
+        - asset: assets/design/fonts/inter/Inter-Regular.otf

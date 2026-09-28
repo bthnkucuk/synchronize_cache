@@ -1,4 +1,5 @@
 import 'package:docs_example/config/router/app_route.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:zenrouter/zenrouter.dart';
 
@@ -55,9 +56,67 @@ class _BranchStackState extends State<BranchStack> {
         index: active,
         children: [
           for (final (index, branch) in branches.indexed)
-            TickerMode(enabled: index == active, child: branch),
+            TickerMode(
+              enabled: index == active,
+              child: HeldWhileHidden(hidden: index != active, child: branch),
+            ),
         ],
       );
     },
   );
+}
+
+/// A branch that is not on screen keeps the constraints it had when it was:
+/// its pages are not laid out again for a size nobody sees. For the
+/// children of an [IndexedStack] of routes — the site's sections here, the
+/// demo's tabs (`TabsPathView`).
+///
+/// Flutter's IndexedStack lays out every child, the hidden ones too, and
+/// its semantics visit only the one on screen. When the body changes size
+/// — the site's bottom bar going as the demo's window comes, the window
+/// maximized — a hidden page laid out again had its semantics marked for
+/// an update that never came, and the next semantics pass threw
+/// ("Null check operator used on a null value", in
+/// `_RenderObjectSemantics._buildSemanticsSubtree`): the landing page at
+/// 320 wide was enough, after a visit to the docs. On screen again, the
+/// branch takes the constraints it is given.
+final class HeldWhileHidden extends SingleChildRenderObjectWidget {
+  const new({super.key, required this.hidden, required super.child});
+
+  /// Whether the branch is not on screen.
+  final bool hidden;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      RenderHeldWhileHidden(hidden: hidden);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    RenderHeldWhileHidden renderObject,
+  ) => renderObject.hidden = hidden;
+}
+
+/// The render object of [HeldWhileHidden].
+final class RenderHeldWhileHidden extends RenderProxyBox {
+  new({required this._hidden});
+
+  bool _hidden;
+  BoxConstraints? _shown;
+
+  set hidden(bool value) {
+    if (value == _hidden) return;
+    _hidden = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void performLayout() {
+    if (!_hidden || _shown == null) _shown = constraints;
+    final child = this.child;
+    if (child != null) child.layout(_shown!, parentUsesSize: true);
+    size = constraints.biggest.isFinite
+        ? constraints.biggest
+        : constraints.constrain(child?.size ?? Size.zero);
+  }
 }

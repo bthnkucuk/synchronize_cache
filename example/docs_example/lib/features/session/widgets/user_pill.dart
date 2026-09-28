@@ -9,6 +9,11 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 /// The signed-in user in the demo window's title bar — their name, or on a
 /// phone their icon — which opens the user sheet ([UserSheetRoute]): the
 /// way to somebody else, out, or away from this device.
+///
+/// To a screen reader it is a button, "Signed in as …". Not what the chip
+/// says of itself: on the web a chip is announced as a checkbox (Flutter's
+/// chips say `checked` there instead of `selected`), and its tooltip and
+/// its label were read one after the other (QA 2026-09-28 #8).
 final class UserPill extends StatelessWidget {
   const new({super.key, required this.userId});
 
@@ -30,11 +35,18 @@ final class UserPill extends StatelessWidget {
         onPressed: _open,
       );
     }
-    return ActionChip(
-      avatar: const Icon(LucideIcons.userRound),
-      label: Text(userId),
-      tooltip: tooltip,
-      onPressed: _open,
+    return Semantics(
+      container: true,
+      button: true,
+      label: tooltip,
+      onTap: _open,
+      excludeSemantics: true,
+      child: ActionChip(
+        avatar: const Icon(LucideIcons.userRound),
+        label: Text(userId),
+        tooltip: tooltip,
+        onPressed: _open,
+      ),
     );
   }
 }

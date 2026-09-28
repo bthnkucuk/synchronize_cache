@@ -31,10 +31,14 @@ final class DocsToc extends StatelessWidget {
         child: Column(
           crossAxisAlignment: .stretch,
           children: [
-            Text(
-              'ON THIS PAGE',
-              style: AppTypography.of(context).eyebrow
-                  .copyWith(color: colors.inkMuted),
+            Semantics(
+              header: true,
+              headingLevel: 2,
+              child: Text(
+                'ON THIS PAGE',
+                style: AppTypography.of(context).eyebrow
+                    .copyWith(color: colors.inkMuted),
+              ),
             ),
             const SizedBox(height: AppTokens.spaceSm),
             Expanded(

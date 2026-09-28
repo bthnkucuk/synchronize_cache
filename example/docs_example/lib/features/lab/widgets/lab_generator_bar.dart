@@ -134,18 +134,24 @@ class _Line extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final index = context.value<IndexStateCubit, IndexState>();
+    // The kinds are the tables' names, `articles` — a row is an `article`.
     final totals = [
       for (final MapEntry(key: kind, value: count) in run.totals.entries)
-        if (count > 0) '${groupDigits(count)} $kind',
+        if (count > 0)
+          counted(
+            count,
+            kind.endsWith('s') ? kind.substring(0, kind.length - 1) : kind,
+            many: kind,
+          ),
     ].join(' · ');
     return Text(
       [
         if (run.running)
-          '${groupDigits(run.written)} of ${groupDigits(run.target)} items '
+          '${groupDigits(run.written)} of ${counted(run.target, 'item')} '
               'written'
         else
           ?run.report,
-        '${groupDigits(index.documents)} documents indexed'
+        '${counted(index.documents, 'document')} indexed'
             '${index.isUpToDate ? '' : ', ${groupDigits(index.queued)} queued'}'
             '${index.stuck == 0 ? '' : ', ${index.stuck} stuck'}'
             '${index.contentPending == 0 ? '' : ', ${index.contentPending} waiting for their text'}',

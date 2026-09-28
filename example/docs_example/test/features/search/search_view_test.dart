@@ -271,6 +271,76 @@ void main() {
     });
   }
 
+  /// Whether the keyboard's focus is somewhere in the palette.
+  bool focusInPalette() {
+    final context = FocusManager.instance.primaryFocus?.context;
+    if (context == null) return false;
+    if (context.widget is SearchView) return true;
+    var inside = false;
+    context.visitAncestorElements((element) {
+      inside = element.widget is SearchView;
+      return !inside;
+    });
+    return inside;
+  }
+
+  // QA 2026-09-28 #8: the keys under the list were read into the field's
+  // name.
+  testWidgets("the palette's keys are for the eyes: nothing reads them; "
+      'the count is a live region of its own', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final app = await opened(tester, location: '/search');
+
+    expect(find.bySemanticsLabel(RegExp('move')), findsNothing);
+    expect(
+      tester.getSemantics(find.text('Search every page of the docs')),
+      isSemantics(label: 'Search every page of the docs', isLiveRegion: true),
+    );
+    expect(
+      tester.getSemantics(paletteField()),
+      isSemantics(label: 'Search the docs', isTextField: true),
+    );
+
+    await app.close(tester);
+    semantics.dispose();
+  });
+
+  // QA 2026-09-28 #2: two Tabs took the focus to "Try the demo" under the
+  // scrim, and from there Esc no longer closed the palette.
+  for (final shift in [false, true]) {
+    testWidgets('${shift ? 'Shift+Tab' : 'Tab'} keeps the focus in the '
+        'palette, round and round, and Esc still closes it', (tester) async {
+      final app = await opened(
+        tester,
+        location: '/docs/search?q=outbox&sort=recency',
+      );
+      expect(paletteOpen(app), isTrue);
+      expect(app.location.toString(), '/search?q=outbox&sort=recency');
+      expect(focusInPalette(), isTrue);
+
+      final visited = <FocusNode>{};
+      for (var i = 0; i < 12; i++) {
+        if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        await tester.pump();
+        expect(focusInPalette(), isTrue, reason: 'after ${i + 1} Tab(s)');
+        visited.add(FocusManager.instance.primaryFocus!);
+      }
+      // It went round: the field, the close key, the order chips.
+      expect(visited.length, greaterThanOrEqualTo(3));
+      expect(visited.length, lessThan(12));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await app.settle(tester);
+      await tester.pump(const Duration(milliseconds: 300)); // it fades
+
+      expect(paletteOpen(app), isFalse);
+      expect(app.location.toString(), '/');
+      await app.close(tester);
+    });
+  }
+
   testWidgets('typing searches: the URL changes in place — no history entry '
       'per keystroke — and the pages that match show their section, the '
       'words marked', (tester) async {

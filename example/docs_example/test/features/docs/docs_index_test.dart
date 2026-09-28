@@ -9,7 +9,9 @@ import 'package:docs_example/features/search/views/search_view.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:get_it/get_it.dart';
 import 'package:search_engine/search_engine.dart';
+import 'package:talker/talker.dart';
 
 import '../../helpers/docs_bundle.dart';
 
@@ -78,6 +80,10 @@ void main() {
     final first = await started(AssetDocsSource(bundle: bundle));
     expect((await first.search('quokka')).hits, isEmpty);
     await first.close();
+    // The log from here on: what /logs shows.
+    final talker = Talker(settings: TalkerSettings(useConsoleLogs: false));
+    GetIt.instance.registerSingleton<Talker>(talker);
+    addTearDown(() => GetIt.instance.unregister<Talker>());
 
     final edited = _EditedSource(
       AssetDocsSource(bundle: bundle),
@@ -93,6 +99,18 @@ void main() {
     expect(hits.map((hit) => hit.id), ['testing']);
     expect((await again.search('compression')).hits, isEmpty);
     expect(await db.select(db.docs).get(), hasLength(15));
+
+    // One of each, in the singular (QA 2026-09-28 #12).
+    final lines = [for (final line in talker.history) line.message ?? ''];
+    expect(
+      lines,
+      contains(startsWith('1 page new or changed, 1 gone: testing')),
+    );
+    expect(lines, contains(startsWith('Searched "quokka": 1 hit in')));
+    expect(
+      lines,
+      everyElement(isNot(matches(RegExp(r'\b1 (?!ms\b)[a-z]+s\b')))),
+    );
   });
 
   test('the search palette answers the search in its URL, each hit with its '

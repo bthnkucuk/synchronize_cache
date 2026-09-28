@@ -136,6 +136,16 @@ class AppSectionHeader extends StatelessWidget {
   }
 }
 
+/// [count] with its noun: `1 document`, `1,234 documents` — [one] for one,
+/// [many] (the noun with an `s`, unless given) for any other count.
+String counted(int count, String one, {String? many}) =>
+    '${groupDigits(count)} ${nounOf(count, one, many: many)}';
+
+/// The noun for [count] things, for a count written some other way: [one]
+/// for one, [many] (the noun with an `s`, unless given) for any other.
+String nounOf(int count, String one, {String? many}) =>
+    count == 1 ? one : many ?? '${one}s';
+
 /// `51024` as `51,024`: a count is read, not computed with.
 String groupDigits(int value) {
   final digits = value.abs().toString();

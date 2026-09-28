@@ -44,10 +44,20 @@ fvm flutter run -d chrome --dart-define=ZENROUTER_DEVTOOLS=true
 ## Build and serve it
 
 ```sh
-fvm flutter build web --release
+fvm flutter build web --release --no-web-resources-cdn
 fvm dart run tool/serve_web.dart                  # http://localhost:8092
 fvm dart run tool/serve_web.dart --port 9000 --dir build/web
 ```
+
+Nothing is fetched from a CDN to start: CanvasKit comes from the build's
+own `canvaskit/` (`web/flutter_bootstrap.js` says so for any build;
+`--no-web-resources-cdn` also keeps the gstatic address out of
+`main.dart.js`), and the fonts are bundled — the web engine's fallback
+family, "Roboto", included, which it would otherwise download from
+fonts.gstatic.com at every start (`AppFonts.webFallback`). Only a
+character that no bundled font has — an emoji, a CJK one — makes the
+engine fetch a Noto font from fonts.gstatic.com, the first time one is
+drawn.
 
 URLs are paths, not `#/` fragments, so the server has to answer
 `index.html` for every route of the app — a refresh of `/docs/quick-start`

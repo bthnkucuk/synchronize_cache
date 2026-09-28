@@ -4,7 +4,9 @@ import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
+import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
 import 'package:docs_example/features/todos/views/todo_conflict_dialog_view.dart';
+import 'package:docs_example/features/todos/views/todo_new_sheet_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
@@ -247,6 +249,78 @@ void main() {
     await app.settle(tester);
     expect(app.location.path, '/app/todos/42');
 
+    await app.close(tester);
+  });
+
+  // QA 2026-09-28 #6: the dialog opened over the sync panel, which stayed
+  // under it — and came back after the answer, but not after a refresh.
+  testWidgets('a conflict found while the sync panel is open takes the '
+      "panel's place: the question, then the window", (tester) async {
+    final (app, conflicts) = await open(tester);
+    await TestApp.drive(
+      tester,
+      app.coordinator.routerDelegate.setNewRoutePath(Uri.parse('/app/sync')),
+    );
+    await app.settle(tester);
+    expect(app.coordinator.module.demoPath.stack, [
+      isA<DemoTabsLayout>(),
+      isA<SyncPanelSheetRoute>(),
+    ]);
+
+    final answer = conflicts.resolve(conflict());
+    await app.settle(tester);
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(app.location.path, '/app/todos/test-id/conflict');
+    expect(app.coordinator.module.demoPath.stack, [
+      isA<DemoTabsLayout>(),
+      TodoConflictDialogRoute(id: 'test-id'),
+    ]);
+
+    await tester.tap(find.text('Use server'));
+    await app.settle(tester);
+    expect(await TestApp.drive(tester, answer), isA<AcceptServer>());
+    expect(app.location.path, '/app/todos');
+    expect(app.coordinator.module.demoPath.stack, [isA<DemoTabsLayout>()]);
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  testWidgets('a conflict found while another sheet is open waits for it to '
+      'close, and then asks', (tester) async {
+    final (app, conflicts) = await open(tester);
+    await TestApp.drive(
+      tester,
+      app.coordinator.routerDelegate.setNewRoutePath(
+        Uri.parse('/app/todos/new'),
+      ),
+    );
+    await app.settle(tester);
+
+    final answer = conflicts.resolve(conflict());
+    await app.settle(tester);
+    expect(app.location.path, '/app/todos/new');
+    expect(app.coordinator.module.demoPath.stack, [
+      isA<DemoTabsLayout>(),
+      isA<TodoNewSheetRoute>(),
+    ]);
+    expect(find.byType(AlertDialog), findsNothing);
+
+    await TestApp.drive(tester, app.coordinator.tryPop());
+    await app.settle(tester);
+    await tester.pump(const Duration(seconds: 1));
+    expect(app.location.path, '/app/todos/test-id/conflict');
+    expect(app.coordinator.module.demoPath.stack, [
+      isA<DemoTabsLayout>(),
+      TodoConflictDialogRoute(id: 'test-id'),
+    ]);
+
+    await tester.tap(find.text('Use local'));
+    await app.settle(tester);
+    expect(await TestApp.drive(tester, answer), isA<AcceptClient>());
+
+    await TestApp.letToastsGo(tester);
     await app.close(tester);
   });
 }

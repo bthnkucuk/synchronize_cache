@@ -2,17 +2,22 @@ import 'package:bloc_signals/bloc_signals.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
+import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
 import 'package:docs_example/features/todos/views/todo_conflict_dialog_view.dart';
 import 'package:signals_core/signals_core.dart' show SignalOptions;
 
 /// The conflict the demo should ask about now: the session's current one,
-/// while the demo's window is on screen and not asking already — `null`
-/// otherwise.
+/// while the demo's window is on screen, nothing but the sync panel lies
+/// over it, and it is not asking already — `null` otherwise.
 ///
 /// A conflict found by a sync in the background waits while the reader is
 /// in the docs — the Todos section counts it — and is asked about when they
 /// come back to the demo, instead of pulling them out of the page they are
-/// reading.
+/// reading. It waits the same way while a sheet or a dialog of theirs is
+/// open over the window. The sync panel is the exception: it is where a
+/// run was asked for, the run waits for the answer, and the question takes
+/// the panel's place ([openQuestion]) — it used to open over the panel,
+/// which then came back after the answer (QA 2026-09-28 #6).
 final class DemoConflictCubit extends CubitSignal<ConflictInfo?> {
   new(this._conflicts, this._coordinator)
     : super(
@@ -35,7 +40,20 @@ final class DemoConflictCubit extends CubitSignal<ConflictInfo?> {
         _coordinator.section == AppSection.demo &&
         demo.any((route) => route is DemoTabsLayout);
     final asking = demo.any((route) => route is TodoConflictDialogRoute);
-    emit(current != null && onScreen && !asking ? current : null);
+    final free = switch (demo.lastOrNull) {
+      DemoTabsLayout() || SyncPanelSheetRoute() => true,
+      _ => false,
+    };
+    emit(current != null && onScreen && free && !asking ? current : null);
+  }
+
+  /// Opens the dialog that asks about [conflict] — in the sync panel's
+  /// place when the panel is open.
+  Future<void> openQuestion(ConflictInfo conflict) {
+    final dialog = TodoConflictDialogRoute(id: conflict.conflict.entityId);
+    return _coordinator.module.demoPath.activeRoute is SyncPanelSheetRoute
+        ? _coordinator.pushReplacement(dialog)
+        : _coordinator.push(dialog);
   }
 
   @override

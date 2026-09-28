@@ -43,6 +43,15 @@ void main() {
     expect(state.isUpToDate, isTrue);
   });
 
+  test('a run of one item says it in the singular', () async {
+    await runner.generate(1);
+
+    final report = runner.value.report!;
+    expect(report, contains('Wrote 1 item ('));
+    expect(report, contains('Indexing finished 1 document in'));
+    expect(report, isNot(matches(RegExp(r'\b1 (?!ms\b)[a-z]+s\b'))));
+  });
+
   test('progress is reported while the run is going on', () async {
     final seen = <double?>[];
     final stop = runner.state.subscribe((run) => seen.add(run.progress));

@@ -1,4 +1,5 @@
 import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/focus_return.dart';
 import 'package:flutter/material.dart';
 
 /// Dialogs: a decision — "Discard this change?", "Forget alice on this
@@ -36,7 +37,8 @@ abstract final class AppDialog {
 
 /// A dialog route as a [Page], for a navigator driven by a router: Flutter's
 /// [DialogRoute] over the design's scrim. Build it with [AppDialog.page] —
-/// ire's `DialogPageX`.
+/// ire's `DialogPageX`. Once it has closed, the keyboard's focus is back
+/// where it was when it opened ([AppFocusReturn]).
 class AppDialogPage<T> extends Page<T> {
   const new({
     required this.child,
@@ -54,7 +56,7 @@ class AppDialogPage<T> extends Page<T> {
   final bool dismissible;
 
   @override
-  Route<T> createRoute(BuildContext context) => DialogRoute<T>(
+  Route<T> createRoute(BuildContext context) => _AppDialogRoute<T>(
     context: context,
     settings: this,
     barrierDismissible: dismissible,
@@ -63,4 +65,15 @@ class AppDialogPage<T> extends Page<T> {
     builder: (_) =>
         dismissible ? child : PopScope<T>(canPop: false, child: child),
   );
+}
+
+class _AppDialogRoute<T> extends DialogRoute<T> with AppFocusReturn<T> {
+  new({
+    required super.context,
+    required super.builder,
+    super.settings,
+    super.barrierDismissible,
+    super.barrierColor,
+    super.barrierLabel,
+  });
 }

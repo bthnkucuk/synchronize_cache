@@ -113,6 +113,41 @@ void main() {
       }
     });
   });
+
+  // QA 2026-09-28 #14: CanvasKit came from www.gstatic.com and Roboto from
+  // fonts.gstatic.com — an offline-first demo that cannot start offline.
+  group('the web build asks no CDN', () {
+    test("flutter_bootstrap.js loads the app's own CanvasKit, next to "
+        'main.dart.js, and keeps the default loader\'s parts', () {
+      final bootstrap = File('web/flutter_bootstrap.js').readAsStringSync();
+      expect(bootstrap, contains('{{flutter_js}}'));
+      expect(bootstrap, contains('{{flutter_build_config}}'));
+      expect(bootstrap, contains('{{flutter_service_worker_version}}'));
+      expect(bootstrap, contains('canvasKitBaseUrl: "canvaskit/"'));
+      expect(bootstrap, contains('_flutter.loader.load('));
+    });
+
+    test('nothing under web/ names a CDN', () {
+      for (final file in Directory('web').listSync(recursive: true)) {
+        if (file is! File ||
+            !RegExp(r'\.(html|js|json|txt)$').hasMatch(file.path)) {
+          continue;
+        }
+        final text = file.readAsStringSync();
+        for (final host in ['gstatic.com', 'googleapis.com', 'unpkg.com']) {
+          expect(text, isNot(contains(host)), reason: '${file.path}: $host');
+        }
+      }
+    });
+
+    test('the README builds with --no-web-resources-cdn', () {
+      final readme = File('README.md').readAsStringSync();
+      expect(
+        readme,
+        contains('fvm flutter build web --release --no-web-resources-cdn'),
+      );
+    });
+  });
 }
 
 /// A `Disallow:` path as RFC 9309 reads it: it matches the start of a

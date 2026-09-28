@@ -72,8 +72,14 @@ class AppDocsLayout extends StatelessWidget {
           rule,
         ],
         // Keyed: the page keeps its state while the columns around it come
-        // and go with the window's width.
-        Expanded(key: const ValueKey('content'), child: text),
+        // and go with the window's width. A semantics container of its own:
+        // the content is usually a navigator, whose pages lie over a modal
+        // barrier that drops what was painted before it in the same
+        // container — the sidebar.
+        Expanded(
+          key: const ValueKey('content'),
+          child: Semantics(container: true, child: text),
+        ),
         if (columns.showsToc && toc != null) ...[
           VerticalDivider(
             width: AppTokens.hairline,

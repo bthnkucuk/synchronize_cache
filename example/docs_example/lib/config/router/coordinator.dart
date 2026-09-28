@@ -180,6 +180,21 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
   /// The section the navigation shows as selected.
   AppSection get section => AppSection.values[module.sections.activeIndex];
 
+  /// The section the site's navigation marks as the one on screen: the
+  /// active branch — or none while it shows a URL nobody knew, which is no
+  /// section's page (QA 2026-09-28 #5: the 404 marked Home).
+  AppSection? get selectedSection {
+    final section = this.section;
+    return _deepestActive(_pathOf(section)) is RouteNotFound ? null : section;
+  }
+
+  StackPath<AppRoute> _pathOf(AppSection section) => switch (section) {
+    AppSection.home => module.homePath,
+    AppSection.docs => module.docsPath,
+    AppSection.demo => module.demoPath,
+    AppSection.logs => module.logsPath,
+  };
+
   AppSection _beforeDemo = AppSection.home;
 
   /// The section of the site the reader was in before the demo — where the
@@ -198,12 +213,7 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
   /// browser history entry either way, so back returns to where the reader
   /// came from.
   Future<void> openSection(AppSection section) {
-    final path = switch (section) {
-      AppSection.home => module.homePath,
-      AppSection.docs => module.docsPath,
-      AppSection.demo => module.demoPath,
-      AppSection.logs => module.logsPath,
-    };
+    final path = _pathOf(section);
     final showing = module.sections.activeIndex == section.index;
     final target = showing ? null : _deepestActive(path);
     return switch (target) {

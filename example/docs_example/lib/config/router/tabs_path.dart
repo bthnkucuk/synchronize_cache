@@ -1,3 +1,4 @@
+import 'package:docs_example/config/router/branch_stack.dart';
 import 'package:flutter/widgets.dart';
 import 'package:zenrouter/zenrouter.dart';
 
@@ -76,12 +77,16 @@ final class TabsPath<T extends RouteUnique> extends StackPath<T>
   int get pinnedCount => _pinnedCount;
   int _pinnedCount;
 
-  /// The tab that closing the last item tab activates instead of its
-  /// left-hand neighbour — its section, rather than whichever pinned tab
-  /// happens to sit next to it. `null`, or a tab that is not open: the
-  /// neighbour.
+  /// The tab that closing the last item tab activates when the tab it was
+  /// opened from is not open any more — its section, rather than whichever
+  /// pinned tab happens to sit next to it. `null`, or a tab that is not
+  /// open: the neighbour.
   T? Function(T closed)? get fallback => _fallback;
   T? Function(T closed)? _fallback;
+
+  /// The tab that was active when each tab was opened: where closing it
+  /// goes back to, as a browser does.
+  final Map<T, T> _openers = Map.identity();
 
   int _active = 0;
 
@@ -134,6 +139,7 @@ final class TabsPath<T extends RouteUnique> extends StackPath<T>
     final tabs = stack;
     final index = tabs.indexOf(route);
     if (index == -1) {
+      if (tabs.isNotEmpty) _openers[route] = tabs[_active];
       _setAndNotify([...tabs, route], tabs.length);
       return;
     }
@@ -162,8 +168,10 @@ final class TabsPath<T extends RouteUnique> extends StackPath<T>
   ///
   /// Closing the active tab activates its right-hand neighbour, or the
   /// left-hand one when it was the last — unless that one is pinned: then
-  /// [fallback] decides, so a todo opened from the list goes back to the
-  /// list. Closing another tab leaves the active one active.
+  /// the tab it was opened from, when that is still open, so a todo opened
+  /// from the search goes back to the search (QA 2026-09-28 #11) and one
+  /// opened from the list to the list; else [fallback] decides. Closing
+  /// another tab leaves the active one active.
   bool close(T route) {
     final tabs = stack;
     final index = tabs.indexOf(route);
@@ -177,13 +185,18 @@ final class TabsPath<T extends RouteUnique> extends StackPath<T>
       } else if (index - 1 >= pinnedCount) {
         active = index - 1;
       } else {
-        final instead = _fallback?.call(closing);
+        final opener = _openers[closing];
+        final instead =
+            opener != null && next.any((tab) => identical(tab, opener))
+            ? opener
+            : _fallback?.call(closing);
         final at = instead == null ? -1 : next.indexOf(instead);
         active = at == -1 ? index - 1 : at;
       }
     } else if (index < _active) {
       active = _active - 1;
     }
+    _openers.remove(closing);
     closing.onDiscard();
     _setAndNotify(next, active);
     return true;
@@ -211,6 +224,7 @@ final class TabsPath<T extends RouteUnique> extends StackPath<T>
     for (final closing in tabs.skip(pinnedCount)) {
       closing.onDiscard();
     }
+    _openers.clear();
     _setAndNotify(tabs.sublist(0, pinnedCount), active);
   }
 
@@ -318,7 +332,10 @@ final class TabsPathView<T extends RouteUnique> extends StatelessWidget {
               key: ObjectKey(tab),
               child: TickerMode(
                 enabled: index == active,
-                child: _TabContent(tab: tab, coordinator: coordinator),
+                child: HeldWhileHidden(
+                  hidden: index != active,
+                  child: _TabContent(tab: tab, coordinator: coordinator),
+                ),
               ),
             ),
         ],

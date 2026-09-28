@@ -190,6 +190,26 @@ void main() {
       expect(await coordinator.parseRouteFromUri(route.toUri()), route);
     });
 
+    // QA 2026-09-28 #9: opened from a filtered log, the line's URL lost the
+    // filters, and a refresh of it brought the log back unfiltered.
+    test("a line keeps the log's queries: its URL says them, the log "
+        'beneath it has them, and they are not its identity', () async {
+      final coordinator = AppCoordinator();
+      addTearDown(coordinator.dispose);
+      const queries = {'levels': 'info', 'since': '1h'};
+      final route = LogEntrySheetRoute(id: 'line-1', queries: queries);
+
+      expect(route.toUri().path, '/logs/line-1');
+      expect(route.toUri().queryParameters, queries);
+      expect(route.parent, isA<LogsRoute>());
+      expect((route.parent as LogsRoute).queries, queries);
+      expect(route, LogEntrySheetRoute(id: 'line-1'));
+      final parsed = await coordinator.parseRouteFromUri(route.toUri());
+      expect(parsed, isA<LogEntrySheetRoute>());
+      expect((parsed! as LogEntrySheetRoute).queries, queries);
+      expect(parsed.toUri(), route.toUri());
+    });
+
     test('the confirm: /logs/clear, a dialog on the log\'s stack', () async {
       final coordinator = AppCoordinator();
       addTearDown(coordinator.dispose);

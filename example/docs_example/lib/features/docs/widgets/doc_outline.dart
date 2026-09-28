@@ -8,7 +8,9 @@ import 'package:super_sliver_list/super_sliver_list.dart';
 
 /// A page's `##` and `###` headings — the table of contents of one page —
 /// as links, `###` indented, the heading the reader is at in ink with an
-/// ink bar at its start, the others muted.
+/// ink bar at its start, the others muted. To a screen reader each is a
+/// button, the one the reader is at selected: a link would need its address
+/// on the web, which the browser would then follow itself (`DocsPageLink`).
 ///
 /// Every heading is set in the same type, whether the reader is at it or
 /// not, hovered or not: marking one changes a color, never a line — the
@@ -89,7 +91,7 @@ class _HeadingLink extends StatelessWidget {
       color: current ? colors.ink : colors.inkMuted,
     );
     return Semantics(
-      link: true,
+      button: true,
       selected: current,
       child: InkWell(
         onTap: onTap,

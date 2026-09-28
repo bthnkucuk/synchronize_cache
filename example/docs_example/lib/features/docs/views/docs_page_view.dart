@@ -315,6 +315,13 @@ class _DocArticleState extends State<DocArticle> {
       final heading = headings[i];
       final block = headingBlocks[i];
       blockOf[heading.anchor] = block;
+      // A heading to a screen reader, at its level — `header` for the phones'
+      // readers, the level for the web's <h1>…<h6>.
+      blocks[block] = Semantics(
+        header: true,
+        headingLevel: heading.level.clamp(1, 6),
+        child: blocks[block],
+      );
       if (heading.level == 2 || heading.level == 3) {
         outline.add((block, heading.anchor));
         blocks[block] = _LinkableHeading(

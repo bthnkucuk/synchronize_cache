@@ -89,6 +89,47 @@ void main() {
     });
   }
 
+  // QA 2026-09-28, parity: on a phone the window's bar lay on the site's —
+  // two bars, one on the other.
+  testWidgets('on a 390 wide phone the window\'s bar is the only one while '
+      'the window is on screen; the site\'s comes back with the site', (
+    tester,
+  ) async {
+    final app = TestApp(bundle: bundle, signedIn: 'alice');
+    await app.pump(tester, location: '/docs', screen: TestScreen.phone);
+    expect(tester.view.physicalSize.width, 390);
+    expect(find.byType(AppBottomBar), findsOneWidget);
+
+    await TestApp.drive(tester, app.coordinator.openSection(AppSection.demo));
+    await app.settle(tester);
+    expect(app.location.path, '/app/todos');
+    expect(find.byType(AppWindowBottomBar), findsOneWidget);
+    expect(find.byType(AppBottomBar), findsNothing);
+    // The site's masthead stays, and the window says how to go back.
+    expect(find.byType(AppBar), findsOneWidget);
+    expect(find.byTooltip('Back to the site'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byTooltip('Back to the site'));
+    await app.settle(tester);
+    expect(app.location.path, '/docs');
+    expect(find.byType(AppBottomBar), findsOneWidget);
+    expect(find.byType(AppWindowBottomBar), findsNothing);
+
+    await app.close(tester);
+  });
+
+  testWidgets("on a phone the demo's sign-in, a page of the site, keeps the "
+      "site's bar", (tester) async {
+    final app = TestApp(bundle: bundle);
+    await app.pump(tester, location: '/app/todos', screen: TestScreen.phone);
+    expect(app.location.path, '/app/sign-in');
+    expect(find.byType(AppBottomBar), findsOneWidget);
+    expect(find.byType(AppWindowBottomBar), findsNothing);
+
+    await app.close(tester);
+  });
+
   testWidgets('a tab keeps its state while another is on screen, and the '
       'URL follows the tabs', (tester) async {
     final app = TestApp(bundle: bundle, signedIn: 'alice');
@@ -436,6 +477,34 @@ void main() {
       await altW();
       expect(app.location.path, '/app/search');
       expect(app.coordinator.module.demoTabs.opened, hasLength(2));
+
+      await app.close(tester);
+    });
+
+    // QA 2026-09-28 #11: a todo opened from the search, closed through its
+    // dialog, left the Todos tab on screen.
+    testWidgets('a todo opened from the search tab, closed through its '
+        'dialog, goes back to the search tab', (tester) async {
+      final app = TestApp(bundle: bundle, signedIn: 'alice');
+      await app.pump(tester, location: '/app/search');
+      await open(tester, app, TodoDetailRoute(id: '42'));
+      expect(app.location.path, '/app/todos/42');
+      DI.drafts.put(
+        '/app/todos/42',
+        const DemoDraft(label: 'Buy oat milk', values: 'edited'),
+      );
+      await app.settle(tester);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyW);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      await app.settle(tester);
+      expect(app.location.path, '/app/todos/42/close');
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Close tab'));
+      await app.settle(tester);
+      expect(app.location.path, '/app/search');
+      expect(app.coordinator.module.demoTabs.opened, isEmpty);
 
       await app.close(tester);
     });

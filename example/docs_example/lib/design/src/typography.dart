@@ -19,6 +19,19 @@ abstract final class AppFonts {
   /// Cyrillic, Inter has it.
   static const List<String> fallback = [text];
 
+  /// The web engine's own fallback family. CanvasKit downloads a font by
+  /// this name from fonts.gstatic.com unless the app bundles one — however
+  /// every style of the app names its family — so Inter's regular face is
+  /// bundled under this name too ([webFallbackFile]): nothing is fetched
+  /// from a CDN to start, and a glyph none of the app's families has is
+  /// looked for in Inter — then in the Noto fonts the engine fetches on
+  /// demand, for an emoji or a CJK character. Not a family a style names.
+  static const String webFallback = 'Roboto';
+
+  /// The file bundled as [webFallback].
+  static const String webFallbackFile =
+      'assets/design/fonts/inter/Inter-Regular.otf';
+
   /// The font files and their licenses, family by family, as bundled.
   static const Map<String, List<String>> files = {
     display: [

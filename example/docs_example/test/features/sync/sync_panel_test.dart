@@ -69,11 +69,11 @@ void main() {
     final session = app.session.value.session!;
     await TestApp.drive(tester, session.todos.create(title: 'Queued'));
     await app.settle(tester);
-    expect(find.text('1 change(s) waiting to be sent'), findsOneWidget);
+    expect(find.text('1 change waiting to be sent'), findsOneWidget);
 
     await tester.tap(find.text('Send now'));
     await app.settleSync(tester);
-    expect(find.text('0 change(s) waiting to be sent'), findsOneWidget);
+    expect(find.text('0 changes waiting to be sent'), findsOneWidget);
     expect(find.textContaining('Last: Send now'), findsOneWidget);
     // Not yet: the panel covers the window.
     expect(find.text('Send now finished'), findsNothing);

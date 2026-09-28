@@ -161,9 +161,10 @@ final class LogsCubit extends CubitSignal<LogsState> {
     required this._store,
     this.debounce = const Duration(milliseconds: 150),
     this.tick = const Duration(seconds: 15),
-    this._save = saveLogFile,
+    LogFileSaver? save,
     DateTime Function()? clock,
   }) : _queries = queries,
+       _save = save ?? defaultSaver,
        _now = clock ?? DateTime.now,
        super(
          initialState: LogsState(query: LogsQuery.fromQueries(queries.value)),
@@ -182,6 +183,11 @@ final class LogsCubit extends CubitSignal<LogsState> {
   final ValueListenable<Map<String, String>> _queries;
   final LogStore _store;
   final LogFileSaver _save;
+
+  /// Where [export] saves when no `save` is given: [saveLogFile] — a
+  /// download in a browser, a file elsewhere — or what a test keeps.
+  @visibleForTesting
+  static LogFileSaver defaultSaver = saveLogFile;
   final DateTime Function() _now;
 
   StreamSubscription<LogsState>? _answers;

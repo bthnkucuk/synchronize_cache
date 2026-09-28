@@ -1,4 +1,5 @@
 import 'package:docs_example/database/database.dart';
+import 'package:docs_example/features/sync/data/edit_writer.dart';
 import 'package:drift/drift.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:uuid/uuid.dart';
@@ -11,7 +12,8 @@ final class NoteRepository {
   /// [userId] is the signed-in user, stamped on every note created here —
   /// see `TodoRepository`.
   new(this._db, SyncableTable<Note> syncTable, {this.userId})
-    : _writer = SyncWriter<AppDatabase>(_db).forTable(syncTable);
+    : _writer = SyncWriter<AppDatabase>(_db).forTable(syncTable),
+      _edits = EditWriter<Note>(_db, syncTable);
 
   final AppDatabase _db;
 
@@ -19,6 +21,7 @@ final class NoteRepository {
   final String? userId;
 
   final SyncEntityWriter<Note, AppDatabase> _writer;
+  final EditWriter<Note> _edits;
 
   static const _uuid = Uuid();
 
@@ -85,36 +88,32 @@ final class NoteRepository {
       if (pinned != null && pinned != note.pinned) 'pinned',
     };
 
-    return _db.transaction(() async {
-      final current = await getById(note.id);
-      if (current == null ||
-          current.deletedAt != null ||
-          current.deletedAtLocal != null) {
-        throw StateError('"${note.title}" was deleted while it was edited');
-      }
-      if (changedFields.isEmpty) return current;
-
-      final now = DateTime.now().toUtc();
-      bool changed(String field) => changedFields.contains(field);
-      // Everything else comes from the row as it is — `attachment_url`
-      // too. This app never attaches anything itself, and `toJson` sends
-      // every field, so an address it did not know about would tell the
-      // server to forget an attachment another device uploaded.
-      final updated = current.copyWith(
+    bool changed(String field) => changedFields.contains(field);
+    return _edits.write(
+      read: () => _editable(note),
+      changedFields: changedFields,
+      // Everything else comes from the row as it is — `attachment_url` too.
+      // This app never attaches anything itself, and `toJson` sends every
+      // field, so an address it did not know about would tell the server to
+      // forget an attachment another device uploaded.
+      edit: (current, now) => current.copyWith(
         title: changed('title') ? title : null,
         body: changed('body') ? body : const Value.absent(),
         pinned: changed('pinned') ? pinned : null,
         updatedAt: now,
-      );
+      ),
+    );
+  }
 
-      await _writer.replaceAndEnqueue(
-        updated,
-        baseUpdatedAt: current.updatedAt,
-        changedFields: changedFields,
-        localTimestamp: now,
-      );
-      return updated;
-    });
+  /// [note] as it is stored now; throws when it was deleted meanwhile.
+  Future<Note> _editable(Note note) async {
+    final current = await getById(note.id);
+    if (current == null ||
+        current.deletedAt != null ||
+        current.deletedAtLocal != null) {
+      throw StateError('"${note.title}" was deleted while it was edited');
+    }
+    return current;
   }
 
   /// Flips pinned, and nothing else.

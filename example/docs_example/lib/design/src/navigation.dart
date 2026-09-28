@@ -76,7 +76,15 @@ class AppMasthead extends StatelessWidget implements PreferredSizeWidget {
 
 /// The navigation of a tablet or a desktop: the destinations with their
 /// labels, the selected one on a yellow sticker, and a 2 px ink rule at the
-/// rail's edge. It scrolls on a short window instead of overflowing.
+/// rail's edge. It scrolls on a short window instead of overflowing. To a
+/// screen reader each destination is a button, the selected one selected —
+/// what [AppBottomBar]'s are.
+///
+/// The sticker is drawn with the selected destination's icon, from
+/// [selectedIndex] itself — not by the rail's own indicator, which
+/// animates on a controller of its own per destination: one left running
+/// out on the web kept its sticker under a section that was no longer
+/// selected, two sections marked at once (QA 2026-09-28 #5).
 ///
 /// Which destination is selected and what a tap does belong to the router.
 /// A [selectedIndex] outside [destinations] — a page that is none of them —
@@ -93,31 +101,63 @@ class AppNavRail extends StatelessWidget {
   final int selectedIndex;
   final ValueChanged<int> onDestinationSelected;
 
+  /// The sticker's size: the rail's own indicator's.
+  static const _stickerSize = Size(56, 32);
+
   @override
-  Widget build(BuildContext context) => Row(
-    mainAxisSize: .min,
-    crossAxisAlignment: .stretch,
-    children: [
-      NavigationRail(
-        selectedIndex: _selectedIn(destinations, selectedIndex),
-        onDestinationSelected: onDestinationSelected,
-        scrollable: true,
-        destinations: [
-          for (final destination in destinations)
-            NavigationRailDestination(
-              icon: destination.icon,
-              selectedIcon: destination.selectedIcon,
-              label: Text(destination.label),
+  Widget build(BuildContext context) {
+    final theme = NavigationRailTheme.of(context);
+    Widget sticker(Widget icon) => Stack(
+      alignment: Alignment.center,
+      clipBehavior: Clip.none,
+      children: [
+        // As large as the rail's indicator was, and as little room taken:
+        // the icon's.
+        Positioned.fill(
+          child: OverflowBox(
+            minWidth: _stickerSize.width,
+            maxWidth: _stickerSize.width,
+            minHeight: _stickerSize.height,
+            maxHeight: _stickerSize.height,
+            child: DecoratedBox(
+              key: const ValueKey('AppNavRail sticker'),
+              decoration: ShapeDecoration(
+                color: theme.indicatorColor,
+                shape: theme.indicatorShape ?? const StadiumBorder(),
+              ),
             ),
-        ],
-      ),
-      VerticalDivider(
-        width: AppTokens.borderWidth,
-        thickness: AppTokens.borderWidth,
-        color: AppColors.of(context).ink,
-      ),
-    ],
-  );
+          ),
+        ),
+        icon,
+      ],
+    );
+    return Row(
+      mainAxisSize: .min,
+      crossAxisAlignment: .stretch,
+      children: [
+        NavigationRail(
+          selectedIndex: _selectedIn(destinations, selectedIndex),
+          onDestinationSelected: onDestinationSelected,
+          scrollable: true,
+          useIndicator: false,
+          destinations: [
+            for (final destination in destinations)
+              NavigationRailDestination(
+                icon: destination.icon,
+                selectedIcon: sticker(destination.selectedIcon),
+                // Merged into the destination's node, as the label is.
+                label: Semantics(button: true, child: Text(destination.label)),
+              ),
+          ],
+        ),
+        VerticalDivider(
+          width: AppTokens.borderWidth,
+          thickness: AppTokens.borderWidth,
+          color: AppColors.of(context).ink,
+        ),
+      ],
+    );
+  }
 }
 
 /// The navigation of a phone: a bottom bar under a 2 px ink rule, the

@@ -227,7 +227,8 @@ class _Indexing extends StatelessWidget {
           ),
           const SizedBox(height: AppTokens.spaceXs),
           Text(
-            'Indexing ${progress.done} of ${progress.total} documents',
+            'Indexing ${progress.done} of ${progress.total} '
+            '${nounOf(progress.total, 'document')}',
             style: data,
           ),
         ],

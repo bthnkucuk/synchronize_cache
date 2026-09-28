@@ -22,6 +22,13 @@ mixin StackedRoute on AppRoute implements RouteDeepLink {
   /// The route beneath this one when it is opened from its URL.
   AppRoute get parent;
 
+  bool _openedFromUrl = false;
+
+  /// Whether it was opened from its URL — a link, a refresh — rather than
+  /// pushed by the app: then nobody waits for what it pops, and a route
+  /// whose answer is worth saying says it itself.
+  bool get openedFromUrl => _openedFromUrl;
+
   @override
   DeeplinkStrategy get deeplinkStrategy => .custom;
 
@@ -44,6 +51,7 @@ mixin StackedRoute on AppRoute implements RouteDeepLink {
     // out, once the sheet goes. A stack opened by this URL builds both at
     // once, and the route is simply there.
     if (!fresh) await WidgetsBinding.instance.endOfFrame;
+    _openedFromUrl = true;
     await coordinator.pushSilently(this);
   }
 }

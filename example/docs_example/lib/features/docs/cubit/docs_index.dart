@@ -5,6 +5,7 @@ import 'package:diacritic/diacritic.dart';
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/database/device_database.dart';
 import 'package:docs_example/database/device_search.dart';
+import 'package:docs_example/design/design.dart' show counted;
 import 'package:docs_example/features/docs/data/docs_library.dart';
 import 'package:docs_example/features/docs/data/docs_source.dart';
 import 'package:flutter/foundation.dart' show immutable;
@@ -171,9 +172,10 @@ final class DocsIndex extends CubitSignal<DocsIndexState> {
       );
       log(
         LogTopic.search,
-        'Docs index ready: ${manifest.pages.length} pages, $written written '
-        'again, ${stats.indexed} documents indexed, '
-        '${stats.contentResolved} bodies read, in '
+        'Docs index ready: ${counted(manifest.pages.length, 'page')}, '
+        '$written written again, '
+        '${counted(stats.indexed, 'document')} indexed, '
+        '${counted(stats.contentResolved, 'body', many: 'bodies')} read, in '
         '${watch.elapsedMilliseconds} ms',
       );
     } on Object catch (error, stackTrace) {
@@ -271,7 +273,8 @@ final class DocsIndex extends CubitSignal<DocsIndexState> {
     if (changed.isNotEmpty || gone.isNotEmpty) {
       log(
         LogTopic.docs,
-        '${changed.length} pages new or changed, ${gone.length} gone: '
+        '${counted(changed.length, 'page')} new or changed, '
+        '${gone.length} gone: '
         '${[...changed.map((p) => p.slug), ...gone].join(', ')}',
       );
     }
@@ -337,7 +340,7 @@ final class DocsIndex extends CubitSignal<DocsIndexState> {
     if (results.query.text.trim().isEmpty) return;
     log(
       LogTopic.search,
-      'Searched "${results.query.text}": ${results.total} hits in '
+      'Searched "${results.query.text}": ${counted(results.total, 'hit')} in '
       '${results.took.inMicroseconds / 1000} ms'
       '${results.tooShort ? ' (too short to search)' : ''}',
       level: LogLevel.debug,

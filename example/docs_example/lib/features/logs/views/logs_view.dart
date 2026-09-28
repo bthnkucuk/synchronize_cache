@@ -202,7 +202,7 @@ class _LogsPage extends StatelessWidget {
                     line: line,
                     onOpen: () => unawaited(
                       DI.coordinator.push(
-                        LogEntrySheetRoute(id: line.entry.id),
+                        LogEntrySheetRoute.over(route, id: line.entry.id),
                       ),
                     ),
                   );

@@ -643,19 +643,26 @@ class _Footer extends StatelessWidget {
       bloc: DI.docsIndex,
       builder: (context, index) => Row(
         children: [
-          if (keyboard) ...[
-            const AppKeyHint('↑'),
-            const SizedBox(width: AppTokens.space2xs),
-            const AppKeyHint('↓'),
-            Text(' move  ', style: data),
-            const AppKeyHint('↵'),
-            Text(' open  ', style: data),
-            const AppKeyHint('esc'),
-            Text(' close', style: data),
-            const SizedBox(width: AppTokens.spaceMd),
-          ],
+          // The keys are for the eyes: a screen reader has its own.
+          if (keyboard)
+            ExcludeSemantics(
+              child: Row(
+                children: [
+                  const AppKeyHint('↑'),
+                  const SizedBox(width: AppTokens.space2xs),
+                  const AppKeyHint('↓'),
+                  Text(' move  ', style: data),
+                  const AppKeyHint('↵'),
+                  Text(' open  ', style: data),
+                  const AppKeyHint('esc'),
+                  Text(' close', style: data),
+                  const SizedBox(width: AppTokens.spaceMd),
+                ],
+              ),
+            ),
           Expanded(
             child: Semantics(
+              container: true,
               liveRegion: true,
               child: Text(
                 _status(index),

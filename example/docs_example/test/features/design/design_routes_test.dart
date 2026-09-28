@@ -144,6 +144,48 @@ void main() {
     await app.close(tester);
   });
 
+  // QA 2026-09-28 #10: opened from its URL, nobody waits for the pick, and
+  // Apply closed the sheet without a word.
+  testWidgets('opened from its URL, the picker says what was picked itself '
+      '— once', (tester) async {
+    final app = TestApp(bundle: bundle);
+    await app.pump(tester, location: '/design/sort', screen: TestScreen.phone);
+    await tester.pump(const Duration(seconds: 1));
+    expect(homeStack(app), [gallery, DesignSortSheetRoute()]);
+
+    await tester.tap(find.text('NEWEST'));
+    await tester.pump();
+    await tester.tap(find.widgetWithText(FilledButton, 'Apply'));
+    await app.settle(tester);
+    await tester.pump(const Duration(seconds: 1));
+    expect(app.location.path, '/design');
+    expect(find.text('Sorted by newest'), findsOneWidget);
+
+    await finishToasts(tester);
+    await app.close(tester);
+  });
+
+  testWidgets('opened from its URL, the dialog says what was decided itself', (
+    tester,
+  ) async {
+    final app = TestApp(bundle: bundle);
+    await app.pump(
+      tester,
+      location: '/design/discard',
+      screen: TestScreen.phone,
+    );
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(AlertDialog), findsOneWidget);
+
+    await tester.tap(find.text('Keep it queued'));
+    await app.settle(tester);
+    expect(app.location.path, '/design');
+    expect(find.text('Change kept in the queue'), findsOneWidget);
+
+    await finishToasts(tester);
+    await app.close(tester);
+  });
+
   testWidgets('the dialog pops its decision, typed: Discard is true, Keep '
       'is false', (tester) async {
     final app = TestApp(bundle: bundle);

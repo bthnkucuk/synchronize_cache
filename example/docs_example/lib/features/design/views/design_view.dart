@@ -5,7 +5,6 @@ import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/route_seo.dart';
-import 'package:docs_example/core/message/message.dart';
 import 'package:docs_example/core/message/message_sink.dart';
 import 'package:docs_example/design/gallery.dart';
 import 'package:docs_example/features/design/views/design_discard_dialog_view.dart';
@@ -54,22 +53,13 @@ final class const DesignView({super.key}) extends StatelessWidget {
   static Future<void> _sort() async {
     final sort = await DI.coordinator.push<String>(DesignSortSheetRoute());
     if (sort == null) return;
-    Message('Sorted by $sort', importance: MessageImportance.info).send();
+    DesignSortSheetRoute.picked(sort).send();
   }
 
   /// The dialog pops the decision, or nothing when it was dismissed.
   static Future<void> _discard() async {
     final discard = await DI.coordinator.push<bool>(DesignDiscardDialogRoute());
     if (discard == null) return;
-    (discard
-            ? const Message(
-                'Change discarded',
-                importance: MessageImportance.warning,
-              )
-            : const Message(
-                'Change kept in the queue',
-                importance: MessageImportance.info,
-              ))
-        .send();
+    DesignDiscardDialogRoute.decided(discard: discard).send();
   }
 }

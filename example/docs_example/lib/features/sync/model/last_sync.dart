@@ -1,3 +1,4 @@
+import 'package:docs_example/design/design.dart' show counted;
 import 'package:docs_example/features/sync/model/failure_reason.dart';
 import 'package:flutter/foundation.dart' show immutable;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
@@ -25,10 +26,11 @@ final class LastSyncSummary {
   /// finish and still have skipped a row.
   final FailureReason? firstError;
 
-  /// `2 sent, 1 received, 0 conflicts, 0 errors`.
+  /// `2 sent, 1 received, 0 conflicts, 1 error`.
   String get counts =>
       '${stats.pushed} sent, ${stats.pulled} received, '
-      '${stats.conflicts} conflicts, ${stats.errors} errors';
+      '${counted(stats.conflicts, 'conflict')}, '
+      '${counted(stats.errors, 'error')}';
 
   /// `Sync — 2 sent, 1 received, 0 conflicts, 0 errors`.
   String get headline => '$what — $counts';

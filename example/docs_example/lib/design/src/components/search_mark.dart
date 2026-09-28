@@ -9,6 +9,11 @@ import 'package:search_engine/search_engine.dart';
 /// The engine hands the text over as [SearchSegment]s, not markup, so
 /// nothing is parsed or escaped, and the glyphs are the row's own, accents
 /// and all, however the query was spelled.
+///
+/// The text flows as one paragraph ([flowing]): a snippet cut out of a
+/// page's source keeps its line breaks, and two lines of it could end
+/// before the word that matched — a hit that did not show why it was one
+/// (QA 2026-09-28 #13).
 class AppSearchMark extends StatelessWidget {
   const new({
     super.key,
@@ -48,10 +53,27 @@ class AppSearchMark extends StatelessWidget {
     return TextSpan(
       style: style,
       children: [
-        for (final segment in segments)
+        for (final segment in flowing(segments))
           TextSpan(text: segment.text, style: segment.isMatch ? mark : null),
       ],
     );
+  }
+
+  static final _space = RegExp(r'\s+');
+
+  /// [segments] as one line of text: every run of spaces, tabs and line
+  /// breaks one space — across segments too — and none at the start.
+  static List<SearchSegment> flowing(List<SearchSegment> segments) {
+    final flowed = <SearchSegment>[];
+    var afterSpace = true;
+    for (final segment in segments) {
+      var text = segment.text.replaceAll(_space, ' ');
+      if (afterSpace && text.startsWith(' ')) text = text.substring(1);
+      if (text.isEmpty) continue;
+      afterSpace = text.endsWith(' ');
+      flowed.add(SearchSegment(text, isMatch: segment.isMatch));
+    }
+    return flowed;
   }
 
   @override
@@ -64,7 +86,7 @@ class AppSearchMark extends StatelessWidget {
       TextSpan(
         style: style,
         children: [
-          for (final segment in segments)
+          for (final segment in flowing(segments))
             TextSpan(text: segment.text, style: segment.isMatch ? mark : null),
         ],
       ),

@@ -1,4 +1,5 @@
 import 'package:docs_example/core/logging/logging.dart';
+import 'package:docs_example/design/design.dart' show counted;
 import 'package:docs_example/features/docs/data/docs_source.dart';
 import 'package:docs_example/features/docs/model/doc_page.dart';
 import 'package:flutter/foundation.dart';
@@ -38,7 +39,8 @@ final class DocsLibrary {
       _loaded.value = manifest;
       log(
         LogTopic.docs,
-        '${manifest.pages.length} pages listed by ${source.origin}',
+        '${counted(manifest.pages.length, 'page')} listed by '
+        '${source.origin}',
       );
       return manifest;
     } on Object catch (error, stackTrace) {
@@ -62,8 +64,8 @@ final class DocsLibrary {
       final page = DocPage.parse(slug, markdown);
       log(
         LogTopic.docs,
-        'Read $slug: ${page.headings.length} headings, '
-        '${page.text.length} characters, parsed in '
+        'Read $slug: ${counted(page.headings.length, 'heading')}, '
+        '${counted(page.text.length, 'character')}, parsed in '
         '${watch.elapsedMilliseconds} ms',
         level: LogLevel.debug,
       );

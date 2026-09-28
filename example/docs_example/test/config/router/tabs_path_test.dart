@@ -2,6 +2,7 @@ import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/tabs_path.dart';
+import 'package:docs_example/features/demo/views/demo_layout.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/lab/views/lab_view.dart';
 import 'package:docs_example/features/lab/views/sync_lab_view.dart';
@@ -10,6 +11,7 @@ import 'package:docs_example/features/notes/views/notes_view.dart';
 import 'package:docs_example/features/search/views/search_tab_view.dart';
 import 'package:docs_example/features/sync_log/views/sync_log_view.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
+import 'package:docs_example/features/todos/views/todo_edit_sheet_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -137,7 +139,8 @@ void main() {
     });
 
     test('closing the active tab activates its right-hand neighbour, else '
-        'its left-hand one, else its section', () async {
+        'its left-hand one, else the tab it was opened from', () async {
+      await tabs.navigate(NotesTab());
       await tabs.navigate(NoteDetailRoute(id: '7'));
       await tabs.navigate(TodoDetailRoute(id: '42'));
       await tabs.navigate(TodoDetailRoute(id: '43'));
@@ -151,10 +154,40 @@ void main() {
       expect(tabs.close(TodoDetailRoute(id: '43')), isTrue);
       expect(tabs.activeRoute, NoteDetailRoute(id: '7'));
 
-      // The only item tab: its section, not the pinned tab next to it.
+      // The only item tab: where it was opened, not the pinned tab next to
+      // it.
       expect(tabs.close(NoteDetailRoute(id: '7')), isTrue);
       expect(tabs.activeRoute, NotesTab());
       expect(tabs.opened, isEmpty);
+    });
+
+    // QA 2026-09-28 #11: a todo opened from the search tab, closed, went to
+    // the Todos tab.
+    test('an item opened from the search tab goes back to it when it is '
+        'closed; one whose opener is gone, or that was opened by its URL '
+        'alone, goes to its section', () async {
+      await tabs.navigate(SearchTab());
+      await tabs.navigate(TodoDetailRoute(id: '42'));
+      expect(tabs.close(TodoDetailRoute(id: '42')), isTrue);
+      expect(tabs.activeRoute, SearchTab());
+
+      // Opened from a tab that closed before it.
+      await tabs.navigate(TodoDetailRoute(id: '1'));
+      await tabs.navigate(TodoDetailRoute(id: '2'));
+      expect(tabs.close(TodoDetailRoute(id: '1')), isTrue);
+      expect(tabs.close(TodoDetailRoute(id: '2')), isTrue);
+      expect(tabs.activeRoute, TodosTab());
+
+      // Restored, with no tab it was opened from.
+      final fresh = AppCoordinator();
+      addTearDown(fresh.dispose);
+      final window = fresh.module.demoTabs;
+      await window.navigate(NoteDetailRoute(id: '9'));
+      await fresh.module.startDemo();
+      await window.navigate(LabTab());
+      await window.navigate(NoteDetailRoute(id: '9'));
+      expect(window.close(NoteDetailRoute(id: '9')), isTrue);
+      expect(window.activeRoute, NotesTab());
     });
 
     test('closing another tab keeps the active one; a pinned tab, or one '
@@ -251,6 +284,52 @@ void main() {
 
       expect(next.module.demoTabs.opened, [TodoDetailRoute(id: '42')]);
       expect(next.module.demoTabs.activeRoute, TodoDetailRoute(id: '42'));
+    });
+
+    // QA 2026-09-28, unverified: a reload of a sheet over an item tab.
+    testWidgets("Flutter's restoration keeps a sheet over an item tab through "
+        'a restart: the tabs, the active one, and the sheet over it', (
+      tester,
+    ) async {
+      var current = coordinator;
+      await tester.pumpWidget(
+        RootRestorationScope(
+          restorationId: 'root',
+          child: StatefulBuilder(
+            builder: (context, _) => CoordinatorRestorable(
+              restorationId: 'coordinator',
+              coordinator: current,
+              child: const SizedBox(),
+            ),
+          ),
+        ),
+      );
+      await current.module.demoTabs.navigate(TodoDetailRoute(id: '42'));
+      await current.module.demoTabs.navigate(NotesTab());
+      await current.module.demoTabs.navigate(TodoDetailRoute(id: '43'));
+      // The window, and the sheet over it, on the demo's stack — as the app
+      // puts them there once its sign-in rule let them through, which this
+      // harness has no session for.
+      final demo = current.module.demoPath;
+      for (final route in [DemoTabsLayout(), TodoEditSheetRoute(id: '43')]) {
+        // ignore: invalid_use_of_internal_member
+        demo.commitResolvedRoute(route);
+      }
+      tester.binding.scheduleFrame();
+      await tester.pump();
+
+      final next = AppCoordinator();
+      addTearDown(next.dispose);
+      await next.module.startDemo();
+      current = next;
+      await tester.restartAndRestore();
+
+      expect(next.module.demoTabs.opened, [
+        TodoDetailRoute(id: '42'),
+        TodoDetailRoute(id: '43'),
+      ]);
+      expect(next.module.demoTabs.activeRoute, TodoDetailRoute(id: '43'));
+      expect(next.module.demoPath.stack.last, TodoEditSheetRoute(id: '43'));
     });
   });
 }

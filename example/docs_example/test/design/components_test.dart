@@ -1,5 +1,6 @@
 import 'package:docs_example/design/design.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:search_engine/search_engine.dart';
@@ -300,6 +301,67 @@ final Map<String, Widget Function()> _components = {
 };
 
 void main() {
+  // QA 2026-09-28 #13: a snippet of a page's source keeps its line breaks,
+  // and two lines of it could stop before the matched word.
+  testWidgets('a snippet flows as one paragraph: in two lines, the matched '
+      'word is on screen', (tester) async {
+    const segments = [
+      SearchSegment('…out underscore\n\n2. "Sync'),
+      SearchSegment('Outbox', isMatch: true),
+      SearchSegment(' table not found" / "SyncCursors table not f…'),
+    ];
+    await pumpDesign(
+      tester,
+      const SizedBox(
+        width: 520,
+        child: AppSearchMark(segments: segments, maxLines: 2),
+      ),
+      size: desktop,
+    );
+    final paragraph = tester.renderObject<RenderParagraph>(
+      find.descendant(
+        of: find.byType(AppSearchMark),
+        matching: find.byType(RichText),
+      ),
+    );
+    final text = paragraph.text.toPlainText();
+    expect(text, isNot(contains('\n')));
+    expect(text, startsWith('…out underscore 2. "SyncOutbox table'));
+    final match = text.indexOf('Outbox');
+    final at = paragraph.getOffsetForCaret(
+      TextPosition(offset: match),
+      Rect.zero,
+    );
+    expect(at.dy, lessThan(paragraph.size.height));
+
+    expect(
+      AppSearchMark.flowing(const [
+        SearchSegment('a \n'),
+        SearchSegment('\t b', isMatch: true),
+        SearchSegment('  '),
+        SearchSegment('c'),
+      ]),
+      const [
+        SearchSegment('a '),
+        SearchSegment('b', isMatch: true),
+        SearchSegment(' '),
+        SearchSegment('c'),
+      ],
+    );
+  });
+
+  test('a count is said with its noun, in the singular for one', () {
+    expect(counted(1, 'document'), '1 document');
+    expect(counted(0, 'document'), '0 documents');
+    expect(counted(1234, 'document'), '1,234 documents');
+    expect(counted(2, 'match', many: 'matches'), '2 matches');
+    expect(counted(1, 'match', many: 'matches'), '1 match');
+    // The noun alone, for a count written some other way.
+    expect(nounOf(1, 'row'), 'row');
+    expect(nounOf(1000, 'row'), 'rows');
+    expect(nounOf(2, 'body', many: 'bodies'), 'bodies');
+  });
+
   for (final brightness in Brightness.values) {
     for (final size in [narrowPhone, desktop]) {
       group('${brightness.name}, ${size.width.toInt()} wide:', () {

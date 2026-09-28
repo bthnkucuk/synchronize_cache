@@ -1,5 +1,6 @@
 import 'package:docs_example/core/message/message.dart';
 import 'package:docs_example/database/database.dart';
+import 'package:docs_example/features/notes/data/note_repository.dart';
 import 'package:docs_example/features/sync/cubit/sync_service.dart';
 import 'package:docs_example/features/sync/failures/sync_message.dart';
 import 'package:docs_example/features/sync/model/auto_sync.dart';
@@ -197,5 +198,93 @@ void main() {
 
     await until(() => backend.records.isNotEmpty);
     expect(backend.records.values.single['title'], 'Sent by itself');
+  });
+
+  // QA 2026-09-28 #1: ticking a todo off in the list — an edit, laid over
+  // the row inside a transaction of the repository's own — stayed queued
+  // with "attempts 0 of 5", while a new note went out at once.
+  group('"send right after every change" pushes an edit without a sync', () {
+    bool sent(String kind, String id) => backend.requests.any(
+      (request) => request.method == 'PUT' && request.url.path == '/$kind/$id',
+    );
+
+    test('a todo ticked off', () async {
+      final created = await todos.create(title: 'Tick me off');
+      await sync.sync();
+      await sync.setPushOnChange(enabled: true);
+      backend.requests.clear();
+      final shown = (await todos.getById(created.id))!;
+
+      final watch = Stopwatch()..start();
+      await todos.toggleCompleted(shown);
+
+      await until(() => sent('todos', created.id));
+      // The engine's debounce, then the request: well under a second.
+      expect(watch.elapsed, lessThan(const Duration(seconds: 1)));
+      expect(backend.records['todos/${created.id}']!['completed'], isTrue);
+      await until(() => sync.value.pending == 0);
+      expect(harness.lines, isNot(contains(startsWith('Push error'))));
+    });
+
+    test('a note edited, and a note pinned', () async {
+      final notes = NoteRepository(db, sync.noteTable, userId: 'alice');
+      final created = await notes.create(title: 'Draft');
+      await sync.sync();
+      await sync.setPushOnChange(enabled: true);
+      backend.requests.clear();
+
+      final renamed = await notes.update(
+        (await notes.getById(created.id))!,
+        title: 'Final',
+      );
+      await until(() => sent('notes', created.id));
+      expect(backend.records['notes/${created.id}']!['title'], 'Final');
+
+      backend.requests.clear();
+      await notes.togglePinned((await notes.getById(renamed.id))!);
+      await until(() => sent('notes', created.id));
+      expect(backend.records['notes/${created.id}']!['pinned'], isTrue);
+      await until(() => sync.value.pending == 0);
+    });
+
+    // Why the repositories write an edit with `EditWriter`: the package's
+    // writer, called inside a transaction of the caller's own, starts the
+    // debounced push in that transaction's zone, where it reads through the
+    // committed transaction and fails without a word.
+    test('the package bug underneath: a writer inside a transaction of the '
+        "caller's own queues the edit, and it is never sent", () async {
+      final created = await todos.create(title: 'Nested');
+      await sync.sync();
+      await sync.setPushOnChange(enabled: true);
+      backend.requests.clear();
+      final writer = SyncWriter<AppDatabase>(db).forTable(sync.todoTable);
+
+      await db.transaction(() async {
+        final current = (await todos.getById(created.id))!;
+        await writer.replaceAndEnqueue(
+          current.copyWith(completed: true, updatedAt: DateTime.now().toUtc()),
+          baseUpdatedAt: current.updatedAt,
+          changedFields: {'completed'},
+        );
+      });
+      // Four times the debounce.
+      await Future<void>.delayed(sync.pushDebounce * 4);
+
+      expect(
+        sent('todos', created.id),
+        isFalse,
+        reason:
+            'When this fails, offline_first_sync_drift fires '
+            'onOutboxCommitted after the outermost commit, outside its '
+            'zone (see .claude/reviews/2026-09-28/qa_fixes.md, #1): '
+            'EditWriter can go, and TodoRepository.update and '
+            'NoteRepository.update can go back to one transaction around '
+            'replaceAndEnqueue. Turn this expectation around then.',
+      );
+      expect(sync.value.pending, 1);
+      // Not the engine's fault the same edit never goes: "Send now" sends it.
+      await sync.sendNow();
+      expect(sent('todos', created.id), isTrue);
+    });
   });
 }

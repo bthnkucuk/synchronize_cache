@@ -406,8 +406,10 @@ abstract final class _Experiments {
         title: 'Slow server',
         doThis: 'Arm it, then press Sync now and keep using the app.',
         youShouldSee:
-            'The app stays usable and the request gives up after the '
-            'transport timeout instead of waiting for the server.',
+            'The app stays usable while the request waits. The server '
+            'answers after 6 s — inside the transport\'s 10 s timeout — and '
+            'the sync finishes; a server slower than that is given up on, '
+            'and the change waits to retry.',
         mustNotHappen:
             'The UI must not freeze, and sync must not hang forever.',
         armed: armed.delaysSync,

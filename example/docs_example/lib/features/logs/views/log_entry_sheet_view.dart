@@ -17,15 +17,27 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-/// `/logs/:id`: one line of the log, whole — its message, its error and its
-/// stack trace — as a sheet over the log. Pushed from the list, the list
-/// stays beneath it as it was; opened from its URL, it finds the log
-/// beneath it ([StackedRoute]).
+/// `/logs/:id?levels=&since=…`: one line of the log, whole — its message,
+/// its error and its stack trace — as a sheet over the log. Pushed from the
+/// list, the list stays beneath it as it was; opened from its URL, it finds
+/// the log beneath it ([StackedRoute]).
+///
+/// Its URL carries the queries of the log beneath it, as the filters
+/// sheet's does: a refresh, or a link to the line, brings the log back as
+/// it was — filtered, searched — rather than the whole log (QA 2026-09-28
+/// #9). They are not the line's identity.
 final class LogEntrySheetRoute extends AppRoute with StackedRoute, RouteSheet {
-  new({required this.id});
+  new({required this.id, this.queries = const {}});
+
+  /// [id] over the log [page]: the page's queries, as its URL says them.
+  factory over(LogsRoute page, {required String id}) =>
+      LogEntrySheetRoute(id: id, queries: page.queries);
 
   /// The line: its UUID.
   final String id;
+
+  /// The queries of the log beneath: what it was showing.
+  final Map<String, String> queries;
 
   @override
   String get sheetName => 'LogEntrySheet';
@@ -34,10 +46,14 @@ final class LogEntrySheetRoute extends AppRoute with StackedRoute, RouteSheet {
   List<Object?> get props => [id];
 
   @override
-  AppRoute get parent => LogsRoute();
+  AppRoute get parent => LogsRoute(queries: queries);
 
   @override
-  Uri toUri() => appLocation(LogsRouteId.entry, pathParameters: {'id': id});
+  Uri toUri() => appLocation(
+    LogsRouteId.entry,
+    pathParameters: {'id': id},
+    query: queries,
+  );
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>

@@ -89,7 +89,7 @@ final class SyncPanelView extends StatelessWidget {
                 return AppSheetLayout(
                   title: 'Sync',
                   subtitle:
-                      '${state.pending} change(s) waiting to be sent'
+                      '${counted(state.pending, 'change')} waiting to be sent'
                       '${state.stuck == 0 ? '' : ', ${state.stuck} stuck'}',
                   body: Column(
                     crossAxisAlignment: .stretch,

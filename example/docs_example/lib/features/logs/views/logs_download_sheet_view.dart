@@ -18,8 +18,9 @@ import 'package:zenrouter/zenrouter.dart';
 /// when it is closed — and the log's toolbar saves the lines from there.
 ///
 /// Its URL carries the log's queries, so opened from its URL it lies over
-/// the log with the same lines ([StackedRoute]); nobody waits for its
-/// answer then, and Download simply closes it.
+/// the log with the same lines ([StackedRoute]). Nobody waits for its
+/// answer then, and Download saves those lines itself — it used to close
+/// the sheet and save nothing.
 final class LogsDownloadSheetRoute extends AppRoute
     with StackedRoute, RouteSheet, RouteQueryParameters {
   new({Map<String, String> queries = const {}})
@@ -39,6 +40,32 @@ final class LogsDownloadSheetRoute extends AppRoute
 
   @override
   Uri toUri() => appLocation(LogsRouteId.download, query: queries);
+
+  bool _saved = false;
+
+  @override
+  void onDidPop(Object? result, covariant CoordinatorCore? coordinator) {
+    super.onDidPop(result, coordinator);
+    // Once — the path's pop and the navigator's both call this — and after
+    // the navigator's update, which the second comes from.
+    if (_saved || !openedFromUrl || result is! LogsFormat) return;
+    _saved = true;
+    scheduleMicrotask(() => _save(result));
+  }
+
+  /// Saves the lines [queries] ask for in [format], as the log's toolbar
+  /// would — with a list of its own for the time it takes.
+  Future<void> _save(LogsFormat format) async {
+    final logs = LogsCubit(
+      queries: ValueNotifier(Map.of(queries)),
+      store: DI.logs,
+    );
+    try {
+      await logs.export(format);
+    } finally {
+      await logs.close();
+    }
+  }
 
   /// The formats offered, with what each is for.
   static const formats = [
