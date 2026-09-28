@@ -18,12 +18,12 @@ Offline-first synchronization library for Dart/Flutter applications built on top
 
 ```yaml
 dependencies:
-  offline_first_sync_drift: ^0.1.2
-  drift: ^2.26.1
+  offline_first_sync_drift: ^0.2.4
+  drift: ^2.35.0
 
 dev_dependencies:
-  drift_dev: ^2.26.1
-  build_runner: ^2.4.15
+  drift_dev: ^2.35.0
+  build_runner: ^2.16.1
 ```
 
 Add `build.yaml` for modular generation:
@@ -42,6 +42,11 @@ targets:
         enabled: true
         options: *options
 ```
+
+`store_date_time_values_as_text: true` is required: without it drift stores
+`DateTime` as whole seconds, the base version of every edit loses its
+fraction, never equals the server's version again, and every edit is
+rejected as a conflict.
 
 ## Quick Start
 
@@ -70,7 +75,7 @@ class DailyFeelings extends Table with SyncColumns {
   include: {'package:offline_first_sync_drift/src/sync_tables.drift'},
   tables: [DailyFeelings],
 )
-class AppDatabase extends _$AppDatabase with SyncDatabaseMixin {
+class AppDatabase extends $AppDatabase with SyncDatabaseMixin {
   AppDatabase(super.e);
 
   @override
@@ -81,33 +86,49 @@ class AppDatabase extends _$AppDatabase with SyncDatabaseMixin {
 ### 3. Create SyncEngine
 
 ```dart
+final feelings = db.dailyFeelings.syncTable(
+  kind: 'daily_feeling',
+  fromJson: DailyFeeling.fromJson,
+  toJson: (e) => e.toJson(),
+  toInsertable: (e) => e.toInsertable(),
+  getId: (e) => e.id,
+  getUpdatedAt: (e) => e.updatedAt,
+);
+
 final engine = SyncEngine(
   db: db,
-  transport: yourTransport,  // See offline_first_sync_drift_rest
-  tables: [
-    db.dailyFeelings.syncTable<DailyFeeling>(
-      kind: 'daily_feeling',
-      fromJson: DailyFeeling.fromJson,
-      toJson: (e) => e.toJson(),
-      toInsertable: (e) => e.toInsertable(),
-      getId: (e) => e.id,
-      getUpdatedAt: (e) => e.updatedAt,
-    ),
-  ],
+  transport: yourTransport, // See offline_first_sync_drift_rest
+  tables: [feelings],
 );
 ```
 
-### 4. Local operations + outbox
+### 4. Local writes + outbox, in one transaction
+
+A write and its outbox operation go together or not at all: never write the
+row and then `enqueue` in a second step — a crash in between leaves a change
+that is never sent, and nothing notices. The writer does both in one
+transaction:
 
 ```dart
+final writer = db.syncWriter().forTable(feelings);
+
 // Create
-await db.into(db.dailyFeelings).insert(feeling.toInsertable());
-await db.enqueue(
-  UpsertOp.create(
-    kind: 'daily_feeling',
-    id: feeling.id,
-    payloadJson: feeling.toJson(),
-  ),
+await writer.insertAndEnqueue(feeling);
+
+// Edit: the version it was made on, and the fields it changed
+await writer.replaceAndEnqueueDiff(
+  before: feeling,
+  after: edited,
+  baseUpdatedAt: feeling.updatedAt,
+);
+
+// Delete: mark the row locally, queue the delete
+await writer.writeAndEnqueueDelete(
+  localWrite: () => (db.update(db.dailyFeelings)
+        ..where((t) => t.id.equals(feeling.id)))
+      .write(DailyFeelingsCompanion(deletedAtLocal: Value(DateTime.now()))),
+  id: feeling.id,
+  baseUpdatedAt: feeling.updatedAt,
 );
 
 // Sync
@@ -121,9 +142,17 @@ await engine.sync(
 );
 ```
 
+Edits of one row that no push has taken yet are one operation: toggling
+something twice is one request, not two (`SyncWriter(coalesce: false)` keeps
+one per write). `writeAndEnqueueOp` takes an `Op` you built yourself, with
+the same guarantee; a bare `db.enqueue(op)` belongs inside a
+`db.transaction` of your own, next to the write.
+
 ### Optional app-flow coordinator
 
-`SyncConfig` now focuses on sync algorithm settings. App-flow triggers are handled by `SyncCoordinator`:
+`SyncConfig` focuses on sync algorithm settings. App-flow triggers are handled
+by `SyncCoordinator`, or by `SyncConfig(pushOnEnqueue: true)` for a push right
+after every write (switchable at runtime with `engine.setPushOnEnqueue`):
 
 ```dart
 final coordinator = SyncCoordinator(
@@ -156,21 +185,53 @@ final engine = SyncEngine(
 );
 ```
 
+A `Conflict` says whether it is a delete (`isDelete`) and whether the
+server's row is a tombstone (`isServerDeleted`). A conflict that waits for a
+decision survives a restart: `engine.getUnresolvedConflicts()` lists them,
+`engine.resumeConflicts()` asks again.
+
 ## Events
+
+`SyncEvent` is sealed, so a `switch` over it names every case — or ends with
+`_`:
 
 ```dart
 engine.events.listen((event) {
   switch (event) {
+    case SyncRunStarted(:final runId, :final kinds, :final trigger):
+      print('Run #$runId ($trigger): $kinds');
     case SyncStarted(:final phase):
       print('Started: $phase');
-    case SyncCompleted(:final stats):
-      print('Done: pushed=${stats.pushed}, pulled=${stats.pulled}');
+    case SyncProgress(:final done, :final total):
+      print('Progress: $done/$total');
+    case SyncCompleted(:final runId, :final stats):
+      print('Run #$runId done: pushed=${stats?.pushed}, '
+          'pulled=${stats?.pulled}');
+    case SyncErrorEvent(:final phase, :final error):
+      print('Error in $phase: $error');
+    case FullResyncStarted(:final reason):
+      print('Full resync: $reason');
     case ConflictDetectedEvent(:final conflict):
       print('Conflict: ${conflict.entityId}');
-    case SyncErrorEvent(:final error):
-      print('Error: $error');
+    case ConflictResolvedEvent() ||
+        ConflictUnresolvedEvent() ||
+        DataMergedEvent() ||
+        CacheUpdateEvent() ||
+        OperationPushedEvent() ||
+        OperationFailedEvent() ||
+        PullPageProcessedEvent() ||
+        PushBatchProcessedEvent():
+      break;
   }
 });
+```
+
+## Per-item sync state
+
+```dart
+// Everything queued for one row: what it is, how often it failed, when it
+// is tried again. Empty when the row is synced.
+engine.watchOutboxEntry('daily_feeling', id).listen((entries) { /* ... */ });
 ```
 
 ## Transports
@@ -181,10 +242,10 @@ This package defines the `TransportAdapter` interface. Use one of the implementa
 
 ## Migration guide
 
-- [Migration guide](https://github.com/cherrypick-agency/offline_first_sync_drift/blob/main/docs/migration.md)
+- [Migration guide](https://github.com/cherrypick-agency/synchronize_cache/blob/main/docs/migration.md)
 
 ## Additional Information
 
-- [GitHub Repository](https://github.com/cherrypick-agency/offline_first_sync_drift)
+- [GitHub Repository](https://github.com/cherrypick-agency/synchronize_cache)
 - [API Documentation](https://pub.dev/documentation/offline_first_sync_drift/latest/)
-- [Issue Tracker](https://github.com/cherrypick-agency/offline_first_sync_drift/issues)
+- [Issue Tracker](https://github.com/cherrypick-agency/synchronize_cache/issues)

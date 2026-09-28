@@ -11,9 +11,9 @@ Integration patterns for `offline_first_sync_drift` with Flutter: Provider/River
 
 ```yaml
 dependencies:
-  drift: ^2.26.1
-  drift_flutter: ^0.2.4
-  offline_first_sync_drift: ^0.2.2
+  drift: ^2.35.0
+  drift_flutter: ^0.3.1
+  offline_first_sync_drift: ^0.2.4
   offline_first_sync_drift_rest: ^0.2.2
   provider: ^6.1.5
   connectivity_plus: ^7.3.1
@@ -313,10 +313,15 @@ a second, while the app is on screen. No data travels over the socket, so
 paging, tombstones and conflicts stay on the pull's code path.
 
 ```dart
-// A plain WebSocket feed, such as the example backend's `GET /ws`:
+// A plain WebSocket feed. The server authenticates the upgrade and sends a
+// user only the changes of their own rows (a room per user):
 final live = SocketWakeListener<AppDatabase>.channel(
   channel: WebSocketWakeChannel(
     url: Uri.parse('wss://api.example.com/ws'),
+    // Asked before every connection: a renewed token is the one the next
+    // handshake carries. The query is the one place a browser can put it.
+    authProvider: () async =>
+        WebSocketAuth(query: {'token': await getAuthToken()}),
     parse: (message) {
       final frame = jsonDecode(message! as String) as Map<String, Object?>;
       final kind = frame['kind'];
@@ -578,6 +583,49 @@ A wake listener and the lifecycle and network handlers belong to one engine:
 dispose them with it and build new ones for the next user's engine. A
 listener that finds its engine disposed stops by itself, and a lifecycle
 handler leaves it alone.
+
+---
+
+## 11. On the Web: Where the Database Lives
+
+`drift_flutter` picks the most reliable storage the browser offers — OPFS in
+a shared worker, OPFS with locks, IndexedDB in a shared worker — and falls
+back to IndexedDB **without** a shared worker (`unsafeIndexedDb`), or to
+memory (`inMemory`), when the browser has nothing better. It only `print`s
+that choice. For an offline-first app the choice matters: the outbox is in
+that database, and so is every change not sent yet. Ask for it with
+`DriftWebOptions.onResult`:
+
+```dart
+final storage = ValueNotifier<WasmStorageImplementation?>(null);
+
+final webOptions = DriftWebOptions(
+  sqlite3Wasm: Uri.parse('sqlite3.wasm'),
+  driftWorker: Uri.parse('drift_worker.js'),
+  onResult: (result) {
+    storage.value = result.chosenImplementation;
+    if (result.missingFeatures.isNotEmpty) {
+      debugPrint('drift: ${result.chosenImplementation}, missing '
+          '${result.missingFeatures}');
+    }
+  },
+);
+
+final db = AppDatabase(driftDatabase(name: 'app', web: webOptions));
+```
+
+What to tell the user:
+
+| `chosenImplementation` | What it means | What to say |
+|---|---|---|
+| `opfsShared`, `opfsLocks`, `sharedIndexedDb` | Stored, and safe with the app open in several tabs | Nothing |
+| `unsafeIndexedDb` | Stored, but two tabs writing at once can overwrite each other's writes (no shared worker to serialize them) | "Keep the app open in one tab" — and let only one tab write and sync (see [Troubleshooting](./troubleshooting.md#11-two-engines-on-one-database-web-tabs-isolates)) |
+| `inMemory` | **Nothing is stored.** A reload loses every change not sent yet, and the next start is a full resync | A visible warning: "This browser can't keep your data — changes are lost when you close the tab unless you are online". Send right away (`SyncConfig(pushOnEnqueue: true)`), and consider refusing edits while offline |
+
+A browser that runs out of storage fails a write with a `QuotaExceededError`;
+it reaches you as the exception of that write, or as a `DatabaseException`
+on `engine.events` when a pull cannot store a page. Say that space ran out
+rather than showing a generic sync error.
 
 ---
 

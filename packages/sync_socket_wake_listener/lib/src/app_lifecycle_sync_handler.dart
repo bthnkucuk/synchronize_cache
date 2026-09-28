@@ -7,7 +7,7 @@ import 'package:drift/drift.dart' show GeneratedDatabase;
 import 'package:flutter/widgets.dart'
     show WidgetsBinding, WidgetsBindingObserver;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
-    show SyncEngine;
+    show SyncEngine, SyncTrigger;
 import 'package:sync_socket_wake_listener/src/callbacks.dart';
 import 'package:sync_socket_wake_listener/src/internal/foreground.dart';
 
@@ -17,7 +17,8 @@ import 'package:sync_socket_wake_listener/src/internal/foreground.dart';
 /// Register with [WidgetsBinding] via [start] and release via [dispose].
 ///
 /// - App shown again (after `hidden`/`paused`/`detached`) → calls [onResume]
-///   (default: `engine.sync()`, then `engine.startAuto(autoSyncInterval)`
+///   (default: `engine.sync(trigger: SyncTrigger.auto)`, then
+///   `engine.startAuto(autoSyncInterval)`
 ///   when an interval was given).
 /// - App hidden → calls [onPause] (default: `engine.stopAuto()` when an
 ///   interval was given).
@@ -130,7 +131,7 @@ final class AppLifecycleSyncHandler<DB extends GeneratedDatabase>
       return;
     }
     try {
-      await engine.sync();
+      await engine.sync(trigger: SyncTrigger.auto);
     } on Object catch (error, stackTrace) {
       _onError?.call(error, stackTrace, 'AppLifecycleSyncHandler catch-up');
     }

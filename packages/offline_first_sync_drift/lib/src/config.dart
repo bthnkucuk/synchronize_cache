@@ -1,4 +1,5 @@
 import 'package:offline_first_sync_drift/src/conflict_resolution.dart';
+import 'package:offline_first_sync_drift/src/sync_clock.dart';
 
 /// Synchronization configuration.
 ///
@@ -29,18 +30,22 @@ class SyncConfig {
     this.retryTransportErrorsInEngine = false,
     this.pushOnEnqueue = false,
     this.enqueuePushDebounce = const Duration(milliseconds: 250),
+    this.clock,
   });
 
   /// Page size for pull operations.
   final int pageSize;
 
-  /// Minimum delay for retry backoff.
+  /// Minimum delay for retry backoff: the first retry the engine schedules
+  /// after a push that failed for want of a connection or a server
+  /// ([pushOnEnqueue]), and the first wait of [retryTransportErrorsInEngine].
   final Duration backoffMin;
 
   /// Maximum delay for retry backoff.
   final Duration backoffMax;
 
-  /// Multiplier for exponential backoff.
+  /// Multiplier for exponential backoff: every retry that fails in a row
+  /// waits this much longer than the one before, up to [backoffMax].
   final double backoffMultiplier;
 
   /// Maximum number of push retry attempts.
@@ -126,12 +131,42 @@ class SyncConfig {
   /// Default: `false` — preserves the original "push only on `sync()` /
   /// `startAuto()` timer" behavior. Apps that want low-latency push set this
   /// to `true`.
+  ///
+  /// While it is on, a push that fails for a reason that is not the
+  /// operations' own — no connection, a timeout, expired credentials, a
+  /// server that is down (`SyncErrorInfo.isEnvironmental`) — is tried again
+  /// by the engine itself: after [backoffMin], then longer by
+  /// [backoffMultiplier] each time it fails again, up to [backoffMax]
+  /// (`SyncTrigger.retry`; `OutboxEntry.nextAttemptAt` says when). An
+  /// operation the server turned down is not retried that way; it waits for
+  /// the next write or sync, as before. `SyncEngine.setPushOnEnqueue`
+  /// changes it while the engine runs.
   final bool pushOnEnqueue;
 
   /// Debounce window for [pushOnEnqueue]. Ignored when `pushOnEnqueue` is
   /// false. Reasonable values: 100ms (very eager) – 1s (heavy coalescing).
   /// Default: 250ms.
   final Duration enqueuePushDebounce;
+
+  /// Where the engine reads "now" from; null (the default) is the device's
+  /// clock, `DateTime.now`.
+  ///
+  /// It decides when a full resync is due ([fullResyncInterval]), when a
+  /// run starts and ends (`SyncCompleted.at`, `SyncRunResult.duration`),
+  /// the time an operation was tried and failed (`OutboxEntry.lastTriedAt`)
+  /// and when it is tried again (`OutboxEntry.nextAttemptAt`), and the local
+  /// time of a merged push. Timers — the debounce of [pushOnEnqueue], the
+  /// retries — still run on real time; a fake-async test drives those.
+  ///
+  /// Server versions never come from it: conflicts and the outbox order do
+  /// not depend on the device's clock. Pass a clock of your own to show a
+  /// device whose clock is off, or a week going by, without changing the
+  /// device or waiting — `SyncWriter(clock:)` stamps the operations a writer
+  /// queues the same way.
+  final SyncClock? clock;
+
+  /// "Now" by [clock], or by the device when there is none.
+  DateTime now() => (clock ?? DateTime.now)();
 
   /// Create a copy of configuration with modified parameters.
   SyncConfig copyWith({
@@ -156,6 +191,7 @@ class SyncConfig {
     bool? retryTransportErrorsInEngine,
     bool? pushOnEnqueue,
     Duration? enqueuePushDebounce,
+    SyncClock? clock,
   }) => SyncConfig(
     pageSize: pageSize ?? this.pageSize,
     backoffMin: backoffMin ?? this.backoffMin,
@@ -179,6 +215,7 @@ class SyncConfig {
         retryTransportErrorsInEngine ?? this.retryTransportErrorsInEngine,
     pushOnEnqueue: pushOnEnqueue ?? this.pushOnEnqueue,
     enqueuePushDebounce: enqueuePushDebounce ?? this.enqueuePushDebounce,
+    clock: clock ?? this.clock,
   );
 }
 

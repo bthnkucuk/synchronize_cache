@@ -51,11 +51,16 @@ final class WakeUps {
   }
 
   /// Stops listening and forgets what was scheduled.
-  Future<void> detach() async {
+  ///
+  /// The subscription's cancel is not awaited: after `cancel()` no write is
+  /// delivered any more, and the future drift returns for it completes in the
+  /// root zone — never run in a fake-async test, where `stop()` used to hang
+  /// on it.
+  void detach() {
     cancel();
     final sources = _sources;
     _sources = null;
-    await sources?.cancel();
+    if (sources != null) unawaited(sources.cancel());
   }
 
   /// Forgets what was scheduled, without giving up the subscription.

@@ -15,6 +15,52 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
     }
   }
 
+  /// Add [op] to the send queue, folded into the operation already queued
+  /// for the same row when that one can still take it; returns the id of the
+  /// operation that holds the change. See
+  /// [SyncDatabaseMixin.enqueueCoalescing].
+  Future<String> enqueueCoalescing(Op op) async {
+    try {
+      return await _db.enqueueCoalescing(op);
+    } catch (e, st) {
+      throw DatabaseException.fromError(e, st);
+    }
+  }
+
+  /// Records that the operations [opIds] are being handed to a transport, so
+  /// that no edit is folded into them any more. See
+  /// [SyncDatabaseMixin.markOutboxTaken].
+  Future<void> markTaken(Iterable<String> opIds, {DateTime? at}) async {
+    try {
+      await _db.markOutboxTaken(opIds, at: at);
+    } catch (e, st) {
+      throw DatabaseException.fromError(e, st);
+    }
+  }
+
+  /// Writes down that the operation [opId] ran into a conflict with the
+  /// server's row, so that it is known across restarts. See
+  /// [SyncDatabaseMixin.recordOutboxConflict].
+  Future<void> recordConflict(
+    String opId, {
+    required Map<String, Object?> serverData,
+    required DateTime serverTimestamp,
+    String? serverVersion,
+    DateTime? at,
+  }) async {
+    try {
+      await _db.recordOutboxConflict(
+        opId,
+        serverData: serverData,
+        serverTimestamp: serverTimestamp,
+        serverVersion: serverVersion,
+        at: at,
+      );
+    } catch (e, st) {
+      throw DatabaseException.fromError(e, st);
+    }
+  }
+
   /// Get operations from queue for sending.
   ///
   /// If [kinds] is provided, only operations for those kinds are returned.

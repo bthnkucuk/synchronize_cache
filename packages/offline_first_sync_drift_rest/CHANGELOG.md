@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`412 Precondition Failed` and `428 Precondition Required` are
+  conflicts, like a `409`** (K2-17): with the server's record they are a
+  `PushConflict`, without it an error of the operation. A push, a delete and
+  a batch item are read by one classifier now; they had a status ladder
+  each, and a `412` was an error. The one other difference that goes with
+  it: a `DELETE` answered with a `2xx` other than `200` / `204` (`202`, say)
+  is a success, like any `2xx`; it was an error.
 - A force push carries an `X-Idempotency-Key` of its own,
   `{opId}:force:{fingerprint of the body}`, instead of the key of the request
   that was answered with the `409`. A server that stores its answers by key —
@@ -26,6 +33,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A request answered `401` is sent once more with renewed credentials**
+  (K2-16). `RestTransport(refreshToken: …)` — and
+  `createRestSyncEngine(refreshToken: …)` — is asked for them; without it
+  `token` is asked again, and a request is not sent twice with the same
+  credentials. Per request, inside the retry loop: requests rejected
+  together (a batch, `pushConcurrency` of them) share one renewal, and the
+  ones still to be sent carry the renewed credentials from the start. A
+  second `401` fails the request as before. An expired token used to fail
+  every op of the push until the next sync.
+- `RestTransport(sendIfMatch: true)` sends a write's base version as
+  `If-Match` (`"<_baseUpdatedAt>"`), for servers that check versions with
+  HTTP preconditions — never for a force push or the ops of a batch
+  request. Off by default. The `If-Match` code had been there, unused
+  (K2-17).
 - `RestTransport.close()` closes the HTTP client the transport created; a
   `client` passed in stays open. `SyncEngine.dispose()` does not call it.
 - `createRestSyncEngine(requestTimeout: …)`. The helper did not pass the bound

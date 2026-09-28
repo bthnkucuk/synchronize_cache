@@ -4,13 +4,13 @@ import 'package:connectivity_plus/connectivity_plus.dart'
     show Connectivity, ConnectivityResult;
 import 'package:drift/drift.dart' show GeneratedDatabase;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
-    show SyncEngine;
+    show SyncEngine, SyncTrigger;
 import 'package:sync_socket_wake_listener/src/callbacks.dart';
 
 /// Triggers a full sync whenever the device regains network connectivity.
 ///
 /// Listens to `Connectivity.onConnectivityChanged` and calls [onReconnect]
-/// (default: full `engine.sync()`) whenever any non-none connectivity type
+/// (default: a full `engine.sync(trigger: SyncTrigger.auto)`) whenever any non-none connectivity type
 /// appears after a period with no connectivity. Whether the device starts
 /// offline is asked once, on [start]: the stream need not say.
 ///
@@ -93,7 +93,7 @@ final class NetworkSyncHandler<DB extends GeneratedDatabase> {
       if (onReconnect != null) {
         await onReconnect();
       } else {
-        await engine.sync();
+        await engine.sync(trigger: SyncTrigger.auto);
       }
     } on Object catch (error, stackTrace) {
       _onError?.call(error, stackTrace, 'NetworkSyncHandler sync');

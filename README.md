@@ -130,14 +130,14 @@ Minimal checklist: install packages, prepare a Drift database with `include` for
 
 ```yaml
 dependencies:
-  offline_first_sync_drift: ^0.2.2
+  offline_first_sync_drift: ^0.2.4
   offline_first_sync_drift_rest: ^0.2.2
-  drift: ^2.26.1
+  drift: ^2.35.0
   json_annotation: ^4.8.0
 
 dev_dependencies:
-  drift_dev: ^2.26.1
-  build_runner: ^2.4.15
+  drift_dev: ^2.35.0
+  build_runner: ^2.16.1
   json_serializable: ^6.7.0
 ```
 
@@ -162,8 +162,41 @@ targets:
 > default drift stores `DateTime` as unix **seconds**, which truncates the
 > server's `updated_at`. Your app then sends that truncated value back as the
 > base version of every edit, it never equals the server's version, and each
-> edit is rejected as a conflict. Switching an existing database needs a
-> migration — see `example/todo_advanced/frontend/lib/database/database.dart`.
+> edit is rejected as a conflict.
+
+Switching an app whose database already exists needs a migration that
+rewrites the stored seconds as text — drift's own recipe, run once when the
+schema version goes up (the fraction the seconds lost does not come back:
+run a `fullResync()` afterwards, so the rows carry the server's versions):
+
+```dart
+@override
+MigrationStrategy get migration => MigrationStrategy(
+  onCreate: (m) => m.createAll(),
+  onUpgrade: (m, from, to) async {
+    if (from < 2) {
+      // Version 2 switched store_date_time_values_as_text on.
+      for (final table in allTables) {
+        final dateTimeColumns = table.$columns
+            .where((c) => c.type == DriftSqlType.dateTime)
+            .toList();
+        if (dateTimeColumns.isEmpty) continue;
+        await m.alterTable(
+          TableMigration(
+            table,
+            columnTransformer: {
+              for (final column in dateTimeColumns)
+                column: DateTimeExpressions.fromUnixEpoch(
+                  column.dartCast<int>(),
+                ),
+            },
+          ),
+        );
+      }
+    }
+  },
+);
+```
 
 ### 2. Database setup
 
@@ -202,7 +235,7 @@ final transport = RestTransport(
   token: () async => 'Bearer ${await getToken()}',
 );
 
-final dailyFeelingSync = db.dailyFeelings.syncTable<DailyFeeling>(
+final dailyFeelingSync = db.dailyFeelings.syncTable(
   kind: 'daily_feeling',
   fromJson: DailyFeeling.fromJson,
   toJson: (e) => e.toJson(),
@@ -305,70 +338,54 @@ db.select(db.dailyFeelings).watch().listen((list) {
 
 ### Local changes + outbox
 
-Each operation has two steps: first update the local table, then enqueue the operation via `db.enqueue(...)`. For updates, always send `baseUpdatedAt` (when the record arrived from the server) and `changedFields` (which fields the user modified).
-
-```dart
-Future<void> create(DailyFeeling feeling) async {
-  await db.into(db.dailyFeelings).insert(feeling);
-  
-  await db.enqueue(
-    UpsertOp.create(
-      kind: 'daily_feeling',
-      id: feeling.id,
-      payloadJson: feeling.toJson(),
-    ),
-  );
-}
-
-Future<void> updateFeeling(DailyFeeling updated, Set<String> changedFields) async {
-  await db.update(db.dailyFeelings).replace(updated);
-  
-  await db.enqueue(
-    UpsertOp.create(
-      kind: 'daily_feeling',
-      id: updated.id,
-      payloadJson: updated.toJson(),
-      baseUpdatedAt: updated.updatedAt,
-      changedFields: changedFields,
-    ),
-  );
-}
-
-Future<void> deleteFeeling(String id, DateTime? serverUpdatedAt) async {
-  await (db.delete(db.dailyFeelings)..where((t) => t.id.equals(id))).go();
-  
-  await db.enqueue(
-    DeleteOp.create(
-      kind: 'daily_feeling',
-      id: id,
-      baseUpdatedAt: serverUpdatedAt,
-    ),
-  );
-}
-```
-
-Less boilerplate (optional): use the typed writer helpers for atomic "local write + enqueue":
+A change is two writes — the row, and the operation in the outbox that tells
+the server — and they must happen together: **in one transaction**. Written
+one after the other, a crash in between leaves a row that is never sent, and
+nothing notices. The typed writer does both at once. For updates it also
+takes `baseUpdatedAt` (the version the edit was made on) and the fields that
+changed, which conflict resolution merges by.
 
 ```dart
 final writer = db.syncWriter().forTable(dailyFeelingSync);
 
-await writer.insertAndEnqueue(feeling);
-await writer.replaceAndEnqueue(
-  updated,
-  baseUpdatedAt: updated.updatedAt,
-  changedFields: {'mood', 'notes'},
-);
+Future<void> create(DailyFeeling feeling) => writer.insertAndEnqueue(feeling);
 
-await writer.replaceAndEnqueueDiff(
-  before: previous,
-  after: updated,
-  baseUpdatedAt: previous.updatedAt,
-);
+// `changedFields` worked out from the JSON of `before` and `after`.
+Future<void> updateFeeling(DailyFeeling before, DailyFeeling after) =>
+    writer.replaceAndEnqueueDiff(
+      before: before,
+      after: after,
+      baseUpdatedAt: before.updatedAt,
+    );
+
+// Or name the changed fields yourself.
+Future<void> updateMood(DailyFeeling before, DailyFeeling after) =>
+    writer.replaceAndEnqueue(
+      after,
+      baseUpdatedAt: before.updatedAt,
+      changedFields: {'mood'},
+    );
+
+// Hide the row locally and queue the delete, together.
+Future<void> deleteFeeling(DailyFeeling feeling) =>
+    writer.writeAndEnqueueDelete(
+      localWrite: () => (db.update(db.dailyFeelings)
+            ..where((t) => t.id.equals(feeling.id)))
+          .write(DailyFeelingsCompanion(deletedAtLocal: Value(DateTime.now()))),
+      id: feeling.id,
+      baseUpdatedAt: feeling.updatedAt,
+    );
 ```
+
+Edits of one row that no push has taken yet are folded into one operation:
+toggling a switch twice is one request. (`SyncWriter(coalesce: false)` queues
+one per write.) For an operation you build yourself, `writeAndEnqueueOp`
+gives the same guarantee; the low-level `db.enqueue(op)` belongs inside a
+`db.transaction(...)` of your own, next to the write it describes.
 
 ### Synchronization
 
-Call `sync()` manually when needed (pull/push/merge) or enable the auto timer. You can limit `kinds` if you only need to refresh part of the data.
+Call `sync()` manually when needed (pull/push/merge) or enable the auto timer. You can limit the kinds it pushes and pulls if you only need to refresh part of the data.
 
 ```dart
 // Manual
@@ -378,15 +395,23 @@ final stats = await engine.sync();
 engine.startAuto(interval: Duration(minutes: 5));
 engine.stopAuto();
 
-// For specific tables only
-await engine.sync(kinds: {'daily_feeling', 'health_record'});
-
 // Independent push/pull filters
 await engine.sync(
   pushKinds: {'daily_feeling'},
   pullKinds: {'daily_feeling', 'health_record'},
 );
+
+// Push only — a "send now" button
+await engine.sync(pullKinds: const {});
+
+// The whole result: counts, kinds, stuck operations, the first error
+final run = await engine.syncRun();
 ```
+
+Or push right after every write: `SyncConfig(pushOnEnqueue: true)` —
+switchable while the app runs with `engine.setPushOnEnqueue(...)`. A send
+that fails for want of a connection is then tried again by itself, backing
+off.
 
 Optional app-flow automation:
 
@@ -433,7 +458,9 @@ How it works:
 2. Applies local changes (only `changedFields` if provided)
 3. Merges lists without duplicates
 4. Merges nested objects recursively
-5. Uses server values for system fields (`id`, `updatedAt`, `createdAt`)
+5. Uses server values for system fields (`id`, `updatedAt`, `createdAt`,
+   `deletedAt` — an edit merged into a row the server deleted stays deleted;
+   `MergeInfo.serverFields` says so)
 6. Sends the result with `X-Force-Update: true`
 
 ### Manual resolution
@@ -498,19 +525,33 @@ final engine = SyncEngine(
 SyncEngine emits an event stream that is handy for UI indicators, logging, and metrics.
 
 ```dart
-// Subscribe to events
+// Subscribe to events. `SyncEvent` is sealed: a switch names every case
+// (or ends with `_`).
 engine.events.listen((event) {
   switch (event) {
+    case SyncRunStarted(:final runId, :final kinds, :final trigger):
+      print('Run #$runId ($trigger): $kinds');
     case SyncStarted(:final phase):
       print('Started: $phase');
     case SyncProgress(:final done, :final total):
       print('Progress: $done/$total');
-    case SyncCompleted(:final stats):
-      print('Done: pushed=${stats.pushed}, pulled=${stats.pulled}');
+    case SyncCompleted(:final runId, :final stats):
+      print('Run #$runId done: pushed=${stats?.pushed}, '
+          'pulled=${stats?.pulled}');
     case ConflictDetectedEvent(:final conflict):
       print('Conflict: ${conflict.entityId}');
     case SyncErrorEvent(:final error):
       print('Error: $error');
+    case FullResyncStarted() ||
+        ConflictResolvedEvent() ||
+        ConflictUnresolvedEvent() ||
+        DataMergedEvent() ||
+        CacheUpdateEvent() ||
+        OperationPushedEvent() ||
+        OperationFailedEvent() ||
+        PullPageProcessedEvent() ||
+        PushBatchProcessedEvent():
+      break;
   }
 });
 

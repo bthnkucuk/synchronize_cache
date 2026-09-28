@@ -7,16 +7,20 @@ import 'package:offline_first_sync_drift/src/syncable_table.dart';
 /// This is an optional DX layer. It does not replace Drift, but provides
 /// a consistent "local write + enqueue" API across entity types.
 abstract class SyncRepository<T, DB extends GeneratedDatabase> {
+  ///
+  /// [coalesce]: see [SyncWriter.coalesce].
   SyncRepository(
     this.db, {
     required SyncableTable<T> syncTable,
     OpIdFactory? opIdFactory,
     SyncClock? clock,
+    bool coalesce = true,
   }) : syncTable = syncTable,
        writer = SyncWriter<DB>(
          db,
          opIdFactory: opIdFactory,
          clock: clock,
+         coalesce: coalesce,
        ).forTable(syncTable);
 
   final DB db;

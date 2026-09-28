@@ -9,10 +9,88 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Coalescing in the outbox.** `SyncDatabaseMixin.enqueueCoalescing(op)`
+  (and `OutboxService.enqueueCoalescing`) folds an upsert into the latest
+  queued operation of the same row when that is an upsert no push has taken
+  yet, and returns the id of the operation that holds the change. The queued
+  operation keeps its `opId`, its place in the queue and its
+  `baseUpdatedAt`; it takes the new row — except the fields it changed and
+  the new edit does not, which keep the queued values, so that a local row
+  written over in between (a push's write-back, a pull) cannot undo an
+  earlier edit — and the union of both `changedFields`. Deletes are never
+  folded, nothing is folded into one or across one, and nothing is folded
+  into an operation a push has taken. `SyncDatabaseMixin.markOutboxTaken` /
+  `OutboxService.markTaken` record that a push handed operations to its
+  transport (`last_tried_at` in `sync_outbox_meta`); the engine's push reads
+  and marks a batch in one transaction. `SyncWriter(coalesce:)`,
+  `db.syncWriter(coalesce:)` and `SyncRepository(coalesce:)` choose; the
+  default is `true`.
+- `Conflict.operationType` (`OpType.upsert` or `OpType.delete`) with
+  `isDelete`, and `Conflict.isServerDeleted` / `serverDeletedAt`: whether the
+  server's row is a tombstone. "Deleted here, changed elsewhere" and "edited
+  here, deleted elsewhere" no longer have to be guessed from an empty
+  `localData`. A `Conflict` made by hand is an upsert unless it says
+  otherwise. `docs/conflict-resolution.md` has what each resolution does with
+  an edit against a tombstone.
+- **An outbox view:** `SyncEngine.getOutboxEntries({kinds, ids})`,
+  `watchOutboxEntries({kinds, ids})` and `watchOutboxEntry(kind, id)` return
+  `OutboxEntry`s — `opId`, `kind`, `entityId`, `operationType` (`isDelete`,
+  `isCreate`), `queuedAt`, `tryCount`, `stuck`, `baseUpdatedAt`,
+  `changedFields`, `lastError`, `lastTriedAt` and `nextAttemptAt` — read from
+  `sync_outbox` and `sync_outbox_meta` with the package's own timestamp
+  codec (microsecond bases, millisecond rows of older versions). An app no
+  longer reads those tables, or copies the codec, for per-item sync states.
+  The same without the engine's retry times:
+  `SyncDatabaseMixin.getOutboxEntries` / `watchOutboxEntries`.
+- **Unresolved conflicts survive a restart.** The push writes a conflict
+  down with its operation as soon as it has it — before the resolver is
+  asked, which may be a dialog the app is closed over — and settling the
+  conflict removes the mark. `SyncEngine.getUnresolvedConflicts({kinds})`
+  returns the ones still waiting for a decision (a `DeferResolution`, a
+  resolver that never answered) as the `Conflict` they were, with the
+  server's row as it was then; `OutboxEntry.hasUnresolvedConflict` marks
+  their rows; `SyncEngine.resumeConflicts({kinds})` pushes their kinds so
+  that each is detected again, against what the server has now, and handed
+  to the strategy or resolver. No new table: the mark is the operation's
+  `sync_outbox_meta.last_error`, as `Unresolved conflict: {json}`
+  (`SyncDatabaseMixin.recordOutboxConflict`, `OutboxService.recordConflict`,
+  `SyncDatabaseMixin.getUnresolvedConflicts`).
+  `ConflictResolutionResult.resolution` names the resolution that was
+  applied.
+- **A failed send is retried by itself while `pushOnEnqueue` is on.** A push
+  that fails for a reason that is not its operations' own — no connection,
+  a timeout, expired credentials, a server that is down
+  (`SyncErrorInfo.isEnvironmental`) — schedules a push-only run of that kind
+  after `SyncConfig.backoffMin`, each further failure in a row waiting
+  `backoffMultiplier` times longer, up to `backoffMax`. A run that gets
+  through, or fails only for reasons a retry does not fix (the server turned
+  an operation down, a conflict waits for a decision), drops it; so do
+  `setPushOnEnqueue(false)` and `dispose()`. `SyncTrigger.retry` names
+  those runs, and `OutboxEntry.nextAttemptAt` says when the next one is.
+  The operation used to wait for the next write or a sync the app started.
+- `SyncEngine.fullResyncRun({clearData})`: `fullResync()` answered with the
+  run's `SyncRunResult` — counts, kinds, duration, stuck operations and the
+  first error — what `syncRun()` is to `sync()`. `fullResync()` still
+  returns `SyncStats`.
+- `SyncConfig.clock` (a `SyncClock`, default `DateTime.now`) and
+  `SyncConfig.now()`: the engine reads "now" from it wherever it read the
+  device clock — when a full resync is due, when a run starts and ends
+  (`SyncCompleted.at`, `SyncRunResult.duration`), when an operation was
+  tried and failed and when it is retried, the local time of a merged push.
+  A device whose clock is off, or a week going by for `fullResyncInterval`,
+  can be shown or tested without waiting. Timers still run on real time.
+  `SyncClock` moved to `src/sync_clock.dart`; `sync_writer.dart` re-exports
+  it. `CursorService.setFullResyncInProgress(at:)` takes the time.
+- `SyncEngine.setPushOnEnqueue(bool)` and `SyncEngine.pushOnEnqueue`: turn
+  `SyncConfig.pushOnEnqueue` on or off while the engine runs, without
+  building a new one ("send right after every change" in a settings screen).
+  Off, the pushes waiting for their debounce are cancelled too. `SyncConfig`
+  stays immutable.
 - `SyncTrigger` and `sync(trigger:)` / `syncRun(trigger:)`: what started a
   run — `manual` (the default), `auto` (the periodic timer of `startAuto`),
-  `enqueue` (the debounced push after a local write) or `wake` (for a wake
-  listener to pass). `SyncRunStarted` is emitted once per run — of one kind,
+  `enqueue` (the debounced push after a local write), `wake` (for a wake
+  listener to pass) or `retry` (a retry the engine scheduled after a failed
+  push). `SyncRunStarted` is emitted once per run — of one kind,
   or a full resync — with a `runId`, the `kinds`, whether it pushes and
   pulls, and the trigger; `SyncCompleted` carries the same fields, so an
   app can tell which run ended and what started it. `SyncStarted(phase)` is
@@ -30,6 +108,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`SyncWriter` folds an edit into the queued operation of the same row**
+  (see Added): toggling a todo twice is one operation and one request, not
+  two, and `watchPendingPushCount()` counts rows with changes waiting rather
+  than edits. An edit made while the row's operation is being pushed is
+  still an operation of its own, re-based when the first one is through. The
+  operation that goes out carries the first edit's `opId`, so an
+  `OperationPushedEvent` names that one. Why: N edits were N requests, and an
+  app that promised "a burst of edits is one request" could not keep it.
+  `SyncWriter(db, coalesce: false)` keeps one operation per write. A plain
+  `db.enqueue(op)` never folds.
+- The push writes `last_tried_at` of the operations it sends when it takes
+  them, not only when they fail: it is the mark that keeps edits out of an
+  operation on its way, and it makes `last_tried_at` the time of the last
+  attempt for every operation. A `last_error` stays until the operation
+  fails again or goes through. A batch is read and marked in a transaction
+  of its own, one more per batch.
+- `purgeOutboxOlderThan` removes the `sync_outbox_meta` rows of what it
+  purges (K2-13); they used to stay behind.
+- While a conflict waits for a decision, its operation's
+  `sync_outbox_meta.last_error` holds `Unresolved conflict: ` and the
+  server's side as JSON (see Added). An app that reads that column itself
+  sees it; `OutboxEntry.lastError` is null for it. A resolution whose forced
+  push fails is recorded as the operation's `last_error` (not counted
+  against its retry budget); it used to leave no trace in the outbox.
+- **`preservingMerge` names the server fields that differ, system fields
+  included.** `PreservingMergeResult.serverFields` — and with it
+  `MergeInfo.serverFields` and `DataMergedEvent.serverFields` of an
+  `autoPreserve` merge — used to list every non-system server field, also
+  the ones both sides held alike, and none of the system fields it took from
+  the server. An edit merged into a row the server had deleted kept the
+  server's `deleted_at` without a word: the edit went into the tombstone and
+  a log said "nothing from the other device". Now the set holds the fields
+  whose merged value is the server's and differs from the local one —
+  `deleted_at` and `updated_at` among them when they differ (timestamps are
+  compared as moments). Leave out `ConflictUtils.systemFields` for a list of
+  the fields a user would call "theirs".
 - **The outbox is dispatched in the order edits were queued, whatever the
   device clock did in between.** The stored `ts` never goes backwards: an
   operation stamped earlier than the latest queued one takes one millisecond
@@ -38,12 +152,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it, on the server and, written back, on the device. `Op.localTimestamp`
   read back from the queue is the stored stamp.
 - Docs: `purgeOlderThan` gives up on unsent edits and is not routine cleanup
-  (`dropStuckOperations` is what gets rid of operations that keep failing);
-  `replaceAndEnqueueDiff` queues one operation per call and never collapsed
-  edits.
+  (`dropStuckOperations` is what gets rid of operations that keep failing).
 
 ### Fixed
 
+- **A sync completes on a fake clock.** Every run cancelled its listener on
+  the events stream with an `await` in `finally`; that cancel completes in
+  the root zone, which a fake-async test never runs, so `sync()`,
+  `fullResync()` and everything awaiting them hung in an app's widget tests
+  (a sign-out that waits for the sync under way). The cancel is no longer
+  awaited: the listener hears nothing after it either way.
 - A request for a kind whose run under way does less than it asks — a pull
   while the debounced push after a write runs, a push while a pull runs —
   used to join that run all the same, and the missing phase never happened:
@@ -51,7 +169,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "Sync" pressed then reported success without a pull. The request now waits
   for the run under way and then runs what it did not cover; a request the
   run covers still joins it.
-- `pushOnEnqueue`: a write enqueued inside the caller's own transaction (the writer's transaction nested in it — read, edit, write in one, the shape of a repository) never pushed: the debounce timer was created in the transaction's zone and its push ran there after the transaction was over, every statement failing against the closed transaction, silently. The timer is now created in the root zone (`EnqueuePushScheduler`).
+- `pushOnEnqueue`: a write enqueued inside the caller's own transaction (the writer's transaction nested in it — read, edit, write in one, the shape of a repository) never pushed: the debounce timer was created in the transaction's zone and its push ran there after the transaction was over, every statement failing against the closed transaction, silently. The timer is now created in the zone the engine was built in (`EnqueuePushScheduler`).
 
 - **A pulled update no longer deletes the row's local child rows.** The pull
   wrote rows with `INSERT OR REPLACE`, which deletes the row and writes a new

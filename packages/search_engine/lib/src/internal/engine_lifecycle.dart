@@ -106,7 +106,7 @@ final class EngineLifecycle {
     // the user hears that there is none before its stream ends.
     _state.attachment.end();
     _announce(null);
-    unawaited(_drain.wakeUps.detach());
+    _drain.wakeUps.detach();
     _state.closeStreams();
   }
 
@@ -132,7 +132,7 @@ final class EngineLifecycle {
     // next batch, and stops waiting for its `content` callbacks at once — a
     // callback that never answers must not keep a sign-out waiting.
     _state.attachment.end();
-    await _drain.wakeUps.detach();
+    _drain.wakeUps.detach();
     // Let the pass that is under way finish, so no document of the old user
     // is written after this returns.
     await _state.drainLock.synchronized(() async {});

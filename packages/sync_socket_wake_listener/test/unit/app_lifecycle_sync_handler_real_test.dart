@@ -11,7 +11,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
-    show SyncEngine, SyncStats;
+    show SyncEngine, SyncStats, SyncTrigger;
 import 'package:sync_socket_wake_listener/src/app_lifecycle_sync_handler.dart';
 
 class _MockEngine extends Mock implements SyncEngine<GeneratedDatabase> {}
@@ -21,6 +21,7 @@ void main() {
 
   setUpAll(() {
     registerFallbackValue(Duration.zero);
+    registerFallbackValue(SyncTrigger.manual);
   });
 
   late _MockEngine engine;
@@ -28,7 +29,8 @@ void main() {
   setUp(() {
     engine = _MockEngine();
     when(() => engine.isDisposed).thenReturn(false);
-    when(() => engine.sync()).thenAnswer((_) async => const SyncStats());
+    when(() => engine.sync(trigger: any(named: 'trigger')))
+        .thenAnswer((_) async => const SyncStats());
     when(() => engine.startAuto(interval: any(named: 'interval')))
         .thenAnswer((_) {});
     when(() => engine.stopAuto()).thenAnswer((_) {});
@@ -129,7 +131,7 @@ void main() {
       roundTrip(h);
       await pumpEventQueue();
 
-      verify(() => engine.sync()).called(1);
+      verify(() => engine.sync(trigger: SyncTrigger.auto)).called(1);
       verifyNever(() => engine.startAuto(interval: any(named: 'interval')));
       verifyNever(() => engine.stopAuto());
       h.dispose();
@@ -147,7 +149,7 @@ void main() {
       deliver(AppLifecycleState.resumed, h);
       await pumpEventQueue();
       verifyInOrder([
-        () => engine.sync(),
+        () => engine.sync(trigger: SyncTrigger.auto),
         () => engine.startAuto(interval: const Duration(minutes: 5)),
       ]);
       h.dispose();
@@ -161,7 +163,7 @@ void main() {
 
       roundTrip(h);
       await pumpEventQueue();
-      verifyNever(() => engine.sync());
+      verifyNever(() => engine.sync(trigger: any(named: 'trigger')));
       verifyNever(() => engine.startAuto(interval: any(named: 'interval')));
 
       clearInteractions(engine);
@@ -170,12 +172,13 @@ void main() {
         ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await pumpEventQueue();
       verifyNever(() => engine.stopAuto());
-      verifyNever(() => engine.sync());
+      verifyNever(() => engine.sync(trigger: any(named: 'trigger')));
     });
 
     test('a failing catch-up is reported to onError, not thrown, and the '
         'timer is still armed', () async {
-      when(() => engine.sync()).thenAnswer((_) async => throw StateError('x'));
+      when(() => engine.sync(trigger: any(named: 'trigger')))
+          .thenAnswer((_) async => throw StateError('x'));
       final errors = <Object>[];
       final h = makeHandler(
         autoSyncInterval: const Duration(minutes: 5),
@@ -194,7 +197,8 @@ void main() {
     test('a catch-up that ends after the app was hidden again arms no '
         'timer', () async {
       final running = Completer<SyncStats>();
-      when(() => engine.sync()).thenAnswer((_) => running.future);
+      when(() => engine.sync(trigger: any(named: 'trigger')))
+          .thenAnswer((_) => running.future);
       final h = makeHandler(autoSyncInterval: const Duration(minutes: 5))
         ..start();
 

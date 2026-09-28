@@ -22,6 +22,13 @@ class TestServer {
   /// Включена ли проверка конфликтов.
   bool conflictCheckEnabled;
 
+  /// When set, every request but `/health` must carry exactly this
+  /// `Authorization` header; any other is answered `401`.
+  String? requiredAuthorization;
+
+  /// How many requests were answered `401` by [requiredAuthorization].
+  int unauthorizedCount = 0;
+
   /// Answer a request whose `X-Idempotency-Key` was seen before with the
   /// response stored for that key — whatever its status, 409s included —
   /// the way the IETF Idempotency-Key draft and Stripe do.
@@ -102,6 +109,8 @@ class TestServer {
     _returnWrongEntity = false;
     _responsesByKey.clear();
     _writeAnswer = null;
+    requiredAuthorization = null;
+    unauthorizedCount = 0;
   }
 
   /// Сделать следующие N запросов неудачными с указанным кодом.
@@ -207,6 +216,15 @@ class TestServer {
           body: body,
         ),
       );
+
+      final required = requiredAuthorization;
+      if (required != null &&
+          segments.firstOrNull != 'health' &&
+          request.headers.value('Authorization') != required) {
+        unauthorizedCount++;
+        _sendError(request, 401, 'Unauthorized');
+        return;
+      }
 
       if (_nextDelay != null && _delayedRequestsCount > 0) {
         await Future<void>.delayed(_nextDelay!);

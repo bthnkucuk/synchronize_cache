@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:flutter/widgets.dart'
     show WidgetsBinding, WidgetsBindingObserver;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
-    show SyncEngine;
+    show SyncEngine, SyncTrigger;
 import 'package:sync_socket_wake_listener/src/callbacks.dart';
 import 'package:sync_socket_wake_listener/src/internal/backoff.dart';
 import 'package:sync_socket_wake_listener/src/internal/foreground.dart';
@@ -27,10 +27,11 @@ import 'package:sync_socket_wake_listener/src/wake_link_status.dart';
 ///   up, so the handshake carries a new user's credentials or a refreshed
 ///   token.
 /// - **Catching up.** Every connect and reconnect runs `catchUp` (default
-///   `engine.sync()`): what was sent while the app was not connected is not
+///   `engine.sync(trigger: SyncTrigger.wake)`): what was sent while the app was not connected is not
 ///   sent again, by socket.io or by a plain WebSocket feed.
 /// - **Wakes.** Collected for [debounce] after the first one, then one
-///   `onWake` per kind (default: push and pull that kind). A kind never runs
+///   `onWake` per kind (default: push and pull that kind, as a
+///   `SyncTrigger.wake` run). A kind never runs
 ///   twice at once; wakes that arrive during its run cause one more run
 ///   after it — the engine joins a caller to a run of that kind that is
 ///   already going, and that run may have pulled before the change.
@@ -377,7 +378,11 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
       if (onWake != null) {
         await onWake(kind);
       } else {
-        await engine!.sync(pushKinds: {kind}, pullKinds: {kind});
+        await engine!.sync(
+          pushKinds: {kind},
+          pullKinds: {kind},
+          trigger: SyncTrigger.wake,
+        );
       }
     } on Object catch (error, stackTrace) {
       _onError(error, stackTrace, 'SocketWakeListener onWake kind=$kind');
@@ -391,7 +396,7 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
       if (catchUp != null) {
         await catchUp();
       } else {
-        await engine!.sync();
+        await engine!.sync(trigger: SyncTrigger.wake);
       }
     } on Object catch (error, stackTrace) {
       _onError(error, stackTrace, 'SocketWakeListener catch-up sync');
