@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `pushOnEnqueue`: a write enqueued inside the caller's own transaction (the writer's transaction nested in it — read, edit, write in one, the shape of a repository) never pushed: the debounce timer was created in the transaction's zone and its push ran there after the transaction was over, every statement failing against the closed transaction, silently. The timer is now created in the root zone (`EnqueuePushScheduler`).
+
 - **A pulled update no longer deletes the row's local child rows.** The pull
   wrote rows with `INSERT OR REPLACE`, which deletes the row and writes a new
   one; with `PRAGMA foreign_keys = ON` that delete cascaded into every child

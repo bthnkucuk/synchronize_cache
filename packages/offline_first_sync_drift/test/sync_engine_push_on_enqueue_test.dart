@@ -118,6 +118,45 @@ void main() {
       },
     );
 
+    test('eager push: an enqueue inside an outer transaction — the app\'s '
+        'read, edit, write in one — still pushes after the debounce', () async {
+      final transport = _CountingTransport();
+      final engine = SyncEngine(
+        db: db,
+        transport: transport,
+        tables: [_table(db, 'kind_a')],
+        config: const SyncConfig(
+          pushOnEnqueue: true,
+          enqueuePushDebounce: Duration(milliseconds: 80),
+        ),
+      );
+      await _seedFullResyncCursor(db);
+
+      // The repository shape of the example apps: the writer's own
+      // transaction nests in the caller's, so the outbox hook fires
+      // inside the outer transaction's zone. A timer created there runs
+      // its push in that zone once it is over — and every statement of
+      // the push failed against the closed transaction, silently.
+      await db.transaction(() async {
+        await db
+            .syncWriter()
+            .forTable(_table(db, 'kind_a'))
+            .insertAndEnqueue(
+              TestItem(
+                id: 'a-1',
+                updatedAt: DateTime.utc(2024, 1, 1),
+                name: 'one',
+              ),
+            );
+      });
+
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(transport.pushCallCount, 1);
+      expect(transport.pushedKindsPerCall.first, {'kind_a'});
+
+      engine.dispose();
+    });
+
     test(
       'eager push: a single enqueue produces exactly one push after debounce',
       () async {

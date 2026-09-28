@@ -37,7 +37,13 @@ final class EnqueuePushScheduler {
   void _schedule(String kind) {
     if (!_config.pushOnEnqueue || _disposed) return;
     _timers[kind]?.cancel();
-    _timers[kind] = Timer(_config.enqueuePushDebounce, () {
+    // The hook fires inside whatever zone the enqueue ran in — the caller's
+    // own drift transaction, when the writer's transaction was nested in it
+    // (read, edit, write in one). A timer made there would run the push in
+    // that zone once the transaction is over, and every statement of the
+    // push would fail against the closed transaction. The root zone is
+    // where a push belongs.
+    _timers[kind] = Zone.root.createTimer(_config.enqueuePushDebounce, () {
       _timers.remove(kind);
       if (_disposed) return;
       _push(kind);
