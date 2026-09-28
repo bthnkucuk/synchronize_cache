@@ -940,24 +940,31 @@ class SyncEngine<DB extends GeneratedDatabase>({
         final resuming =
             !clearData && await _cursorService.isFullResyncInProgress();
         if (!resuming) {
-          await _cursorService.resetAll(allKinds);
+          // The cursors reset, the tables cleared when asked, and the mark
+          // that a resync is under way: one commit, not one per statement.
+          await _db.transaction(() async {
+            await _cursorService.resetAll(allKinds);
 
-          if (clearData) {
-            final tableNames = _tables.values
-                .map((t) => t.table.actualTableName)
-                .toList();
-            await _syncDb.clearSyncableTables(tableNames);
-          }
-          await _cursorService.setFullResyncInProgress(
-            inProgress: true,
-            at: _config.now(),
-          );
+            if (clearData) {
+              final tableNames = _tables.values
+                  .map((t) => t.table.actualTableName)
+                  .toList();
+              await _syncDb.clearSyncableTables(tableNames);
+            }
+            await _cursorService.setFullResyncInProgress(
+              inProgress: true,
+              at: _config.now(),
+            );
+          });
         }
 
         await run.pull(allKinds);
 
-        await _cursorService.setLastFullResync(_config.now());
-        await _cursorService.setFullResyncInProgress(inProgress: false);
+        // Done: when, and the mark taken away — together.
+        await _db.transaction(() async {
+          await _cursorService.setLastFullResync(_config.now());
+          await _cursorService.setFullResyncInProgress(inProgress: false);
+        });
       },
     );
   }

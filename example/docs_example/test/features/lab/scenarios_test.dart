@@ -12,6 +12,8 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/fake_backend.dart';
+import '../../helpers/probe_findings.dart';
+import '../../helpers/scenario_database.dart';
 import '../../helpers/test_database.dart';
 
 /// The lab's scenarios, ported from todo_advanced, run the way the lab runs
@@ -105,6 +107,45 @@ void main() {
 
         expect(outcome.passed, isTrue, reason: outcome.details);
       });
+    }
+  });
+
+  /// The probes (`P…`), run the way the lab runs them — each as a user of
+  /// its own — against the backend in memory, which waits out an armed
+  /// delay as the demo's does. The databases a probe opens besides the
+  /// scratch one are in memory too, with its statement probe on them. The
+  /// ones that are engine findings fail, as `probeFindings` says they do;
+  /// `test/e2e/lab_probes_e2e_test.dart` runs them all against the demo's
+  /// backend.
+  group('the sync probes', () {
+    final probes = syncScenarios.where(
+      (s) => s.id.startsWith('P') && !demoBackendFindings.containsKey(s.id),
+    );
+    for (final probe in probes) {
+      final finding = probeFindings.containsKey(probe.id);
+      test(
+        '${probe.id} ${finding ? 'fails as the engine finding it is' : 'passes'}: '
+        '${probe.title}',
+        () async {
+          final backend = FakeBackend()..delaysForReal = true;
+          final db = createTestDatabase();
+          addTearDown(db.close);
+          final runner = ScenarioRunner(
+            db: db,
+            backendUrl: '$backendUrl',
+            wipe: wipeScenarioDatabase,
+            client: backend.client,
+            openDatabase: openScenarioTestDatabase,
+          );
+          addTearDown(runner.close);
+
+          final outcome = await runner.run(probe);
+
+          // The evidence is the point of a probe: every number it measured.
+          printOnFailure('${probe.id}: ${outcome.details}');
+          expectProbe(probe, outcome);
+        },
+      );
     }
   });
 

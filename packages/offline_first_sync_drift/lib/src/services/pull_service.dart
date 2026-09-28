@@ -187,40 +187,63 @@ final class PullService<DB extends GeneratedDatabase> {
           jsons.add(json);
         }
 
-        // An upsert, never `INSERT OR REPLACE`: REPLACE deletes the row and
-        // writes a new one, and with `PRAGMA foreign_keys = ON` that delete
-        // cascades — every pulled update of a parent row took its local
-        // child rows with it. The push and conflict paths write the same
-        // way.
-        try {
-          await _db.batch(
-            (batch) => batch.insertAllOnConflictUpdate(tableConfig.table, rows),
-          );
-        } on Object {
-          if (!_config.skipInvalidPulledRows) rethrow;
-          // The database refused one of them (a constraint, most likely) and
-          // rolled the whole batch back. Store them one by one to find out
-          // which, and keep the rest.
-          for (var i = 0; i < rows.length; i++) {
-            try {
-              await _db.into(tableConfig.table).insertOnConflictUpdate(rows[i]);
-            } on Object catch (e, st) {
-              tombstones[i] ? deletes-- : upserts--;
-              _reportSkippedRow(kind, jsons[i], e, st);
-            }
-          }
-        }
-
-        _events.emit(
-          CacheUpdateEvent(kind, upserts: upserts, deletes: deletes),
-        );
-
         // With `skipInvalidPulledRows` a last row that does not say where it
         // is (no version, no id) is one more row to skip: the cursor goes to
-        // the last row that does. Without it, it is the error it always was.
+        // the last row that does. Without it, it is the error it always was —
+        // before anything of the page is written.
         final cursorRow = _config.skipInvalidPulledRows
             ? position
             : _strictPositionOf(kind, page.items.last);
+
+        // The page's rows and the cursor that moves past them are one
+        // commit. They used to be two — the rows in the batch's transaction,
+        // the cursor on its own — and on a device every commit is a write to
+        // storage: a pull of N pages cost 2N of them, and the cursor could be
+        // committed apart from the rows it stands for.
+        final skipped = <(Map<String, Object?>?, Object, StackTrace)>[];
+        await _db.transaction(() async {
+          // An upsert, never `INSERT OR REPLACE`: REPLACE deletes the row and
+          // writes a new one, and with `PRAGMA foreign_keys = ON` that delete
+          // cascades — every pulled update of a parent row took its local
+          // child rows with it. The push and conflict paths write the same
+          // way.
+          try {
+            await _db.batch(
+              (batch) =>
+                  batch.insertAllOnConflictUpdate(tableConfig.table, rows),
+            );
+          } on Object {
+            if (!_config.skipInvalidPulledRows) rethrow;
+            // The database refused one of them (a constraint, most likely).
+            // Store them one by one to find out which, and keep the rest:
+            // an upsert of a row the batch did write is a no-op.
+            for (var i = 0; i < rows.length; i++) {
+              try {
+                await _db
+                    .into(tableConfig.table)
+                    .insertOnConflictUpdate(rows[i]);
+              } on Object catch (e, st) {
+                tombstones[i] ? deletes-- : upserts--;
+                skipped.add((jsons[i], e, st));
+              }
+            }
+          }
+          if (cursorRow case (final nextSince, final nextAfterId)) {
+            await _cursorService.set(
+              kind,
+              Cursor(ts: nextSince, lastId: nextAfterId),
+            );
+          }
+        });
+
+        // Said once the page is committed: a listener that reads the table
+        // then finds what was reported.
+        for (final (json, error, stackTrace) in skipped) {
+          _reportSkippedRow(kind, json, error, stackTrace);
+        }
+        _events.emit(
+          CacheUpdateEvent(kind, upserts: upserts, deletes: deletes),
+        );
 
         var moved = false;
         if (cursorRow != null) {
@@ -228,7 +251,6 @@ final class PullService<DB extends GeneratedDatabase> {
           moved = !nextSince.isAtSameMomentAs(since) || nextAfterId != afterId;
           since = nextSince;
           afterId = nextAfterId;
-          await _cursorService.set(kind, Cursor(ts: since, lastId: afterId));
         }
 
         done += page.items.length;

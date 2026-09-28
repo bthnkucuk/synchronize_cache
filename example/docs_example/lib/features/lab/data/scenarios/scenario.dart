@@ -1,10 +1,18 @@
 import 'package:docs_example/database/database.dart';
 import 'package:docs_example/features/session/data/auth_client.dart';
+import 'package:drift/drift.dart' show QueryInterceptor;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
 const _uuid = Uuid();
+
+/// Opens a database of a scenario's own, [name], that [interceptor] sees
+/// every statement of: [AppDatabase.open], or a test's in memory.
+typedef ScenarioDatabaseOpener = AppDatabase Function({
+  required String name,
+  QueryInterceptor? interceptor,
+});
 
 /// Result of running one [Scenario].
 @immutable
@@ -30,10 +38,21 @@ class ScenarioContext {
     required this.user,
     required this.token,
     this.client,
+    this._openDatabase,
   });
 
   final AppDatabase db;
   final String backendUrl;
+
+  /// See [openDatabase]; `null` for the platform's.
+  final ScenarioDatabaseOpener? _openDatabase;
+
+  /// A database of the scenario's own besides [db], [name] — seen by
+  /// [interceptor], which is how a probe (`P…`) counts transactions and
+  /// reads query plans. Where the platform keeps databases, or where the
+  /// runner's opener puts it: a test's, in memory. The scenario closes it.
+  AppDatabase openDatabase(String name, {QueryInterceptor? interceptor}) =>
+      (_openDatabase ?? AppDatabase.open)(name: name, interceptor: interceptor);
 
   /// What the scenario's requests go through — a test's backend in memory;
   /// `null` for a client of each scenario's own. Not closed by a scenario.
@@ -68,6 +87,14 @@ extension ScenarioRequests on ScenarioContext {
   }) =>
       client?.post(url, headers: headers, body: body) ??
       http.post(url, headers: headers, body: body);
+
+  Future<http.Response> put(
+    Uri url, {
+    Map<String, String>? headers,
+    Object? body,
+  }) =>
+      client?.put(url, headers: headers, body: body) ??
+      http.put(url, headers: headers, body: body);
 
   Future<http.Response> delete(Uri url, {Map<String, String>? headers}) =>
       client?.delete(url, headers: headers) ??
@@ -119,12 +146,16 @@ final class ScenarioRunner {
   /// [auth] signs the made-up users in and out; without one the runner
   /// makes its own over [client], and [close] closes it. [client] is what
   /// the runs' requests go through; `null` for clients of their own.
+  ///
+  /// [openDatabase] opens the databases a scenario asks for besides [db]
+  /// ([ScenarioContext.openDatabase]); `null` for the platform's.
   new({
     required this.db,
     required this.backendUrl,
     required this.wipe,
     AuthClient? auth,
     this.client,
+    this._openDatabase,
   }) : _auth =
            auth ??
            AuthClient(backendUrl: Uri.parse(backendUrl), client: client),
@@ -140,6 +171,8 @@ final class ScenarioRunner {
 
   /// Empties [db] before a run; which tables that is depends on the list.
   final Future<void> Function(AppDatabase db) wipe;
+
+  final ScenarioDatabaseOpener? _openDatabase;
 
   final AuthClient _auth;
   final bool _ownsAuth;
@@ -164,6 +197,7 @@ final class ScenarioRunner {
           user: user,
           token: token,
           client: client,
+          openDatabase: _openDatabase,
         ),
       );
     } catch (error) {

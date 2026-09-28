@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:docs_example/database/database.dart';
 import 'package:docs_example/features/lab/data/scenarios/recording_client.dart';
 import 'package:docs_example/features/lab/data/scenarios/scenario.dart';
+import 'package:docs_example/features/lab/data/scenarios/sync_probes.dart';
 import 'package:docs_example/features/notes/data/note_sync.dart';
 import 'package:docs_example/features/todos/data/todo_sync.dart';
 import 'package:drift/drift.dart';
@@ -187,27 +188,194 @@ final List<Scenario> syncScenarios = [
     title: 'Outbox queries use indexes, also on a database from before them',
     expectation:
         'On a database created without the outbox indexes, the first sync '
-        'adds them; with $_queuedOps operations queued, taking a batch and '
-        're-basing an entity read the queue through an index instead of '
+        'adds them; with $probeQueuedOps operations queued, taking a batch '
+        'and re-basing an entity read the queue through an index instead of '
         'scanning and sorting it.',
-    run: _outboxQueriesAreIndexed,
+    run: outboxQueriesAreIndexed,
   ),
   const Scenario(
     id: 'P3',
     title: 'A pushed batch is written back in one transaction',
     expectation:
-        'After pushing $_batchOps operations in one batch, the server rows, '
-        'the acknowledgement and the re-base are committed together: two '
-        'commits for the batch — the one that marks it as being sent, and '
+        'After pushing $probeBatchOps operations in one batch, the server '
+        'rows, the acknowledgement and the re-base are committed together: '
+        'two commits for the batch — the one that marks it as being sent, and '
         'the one that writes the result back — instead of one per statement.',
-    run: _batchIsCommittedOnce,
+    run: batchIsCommittedOnce,
+  ),
+  // The probes: invariants of the sync stack, each measured and printed
+  // with every number (sync_probes.dart).
+  const Scenario(
+    id: 'P4',
+    title: 'A page of a pull is one transaction',
+    expectation:
+        '$probePullRows rows on the server, pulled $probePullPageSize at a '
+        'time: $probePullPages list requests; each page is one transaction '
+        'that writes its rows and the cursor together, nothing is written '
+        'outside a transaction, and a watch of the table hears of each page '
+        'once — not of every row.',
+    run: pullPageIsOneTransaction,
+  ),
+  const Scenario(
+    id: 'P5',
+    title: 'Edits of one row fold into one request',
+    expectation:
+        '$probeEdits edits of one row before a push are one operation '
+        'carrying the last edit, sent as one PUT; a writer made with '
+        'coalesce: false queues $probeEdits operations and sends $probeEdits '
+        'PUTs — one per batch, each based on the one before — and neither '
+        'conflicts.',
+    run: editsOfOneRowCoalesce,
+  ),
+  const Scenario(
+    id: 'P6',
+    title: 'Writes push themselves after the debounce',
+    expectation:
+        'With pushOnEnqueue, 5 writes within the debounce '
+        '($probeDebounceMs ms) are one run the engine starts itself '
+        '(trigger: enqueue), no sooner than the debounce, with one push '
+        "batch of 5; a write made inside the caller's own transaction is "
+        'pushed the same way.',
+    run: writesPushThemselves,
+  ),
+  const Scenario(
+    id: 'P7',
+    title: 'An edit made while its row is being pushed is kept',
+    expectation:
+        'While a slow server holds the PUT of a row, an edit of that row is '
+        'an operation of its own — not folded into the one on its way — the '
+        'next batch sends it (2 PUTs in all), and the row shows it all '
+        'along: the write-back of the first batch does not put the older '
+        'version over it.',
+    run: editDuringPushIsKept,
+  ),
+  const Scenario(
+    id: 'P8',
+    title: 'Retries keep to their schedule',
+    expectation:
+        'An operation the server refuses (422) costs one attempt per sync — '
+        'tryCount 1 to 5 — and is left alone after maxOutboxTryCount: stuck, '
+        'no more requests. One it cannot deliver (503) is retried by the '
+        'engine itself on the backoff (200, 400, 800 ms), never sooner and '
+        'at no cost. lastTriedAt and nextAttemptAt are on SyncConfig.clock.',
+    run: retriesFollowTheSchedule,
+  ),
+  const Scenario(
+    id: 'P9',
+    title: 'An expired token is renewed once',
+    expectation:
+        'A push with an expired token costs one renewal and one more request '
+        '(401, then every operation goes through with the new token) and no '
+        'attempt of any operation; when the renewal fails, the sync fails '
+        'with a SyncException (auth) and the queue stays as it was, '
+        'tryCount 0.',
+    run: expiredTokenIsRenewedOnce,
+  ),
+  const Scenario(
+    id: 'P10',
+    title: "412 and 428 are conflicts, settled by the table's strategy",
+    expectation:
+        'A server that checks versions with HTTP preconditions answers a '
+        'stale write 412 (If-Match sent) or 428 (none): each is one '
+        "conflict, resolved by the table's strategy (clientWins, over a "
+        'global serverWins) with one PUT and one forced PUT — no error, no '
+        'loop (guard: 30 requests).',
+    run: preconditionFailuresAreConflicts,
+  ),
+  const Scenario(
+    id: 'P11',
+    title: 'A full resync pages once and commits page by page',
+    expectation:
+        '$probeResyncRows rows in pages of $probeResyncPageSize: '
+        '$probeResyncPages list requests and every row stored once; each '
+        "page is one transaction with its rows and the kind's cursor (so an "
+        'interrupted resync resumes), nothing is written outside a '
+        'transaction, and the last-full-resync time is written once, at the '
+        'end. One FullResyncStarted, one run started and completed.',
+    run: fullResyncPagesOnce,
+  ),
+  const Scenario(
+    id: 'P12',
+    title: 'Deletes travel both ways',
+    expectation:
+        'A delete made here is one DELETE, and the app shows the row neither '
+        'before the push nor after the sync; a delete made on another device '
+        'arrives as a tombstone that takes the row away inside the '
+        'transaction of its page.',
+    run: deletesTravelBothWays,
+  ),
+  const Scenario(
+    id: 'P13',
+    title: 'A sync writes only inside transactions',
+    expectation:
+        'One whole sync() — pushing 3 operations, pulling what another '
+        'device wrote, moving the cursor — makes no write outside a '
+        'transaction.',
+    run: syncWritesOnlyInTransactions,
+  ),
+  const Scenario(
+    id: 'P14',
+    title: 'Every run is announced and completed once',
+    expectation:
+        'A sync() of two kinds is two runs, each started once and completed '
+        'once under its own runId; a full resync is one run with one '
+        'FullResyncStarted; the PushBatchProcessedEvents match the push '
+        'calls, and the conflict events the conflicts counted.',
+    run: everyRunIsReportedOnce,
+  ),
+  const Scenario(
+    id: 'P15',
+    title: 'Watches hear of a push once per commit',
+    expectation:
+        'During a push of $probeBatchOps operations, a watch of the todos '
+        'table and watchOutboxEntries each emit at most once per commit of '
+        'the push (2) — not once per row.',
+    run: watchersFireOncePerCommit,
+  ),
+  const Scenario(
+    id: 'P16',
+    title: 'A sync() during a sync() joins it',
+    expectation:
+        'A second sync() called while one is running joins it: one run, the '
+        'requests of one run (the same work alone costs as many), and the '
+        "second call gets the first call's stats.",
+    run: secondSyncJoinsTheFirst,
+  ),
+  const Scenario(
+    id: 'P17',
+    title: 'A push stays within its statement budget',
+    expectation:
+        'A push of $probeBatchOps operations runs at most $probeBatchOps + '
+        '$probeStatementSlack statements: one per operation and a fixed few '
+        '— no query per operation (N+1).',
+    run: pushStaysWithinItsStatementBudget,
+  ),
+  const Scenario(
+    id: 'P18',
+    title: 'Search: one transaction per batch, the FTS index, fast',
+    expectation:
+        'A batch of $probeIndexedDocs documents is written in one '
+        'transaction; the search statement is answered through the FTS index '
+        '(EXPLAIN QUERY PLAN), not a scan; and a search over '
+        '$probeSearchRows rows takes less than $probeSearchBudgetMs ms.',
+    run: searchIndexAndQueryPlan,
+  ),
+  const Scenario(
+    id: 'P19',
+    title: 'Rows written in the same millisecond all arrive',
+    expectation:
+        '${probeTieBursts * probeTieBurst} rows another device writes '
+        '$probeTieBurst at a time — many share a version — pulled '
+        '$probeTiePageSize at a time: every one arrives. The client sends '
+        "each page's position as updatedSince and afterId; a server that "
+        'pages by updatedSince alone skips the rows tied with the last of a '
+        'page.',
+    run: tiedRowsAllArrive,
   ),
   // The review of 2026-09-28's edge cases, and the proofs of 2026-09-27's
   // fixes a browser can run.
 ];
 
-const _queuedOps = 5000;
-const _batchOps = 25;
 const _failedSyncs = 6;
 
 // ---------------------------------------------------------------------------
@@ -1383,320 +1551,6 @@ Future<ScenarioOutcome> _streamsFollowASync(ScenarioContext ctx) async {
     engine.dispose();
     client.close();
   }
-}
-
-// ---------------------------------------------------------------------------
-// P1
-// ---------------------------------------------------------------------------
-
-const _outboxIndexes = [
-  'idx_sync_outbox_kind_entity',
-  'idx_sync_outbox_kind_ts',
-  'idx_sync_outbox_ts',
-];
-
-Future<ScenarioOutcome> _outboxQueriesAreIndexed(ScenarioContext ctx) async {
-  final probe = _StatementProbe();
-  final db = AppDatabase.open(name: _probeDatabase, interceptor: probe);
-  final client = RecordingClient(maxRequests: 40, inner: ctx.client);
-  final engine = SyncEngine<AppDatabase>(
-    db: db,
-    transport: _transport(ctx, client),
-    tables: [todoSyncTable(db)],
-  );
-
-  try {
-    await _wipe(db);
-    // A database as versions before the indexes created it.
-    for (final index in _outboxIndexes) {
-      await db.customStatement('DROP INDEX IF EXISTS $index');
-    }
-    await engine.sync();
-    final indexes = await _indexesOf(db);
-
-    final base = DateTime.utc(2026).microsecondsSinceEpoch;
-    await db.batch(
-      (b) => b.insertAll(db.syncOutbox, [
-        for (var i = 0; i < _queuedOps; i++)
-          SyncOutboxCompanion.insert(
-            opId: 'probe-$i',
-            kind: i.isEven ? _kind : 'notes',
-            entityId: 'entity-${i % (_queuedOps ~/ 3)}',
-            op: 'upsert',
-            ts: 1700000000000 + i * 37 % 100000,
-            payload: Value(jsonEncode({'id': 'entity-$i', 'title': 'x' * 300})),
-            baseUpdatedAt: Value(base),
-          ),
-      ]),
-    );
-
-    probe.statements.clear();
-    const runs = 20;
-    final take = Stopwatch()..start();
-    for (var i = 0; i < runs; i++) {
-      await db.takeOutbox(limit: 100, kinds: {_kind}, maxTryCountExclusive: 5);
-    }
-    take.stop();
-    final takeAll = Stopwatch()..start();
-    for (var i = 0; i < runs; i++) {
-      await db.takeOutbox(limit: 100, maxTryCountExclusive: 5);
-    }
-    takeAll.stop();
-    final rebase = Stopwatch()..start();
-    for (var i = 0; i < runs; i++) {
-      await db.rebaseOutboxOps(
-        kind: _kind,
-        entityId: 'entity-${i * 2}',
-        serverVersion: DateTime.utc(2026, 1, 2),
-      );
-    }
-    rebase.stop();
-
-    // The plans of the statements the library really sent.
-    final issued = {
-      for (final (statement, args) in probe.statements)
-        if (statement.contains('sync_outbox')) statement: args,
-    };
-    final unindexed = <String>[];
-    for (final MapEntry(key: statement, value: args) in issued.entries) {
-      final plan = await _planOf(db, statement, args);
-      final scans = plan.any(
-        (step) =>
-            step.contains('TEMP B-TREE') ||
-            (step.contains('sync_outbox') && !step.contains('INDEX')),
-      );
-      if (scans) unindexed.add('${statement.split(' WHERE ').first}: $plan');
-    }
-
-    String ms(Stopwatch watch) =>
-        (watch.elapsedMicroseconds / runs / 1000).toStringAsFixed(2);
-    final evidence =
-        'Indexes after the first sync: '
-        '${indexes.isEmpty ? 'none' : indexes.join(', ')}. With $_queuedOps '
-        'operations queued (average of $runs runs): take 100 of one kind '
-        '${ms(take)} ms, take 100 of any kind ${ms(takeAll)} ms, re-base one '
-        'entity ${ms(rebase)} ms. ${issued.length} distinct outbox '
-        'statement(s) checked, ${unindexed.length} without an index.';
-
-    if (indexes.length == _outboxIndexes.length && unindexed.isEmpty) {
-      return ScenarioOutcome.pass(evidence);
-    }
-    return ScenarioOutcome.fail(
-      'The queue is scanned (and sorted) for every batch and for every '
-      'pushed operation, so draining N operations costs N². $evidence '
-      '${unindexed.join(' | ')}',
-    );
-  } finally {
-    engine.dispose();
-    client.close();
-    await _wipe(db);
-    await db.close();
-  }
-}
-
-// ---------------------------------------------------------------------------
-// P3
-// ---------------------------------------------------------------------------
-
-Future<ScenarioOutcome> _batchIsCommittedOnce(ScenarioContext ctx) async {
-  final probe = _StatementProbe();
-  final db = AppDatabase.open(name: _probeDatabase, interceptor: probe);
-  final client = RecordingClient(maxRequests: 200, inner: ctx.client);
-  final engine = SyncEngine<AppDatabase>(
-    db: db,
-    transport: _transport(ctx, client),
-    tables: [todoSyncTable(db)],
-  );
-  final writer = SyncWriter<AppDatabase>(db).forTable(todoSyncTable(db));
-
-  try {
-    await _wipe(db);
-    // The first sync of a database is a full resync; get it out of the way.
-    await engine.sync();
-
-    final now = DateTime.now().toUtc();
-    for (var i = 0; i < _batchOps; i++) {
-      await writer.insertAndEnqueue(
-        Todo(id: 'scenario-${_uuid.v4()}', title: 'Batch $i', updatedAt: now),
-        localTimestamp: now,
-      );
-    }
-
-    probe.reset();
-    final stopwatch = Stopwatch()..start();
-    final stats = await engine.sync(pushKinds: {_kind}, pullKinds: const {});
-    stopwatch.stop();
-
-    final commits = probe.transactions + probe.writesOutsideTransaction;
-    final evidence =
-        'Pushed ${stats.pushed} operations in one batch in '
-        '${stopwatch.elapsedMilliseconds} ms. Local commits while doing so: '
-        '$commits (${probe.transactions} transaction(s) that wrote, '
-        '${probe.writesOutsideTransaction} write(s) committed on their own; '
-        '${probe.readOnlyTransactions} transaction(s) that only read, which '
-        'commit nothing); operations left in the outbox: '
-        '${(await db.takeOutbox()).length}.';
-
-    if (stats.pushed == _batchOps && commits <= 2) {
-      return ScenarioOutcome.pass(evidence);
-    }
-    return ScenarioOutcome.fail(
-      'Every server row, the acknowledgement and every re-base was '
-      'committed separately: slow on disk, and a crash in between leaves '
-      'rows written back whose operations are still queued. $evidence',
-    );
-  } finally {
-    engine.dispose();
-    client.close();
-    await _wipe(db);
-    await db.close();
-  }
-}
-
-/// A second scratch database, opened with a [_StatementProbe].
-const _probeDatabase = 'docs_example_scenarios_probe';
-
-/// Sees every statement sent to the database it is attached to, and counts
-/// the commits: the transactions that wrote something, and the writes made
-/// outside any — each an implicit transaction of its own. A transaction that
-/// only reads commits nothing, and is counted apart.
-class _StatementProbe extends QueryInterceptor {
-  final List<(String, List<Object?>)> statements = [];
-
-  /// Every outermost transaction begun, and whether it wrote anything.
-  final Map<TransactionExecutor, bool> _transactions = {};
-
-  /// The outermost transaction of each nested one: a statement runs on the
-  /// innermost, the commit is the outermost's.
-  final Map<TransactionExecutor, TransactionExecutor> _outermost = {};
-
-  int writesOutsideTransaction = 0;
-
-  /// Transactions that wrote something: the commits.
-  int get transactions => _transactions.values.where((wrote) => wrote).length;
-
-  /// Transactions that only read.
-  int get readOnlyTransactions =>
-      _transactions.values.where((wrote) => !wrote).length;
-
-  void reset() {
-    statements.clear();
-    _transactions.clear();
-    _outermost.clear();
-    writesOutsideTransaction = 0;
-  }
-
-  void _see(QueryExecutor executor, String statement, List<Object?> args) {
-    statements.add((statement, args));
-    final isWrite = !statement.trimLeft().toUpperCase().startsWith('SELECT');
-    if (isWrite) _wrote(executor);
-  }
-
-  void _wrote(QueryExecutor executor) {
-    if (executor is TransactionExecutor) {
-      _transactions[_outermost[executor] ?? executor] = true;
-    } else {
-      writesOutsideTransaction++;
-    }
-  }
-
-  @override
-  TransactionExecutor beginTransaction(QueryExecutor parent) {
-    final transaction = super.beginTransaction(parent);
-    if (parent is TransactionExecutor) {
-      // Nested transactions are savepoints of the outer one, not commits.
-      _outermost[transaction] = _outermost[parent] ?? parent;
-    } else {
-      _transactions[transaction] = false;
-    }
-    return transaction;
-  }
-
-  @override
-  Future<void> runBatched(
-    QueryExecutor executor,
-    BatchedStatements statements,
-  ) {
-    this.statements.addAll([
-      for (final statement in statements.statements) (statement, const []),
-    ]);
-    _wrote(executor);
-    return super.runBatched(executor, statements);
-  }
-
-  @override
-  Future<List<Map<String, Object?>>> runSelect(
-    QueryExecutor executor,
-    String statement,
-    List<Object?> args,
-  ) {
-    _see(executor, statement, args);
-    return super.runSelect(executor, statement, args);
-  }
-
-  @override
-  Future<int> runInsert(
-    QueryExecutor executor,
-    String statement,
-    List<Object?> args,
-  ) {
-    _see(executor, statement, args);
-    return super.runInsert(executor, statement, args);
-  }
-
-  @override
-  Future<int> runUpdate(
-    QueryExecutor executor,
-    String statement,
-    List<Object?> args,
-  ) {
-    _see(executor, statement, args);
-    return super.runUpdate(executor, statement, args);
-  }
-
-  @override
-  Future<int> runDelete(
-    QueryExecutor executor,
-    String statement,
-    List<Object?> args,
-  ) {
-    _see(executor, statement, args);
-    return super.runDelete(executor, statement, args);
-  }
-
-  @override
-  Future<void> runCustom(
-    QueryExecutor executor,
-    String statement,
-    List<Object?> args,
-  ) {
-    _see(executor, statement, args);
-    return super.runCustom(executor, statement, args);
-  }
-}
-
-Future<List<String>> _indexesOf(AppDatabase db) async {
-  final rows = await db
-      .customSelect(
-        "SELECT name FROM sqlite_master WHERE type = 'index' "
-        "AND tbl_name = 'sync_outbox' AND name LIKE 'idx_%' ORDER BY name",
-      )
-      .get();
-  return [for (final row in rows) row.read<String>('name')];
-}
-
-Future<List<String>> _planOf(
-  AppDatabase db,
-  String statement,
-  List<Object?> args,
-) async {
-  final rows = await db
-      .customSelect(
-        'EXPLAIN QUERY PLAN $statement',
-        variables: [for (final arg in args) Variable<Object>(arg!)],
-      )
-      .get();
-  return [for (final row in rows) row.read<String>('detail')];
 }
 
 // ---------------------------------------------------------------------------
