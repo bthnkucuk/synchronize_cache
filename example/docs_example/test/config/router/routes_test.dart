@@ -196,6 +196,11 @@ void main() {
           .having((r) => r.id, 'id', 'q1'),
       '/app/lab': isA<LabTab>(),
       '/app/lab/sync': isA<SyncLabRoute>(),
+      '/app/lab/sync?run=K1-3,P3': isA<SyncLabRoute>().having(
+        (r) => r.run,
+        'run',
+        'K1-3,P3',
+      ),
       '/app/lab/search': isA<SearchLabRoute>(),
       '/app/lab/search/new': isA<LabNewItemSheetRoute>(),
       '/app/lab/users': isA<UsersLabRoute>(),

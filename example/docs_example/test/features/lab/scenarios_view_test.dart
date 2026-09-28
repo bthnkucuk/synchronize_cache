@@ -1,3 +1,4 @@
+import 'package:docs_example/config/di.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/lab/data/scenarios/search_scenarios.dart';
 import 'package:docs_example/features/lab/data/scenarios/sync_scenarios.dart';
@@ -56,6 +57,34 @@ void main() {
     );
     expect(row(tester, 'K1-1').state, AppResultState.notRun);
     expect(find.textContaining('http://backend.test'), findsOneWidget);
+
+    await app.close(tester);
+  });
+
+  testWidgets('?run= runs the scenarios it names as the page opens — no tap '
+      '— writes every outcome to the log, and leaves the URL once started; '
+      'an id the list has not is said in the log', (tester) async {
+    final lines = <String>[];
+    final listening = DI.talker.stream.listen(
+      (line) => lines.add(line.message ?? ''),
+    );
+    addTearDown(listening.cancel);
+    final app = await open(tester, '/app/lab/sync?run=K1-3,nope');
+
+    await until(tester, () => row(tester, 'K1-3').state == AppResultState.pass);
+    expect(app.location.path, '/app/lab/sync');
+    expect(app.location.queryParameters, isNot(contains('run')));
+    expect(lines, contains('[scenarios] sync: no scenario "nope"'));
+    expect(
+      lines,
+      contains(
+        allOf(
+          startsWith('[scenario] K1-3 PASS in '),
+          contains('ms — Checklist length over 4 conflict rounds'),
+        ),
+      ),
+    );
+    expect(row(tester, 'K1-4').state, AppResultState.notRun);
 
     await app.close(tester);
   });

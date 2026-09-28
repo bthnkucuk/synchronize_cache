@@ -16,6 +16,7 @@ import 'package:docs_example/features/lab/cubit/search_lab_events_cubit.dart';
 import 'package:docs_example/features/lab/cubit/search_lab_runner.dart';
 import 'package:docs_example/features/lab/data/scenarios/search_scenarios.dart';
 import 'package:docs_example/features/lab/views/lab_new_item_sheet_view.dart';
+import 'package:docs_example/features/lab/views/lab_run_query.dart';
 import 'package:docs_example/features/lab/views/lab_view.dart';
 import 'package:docs_example/features/lab/widgets/lab_attachment_card.dart';
 import 'package:docs_example/features/lab/widgets/lab_card.dart';
@@ -28,11 +29,24 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:search_engine/search_engine.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
+import 'package:zenrouter/zenrouter.dart';
 
 /// `/app/lab/search`: the Search lab, in a tab of its own in the demo's
 /// window — opened from the lab.
 final class SearchLabRoute extends AppRoute
-    with RequiresSignIn, DemoTab, DemoItemTab, RouteSeo {
+    with
+        RequiresSignIn,
+        DemoTab,
+        DemoItemTab,
+        RouteQueryParameters,
+        RunQuery,
+        RouteSeo {
+  new({Map<String, String> queries = const {}})
+    : queryNotifier = ValueNotifier(queries);
+
+  @override
+  final ValueNotifier<Map<String, String>> queryNotifier;
+
   @override
   DemoSection get section => DemoSection.lab;
 
@@ -43,7 +57,7 @@ final class SearchLabRoute extends AppRoute
   String get tabLabel => 'Search lab';
 
   @override
-  Uri toUri() => appLocation(DemoRouteId.searchLab);
+  Uri toUri() => locationWithRun(DemoRouteId.searchLab);
 
   @override
   String get title => 'Search lab · Demo';
@@ -56,7 +70,7 @@ final class SearchLabRoute extends AppRoute
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>
-      const SearchLabView();
+      SearchLabView(route: this);
 }
 
 /// Where you can feel what the index does — todo_advanced's Search lab.
@@ -68,7 +82,10 @@ final class SearchLabRoute extends AppRoute
 /// documents per second, and on the search tab the query time. The numbers
 /// about indexing come from `SearchEngine.events` and `watchIndexState()`,
 /// what any app would use for a progress bar.
-final class const SearchLabView({super.key}) extends StatelessWidget {
+final class const SearchLabView({
+  required final SearchLabRoute route,
+  super.key,
+}) extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final session = DI.session.value.session;
@@ -137,6 +154,9 @@ final class const SearchLabView({super.key}) extends StatelessWidget {
               scratch: 'search',
               scenarios: searchScenarios,
               wipe: wipeSearchScenarioDatabase,
+              queries: route.queryNotifier,
+              onRunTaken: () => route.runTaken(DI.coordinator),
+              log: DI.talker.info,
             ),
           ),
         ],

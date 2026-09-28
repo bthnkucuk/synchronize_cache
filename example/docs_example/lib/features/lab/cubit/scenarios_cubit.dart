@@ -51,6 +51,12 @@ final class ScenariosState {
 /// time — and keeps the evidence of each: todo_advanced's
 /// `ScenariosScreen` state, as a cubit.
 ///
+/// Every outcome is also written to the log ([log]) — `[scenario] P3 FAIL
+/// in 131 ms — …` — and a run of the whole list ends with a summary line:
+/// the logs page keeps them, and a browser's console shows them, so a
+/// result can be read without the screen. `?run=` in the page's URL
+/// ([queries]) starts a run the same way a click does.
+///
 /// Scenarios use a scratch database of their own, and every run is a user
 /// of its own ([ScenarioRunner]): the signed-in user's todos are never
 /// touched — not on this device, and not on the server, from where a pull
@@ -58,22 +64,40 @@ final class ScenariosState {
 /// database is opened with the cubit and closed with it, after the run
 /// under way.
 final class ScenariosCubit extends CubitSignal<ScenariosState> {
-  new({required this.scenarios, required this._runner, required this._db})
-    : super(
-        initialState: const ScenariosState(),
-        options: const SignalOptions(name: 'ScenariosCubit'),
-      );
+  new({
+    required this.scenarios,
+    required this._runner,
+    required this._db,
+    this.name = 'scenarios',
+    this._queries,
+    this._onRunTaken,
+    void Function(String line)? log,
+  }) : _log = log ?? _keepQuiet,
+       super(
+         initialState: const ScenariosState(),
+         options: const SignalOptions(name: 'ScenariosCubit'),
+       ) {
+    _queries?.addListener(_queryChanged);
+    if (_queries?.value['run'] != null) _queryChanged();
+  }
+
+  static void _keepQuiet(String line) {}
 
   /// The runner for [scenarios] against [session]'s backend, on the
   /// scratch database [scratch] — `docs_example_scenarios_<scratch>` —
   /// opened the way [session]'s are: the platform's, or a test's in memory.
   /// One per list, so two runner pages open at once never share a file.
-  /// [wipe] empties it before every run.
+  /// [wipe] empties it before every run. [queries] is the page's URL, for
+  /// `?run=`; [onRunTaken] takes `run` out of it once the run has started;
+  /// [log] takes the outcomes.
   factory of(
     Session session, {
     required String scratch,
     required List<Scenario> scenarios,
     required Future<void> Function(AppDatabase db) wipe,
+    ValueListenable<Map<String, String>>? queries,
+    void Function()? onRunTaken,
+    void Function(String line)? log,
   }) {
     final environment = session.environment;
     final db = environment.openDatabase('${scratchDatabase}_$scratch');
@@ -86,6 +110,10 @@ final class ScenariosCubit extends CubitSignal<ScenariosState> {
         client: environment.client,
       ),
       db: db,
+      name: scratch,
+      queries: queries,
+      onRunTaken: onRunTaken,
+      log: log,
     );
   }
 
@@ -96,14 +124,54 @@ final class ScenariosCubit extends CubitSignal<ScenariosState> {
   final ScenarioRunner _runner;
   final AppDatabase _db;
 
+  /// What the list is called in the log: its scratch database's suffix —
+  /// `sync`, `search`, `users`.
+  final String name;
+
+  final ValueListenable<Map<String, String>>? _queries;
+  final void Function()? _onRunTaken;
+  final void Function(String line) _log;
+
   /// The run under way, for [close] to wait for.
   Future<void>? _current;
 
-  /// Runs [scenario] as a user nobody has used before. Nothing while
-  /// another one runs.
+  /// Runs [scenario] as a user nobody has used before — after the one
+  /// running now, when there is one.
   Future<void> run(Scenario scenario) {
-    if (isClosed || value.busy) return Future.value();
+    if (isClosed) return Future.value();
+    final current = _current;
+    if (current != null) return current.then((_) => run(scenario));
     return _current = _run(scenario).whenComplete(() => _current = null);
+  }
+
+  /// Runs what `?run=` names: `all`, or ids with commas between them, in
+  /// the list's order. An id the list has not is said in the log.
+  Future<void> runNamed(String what) async {
+    if (what == 'all') return runAll();
+    final ids = {
+      for (final id in what.split(','))
+        if (id.trim().isNotEmpty) id.trim(),
+    };
+    final known = {for (final scenario in scenarios) scenario.id};
+    for (final id in ids.difference(known)) {
+      _log('[scenarios] $name: no scenario "$id"');
+    }
+    for (final scenario in scenarios) {
+      if (isClosed) return;
+      if (ids.contains(scenario.id)) await run(scenario);
+    }
+  }
+
+  /// `?run=` arrived — with the page, or while it is open. The run starts
+  /// once the frame under way is over, and the URL drops it.
+  void _queryChanged() {
+    final what = _queries?.value['run'];
+    if (what == null || isClosed) return;
+    scheduleMicrotask(() {
+      if (isClosed) return;
+      _onRunTaken?.call();
+      unawaited(runNamed(what));
+    });
   }
 
   Future<void> _run(Scenario scenario) async {
@@ -126,7 +194,13 @@ final class ScenariosCubit extends CubitSignal<ScenariosState> {
         ),
       );
     }
+    final watch = Stopwatch()..start();
     final result = await outcome;
+    watch.stop();
+    _log(
+      '[scenario] ${scenario.id} ${result.passed ? 'PASS' : 'FAIL'} in '
+      '${watch.elapsedMilliseconds} ms — ${result.details}',
+    );
     if (isClosed) return;
     emit(
       ScenariosState(
@@ -136,17 +210,27 @@ final class ScenariosCubit extends CubitSignal<ScenariosState> {
     );
   }
 
-  /// Runs every scenario, one after the other.
+  /// Runs every scenario, one after the other, and sums it up in the log.
   Future<void> runAll() async {
     for (final scenario in scenarios) {
       if (isClosed) return;
       await run(scenario);
     }
+    final failed = [
+      for (final scenario in scenarios)
+        if (value.outcomes[scenario.id]?.passed == false) scenario.id,
+    ];
+    _log(
+      '[scenarios] $name: ${value.passed} passed, ${failed.length} failed '
+      'of ${scenarios.length}'
+      '${failed.isEmpty ? '' : ' — failed: ${failed.join(', ')}'}',
+    );
   }
 
   @override
   Future<void> close() async {
     if (isClosed) return;
+    _queries?.removeListener(_queryChanged);
     await super.close();
     await _current;
     _runner.close();

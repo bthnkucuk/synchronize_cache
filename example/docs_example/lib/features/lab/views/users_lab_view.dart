@@ -11,16 +11,30 @@ import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/demo/widgets/demo_page_header.dart';
 import 'package:docs_example/features/lab/cubit/scenarios_cubit.dart';
 import 'package:docs_example/features/lab/data/scenarios/user_scenarios.dart';
+import 'package:docs_example/features/lab/views/lab_run_query.dart';
 import 'package:docs_example/features/lab/widgets/scenario_rows.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
+import 'package:zenrouter/zenrouter.dart';
 
 /// `/app/lab/users`: several users on one device, in a tab of its own in
 /// the demo's window — opened from the lab.
 final class UsersLabRoute extends AppRoute
-    with RequiresSignIn, DemoTab, DemoItemTab, RouteSeo {
+    with
+        RequiresSignIn,
+        DemoTab,
+        DemoItemTab,
+        RouteQueryParameters,
+        RunQuery,
+        RouteSeo {
+  new({Map<String, String> queries = const {}})
+    : queryNotifier = ValueNotifier(queries);
+
+  @override
+  final ValueNotifier<Map<String, String>> queryNotifier;
+
   @override
   DemoSection get section => DemoSection.lab;
 
@@ -31,7 +45,7 @@ final class UsersLabRoute extends AppRoute
   String get tabLabel => 'Users lab';
 
   @override
-  Uri toUri() => appLocation(DemoRouteId.usersLab);
+  Uri toUri() => locationWithRun(DemoRouteId.usersLab);
 
   @override
   String get title => 'Users lab · Demo';
@@ -43,14 +57,15 @@ final class UsersLabRoute extends AppRoute
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>
-      const UsersLabView();
+      UsersLabView(route: this);
 }
 
 /// What users must be able to rely on when they share a device, each
 /// checked by switching between made-up users through the app's own
 /// session switch, against the demo's backend: todo_advanced's "User
 /// scenarios".
-final class const UsersLabView({super.key}) extends StatelessWidget {
+final class const UsersLabView({required final UsersLabRoute route, super.key})
+    extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final session = DI.session.value.session;
@@ -63,6 +78,9 @@ final class const UsersLabView({super.key}) extends StatelessWidget {
         // They open sessions of made-up users on a device of their own;
         // the scratch database is not theirs.
         wipe: (_) async {},
+        queries: route.queryNotifier,
+        onRunTaken: () => route.runTaken(DI.coordinator),
+        log: DI.talker.info,
       ),
       child: Column(
         crossAxisAlignment: .stretch,

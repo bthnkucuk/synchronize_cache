@@ -197,10 +197,13 @@ final List<Scenario> syncScenarios = [
     title: 'A pushed batch is written back in one transaction',
     expectation:
         'After pushing $_batchOps operations in one batch, the server rows, '
-        'the acknowledgement and the re-base are committed together: one '
-        'transaction instead of one commit per statement.',
+        'the acknowledgement and the re-base are committed together: two '
+        'commits for the batch — the one that marks it as being sent, and '
+        'the one that writes the result back — instead of one per statement.',
     run: _batchIsCommittedOnce,
   ),
+  // The review of 2026-09-28's edge cases, and the proofs of 2026-09-27's
+  // fixes a browser can run.
 ];
 
 const _queuedOps = 5000;
@@ -1528,9 +1531,11 @@ Future<ScenarioOutcome> _batchIsCommittedOnce(ScenarioContext ctx) async {
     final evidence =
         'Pushed ${stats.pushed} operations in one batch in '
         '${stopwatch.elapsedMilliseconds} ms. Local commits while doing so: '
-        '$commits (${probe.transactions} transaction(s), '
-        '${probe.writesOutsideTransaction} write(s) committed on their own); '
-        'operations left in the outbox: ${(await db.takeOutbox()).length}.';
+        '$commits (${probe.transactions} transaction(s) that wrote, '
+        '${probe.writesOutsideTransaction} write(s) committed on their own; '
+        '${probe.readOnlyTransactions} transaction(s) that only read, which '
+        'commit nothing); operations left in the outbox: '
+        '${(await db.takeOutbox()).length}.';
 
     if (stats.pushed == _batchOps && commits <= 2) {
       return ScenarioOutcome.pass(evidence);
@@ -1551,31 +1556,72 @@ Future<ScenarioOutcome> _batchIsCommittedOnce(ScenarioContext ctx) async {
 /// A second scratch database, opened with a [_StatementProbe].
 const _probeDatabase = 'docs_example_scenarios_probe';
 
-/// Sees every statement sent to the database it is attached to.
+/// Sees every statement sent to the database it is attached to, and counts
+/// the commits: the transactions that wrote something, and the writes made
+/// outside any — each an implicit transaction of its own. A transaction that
+/// only reads commits nothing, and is counted apart.
 class _StatementProbe extends QueryInterceptor {
   final List<(String, List<Object?>)> statements = [];
-  int transactions = 0;
+
+  /// Every outermost transaction begun, and whether it wrote anything.
+  final Map<TransactionExecutor, bool> _transactions = {};
+
+  /// The outermost transaction of each nested one: a statement runs on the
+  /// innermost, the commit is the outermost's.
+  final Map<TransactionExecutor, TransactionExecutor> _outermost = {};
+
   int writesOutsideTransaction = 0;
+
+  /// Transactions that wrote something: the commits.
+  int get transactions => _transactions.values.where((wrote) => wrote).length;
+
+  /// Transactions that only read.
+  int get readOnlyTransactions =>
+      _transactions.values.where((wrote) => !wrote).length;
 
   void reset() {
     statements.clear();
-    transactions = 0;
+    _transactions.clear();
+    _outermost.clear();
     writesOutsideTransaction = 0;
   }
 
   void _see(QueryExecutor executor, String statement, List<Object?> args) {
     statements.add((statement, args));
     final isWrite = !statement.trimLeft().toUpperCase().startsWith('SELECT');
-    if (isWrite && executor is! TransactionExecutor) {
+    if (isWrite) _wrote(executor);
+  }
+
+  void _wrote(QueryExecutor executor) {
+    if (executor is TransactionExecutor) {
+      _transactions[_outermost[executor] ?? executor] = true;
+    } else {
       writesOutsideTransaction++;
     }
   }
 
   @override
   TransactionExecutor beginTransaction(QueryExecutor parent) {
-    // Nested transactions are savepoints of the outer one, not commits.
-    if (parent is! TransactionExecutor) transactions++;
-    return super.beginTransaction(parent);
+    final transaction = super.beginTransaction(parent);
+    if (parent is TransactionExecutor) {
+      // Nested transactions are savepoints of the outer one, not commits.
+      _outermost[transaction] = _outermost[parent] ?? parent;
+    } else {
+      _transactions[transaction] = false;
+    }
+    return transaction;
+  }
+
+  @override
+  Future<void> runBatched(
+    QueryExecutor executor,
+    BatchedStatements statements,
+  ) {
+    this.statements.addAll([
+      for (final statement in statements.statements) (statement, const []),
+    ]);
+    _wrote(executor);
+    return super.runBatched(executor, statements);
   }
 
   @override

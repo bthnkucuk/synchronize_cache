@@ -30,7 +30,7 @@ import 'package:zenrouter/zenrouter.dart';
 /// the enums all implement this, which is what lets the fragments compose
 /// into one graph — and a section's layout name the shell as its parent —
 /// while no section can name another's routes by accident.
-abstract interface class RouteId {}
+abstract interface class const RouteId();
 
 /// The codec of a fragment whose ids are [values]: an id travels as its
 /// enum name, and the composed manifest scopes it by the fragment's name.
@@ -507,10 +507,25 @@ final class AppRouteModule extends RouteModule<AppRoute>
         ),
       ),
       _inDemo(DemoRouteId.lab, (_) => demo_part.LabTab()),
-      _inDemo(DemoRouteId.syncLab, (_) => demo_part.SyncLabRoute()),
-      _inDemo(DemoRouteId.searchLab, (_) => demo_part.SearchLabRoute()),
+      _inDemo(
+        DemoRouteId.syncLab,
+        (match) => demo_part.SyncLabRoute(
+          queries: StickyQuery.strip(match.uri.queryParameters),
+        ),
+      ),
+      _inDemo(
+        DemoRouteId.searchLab,
+        (match) => demo_part.SearchLabRoute(
+          queries: StickyQuery.strip(match.uri.queryParameters),
+        ),
+      ),
       _inDemo(DemoRouteId.labNewItem, (_) => demo_part.LabNewItemSheetRoute()),
-      _inDemo(DemoRouteId.usersLab, (_) => demo_part.UsersLabRoute()),
+      _inDemo(
+        DemoRouteId.usersLab,
+        (match) => demo_part.UsersLabRoute(
+          queries: StickyQuery.strip(match.uri.queryParameters),
+        ),
+      ),
       _inDemo(DemoRouteId.syncLog, (_) => demo_part.SyncLogTab()),
       _inLogs(
         LogsRouteId.logs,

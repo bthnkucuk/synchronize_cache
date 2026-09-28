@@ -11,16 +11,30 @@ import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/demo/widgets/demo_page_header.dart';
 import 'package:docs_example/features/lab/cubit/scenarios_cubit.dart';
 import 'package:docs_example/features/lab/data/scenarios/sync_scenarios.dart';
+import 'package:docs_example/features/lab/views/lab_run_query.dart';
 import 'package:docs_example/features/lab/widgets/scenario_rows.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
+import 'package:zenrouter/zenrouter.dart';
 
 /// `/app/lab/sync`: the sync scenarios, in a tab of its own in the demo's
 /// window — opened from the lab.
 final class SyncLabRoute extends AppRoute
-    with RequiresSignIn, DemoTab, DemoItemTab, RouteSeo {
+    with
+        RequiresSignIn,
+        DemoTab,
+        DemoItemTab,
+        RouteQueryParameters,
+        RunQuery,
+        RouteSeo {
+  new({Map<String, String> queries = const {}})
+    : queryNotifier = ValueNotifier(queries);
+
+  @override
+  final ValueNotifier<Map<String, String>> queryNotifier;
+
   @override
   DemoSection get section => DemoSection.lab;
 
@@ -31,7 +45,7 @@ final class SyncLabRoute extends AppRoute
   String get tabLabel => 'Sync scenarios';
 
   @override
-  Uri toUri() => appLocation(DemoRouteId.syncLab);
+  Uri toUri() => locationWithRun(DemoRouteId.syncLab);
 
   @override
   String get title => 'Sync scenarios · Demo';
@@ -44,13 +58,14 @@ final class SyncLabRoute extends AppRoute
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>
-      const SyncLabView();
+      SyncLabView(route: this);
 }
 
 /// Behaviours the sync stack must guarantee, each checked against the real
 /// engine — and, where a server is involved, the demo's backend — and each
 /// shown with its evidence: todo_advanced's "Sync scenarios".
-final class const SyncLabView({super.key}) extends StatelessWidget {
+final class const SyncLabView({required final SyncLabRoute route, super.key})
+    extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final session = DI.session.value.session;
@@ -61,6 +76,9 @@ final class const SyncLabView({super.key}) extends StatelessWidget {
         scratch: 'sync',
         scenarios: syncScenarios,
         wipe: wipeScenarioDatabase,
+        queries: route.queryNotifier,
+        onRunTaken: () => route.runTaken(DI.coordinator),
+        log: DI.talker.info,
       ),
       child: Column(
         crossAxisAlignment: .stretch,
