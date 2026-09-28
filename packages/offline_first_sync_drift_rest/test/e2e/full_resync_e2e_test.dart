@@ -377,15 +377,20 @@ void main() {
 
       await sub.cancel();
 
-      expect(events[0], isA<FullResyncStarted>());
+      // The run is named first — a full resync is one run over every kind —
+      // then the resync announces itself, then its push.
+      expect(events[0], isA<SyncRunStarted>());
+      expect((events[0] as SyncRunStarted).trigger, SyncTrigger.manual);
+      expect((events[0] as SyncRunStarted).pull, isTrue);
+      expect(events[1], isA<FullResyncStarted>());
 
-      expect(events[1], isA<SyncStarted>());
-      expect((events[1] as SyncStarted).phase, SyncPhase.push);
+      expect(events[2], isA<SyncStarted>());
+      expect((events[2] as SyncStarted).phase, SyncPhase.push);
 
       final pullStartIndex = events.indexWhere(
         (e) => e is SyncStarted && e.phase == SyncPhase.pull,
       );
-      expect(pullStartIndex, greaterThan(1));
+      expect(pullStartIndex, greaterThan(2));
 
       expect(events.last, isA<SyncCompleted>());
 

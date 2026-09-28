@@ -26,6 +26,32 @@ final class const FullResyncStarted(final FullResyncReason reason)
   String toString() => 'FullResyncStarted($reason)';
 }
 
+/// What started a run: a call of the app's own, the periodic timer of
+/// `startAuto`, the debounced push after a local write
+/// (`SyncConfig.pushOnEnqueue`), or a wake from the server — the value a
+/// wake listener passes to `sync(trigger:)`.
+enum SyncTrigger { manual, auto, enqueue, wake }
+
+/// A run started: [runId] names it — the [SyncCompleted] that ends it
+/// carries the same — [kinds] are what it syncs, [push] and [pull] which
+/// phases it does, [trigger] what started it. One per run of one kind, and
+/// one for a full resync.
+///
+/// [SyncStarted] is still emitted once per phase inside the run.
+@immutable
+final class const SyncRunStarted({
+  required final int runId,
+  required final Set<String> kinds,
+  required final bool push,
+  required final bool pull,
+  required final SyncTrigger trigger,
+}) implements SyncEvent {
+  @override
+  String toString() =>
+      'SyncRunStarted(#$runId, ${trigger.name}, kinds: $kinds, '
+      'push: $push, pull: $pull)';
+}
+
 /// Synchronization started.
 @immutable
 final class const SyncStarted(final SyncPhase phase) implements SyncEvent {
@@ -49,10 +75,28 @@ final class const SyncProgress(
 /// Synchronization completed.
 @immutable
 class SyncCompleted implements SyncEvent {
-  const SyncCompleted(this.took, this.at, {this.stats});
+  const SyncCompleted(
+    this.took,
+    this.at, {
+    this.stats,
+    this.runId,
+    this.kinds,
+    this.push,
+    this.pull,
+    this.trigger,
+  });
   final Duration took;
   final DateTime at;
   final SyncStats? stats;
+
+  /// The run this ends — the [SyncRunStarted] with the same [runId] — and
+  /// what it was: its [kinds], whether it [push]ed and [pull]ed, and its
+  /// [trigger]. Null only when the event was made by hand.
+  final int? runId;
+  final Set<String>? kinds;
+  final bool? push;
+  final bool? pull;
+  final SyncTrigger? trigger;
 
   @override
   String toString() => 'SyncCompleted(took: ${took.inMilliseconds}ms)';

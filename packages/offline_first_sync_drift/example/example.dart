@@ -202,6 +202,8 @@ void report(SyncRunResult run) => print(
 /// version of the package is a compile error here, not a silent gap.
 String describe(SyncEvent event) => switch (event) {
   FullResyncStarted(:final reason) => 'full resync started (${reason.name})',
+  SyncRunStarted(:final runId, :final trigger) =>
+    'run #$runId started (${trigger.name})',
   SyncStarted(:final phase) => '${phase.name} started',
   SyncProgress(:final phase, :final done, :final total) =>
     '${phase.name} progress $done/$total',

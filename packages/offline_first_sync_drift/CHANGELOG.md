@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `SyncTrigger` and `sync(trigger:)` / `syncRun(trigger:)`: what started a
+  run — `manual` (the default), `auto` (the periodic timer of `startAuto`),
+  `enqueue` (the debounced push after a local write) or `wake` (for a wake
+  listener to pass). `SyncRunStarted` is emitted once per run — of one kind,
+  or a full resync — with a `runId`, the `kinds`, whether it pushes and
+  pulls, and the trigger; `SyncCompleted` carries the same fields, so an
+  app can tell which run ended and what started it. `SyncStarted(phase)` is
+  still emitted per phase inside the run.
 - `SyncableTable.entityIdColumn`: the column whose value is the entity id
   this library keys operations on — the single primary-key column when there
   is one, otherwise the column named `id`, and null when the table has
@@ -36,6 +44,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A request for a kind whose run under way does less than it asks — a pull
+  while the debounced push after a write runs, a push while a pull runs —
+  used to join that run all the same, and the missing phase never happened:
+  a wake from the server during a push-only run pulled nothing, and a
+  "Sync" pressed then reported success without a pull. The request now waits
+  for the run under way and then runs what it did not cover; a request the
+  run covers still joins it.
 - `pushOnEnqueue`: a write enqueued inside the caller's own transaction (the writer's transaction nested in it — read, edit, write in one, the shape of a repository) never pushed: the debounce timer was created in the transaction's zone and its push ran there after the transaction was over, every statement failing against the closed transaction, silently. The timer is now created in the root zone (`EnqueuePushScheduler`).
 
 - **A pulled update no longer deletes the row's local child rows.** The pull

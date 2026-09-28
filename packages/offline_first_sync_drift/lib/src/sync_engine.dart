@@ -221,7 +221,12 @@ class SyncEngine<DB extends GeneratedDatabase>({
   /// progress, the caller joins the existing Future instead of launching
   /// a duplicate. Different kinds are always run concurrently and
   /// independently.
-  final Map<String, Future<SyncRunResult>> _kindRunFutures = {};
+  /// The run under way for each kind, with what it does: a request that
+  /// it covers joins it, one that asks for more waits and then runs the rest.
+  final Map<String, _KindRun> _kindRuns = {};
+
+  /// Numbers the runs, for [SyncRunStarted] and [SyncCompleted].
+  int _runIds = 0;
 
   /// Current full-resync Future.
   ///
@@ -247,7 +252,10 @@ class SyncEngine<DB extends GeneratedDatabase>({
       // Fire-and-forget: a run that fails has reported itself on [events].
       // Dropping the future turned every failed tick — each one, while the
       // device is offline — into an unhandled asynchronous error.
-      unawaited(sync().catchError((Object _) => const SyncStats()));
+      unawaited(
+        sync(trigger: SyncTrigger.auto)
+            .catchError((Object _) => const SyncStats()),
+      );
     });
   }
 
@@ -273,6 +281,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
     @Deprecated('Use pushKinds/pullKinds instead.') Set<String>? kinds,
     Set<String>? pushKinds,
     Set<String>? pullKinds,
+    SyncTrigger trigger = SyncTrigger.manual,
   }) async {
     if (kinds != null && (pushKinds != null || pullKinds != null)) {
       throw ArgumentError(
@@ -286,6 +295,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
     return (await _runSync(
       pushKinds: targetPushKinds,
       pullKinds: targetPullKinds,
+      trigger: trigger,
     )).stats;
   }
 
@@ -294,6 +304,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
     @Deprecated('Use pushKinds/pullKinds instead.') Set<String>? kinds,
     Set<String>? pushKinds,
     Set<String>? pullKinds,
+    SyncTrigger trigger = SyncTrigger.manual,
   }) async {
     if (kinds != null && (pushKinds != null || pullKinds != null)) {
       throw ArgumentError(
@@ -302,13 +313,18 @@ class SyncEngine<DB extends GeneratedDatabase>({
     }
     final targetPushKinds = pushKinds ?? kinds;
     final targetPullKinds = pullKinds ?? kinds;
-    return _runSync(pushKinds: targetPushKinds, pullKinds: targetPullKinds);
+    return _runSync(
+      pushKinds: targetPushKinds,
+      pullKinds: targetPullKinds,
+      trigger: trigger,
+    );
   }
 
   /// Core dispatch: full-resync gate → per-kind incremental.
   Future<SyncRunResult> _runSync({
     Set<String>? pushKinds,
     Set<String>? pullKinds,
+    SyncTrigger trigger = SyncTrigger.manual,
   }) async {
     _checkNotDisposed();
     await _ensureOutboxIndexes();
@@ -341,6 +357,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
         reason: FullResyncReason.scheduled,
         clearData: false,
         started: now,
+        trigger: trigger,
       );
     }
 
@@ -364,29 +381,73 @@ class SyncEngine<DB extends GeneratedDatabase>({
           ? <String>{kind}
           : <String>{};
 
-      if (!_kindRunFutures.containsKey(kind)) {
-        // Register a cleanup before storing so the entry is always removed
-        // when the run finishes, even if it throws.
-        late final Future<SyncRunResult> guarded;
-        guarded =
-            _doSyncRunForKind(
-              kind: kind,
-              pushKinds: pushForKind,
-              pullKinds: pullForKind,
-            ).whenComplete(() {
-              // Only remove if the map still holds this exact future, avoiding a
-              // race where a new run for the same kind has already been stored.
-              if (identical(_kindRunFutures[kind], guarded)) {
-                _kindRunFutures.remove(kind);
-              }
-            });
-        _kindRunFutures[kind] = guarded;
-      }
-      return _kindRunFutures[kind]!;
+      return _runForKind(
+        kind,
+        push: pushForKind.isNotEmpty,
+        pull: pullForKind.isNotEmpty,
+        trigger: trigger,
+      );
     }).toList();
 
     final results = await Future.wait(futures);
     return SyncRunResult.merge(results);
+  }
+
+  /// The run of [kind] a request gets: the one under way, when it does
+  /// what the request asks — a push while a push runs, a pull while a pull
+  /// runs — or a new one. A run that is under way but does less than asked
+  /// (the debounced push after a local write, while a wake asks for a pull)
+  /// used to be joined all the same, and the pull never happened; now the
+  /// request waits for it and then runs what it did not cover.
+  Future<SyncRunResult> _runForKind(
+    String kind, {
+    required bool push,
+    required bool pull,
+    required SyncTrigger trigger,
+  }) {
+    final inFlight = _kindRuns[kind];
+    if (inFlight == null) {
+      return _startKindRun(kind, push: push, pull: pull, trigger: trigger);
+    }
+    final covered = (!push || inFlight.push) && (!pull || inFlight.pull);
+    if (covered) return inFlight.future;
+    final missingPush = push && !inFlight.push;
+    final missingPull = pull && !inFlight.pull;
+    return inFlight.future.then((first) async {
+      final rest = await _runForKind(
+        kind,
+        push: missingPush,
+        pull: missingPull,
+        trigger: trigger,
+      );
+      return SyncRunResult.merge([first, rest]);
+    });
+  }
+
+  Future<SyncRunResult> _startKindRun(
+    String kind, {
+    required bool push,
+    required bool pull,
+    required SyncTrigger trigger,
+  }) {
+    // Register a cleanup before storing so the entry is always removed
+    // when the run finishes, even if it throws.
+    late final Future<SyncRunResult> guarded;
+    guarded =
+        _doSyncRunForKind(
+          kind: kind,
+          pushKinds: push ? {kind} : const {},
+          pullKinds: pull ? {kind} : const {},
+          trigger: trigger,
+        ).whenComplete(() {
+          // Only remove if the map still holds this exact run, avoiding a
+          // race where a new run for the same kind has already been stored.
+          if (identical(_kindRuns[kind]?.future, guarded)) {
+            _kindRuns.remove(kind);
+          }
+        });
+    _kindRuns[kind] = _KindRun(push: push, pull: pull, future: guarded);
+    return guarded;
   }
 
   /// Run push+pull for exactly one kind, without the full-resync gate.
@@ -394,8 +455,11 @@ class SyncEngine<DB extends GeneratedDatabase>({
     required String kind,
     required Set<String> pushKinds,
     required Set<String> pullKinds,
+    required SyncTrigger trigger,
   }) => _reportedRun(
     started: DateTime.now(),
+    runId: _runIds++,
+    trigger: trigger,
     kindsPushed: pushKinds,
     kindsPulled: pullKinds,
     failure: (e, st) => SyncOperationException(
@@ -415,6 +479,8 @@ class SyncEngine<DB extends GeneratedDatabase>({
   /// [SyncErrorEvent] naming the phase that failed, and a [SyncRunResult].
   Future<SyncRunResult> _reportedRun({
     required DateTime started,
+    required int runId,
+    required SyncTrigger trigger,
     required Set<String> kindsPushed,
     required Set<String> kindsPulled,
     required SyncOperationException Function(Object error, StackTrace st)
@@ -422,6 +488,16 @@ class SyncEngine<DB extends GeneratedDatabase>({
     required Future<void> Function(_Run run) steps,
   }) async {
     final run = _Run(_pushService, _pullService, _events);
+    final kinds = kindsPushed.union(kindsPulled);
+    _events.emit(
+      SyncRunStarted(
+        runId: runId,
+        kinds: kinds,
+        push: kindsPushed.isNotEmpty,
+        pull: kindsPulled.isNotEmpty,
+        trigger: trigger,
+      ),
+    );
 
     SyncErrorInfo? firstError;
     final sub = events.listen((event) {
@@ -442,6 +518,11 @@ class SyncEngine<DB extends GeneratedDatabase>({
           DateTime.now().difference(started),
           DateTime.now(),
           stats: stats,
+          runId: runId,
+          kinds: kinds,
+          push: kindsPushed.isNotEmpty,
+          pull: kindsPulled.isNotEmpty,
+          trigger: trigger,
         ),
       );
 
@@ -516,6 +597,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
     required FullResyncReason reason,
     required bool clearData,
     required DateTime started,
+    SyncTrigger trigger = SyncTrigger.manual,
   }) {
     if (_fullResyncFuture != null) return _fullResyncFuture!;
 
@@ -523,6 +605,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
       reason: reason,
       clearData: clearData,
       started: started,
+      trigger: trigger,
     );
     _fullResyncFuture = created;
     return created.whenComplete(() {
@@ -536,10 +619,13 @@ class SyncEngine<DB extends GeneratedDatabase>({
     required FullResyncReason reason,
     required bool clearData,
     required DateTime started,
+    required SyncTrigger trigger,
   }) {
     final allKinds = _tables.keys.toSet();
     return _reportedRun(
       started: started,
+      runId: _runIds++,
+      trigger: trigger,
       kindsPushed: allKinds,
       kindsPulled: allKinds,
       failure: (e, st) => SyncOperationException(
@@ -556,10 +642,10 @@ class SyncEngine<DB extends GeneratedDatabase>({
         // outbox and not acknowledged them yet. Pushing now would send those
         // a second time. No new one can start: `_runSync` joins this resync
         // instead.
-        while (_kindRunFutures.isNotEmpty) {
+        while (_kindRuns.isNotEmpty) {
           await Future.wait([
-            for (final kindRun in _kindRunFutures.values.toList())
-              kindRun.then<void>((_) {}, onError: (Object _) {}),
+            for (final kindRun in _kindRuns.values.toList())
+              kindRun.future.then<void>((_) {}, onError: (Object _) {}),
           ]);
         }
 
@@ -605,6 +691,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
       sync(
         pushKinds: {kind},
         pullKinds: const <String>{},
+        trigger: SyncTrigger.enqueue,
       ).catchError((Object _) => const SyncStats()),
     );
   }
@@ -655,3 +742,10 @@ class _Run {
     pulled = await _pullService.pullKinds(kinds);
   }
 }
+
+/// A run of one kind that is under way: what it does, and its future.
+final class const _KindRun({
+  required final bool push,
+  required final bool pull,
+  required final Future<SyncRunResult> future,
+});
