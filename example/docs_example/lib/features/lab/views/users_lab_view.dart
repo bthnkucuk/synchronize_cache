@@ -3,6 +3,7 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/model/demo_section.dart';
@@ -19,7 +20,7 @@ import 'package:super_sliver_list/super_sliver_list.dart';
 /// `/app/lab/users`: several users on one device, in a tab of its own in
 /// the demo's window — opened from the lab.
 final class UsersLabRoute extends AppRoute
-    with RequiresSignIn, DemoTab, DemoItemTab {
+    with RequiresSignIn, DemoTab, DemoItemTab, RouteSeo {
   @override
   DemoSection get section => DemoSection.lab;
 
@@ -31,6 +32,14 @@ final class UsersLabRoute extends AppRoute
 
   @override
   Uri toUri() => appLocation(DemoRouteId.usersLab);
+
+  @override
+  String get title => 'Users lab · Demo';
+
+  @override
+  String get description =>
+      'One device, several users: each has a database of their own, and '
+      'switching closes one and opens the other. Scenarios check it.';
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>

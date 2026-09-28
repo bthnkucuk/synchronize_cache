@@ -1,6 +1,7 @@
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/features/docs/data/docs_source.dart';
 import 'package:docs_example/features/docs/model/doc_page.dart';
+import 'package:flutter/foundation.dart';
 
 /// The pages, each read and parsed once, for everything that shows or
 /// indexes them: the sidebar, a page, the search index, a hit's anchor.
@@ -17,6 +18,12 @@ final class DocsLibrary {
   /// What pages there are, in the sidebar's order.
   Future<DocsManifest> manifest() => _manifest ??= _readManifest();
 
+  /// The list of pages once it has been read, `null` until then: for what
+  /// cannot wait for [manifest] — the title of a page in the browser's tab —
+  /// and listens for it to arrive instead.
+  ValueListenable<DocsManifest?> get loaded => _loaded;
+  final _loaded = ValueNotifier<DocsManifest?>(null);
+
   /// The page [slug], parsed.
   ///
   /// Parsed in a task of its own, after the read: when many pages are read
@@ -28,6 +35,7 @@ final class DocsLibrary {
   Future<DocsManifest> _readManifest() async {
     try {
       final manifest = await source.manifest();
+      _loaded.value = manifest;
       log(
         LogTopic.docs,
         '${manifest.pages.length} pages listed by ${source.origin}',

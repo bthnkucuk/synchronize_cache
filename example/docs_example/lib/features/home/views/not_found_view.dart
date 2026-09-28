@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
+import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/home/views/landing_view.dart';
 import 'package:docs_example/features/search/model/docs_search_query.dart';
@@ -14,7 +15,7 @@ import 'package:zenrouter/zenrouter.dart';
 /// A URL no pattern of the manifest matches. It keeps the URL — a refresh
 /// shows the same page, and the address bar says what was asked for — and
 /// shows it inside the site's frame, so the way out is one tap.
-final class NotFoundRoute extends AppRoute with RouteNotFound {
+final class NotFoundRoute extends AppRoute with RouteNotFound, RouteSeo {
   new(this.uri);
 
   /// What was asked for.
@@ -28,6 +29,21 @@ final class NotFoundRoute extends AppRoute with RouteNotFound {
 
   @override
   List<Object?> get props => [uri];
+
+  @override
+  String get title => 'Page not found';
+
+  @override
+  String get description =>
+      'Nothing lives at ${uri.path}: the address may be mistyped, or the '
+      'page may have moved.';
+
+  /// Not a page: a search engine that finds the URL leaves it out.
+  @override
+  String get robots => 'noindex';
+
+  @override
+  Uri? get canonicalUrl => null;
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>

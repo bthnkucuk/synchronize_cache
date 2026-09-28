@@ -5,6 +5,7 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/core/loadable.dart';
 import 'package:docs_example/core/message/message_toast.dart';
@@ -27,7 +28,7 @@ import 'package:super_sliver_list/super_sliver_list.dart';
 /// `/app/todos/:id`: one todo, in a tab of its own in the demo's window —
 /// opened from the list, closable, named after the todo as it changes.
 final class TodoDetailRoute extends AppRoute
-    with RequiresSignIn, DemoTab, DemoItemTab {
+    with RequiresSignIn, DemoTab, DemoItemTab, RouteSeo {
   new({required this.id});
 
   final String id;
@@ -53,6 +54,15 @@ final class TodoDetailRoute extends AppRoute
 
   @override
   Uri toUri() => appLocation(DemoRouteId.todo, pathParameters: {'id': id});
+
+  @override
+  String get title => 'Todo · Demo';
+
+  @override
+  String get description =>
+      "A todo of the demo, read from the device's database and synced "
+      'with the server: edit it offline, and its changes wait in the '
+      'outbox.';
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>

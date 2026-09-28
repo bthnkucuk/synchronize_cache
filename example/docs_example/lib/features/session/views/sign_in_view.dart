@@ -5,6 +5,7 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/rules/already_signed_in_rule.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
@@ -24,7 +25,8 @@ import 'package:zenrouter/zenrouter.dart';
 /// [AlreadySignedInRule], which knows it as a [SignInPage]. `next` is a
 /// query parameter, not part of the route's identity: the sign-in is one
 /// screen however many guarded URLs sent a visitor to it.
-final class SignInRoute extends AppRoute with RouteQueryParameters, SignInPage {
+final class SignInRoute extends AppRoute
+    with RouteQueryParameters, SignInPage, RouteSeo {
   new({String? next})
     : queryNotifier = ValueNotifier({
         if (next != null && next.isNotEmpty) nextKey: next,
@@ -44,6 +46,14 @@ final class SignInRoute extends AppRoute with RouteQueryParameters, SignInPage {
 
   @override
   Uri toUri() => appLocation(DemoRouteId.signIn, query: queries);
+
+  @override
+  String get title => 'Sign in · Demo';
+
+  @override
+  String get description =>
+      'Who is using this device? Every user of the demo has a database of '
+      'their own here and sees only their own todos and notes.';
 
   /// The route [next] names — or the first tab, for a `next` that is
   /// missing, unknown, or the sign-in itself.

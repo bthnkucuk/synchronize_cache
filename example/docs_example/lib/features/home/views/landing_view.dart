@@ -5,6 +5,7 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/core/links.dart';
 import 'package:docs_example/core/value_cubit.dart';
 import 'package:docs_example/design/design.dart';
@@ -32,12 +33,23 @@ final class HomeLayout extends AppRoute with RouteLayout<AppRoute> {
 }
 
 /// `/`: what the family of packages does.
-final class LandingRoute extends AppRoute {
+final class LandingRoute extends AppRoute with RouteSeo {
   @override
   Type? get layout => HomeLayout;
 
   @override
   Uri toUri() => appLocation(HomeRouteId.landing);
+
+  @override
+  String get title => Site.name;
+
+  /// The site's name and what it is — the title `web/index.html` has, so
+  /// the tab reads the same before the app runs and after.
+  @override
+  String get documentTitle => '${Site.name} — ${Site.tagline}';
+
+  @override
+  String get description => Site.description;
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>

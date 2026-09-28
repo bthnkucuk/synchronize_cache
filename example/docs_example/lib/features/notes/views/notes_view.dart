@@ -5,6 +5,7 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/core/loadable.dart';
 import 'package:docs_example/core/message/message_toast.dart';
@@ -24,12 +25,20 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
 /// `/app/notes`: the notes — the demo's second synced kind.
-final class NotesTab extends AppRoute with RequiresSignIn, DemoTab {
+final class NotesTab extends AppRoute with RequiresSignIn, DemoTab, RouteSeo {
   @override
   DemoSection get section => DemoSection.notes;
 
   @override
   Uri toUri() => appLocation(DemoRouteId.notes);
+
+  @override
+  String get title => 'Notes · Demo';
+
+  @override
+  String get description =>
+      "The demo's notes: kept in the device's database, synced with the "
+      "server, and found again with the device's own full-text search.";
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>

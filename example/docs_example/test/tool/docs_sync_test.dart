@@ -110,6 +110,75 @@ void main() {
     );
   });
 
+  group('a description', () {
+    test("is the front matter's, when the page has one", () {
+      expect(
+        descriptionOf(
+          '---\ntitle: vs Alternatives\ndescription: "Honest, and short."\n'
+          '---\n\n# vs Alternatives\n\nThe first paragraph.\n',
+        ),
+        'Honest, and short.',
+      );
+    });
+
+    test("else the tool's own for the page, when it has one", () {
+      expect(
+        descriptionOf('# Quick Start\n\nRun:\n', override: 'Install it.'),
+        'Install it.',
+      );
+      expect(descriptions.keys, contains('quick-start'));
+    });
+
+    test('else the first paragraph, as plain text on one line', () {
+      expect(
+        descriptionOf(
+          '---\nsidebar_position: 2\n---\n# Database and Tables\n\n'
+          'Guide to configuring a **Drift** database:\n`SyncColumns`, '
+          '[tables](x.md)  \nand migrations.\n\n## Next\n\nMore.\n',
+        ),
+        'Guide to configuring a Drift database: SyncColumns, tables and '
+        'migrations.',
+      );
+    });
+
+    test('drops a closing lead-in to a list, and skips a paragraph that is '
+        'nothing else', () {
+      expect(
+        descriptionOf(
+          '# SyncEngine\n\nSyncEngine is the central class. It manages:\n\n'
+          '- push\n',
+        ),
+        'SyncEngine is the central class.',
+      );
+      expect(
+        descriptionOf(
+          '# Quick Start\n\n## Installation\n\nRun:\n\n'
+          '```sh\nflutter pub get\n```\n\nThen it syncs.\n',
+        ),
+        'Then it syncs.',
+      );
+    });
+
+    test('is cut to 160 characters, and empty for a page with no '
+        'paragraph', () {
+      final long = descriptionOf('# T\n\n${'word ' * 60}\n');
+      expect(long.length, lessThanOrEqualTo(160));
+      expect(long, endsWith('…'));
+      expect(descriptionOf('# T\n\n```\ncode\n```\n'), isEmpty);
+    });
+
+    test('is written into the manifest for every page', () {
+      page(
+        'testing',
+        '---\nsidebar_position: 11\n---\n\n# Testing\n\nA guide to '
+            'testing.\n',
+      );
+      syncDocs(docs: docs, assets: assets);
+      final testing = manifestPages().firstWhere((p) => p['slug'] == 'testing');
+      expect(testing['description'], 'A guide to testing.');
+    });
+  });
+
   test("the app's copies are up to date with the repository's docs/", () {
     final report = syncDocs(
       docs: Directory('../../docs'),

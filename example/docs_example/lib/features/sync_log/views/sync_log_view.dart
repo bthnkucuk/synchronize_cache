@@ -5,6 +5,7 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/model/demo_section.dart';
@@ -20,12 +21,20 @@ import 'package:super_sliver_list/super_sliver_list.dart';
 
 /// `/app/sync-log`: what the sync of this session did, newest first — a
 /// pinned tab of the demo's window.
-final class SyncLogTab extends AppRoute with RequiresSignIn, DemoTab {
+final class SyncLogTab extends AppRoute with RequiresSignIn, DemoTab, RouteSeo {
   @override
   DemoSection get section => DemoSection.syncLog;
 
   @override
   Uri toUri() => appLocation(DemoRouteId.syncLog);
+
+  @override
+  String get title => 'Sync log · Demo';
+
+  @override
+  String get description =>
+      "What the demo's sync did on this device, newest first: every push, "
+      'pull and conflict of the signed-in user.';
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>

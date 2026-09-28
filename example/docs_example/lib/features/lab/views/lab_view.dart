@@ -5,6 +5,7 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/core/message/message_toast.dart';
 import 'package:docs_example/design/design.dart';
@@ -22,12 +23,20 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
 /// `/app/lab`: the experiments — a pinned tab of the demo's window.
-final class LabTab extends AppRoute with RequiresSignIn, DemoTab {
+final class LabTab extends AppRoute with RequiresSignIn, DemoTab, RouteSeo {
   @override
   DemoSection get section => DemoSection.lab;
 
   @override
   Uri toUri() => appLocation(DemoRouteId.lab);
+
+  @override
+  String get title => 'Lab · Demo';
+
+  @override
+  String get description =>
+      'Make the sync misbehave: arm an experiment, then use the demo '
+      'normally and watch the chips on each row and the sync panel.';
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>

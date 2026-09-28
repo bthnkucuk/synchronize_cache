@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <!--
     If you are serving your web app in a path other than the root, change the
@@ -18,9 +18,29 @@
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="offline_first_sync_drift: offline-first data sync for Dart and Flutter on drift — an outbox, field-level conflict resolution, full-text search and live wake-ups. Documentation and demo app.">
-  <meta property="og:title" content="offline_first_sync_drift">
-  <meta property="og:description" content="Read locally. Sync when ready. Offline-first data sync for Dart and Flutter.">
+
+  <!--
+    What a browser shows before the app runs, and all a link preview ever
+    reads: the crawlers behind a shared link's card run no JavaScript. It is
+    the landing page's title and description (`Site`, `LandingRoute`); once
+    the app runs, each page sets its own (`RouteSeoSync`) — the title, the
+    description, `og:*`, `twitter:*`, `robots` and the canonical link.
+
+    No canonical link here: every URL of the app is answered with this file,
+    and one written here would name every page the landing page.
+  -->
+  <title>offline_first_sync_drift — offline-first sync for Dart &amp; Flutter</title>
+  <meta name="description" content="Offline-first data sync for Dart and Flutter on drift: an outbox, field-level conflict resolution, full-text search and live wake-ups. Docs and a demo app.">
+  <meta property="og:site_name" content="offline_first_sync_drift">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="offline_first_sync_drift — offline-first sync for Dart &amp; Flutter">
+  <meta property="og:description" content="Offline-first data sync for Dart and Flutter on drift: an outbox, field-level conflict resolution, full-text search and live wake-ups. Docs and a demo app.">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="offline_first_sync_drift — offline-first sync for Dart &amp; Flutter">
+  <meta name="twitter:description" content="Offline-first data sync for Dart and Flutter on drift: an outbox, field-level conflict resolution, full-text search and live wake-ups. Docs and a demo app.">
+  <!-- The browser's own bar in the page's paper color (AppColors). -->
+  <meta name="theme-color" content="#F4EFE6" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#141414" media="(prefers-color-scheme: dark)">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
@@ -31,7 +51,6 @@
   <!-- Favicon -->
   <link rel="icon" type="image/png" href="favicon.png"/>
 
-  <title>offline_first_sync_drift — offline-first sync for Dart &amp; Flutter</title>
   <link rel="manifest" href="manifest.json">
 </head>
 <body>

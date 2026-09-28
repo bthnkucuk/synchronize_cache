@@ -5,6 +5,7 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/core/deferred_part.dart';
 import 'package:docs_example/core/links.dart';
 import 'package:docs_example/core/loadable.dart';
@@ -39,7 +40,7 @@ final class DocAnchorRequest {
 /// heading of the page on screen is the same route — navigation merges it
 /// into the one on the stack ([onUpdate]) and the page scrolls, instead of
 /// stacking a second copy of the page.
-final class DocsPageRoute extends AppRoute {
+final class DocsPageRoute extends AppRoute with RouteSeo {
   new({required this.slug, String? anchor})
     : anchor = signal(
         anchor == null || anchor.isEmpty ? null : DocAnchorRequest(anchor),
@@ -82,6 +83,56 @@ final class DocsPageRoute extends AppRoute {
 
   @override
   Type? get layout => DocsLayout;
+
+  /// The docs' list of pages, once it has been read: where a page's title
+  /// and description are ([DocsManifestEntry]). Until then the page reads
+  /// as the documentation, and a page the list does not have as a missing
+  /// one.
+  DocsManifest? get _listed => DI.docs.loaded.value;
+
+  @override
+  String get title {
+    final listed = _listed;
+    if (listed == null) return 'Documentation';
+    return listed[slug]?.title ?? 'Page not found';
+  }
+
+  @override
+  String get description {
+    final listed = _listed;
+    if (listed == null) return DocsIndexRoute.summary;
+    final page = listed[slug];
+    if (page == null) {
+      return 'There is no page "$slug" in the documentation of ${Site.name}.';
+    }
+    return page.description.isNotEmpty
+        ? page.description
+        : '${page.title}: a page of the documentation of ${Site.name}.';
+  }
+
+  @override
+  String get ogType => 'article';
+
+  bool get _missing => switch (_listed) {
+    final listed? => listed[slug] == null,
+    null => false,
+  };
+
+  /// A slug the docs do not have is a URL nobody should find.
+  @override
+  String? get robots => _missing ? 'noindex' : null;
+
+  @override
+  Uri? get canonicalUrl => _missing ? null : super.canonicalUrl;
+
+  /// The list of pages arriving re-titles the page: asked for here — the
+  /// library reads it once, whoever asks — for a page opened before
+  /// anything else read it.
+  @override
+  Listenable get seoUpdates {
+    unawaited(DI.docs.manifest().then((_) {}, onError: (Object _) {}));
+    return DI.docs.loaded;
+  }
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>

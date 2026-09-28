@@ -27,6 +27,26 @@ void main() {
       }
     });
 
+    test("every page's entry has a description, for its meta", () async {
+      final manifest = await AssetDocsSource().manifest();
+      for (final entry in manifest.pages) {
+        expect(entry.description, isNotEmpty, reason: entry.slug);
+        expect(entry.description.length, lessThanOrEqualTo(160));
+      }
+    });
+
+    test('a manifest written before there were descriptions reads them as '
+        'empty', () {
+      final entry = DocsManifestEntry.fromJson(const {
+        'slug': 'testing',
+        'title': 'Testing',
+        'order': 7,
+        'hash': 'f409ee86b93c8605',
+      });
+      expect(entry.description, isEmpty);
+      expect(DocsManifestEntry.fromJson(entry.toJson()), entry);
+    });
+
     test('a page it does not have is a DocsSourceException', () async {
       final source = AssetDocsSource(bundle: DocsTestBundle.load());
       await expectLater(

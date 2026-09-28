@@ -6,6 +6,7 @@ import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/overlay_route.dart';
+import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/core/loadable.dart';
 import 'package:docs_example/design/design.dart';
@@ -37,7 +38,7 @@ import 'package:zenrouter/zenrouter.dart';
 /// the browser's back, returns to the page it was opened on. `/docs/search`,
 /// where the search used to be a page, opens this palette too.
 final class SearchRoute extends AppRoute
-    with RouteQueryParameters, RouteOverlay {
+    with RouteQueryParameters, RouteOverlay, RouteSeo {
   new({Map<String, String> queries = const {}})
     : queryNotifier = ValueNotifier(queries) {
     queryNotifier.addListener(_remember);
@@ -113,6 +114,35 @@ final class SearchRoute extends AppRoute
     _discarded = true;
     super.onDiscard();
   }
+
+  /// `Search`, or what is searched for — `Search: cursor (newest first)`:
+  /// re-titled as it is typed ([RouteSeo.seoUpdates] follows the query).
+  @override
+  String get title {
+    final search = this.search;
+    if (search.isEmpty) return 'Search';
+    return 'Search: ${asDescription(search.text, max: 60)}${_order(search)}';
+  }
+
+  @override
+  String get description {
+    final search = this.search;
+    if (search.isEmpty) {
+      return 'Search every page of the documentation of ${Site.name}.';
+    }
+    return 'Pages of the documentation of ${Site.name} that match '
+        '"${search.text.trim()}"${_order(search)}.';
+  }
+
+  static String _order(DocsSearchQuery search) =>
+      search.sort == SearchSort.recency ? ' (newest first)' : '';
+
+  /// Search results are not pages to list: a search engine leaves them out.
+  @override
+  String get robots => 'noindex';
+
+  @override
+  Uri? get canonicalUrl => null;
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>

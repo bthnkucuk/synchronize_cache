@@ -5,6 +5,7 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/core/loadable.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/docs/cubit/docs_cubits.dart';
@@ -15,12 +16,24 @@ import 'package:flutter/material.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
 /// `/docs`: every page, in the sidebar's order.
-final class DocsIndexRoute extends AppRoute {
+final class DocsIndexRoute extends AppRoute with RouteSeo {
+  /// What the documentation is about — the index's own words over its list.
+  static const summary =
+      'How to keep a drift database in sync with a server, settle what two '
+      'devices changed at once, and search it all — from the first table '
+      'to the internals.';
+
   @override
   Type? get layout => DocsLayout;
 
   @override
   Uri toUri() => appLocation(DocsRouteId.overview);
+
+  @override
+  String get title => 'Documentation';
+
+  @override
+  String get description => summary;
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>
@@ -116,9 +129,6 @@ class _Head extends StatelessWidget {
   Widget build(BuildContext context) => const AppSectionHeader(
     eyebrow: 'Documentation',
     title: 'Every page',
-    subtitle:
-        'How to keep a drift database in sync with a server, settle what two '
-        'devices changed at once, and search it all — from the first table '
-        'to the internals.',
+    subtitle: DocsIndexRoute.summary,
   );
 }

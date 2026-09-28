@@ -2,11 +2,13 @@ import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
 import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/devtools_shortcut.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/theme/theme_mode_cubit.dart';
 import 'package:docs_example/core/message/toast_chrome.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/search/widgets/search_shortcuts.dart';
 import 'package:docs_example/features/shell/widgets/part_loading_stamp.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 /// The app's root — ire's `App`: a thin shell over `MaterialApp.router`.
@@ -29,7 +31,11 @@ final class const App({super.key}) extends StatelessWidget {
       child: BlocSignalBuilder<ThemeModeCubit, ThemeMode>(
         bloc: DI.themeMode,
         builder: (context, mode) => MaterialApp.router(
-          title: 'offline_first_sync_drift',
+          // On the web the document's title is the page's, set by
+          // `RouteSeoSync` at each navigation: without a title here Flutter
+          // builds no `Title` widget, and nothing else writes it. Elsewhere
+          // this names the app in the task switcher.
+          title: kIsWeb ? null : Site.name,
           theme: _light,
           darkTheme: _dark,
           themeMode: mode,

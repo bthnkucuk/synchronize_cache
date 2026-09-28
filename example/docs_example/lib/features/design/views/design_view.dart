@@ -4,6 +4,7 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/core/message/message.dart';
 import 'package:docs_example/core/message/message_sink.dart';
 import 'package:docs_example/design/gallery.dart';
@@ -14,12 +15,20 @@ import 'package:docs_example/features/home/views/landing_view.dart';
 import 'package:flutter/widgets.dart';
 
 /// `/design`: every component and token of the design system.
-final class DesignRoute extends AppRoute {
+final class DesignRoute extends AppRoute with RouteSeo {
   @override
   Type? get layout => HomeLayout;
 
   @override
   Uri toUri() => appLocation(DesignRouteId.gallery);
+
+  @override
+  String get title => 'Design system';
+
+  @override
+  String get description =>
+      'Hard Copy, the design system of this site: ink on paper and flat '
+      'sticker colors — every token and component, in every state.';
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>

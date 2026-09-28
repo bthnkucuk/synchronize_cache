@@ -6,6 +6,7 @@ final class DocsManifestEntry {
   const new({
     required this.slug,
     required this.title,
+    this.description = '',
     required this.label,
     required this.group,
     required this.order,
@@ -15,6 +16,7 @@ final class DocsManifestEntry {
   factory fromJson(Map<String, Object?> json) => DocsManifestEntry(
     slug: json['slug']! as String,
     title: json['title']! as String,
+    description: json['description'] as String? ?? '',
     label: json['label'] as String? ?? json['title']! as String,
     group: json['group'] as String? ?? '',
     order: json['order']! as int,
@@ -26,6 +28,12 @@ final class DocsManifestEntry {
 
   /// The page's first `#` heading.
   final String title;
+
+  /// What a search engine shows under the page's title: its front matter's
+  /// `description`, or its first paragraph, cut to 160 characters — written
+  /// by `tool/sync_docs.dart`. Empty in a manifest written before there was
+  /// one.
+  final String description;
 
   /// The short title the sidebar shows.
   final String label;
@@ -42,6 +50,7 @@ final class DocsManifestEntry {
   Map<String, Object?> toJson() => {
     'slug': slug,
     'title': title,
+    'description': description,
     'label': label,
     'group': group,
     'order': order,
@@ -53,13 +62,15 @@ final class DocsManifestEntry {
       other is DocsManifestEntry &&
       other.slug == slug &&
       other.title == title &&
+      other.description == description &&
       other.label == label &&
       other.group == group &&
       other.order == order &&
       other.hash == hash;
 
   @override
-  int get hashCode => Object.hash(slug, title, label, group, order, hash);
+  int get hashCode =>
+      Object.hash(slug, title, description, label, group, order, hash);
 
   @override
   String toString() => 'DocsManifestEntry($slug, #$order)';

@@ -1,6 +1,7 @@
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/rules/force_to_todos_rule.dart';
 import 'package:docs_example/features/shell/views/site_shell_view.dart';
 import 'package:flutter/widgets.dart';
@@ -65,9 +66,17 @@ final class DemoTabsLayout extends AppRoute with RouteLayout<AppRoute> {
 /// `/app`: the demo starts at its first tab — a redirect-only route, whose
 /// own rule comes after the app-wide ones. The first tab is made from its
 /// URL, which loads the demo's part ([ForceToTodosRule]).
-final class DemoIndexRoute extends AppRoute {
+final class DemoIndexRoute extends AppRoute with RouteSeo {
   @override
   Type? get layout => DemoLayout;
+
+  @override
+  String get title => 'Demo';
+
+  @override
+  String get description =>
+      'The demo app of ${Site.name}: todos and notes kept on the device, '
+      'synced with a server, and searched offline.';
 
   @override
   List<RedirectRule> get redirectRules => [

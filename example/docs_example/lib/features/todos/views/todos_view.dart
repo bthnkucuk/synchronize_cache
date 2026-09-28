@@ -5,6 +5,7 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/core/loadable.dart';
 import 'package:docs_example/core/message/message_toast.dart';
@@ -24,12 +25,21 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
 /// `/app/todos`: the first section of the demo — the todo list.
-final class TodosTab extends AppRoute with RequiresSignIn, DemoTab {
+final class TodosTab extends AppRoute with RequiresSignIn, DemoTab, RouteSeo {
   @override
   DemoSection get section => DemoSection.todos;
 
   @override
   Uri toUri() => appLocation(DemoRouteId.todos);
+
+  @override
+  String get title => 'Todos · Demo';
+
+  @override
+  String get description =>
+      "The demo's todos: written to the device's database first, queued "
+      'in the outbox, and synced with the server whenever it can be '
+      'reached.';
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>

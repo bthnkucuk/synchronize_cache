@@ -5,6 +5,7 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/model/demo_section.dart';
@@ -40,7 +41,7 @@ import 'package:zenrouter/zenrouter.dart';
 /// same results, as many pages of them as before. The tab's cubit reads the
 /// search from here and nowhere else.
 final class SearchTab extends AppRoute
-    with RequiresSignIn, DemoTab, RouteQueryParameters {
+    with RequiresSignIn, DemoTab, RouteQueryParameters, RouteSeo {
   new({Map<String, String> queries = const {}})
     : queryNotifier = ValueNotifier(queries);
 
@@ -72,6 +73,20 @@ final class SearchTab extends AppRoute
 
   @override
   DemoSection get section => DemoSection.search;
+
+  /// `Search · Demo`, or what is searched for — re-titled as it is typed.
+  @override
+  String get title {
+    final text = search.text.trim();
+    return text.isEmpty
+        ? 'Search · Demo'
+        : 'Search: ${asDescription(text, max: 60)} · Demo';
+  }
+
+  @override
+  String get description =>
+      "Full-text search over the demo's todos, notes, articles, quotes and "
+      "messages with search_engine, on the device's own database.";
 
   @override
   Uri toUri() => locationOf(queries);

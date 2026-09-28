@@ -6,6 +6,7 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/logs/cubit/log_facets_cubit.dart';
 import 'package:docs_example/features/logs/cubit/logs_cubit.dart';
@@ -42,7 +43,7 @@ export 'package:docs_example/features/logs/views/logs_layout.dart'
 /// through [showBeneath]. `/` focuses the page's search field while the
 /// page is on screen ([PageSearchField]).
 final class LogsRoute extends AppRoute
-    with RouteQueryParameters, PageSearchField {
+    with RouteQueryParameters, PageSearchField, RouteSeo {
   new({Map<String, String> queries = const {}})
     : queryNotifier = ValueNotifier(queries);
 
@@ -98,6 +99,17 @@ final class LogsRoute extends AppRoute
 
   @override
   Uri toUri() => appLocation(LogsRouteId.logs, query: queries);
+
+  /// What the log is — the page's own words under its title.
+  static const summary =
+      'Every line talker wrote on this device, kept in its database and '
+      'searched with search_engine — the engine the docs are searched with.';
+
+  @override
+  String get title => 'Log';
+
+  @override
+  String get description => summary;
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>
@@ -237,10 +249,7 @@ class _Head extends StatelessWidget {
             const AppSectionHeader(
               eyebrow: 'Log',
               title: 'What the app did',
-              subtitle:
-                  'Every line talker wrote on this device, kept in its '
-                  'database and searched with search_engine — the engine '
-                  'the docs are searched with.',
+              subtitle: LogsRoute.summary,
             ),
             const SizedBox(height: AppTokens.spaceSm),
             Row(

@@ -4,6 +4,7 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/core/deferred_part.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/views/demo_layout.dart';
@@ -21,7 +22,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 /// Like the not-found page it keeps the URL that was asked for — the
 /// address bar says what did not open, and a refresh tries again — and it
 /// stands in the section that URL opens in.
-final class PartFailedRoute extends AppRoute {
+final class PartFailedRoute extends AppRoute with RouteSeo {
   new({required this.uri, required this.failure});
 
   /// What was asked for.
@@ -43,6 +44,21 @@ final class PartFailedRoute extends AppRoute {
 
   @override
   List<Object?> get props => [uri];
+
+  @override
+  String get title => 'Download failed';
+
+  @override
+  String get description =>
+      '${failure.localized} The connection may be down, or the site was '
+      'updated while this page was open.';
+
+  /// Not the page that was asked for: nothing a search engine should list.
+  @override
+  String get robots => 'noindex';
+
+  @override
+  Uri? get canonicalUrl => null;
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>

@@ -5,6 +5,7 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/model/demo_section.dart';
@@ -31,7 +32,7 @@ import 'package:super_sliver_list/super_sliver_list.dart';
 /// `/app/lab/search`: the Search lab, in a tab of its own in the demo's
 /// window — opened from the lab.
 final class SearchLabRoute extends AppRoute
-    with RequiresSignIn, DemoTab, DemoItemTab {
+    with RequiresSignIn, DemoTab, DemoItemTab, RouteSeo {
   @override
   DemoSection get section => DemoSection.lab;
 
@@ -43,6 +44,15 @@ final class SearchLabRoute extends AppRoute
 
   @override
   Uri toUri() => appLocation(DemoRouteId.searchLab);
+
+  @override
+  String get title => 'Search lab · Demo';
+
+  @override
+  String get description =>
+      'The search index against what it has to survive: an old row pulled '
+      'late, a poisoned row, a failed attachment, a delete from another '
+      'device.';
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>

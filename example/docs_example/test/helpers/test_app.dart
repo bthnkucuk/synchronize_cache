@@ -7,6 +7,7 @@ import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/sticky_query.dart';
 import 'package:docs_example/config/theme/theme_mode_cubit.dart';
 import 'package:docs_example/core/device.dart';
+import 'package:docs_example/core/seo/meta_sink.dart';
 import 'package:docs_example/database/database.dart';
 import 'package:docs_example/database/device_database.dart';
 import 'package:docs_example/database/device_search.dart';
@@ -51,7 +52,9 @@ enum TestScreen {
 /// `drive(tester, docsIndex.start())`, or `search.start()` for the log
 /// alone. The log is kept — in the app's own device database — from
 /// [pump] on.
-/// The devtools are off, as in a run without `ZENROUTER_DEVTOOLS`.
+/// The devtools are off, as in a run without `ZENROUTER_DEVTOOLS`. The
+/// document's tags go to [meta] — nowhere, as off the web, unless a test
+/// wants to read them.
 final class TestApp {
   new({
     required DocsTestBundle bundle,
@@ -59,6 +62,7 @@ final class TestApp {
     this.device = const Device('A'),
     this.signedIn,
     ThemeMode themeMode = ThemeMode.light,
+    this.meta,
   }) {
     deviceDb = DeviceDatabase(NativeDatabase.memory());
     settings = DeviceSettings(deviceDb);
@@ -92,6 +96,9 @@ final class TestApp {
 
   /// Who was signed in when the app last ran — signed in again at startup.
   final String? signedIn;
+
+  /// Where the document's tags go; nowhere when `null`.
+  final MetaSink? meta;
 
   final backend = FakeBackend();
   late final DeviceDatabase deviceDb;
@@ -150,6 +157,7 @@ final class TestApp {
       search: search,
       logs: logs,
       docsIndex: docsIndex,
+      meta: meta,
     );
     // The demo's session, registered before the demo asks for it — and
     // makes one of its own, against the real backend.

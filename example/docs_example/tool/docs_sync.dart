@@ -9,6 +9,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:docs_example/core/seo/description.dart';
+import 'package:markdown/markdown.dart' as md;
 
 /// Where a page is listed: its group in the sidebar and its short title.
 ///
@@ -40,6 +42,17 @@ const sidebar = <String, ({String group, String label})>{
 
 /// The groups, in the order the sidebar shows them.
 const groups = ['Getting Started', 'Guides', 'Deep Dive', 'Reference'];
+
+/// What a search engine shows under a page's title, for the pages whose
+/// first paragraph does not say what they are about — the quick start opens
+/// with "Run:" over an install command. A page's own front matter
+/// (`description:`) comes first, and these come before the first paragraph.
+const descriptions = <String, String>{
+  'quick-start':
+      'Install offline_first_sync_drift, add sync columns to a drift table, '
+      'register it with a SyncEngine over REST, then read, write and sync '
+      'offline-first.',
+};
 
 /// Pages of `docs/` the site does not show.
 ///
@@ -103,6 +116,7 @@ SyncReport syncDocs({
         slug: slug,
         source: source,
         title: _titleOf(source) ?? slug,
+        description: descriptionOf(source, override: descriptions[slug]),
         label: place.label,
         group: place.group,
         position: _sidebarPosition(source),
@@ -124,6 +138,7 @@ SyncReport syncDocs({
         {
           'slug': page.slug,
           'title': page.title,
+          'description': page.description,
           'label': page.label,
           'group': page.group,
           'order': order,
@@ -181,23 +196,94 @@ String? _titleOf(String source) {
 /// `sidebar_position` from the front matter; a page without one comes
 /// after those that have one.
 int _sidebarPosition(String source) {
-  final frontMatter = RegExp(r'^---\r?\n([\s\S]*?)\r?\n---')
-      .firstMatch(source)
-      ?.group(1);
-  final value = frontMatter == null
-      ? null
-      : RegExp(
-          r'^sidebar_position:\s*(\d+)\s*$',
-          multiLine: true,
-        ).firstMatch(frontMatter)?.group(1);
-  return value == null ? 1 << 30 : int.parse(value);
+  final value = _frontMatterValue(source, 'sidebar_position');
+  return int.tryParse(value ?? '') ?? 1 << 30;
 }
+
+/// What a search engine shows under the page's title, at most
+/// [maxDescriptionLength] characters ([asDescription]): the front matter's
+/// `description:`, else [override], else the first paragraph that says what
+/// the page is about.
+///
+/// A paragraph that ends by introducing what follows — "It manages:" over a
+/// list — keeps its sentences before that one; a paragraph that is nothing
+/// but such a lead-in ("Run:") is passed over for the next.
+String descriptionOf(String source, {String? override}) {
+  final own = _frontMatterValue(source, 'description');
+  if (own != null && own.isNotEmpty) return asDescription(_unquoted(own));
+  if (override != null) return asDescription(override);
+  final nodes = md.Document(
+    extensionSet: md.ExtensionSet.gitHubFlavored,
+    encodeHtml: false,
+  ).parseLines(_withoutFrontMatter(source).split(_lineBreak));
+  for (final node in nodes) {
+    if (node is! md.Element || node.tag != 'p') continue;
+    final sentences = _sentences(_plainText(node));
+    while (sentences.isNotEmpty && sentences.last.endsWith(':')) {
+      sentences.removeLast();
+    }
+    if (sentences.isNotEmpty) return asDescription(sentences.join(' '));
+  }
+  return '';
+}
+
+/// The value of [key] in the page's front matter, trimmed; `null` without.
+String? _frontMatterValue(String source, String key) {
+  final frontMatter = _frontMatter.firstMatch(source)?.group(1);
+  if (frontMatter == null) return null;
+  return RegExp(
+    '^${RegExp.escape(key)}:[ \\t]*(.*?)[ \\t]*\$',
+    multiLine: true,
+  ).firstMatch(frontMatter)?.group(1);
+}
+
+final _frontMatter = RegExp(r'^---\r?\n([\s\S]*?)\r?\n---');
+
+/// [source] without its front matter — as the app renders it.
+String _withoutFrontMatter(String source) {
+  final match = RegExp(r'^---\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)')
+      .firstMatch(source);
+  return match == null ? source : source.substring(match.end);
+}
+
+final _lineBreak = RegExp(r'(\r?\n)|(\r)');
+
+/// A YAML scalar written in quotes, without them.
+String _unquoted(String value) {
+  if (value.length >= 2 &&
+      (value.startsWith('"') && value.endsWith('"') ||
+          value.startsWith("'") && value.endsWith("'"))) {
+    return value.substring(1, value.length - 1);
+  }
+  return value;
+}
+
+/// [node]'s text, a line break (`<br>`) read as a space.
+String _plainText(md.Node node) => switch (node) {
+  md.Element(tag: 'br') => ' ',
+  md.Element(:final children) => [
+    for (final child in children ?? const <md.Node>[]) _plainText(child),
+  ].join(),
+  _ => node.textContent,
+};
+
+/// [text]'s sentences: its white space collapsed, cut after a `.`, `!`, `?`
+/// or `:` followed by a space.
+List<String> _sentences(String text) => [
+  for (final sentence
+      in text
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim()
+          .split(RegExp(r'(?<=[.!?:])\s+')))
+    if (sentence.isNotEmpty) sentence,
+];
 
 final class _Page {
   const new({
     required this.slug,
     required this.source,
     required this.title,
+    required this.description,
     required this.label,
     required this.group,
     required this.position,
@@ -207,6 +293,7 @@ final class _Page {
   final String slug;
   final String source;
   final String title;
+  final String description;
   final String label;
   final String group;
   final int position;

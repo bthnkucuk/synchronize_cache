@@ -73,10 +73,29 @@ Serve the part files next to `main.dart.js` — the static server above does.
 A native build has everything in its binary and loads it all before its
 first frame.
 
+Every page has a title and a description of its own — `Quick Start ·
+offline_first_sync_drift` — with Open Graph and Twitter tags, a canonical
+link, and `noindex` for a URL nobody knows and for a search: a page route
+says them (`RouteSeo`, `lib/config/router/route_seo.dart`) and
+`RouteSeoSync` writes the page on screen's into `document.title` and the
+document's head at each navigation. `web/index.html` says what the landing
+page says, for what reads the file without running the app — a shared
+link's preview among them. `web/robots.txt` keeps crawlers out of the demo,
+the log and the search. A sitemap needs the URL the site is served at:
+
+```sh
+fvm dart run tool/sitemap.dart --origin https://example.org/   # after the build
+```
+
+writes `build/web/sitemap.xml` (the landing page, the docs' index and every
+page of the docs) and its `Sitemap:` line into `build/web/robots.txt`.
+
 ## The docs
 
 The pages are the repository's `docs/*.md`, copied into `assets/docs/` with a
-`manifest.json` (slug, title, sidebar label and group, order, hash):
+`manifest.json` (slug, title, description, sidebar label and group, order,
+hash — the description is the page's front matter's, or its first
+paragraph, cut to 160 characters, for its meta tags):
 
 ```sh
 fvm dart run tool/sync_docs.dart          # write the copies

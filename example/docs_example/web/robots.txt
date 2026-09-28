@@ -1,0 +1,18 @@
+# What a crawler may read of the site: the landing page and the docs.
+#
+# The demo app (/app) and the log (/logs) are the app's own screens, with
+# the data of whoever uses them, and a search (/search, and /docs/search, its
+# old address) is results, not a page. A rule matches the start of a path, so
+# the searches end with `$` or a query: /docs/search-engine is a page of the
+# docs.
+#
+# `fvm dart run tool/sitemap.dart --origin <where the site is served>` writes
+# the build's sitemap.xml and adds its `Sitemap:` line here, in the build.
+
+User-agent: *
+Disallow: /app
+Disallow: /logs
+Disallow: /search$
+Disallow: /search?
+Disallow: /docs/search$
+Disallow: /docs/search?

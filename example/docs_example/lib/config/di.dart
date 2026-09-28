@@ -2,10 +2,13 @@ import 'dart:async';
 
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/route_seo_sync.dart';
 import 'package:docs_example/config/theme/theme_mode_cubit.dart';
 import 'package:docs_example/core/device.dart';
 import 'package:docs_example/core/logging/log_store_observer.dart';
 import 'package:docs_example/core/logging/logging.dart';
+import 'package:docs_example/core/seo/meta_sink.dart';
+import 'package:docs_example/core/seo/platform_meta_sink.dart';
 import 'package:docs_example/database/device_database.dart';
 import 'package:docs_example/database/device_search.dart';
 import 'package:docs_example/design/design.dart';
@@ -75,8 +78,10 @@ DeviceSearch deviceSearch(DeviceDatabase db, DocsLibrary docs) => DeviceSearch(
 );
 
 /// Registers the app's services — and, last, the coordinator, whose routes
-/// and rules read them. Tests call this with in-memory databases and a
-/// backend that lives in memory.
+/// and rules read them, and what keeps the document's title and head in
+/// step with the page on screen ([RouteSeoSync]; its tags go to [meta],
+/// the document's head in a browser by default). Tests call this with
+/// in-memory databases and a backend that lives in memory.
 void registerDependencies({
   required Device device,
   required DeviceDatabase deviceDb,
@@ -86,6 +91,7 @@ void registerDependencies({
   required DeviceSearch search,
   required LogStore logs,
   required DocsIndex docsIndex,
+  MetaSink? meta,
 }) {
   if (DI.isRegistered<LogStoreObserver>()) DI<LogStoreObserver>().attach(logs);
   DI
@@ -103,6 +109,10 @@ void registerDependencies({
     ..registerSingleton<DemoWindowCubit>(DemoWindowCubit())
     ..registerSingleton<DemoDrafts>(DemoDrafts())
     ..registerSingleton<AppCoordinator>(AppCoordinator());
+  DI.registerSingleton<RouteSeoSync>(
+    RouteSeoSync(coordinator: DI.coordinator, sink: meta ?? platformMetaSink())
+      ..start(),
+  );
 }
 
 /// Loads every part of the app that the web build downloads on demand —
@@ -165,6 +175,8 @@ Future<void> closeDependencies() async {
   await DI.demoWindow.close();
   await DI.drafts.close();
   await DI<DeviceDatabase>().close();
+  DI<RouteSeoSync>().dispose();
+  await DI.unregister<RouteSeoSync>();
   await DI.unregister<AppCoordinator>();
   await DI.unregister<DemoDrafts>();
   await DI.unregister<DemoWindowCubit>();
