@@ -6,6 +6,7 @@ import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/rules/already_signed_in_rule.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
+import 'package:docs_example/config/router/tabs_path.dart';
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/core/logging/talker_route_observer.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
@@ -91,6 +92,17 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
     addListener(_logNavigation);
   }
 
+  /// Typed URLs of the app, without building a route.
+  static const location = AppLocations();
+
+  /// The demo's window has a path of its own kind, its tabs
+  /// ([TabsPath]); zenrouter finds the builder of a path by its key.
+  @override
+  void init() {
+    super.init();
+    defineLayoutBuilder(TabsPath.key, TabsPathView.builder);
+  }
+
   @override
   Iterable<RouteModule<AppRoute>> defineModules() => [AppRouteModule(this)];
 
@@ -101,6 +113,17 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
   /// A URL no pattern of the manifest matches.
   @override
   AppRoute notFoundRoute(Uri uri) => NotFoundRoute(uri);
+
+  /// A URL read back by state restoration, which cannot wait: the module's
+  /// bindings answer at once — none of them loads a deferred library —
+  /// where [parseRouteFromUri], composed over modules, is always a future
+  /// (zenrouter's default casts that future to a route, and a restored
+  /// stack of this app would throw).
+  @override
+  RouteUriParserSync<AppRoute> get parseRouteFromUriSync =>
+      (uri) =>
+          (module.routeBindings.resolve(uri) as AppRoute?) ??
+          notFoundRoute(uri);
 
   /// ire's one route observer: sheets opening and closing. Screens are
   /// logged by their URL instead ([_logNavigation]).
@@ -125,8 +148,17 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
   /// The section the navigation shows as selected.
   AppSection get section => AppSection.values[module.sections.activeIndex];
 
+  AppSection _beforeDemo = AppSection.home;
+
+  /// The section of the site the reader was in before the demo — where the
+  /// demo window's close button goes back to. Home when the demo was the
+  /// first thing they opened.
+  AppSection get sectionBeforeDemo => _beforeDemo;
+
   /// Opens [section] where it was left — or at its start, when it is the
-  /// section on screen already, the way a second tap on a tab does.
+  /// section on screen already, the way a second tap on a tab does, or when
+  /// it was left on a URL nobody knew (a 404 is not a place to come back
+  /// to).
   ///
   /// As a link to the route does ([openLink]): the demo's start is its
   /// first tab, which closes a todo left over the tabs. A new browser
@@ -141,7 +173,9 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
     };
     final showing = module.sections.activeIndex == section.index;
     final target = showing ? null : _deepestActive(path);
-    return openLink(target ?? section.start());
+    return openLink(
+      target == null || target is RouteNotFound ? section.start() : target,
+    );
   }
 
   /// What [path] shows: its top route, or — when that is a layout, like the
@@ -231,6 +265,7 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> {
     final commit = lastNavigationCommit;
     if (commit == null || commit.revision == _loggedRevision) return;
     _loggedRevision = commit.revision;
+    if (section != AppSection.demo) _beforeDemo = section;
     if (!commit.uriChanged) return;
     final inPlace =
         commit.historyIntent == NavigationHistoryIntent.replace &&

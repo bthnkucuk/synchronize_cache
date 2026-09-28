@@ -1,16 +1,30 @@
+import 'dart:async';
+
+import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
+import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
-import 'package:docs_example/config/router/stacked_route.dart';
-import 'package:docs_example/features/demo/model/demo_feature.dart';
-import 'package:docs_example/features/demo/views/demo_view.dart';
-import 'package:docs_example/features/demo/widgets/coming_next_view.dart';
-import 'package:docs_example/features/notes/views/notes_view.dart';
-import 'package:flutter/widgets.dart';
+import 'package:docs_example/core/loadable.dart';
+import 'package:docs_example/core/message/message_toast.dart';
+import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/model/demo_section.dart';
+import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
+import 'package:docs_example/features/demo/widgets/demo_page_header.dart';
+import 'package:docs_example/features/notes/cubit/note_cubit.dart';
+import 'package:docs_example/features/notes/model/note.dart';
+import 'package:docs_example/features/notes/views/note_delete_dialog_view.dart';
+import 'package:docs_example/features/notes/views/note_edit_sheet_view.dart';
+import 'package:docs_example/features/session/data/session.dart';
+import 'package:docs_example/features/sync/widgets/sync_state_chip.dart';
+import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:super_sliver_list/super_sliver_list.dart';
 
-/// `/app/notes/:id`: one note, pushed over the notes tab.
-final class NoteDetailRoute extends AppRoute with RequiresSignIn, StackedRoute {
+/// `/app/notes/:id`: one note, in a tab of its own in the demo's window.
+final class NoteDetailRoute extends AppRoute
+    with RequiresSignIn, DemoTab, DemoItemTab {
   new({required this.id});
 
   final String id;
@@ -19,10 +33,20 @@ final class NoteDetailRoute extends AppRoute with RequiresSignIn, StackedRoute {
   List<Object?> get props => [id];
 
   @override
-  AppRoute get parent => NotesTab();
+  DemoSection get section => DemoSection.notes;
 
   @override
-  Type? get layout => DemoLayout;
+  IconData get tabIcon => LucideIcons.notebookPen;
+
+  @override
+  String get tabLabel => 'Note';
+
+  @override
+  Stream<String?> watchLabel(Session session) =>
+      session.notes.watchById(id).map((note) => note?.title);
+
+  @override
+  Uri get closeLocation => AppCoordinator.location.noteClose(id);
 
   @override
   Uri toUri() => appLocation(DemoRouteId.note, pathParameters: {'id': id});
@@ -32,14 +56,225 @@ final class NoteDetailRoute extends AppRoute with RequiresSignIn, StackedRoute {
       NoteDetailView(id: id);
 }
 
-/// What the page will be — ported from todo_advanced in the next phase; for
-/// now it says so.
+/// One note: its body, pinned or not, where it stands with the server, and
+/// the text of its attachment — the document that never travelled with the
+/// note: the sync carried its address, and it is downloaded here the way
+/// the search engine downloads it to index it.
 final class NoteDetailView extends StatelessWidget {
   const new({super.key, required this.id});
 
   final String id;
 
   @override
-  Widget build(BuildContext context) =>
-      const ComingNextView(feature: DemoFeature.note);
+  Widget build(BuildContext context) {
+    final session = DI.session.value.session;
+    if (session == null) return const SizedBox.shrink();
+    return BlocSignalProvider<NoteCubit>(
+      create: (_) =>
+          NoteCubit(session.notes, id: id, downloads: session.downloads),
+      child: BlocSignalConsumer<NoteCubit, NoteState>(
+        listenWhen: (previous, current) =>
+            current.message != null && current.message != previous.message,
+        listener: (context, state) {
+          state.message?.showToast(context);
+          context.read<NoteCubit>().clearMessage();
+        },
+        builder: (context, state) => switch (state.note) {
+          Loading() => const Center(child: CircularProgressIndicator()),
+          LoadFailed(:final error) => AppEmptyState.error(
+            title: 'Could not read this note',
+            message: '$error',
+          ),
+          Loaded(value: null) => _Gone(id: id),
+          Loaded(value: final note?) => _NotePage(
+            note: note,
+            attachment: state.attachment,
+            session: session,
+          ),
+        },
+      ),
+    );
+  }
+}
+
+class _Gone extends StatelessWidget {
+  const new({required this.id});
+
+  final String id;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: .stretch,
+    children: [
+      const DemoPageHeader(title: 'Note', section: DemoSection.notes),
+      Expanded(
+        child: AppEmptyState(
+          icon: LucideIcons.searchX,
+          title: 'This note is not on this device',
+          message:
+              'It was deleted, or it never reached this device. A sync '
+              'brings what the server has.',
+          action: OutlinedButton(
+            onPressed: () => unawaited(DemoTabs.close(NoteDetailRoute(id: id))),
+            child: const Text('Close tab'),
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
+class _NotePage extends StatelessWidget {
+  const new({
+    required this.note,
+    required this.attachment,
+    required this.session,
+  });
+
+  final Note note;
+  final Loadable<String>? attachment;
+  final Session session;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = AppColors.of(context);
+    final body = note.body;
+    final cubit = context.read<NoteCubit>();
+    final coordinator = DI.coordinator;
+    return Column(
+      crossAxisAlignment: .stretch,
+      children: [
+        DemoPageHeader(
+          title: note.title,
+          section: DemoSection.notes,
+          actions: [
+            IconButton(
+              tooltip: note.pinned ? 'Unpin' : 'Pin',
+              icon: Icon(note.pinned ? LucideIcons.pinOff : LucideIcons.pin),
+              onPressed: () => unawaited(cubit.togglePinned(note)),
+            ),
+            IconButton(
+              tooltip: 'Edit',
+              icon: const Icon(LucideIcons.pencil),
+              onPressed: () =>
+                  unawaited(coordinator.push(NoteEditSheetRoute(id: note.id))),
+            ),
+            IconButton(
+              tooltip: 'Delete',
+              icon: const Icon(LucideIcons.trash2),
+              onPressed: () => unawaited(
+                coordinator.push(NoteDeleteDialogRoute(id: note.id)),
+              ),
+            ),
+          ],
+        ),
+        Expanded(
+          child: SuperListView(
+            padding: const .fromLTRB(
+              AppTokens.spaceMd,
+              AppTokens.spaceMd,
+              AppTokens.spaceMd,
+              AppTokens.spaceLg,
+            ),
+            children: [
+              Wrap(
+                spacing: AppTokens.spaceSm,
+                runSpacing: AppTokens.spaceSm,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  SyncStateChip(
+                    store: session.sync.itemStates,
+                    kind: 'notes',
+                    id: note.id,
+                    dense: false,
+                  ),
+                  if (note.pinned)
+                    const AppStamp('Pinned', tone: AppTone.accent),
+                ],
+              ),
+              const SizedBox(height: AppTokens.spaceMd),
+              SelectableText(
+                body == null || body.isEmpty ? 'No body.' : body,
+                style: body == null || body.isEmpty
+                    ? theme.textTheme.bodyLarge?.copyWith(
+                        color: colors.inkMuted,
+                      )
+                    : AppTypography.of(context).prose,
+              ),
+              const SizedBox(height: AppTokens.spaceLg),
+              _Attachment(note: note, attachment: attachment),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// The attachment of a note: none, its text being downloaded, the text,
+/// or why it could not be — the note stays searchable by its title either
+/// way.
+class _Attachment extends StatelessWidget {
+  const new({required this.note, required this.attachment});
+
+  final Note note;
+  final Loadable<String>? attachment;
+
+  @override
+  Widget build(BuildContext context) {
+    final retry = OutlinedButton.icon(
+      onPressed: () =>
+          unawaited(context.read<NoteCubit>().downloadAttachment()),
+      icon: const Icon(LucideIcons.rotateCw),
+      label: const Text('Download again'),
+    );
+    return switch (attachment) {
+      null => const AppCallout(
+        icon: LucideIcons.paperclip,
+        title: 'No attachment',
+        child: Text(
+          "The Search lab's attachment card puts a document behind a note: "
+          'only its address syncs, and the text is downloaded — by this '
+          'page, and by the search engine to index it.',
+        ),
+      ),
+      Loading() => const AppCallout(
+        tone: AppTone.info,
+        icon: LucideIcons.paperclip,
+        title: 'Attachment',
+        child: Text('Downloading its text…'),
+      ),
+      Loaded(value: final text) => AppCallout(
+        tone: AppTone.info,
+        icon: LucideIcons.paperclip,
+        title: 'Attachment',
+        child: Column(
+          crossAxisAlignment: .start,
+          children: [
+            SelectableText(text.isEmpty ? '(empty)' : text),
+            const SizedBox(height: AppTokens.spaceSm),
+            Text(
+              'This text never travelled with the note: the sync carried '
+              'its address (${note.attachmentUrl}).',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+        ),
+      ),
+      LoadFailed(:final error) => AppCallout(
+        tone: AppTone.caution,
+        icon: LucideIcons.paperclip,
+        title: 'The attachment could not be downloaded',
+        child: Column(
+          crossAxisAlignment: .start,
+          children: [
+            Text('$error'),
+            const SizedBox(height: AppTokens.spaceSm),
+            retry,
+          ],
+        ),
+      ),
+    };
+  }
 }

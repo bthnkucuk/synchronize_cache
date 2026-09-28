@@ -3,6 +3,8 @@ import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/config/router/stacked_route.dart';
+import 'package:docs_example/features/demo/model/demo_section.dart';
+import 'package:docs_example/features/demo/views/close_tab_dialog_view.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/lab/views/lab_view.dart';
@@ -14,6 +16,7 @@ import 'package:docs_example/features/notes/views/notes_view.dart';
 import 'package:docs_example/features/search/views/search_tab_view.dart';
 import 'package:docs_example/features/session/views/another_user_sheet_view.dart';
 import 'package:docs_example/features/session/views/forget_user_dialog_view.dart';
+import 'package:docs_example/features/session/views/user_sheet_view.dart';
 import 'package:docs_example/features/sync_log/views/sync_log_view.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
@@ -28,9 +31,9 @@ void main() {
   setUp(() => coordinator = AppCoordinator());
   tearDown(() => coordinator.dispose());
 
-  test("the tabs are the tabs' layout's, in the manifest's order, and need "
-      'somebody signed in', () {
-    final tabs = coordinator.module.demoTabs.stack;
+  test("the sections are the window's pinned tabs, in the manifest's order, "
+      'and need somebody signed in', () {
+    final tabs = coordinator.module.demoTabs.pinned;
     expect(tabs, [TodosTab(), NotesTab(), SearchTab(), LabTab(), SyncLogTab()]);
     expect(tabs.map((tab) => tab.toUri().path), [
       for (final id in demoTabIds) appLocation(id).path,
@@ -38,8 +41,9 @@ void main() {
     for (final tab in tabs) {
       expect(tab.layout, DemoTabsLayout, reason: '$tab');
       expect(tab, isA<RequiresSignIn>(), reason: '$tab');
-      // Opened from its URL, a tab closes what lies over the tabs.
+      // Opened from its URL, a tab closes what lies over the window.
       expect(tab, isA<DemoTab>(), reason: '$tab');
+      expect(tab, isNot(isA<DemoItemTab>()), reason: '$tab');
       expect(
         (tab as DemoTab).deeplinkStrategy,
         DeeplinkStrategy.custom,
@@ -48,16 +52,43 @@ void main() {
     }
   });
 
-  test('a page, a sheet or a dialog over a tab names its tab, lies on the '
+  test('an item opens in a closable tab of its own: on the window, in its '
+      'section, needing somebody signed in', () {
+    final items = <AppRoute, DemoSection>{
+      TodoDetailRoute(id: '1'): DemoSection.todos,
+      NoteDetailRoute(id: '1'): DemoSection.notes,
+      SyncLabRoute(): DemoSection.lab,
+      SearchLabRoute(): DemoSection.lab,
+      UsersLabRoute(): DemoSection.lab,
+    };
+    for (final MapEntry(key: route, value: section) in items.entries) {
+      expect(route, isA<DemoItemTab>(), reason: '$route');
+      expect((route as DemoItemTab).section, section, reason: '$route');
+      expect(route.layout, DemoTabsLayout, reason: '$route');
+      expect(route.deeplinkStrategy, DeeplinkStrategy.custom);
+      expect(route, isA<RequiresSignIn>(), reason: '$route');
+    }
+    // Only a todo and a note hold unsaved edits, and ask before closing.
+    expect(
+      TodoDetailRoute(id: '1').closeLocation.toString(),
+      '/app/todos/1/close',
+    );
+    expect(
+      NoteDetailRoute(id: '1').closeLocation.toString(),
+      '/app/notes/1/close',
+    );
+    expect(SyncLabRoute().closeLocation, isNull);
+  });
+
+  test('a sheet or a dialog over the window names its tab, lies on the '
       "demo's stack, and needs somebody signed in", () {
     final over = <AppRoute, AppRoute>{
-      TodoDetailRoute(id: '1'): TodosTab(),
-      NoteDetailRoute(id: '1'): NotesTab(),
-      SyncLabRoute(): LabTab(),
-      SearchLabRoute(): LabTab(),
-      UsersLabRoute(): LabTab(),
+      UserSheetRoute(): TodosTab(),
       AnotherUserSheetRoute(): TodosTab(),
       ForgetUserDialogRoute(userId: 'alice'): TodosTab(),
+      CloseTabDialogRoute(tab: TodoDetailRoute(id: '1')): TodoDetailRoute(
+        id: '1',
+      ),
     };
     for (final MapEntry(key: route, value: tab) in over.entries) {
       final stacked = route as StackedRoute;
@@ -83,10 +114,12 @@ void main() {
     );
   });
 
-  test('the sheet and the dialog read back from their URLs', () async {
+  test('the sheets and the dialogs read back from their URLs', () async {
     for (final route in [
+      UserSheetRoute(),
       AnotherUserSheetRoute(),
       ForgetUserDialogRoute(userId: 'alice'),
+      CloseTabDialogRoute(tab: NoteDetailRoute(id: '7')),
     ]) {
       final parsed = await coordinator.parseRouteFromUri(route.toUri());
       expect(parsed, route);

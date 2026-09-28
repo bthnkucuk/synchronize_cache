@@ -198,10 +198,39 @@ final class TestApp {
     );
     for (var i = 0; i < 500 && !done; i++) {
       await tester.pump(const Duration(milliseconds: 10));
+      // A future that completes in the root zone — `Future.value()` of a
+      // cancelled broadcast subscription, which every sync run awaits — is
+      // not flushed by the fake clock: the real event loop gets a turn.
+      if (!done && i % 10 == 9) await realTurn(tester);
     }
     if (!done) throw TimeoutException('$future did not complete');
     if (error != null) Error.throwWithStackTrace(error!, stackTrace!);
     return value as T;
+  }
+
+  /// Gives the real event loop a turn, so what waits on a future of the root
+  /// zone goes on.
+  static Future<void> realTurn(WidgetTester tester) =>
+      tester.runAsync(() => Future<void>.delayed(Duration.zero));
+
+  /// Lets a sync run the app started — a button, a tap on the status —
+  /// finish: its end waits on the root zone ([realTurn]).
+  Future<void> settleSync(WidgetTester tester) async {
+    final sync = session.value.session?.sync.service;
+    for (var i = 0; i < 50; i++) {
+      await realTurn(tester);
+      await tester.pump(const Duration(milliseconds: 20));
+      if (sync == null || !sync.value.isSyncing) break;
+    }
+    await settle(tester);
+  }
+
+  /// Lets every toast time out and every zentoast timer run: a test that
+  /// made the app show a toast calls this before it closes the app.
+  static Future<void> letToastsGo(WidgetTester tester) async {
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(seconds: 2));
+    }
   }
 
   /// Where the app is, as the address bar shows it.

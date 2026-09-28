@@ -1,12 +1,14 @@
 import 'dart:async';
 
+import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
 import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/branch_stack.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/rules/close_overlays_rule.dart';
 import 'package:docs_example/design/design.dart';
-import 'package:docs_example/features/demo/widgets/demo_masthead_actions.dart';
+import 'package:docs_example/features/demo/cubit/demo_window_cubit.dart';
+import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/docs/views/docs_contents_sheet_view.dart';
 import 'package:docs_example/features/docs/views/docs_index_view.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
@@ -55,19 +57,18 @@ final class SiteShellLayout extends AppRoute with RouteLayout<AppRoute> {
 ///
 /// Which section is selected is the router's — the branch that is active —
 /// so the browser's back button moves the selection too; a tap opens the
-/// section through the coordinator. The landing page, the docs and the log
-/// lay out their own columns and get the whole width; the demo's column
-/// stops at the content width on a desktop. The masthead is the one app bar
-/// of every screen: its search slot always holds the site's search — a
-/// field-looking button with its ⌘K on a tablet or a desktop, the search
-/// icon on a phone — which opens the search palette over the page; the
-/// docs bring their contents there too where the window has no room for
-/// their sidebar, the demo its sync status and its user.
+/// section through the coordinator. Every section lays out its own columns
+/// and gets the whole width: the landing page, the docs, the log — and the
+/// demo, which is a window of its own that stops at its own width. The
+/// masthead is the one app bar of every screen: its search slot always holds
+/// the site's search — a field-looking button with its ⌘K on a tablet or a
+/// desktop, the search icon on a phone — which opens the search palette over
+/// the page; the docs bring their contents there too where the window has no
+/// room for their sidebar. Nothing of the demo is in it: the demo's device,
+/// user and sync status are in its window's title bar.
 ///
-/// One tree at every width: the frame's chrome — the rail or the bottom
-/// bar, the cap on the demo's width — changes around [body], which keeps
-/// its place and its key. A resize, a phone turned sideways, keeps the
-/// sections' navigators, the routes pushed on them and what was typed.
+/// While the demo's window is maximized and on screen, the masthead and the
+/// site's navigation step aside and the window fills the viewport.
 final class SiteShellView extends StatelessWidget {
   const new({super.key, required this.body});
 
@@ -104,82 +105,88 @@ final class SiteShellView extends StatelessWidget {
   Widget build(BuildContext context) {
     final coordinator = DI.coordinator;
     final module = coordinator.module;
-    return ListenableBuilder(
-      listenable: Listenable.merge([module.sections, module.docsPath]),
-      builder: (context, _) {
-        final section = coordinator.section;
-        final size = AppWindowSize.of(context);
-        final phone = size == AppWindowSize.compact;
-        final selected = module.sections.activeIndex;
-        void open(int index) =>
-            unawaited(coordinator.openSection(AppSection.values[index]));
+    return BlocSignalBuilder<DemoWindowCubit, DemoWindowState>(
+      bloc: DI.demoWindow,
+      builder: (context, window) => ListenableBuilder(
+        listenable: Listenable.merge([
+          module.sections,
+          module.docsPath,
+          module.demoPath,
+        ]),
+        builder: (context, _) => _frame(context, coordinator, window),
+      ),
+    );
+  }
 
-        final docsActions =
-            section == AppSection.docs &&
-            !AppDocsColumns.of(context).showsSidebar;
-        return Scaffold(
-          appBar: AppMasthead(
-            title: const AppLogo(),
-            search: AppSearchTrigger(
-              compact: phone,
-              width: size == AppWindowSize.expanded ? 280 : 200,
-              shortcut: AppKeyHint.command('K'),
-              onPressed: () =>
-                  unawaited(coordinator.pushOrMoveToTop(SearchRoute.reopen())),
-            ),
-            actions: [
-              if (section == AppSection.demo) const DemoMastheadActions(),
-              if (docsActions)
-                IconButton(
-                  tooltip: 'Contents',
-                  icon: const Icon(LucideIcons.panelLeft),
-                  onPressed: () => unawaited(_openContents(coordinator)),
-                ),
-              // A phone's masthead holds the search and two actions at most.
-              if (!phone ||
-                  section == AppSection.home ||
-                  section == AppSection.logs)
-                const ThemeModeButton(),
-            ],
-          ),
-          body: Row(
-            crossAxisAlignment: .stretch,
-            children: [
-              if (phone)
-                const SizedBox.shrink()
-              else
-                AppNavRail(
-                  destinations: _destinations,
-                  selectedIndex: selected,
-                  onDestinationSelected: open,
-                ),
-              Expanded(
-                key: _sectionKey,
-                child: Align(
-                  alignment: .topCenter,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth:
-                          size == AppWindowSize.expanded &&
-                              section == AppSection.demo
-                          ? AppTokens.contentMaxWidth
-                          : double.infinity,
-                    ),
-                    child: body,
-                  ),
+  Widget _frame(
+    BuildContext context,
+    AppCoordinator coordinator,
+    DemoWindowState window,
+  ) {
+    final module = coordinator.module;
+    final section = coordinator.section;
+    final size = AppWindowSize.of(context);
+    final phone = size == AppWindowSize.compact;
+    final selected = module.sections.activeIndex;
+    void open(int index) =>
+        unawaited(coordinator.openSection(AppSection.values[index]));
+
+    // The demo's window fills the viewport while it is maximized and on
+    // screen — not over the sign-in, which is a page of the site.
+    final maximized =
+        window.maximized &&
+        section == AppSection.demo &&
+        module.demoPath.stack.any((route) => route is DemoTabsLayout);
+    final docsActions =
+        section == AppSection.docs && !AppDocsColumns.of(context).showsSidebar;
+    return Scaffold(
+      appBar: maximized
+          ? null
+          : AppMasthead(
+              title: const AppLogo(),
+              search: AppSearchTrigger(
+                compact: phone,
+                width: size == AppWindowSize.expanded ? 280 : 200,
+                shortcut: AppKeyHint.command('K'),
+                onPressed: () => unawaited(
+                  coordinator.pushOrMoveToTop(SearchRoute.reopen()),
                 ),
               ),
-            ],
-          ),
-          bottomNavigationBar: phone
-              ? AppBottomBar(
-                  destinations: _destinations,
-                  selectedIndex: selected,
-                  onDestinationSelected: open,
-                )
-              : null,
-        );
-      },
+              actions: [
+                if (docsActions)
+                  IconButton(
+                    tooltip: 'Contents',
+                    icon: const Icon(LucideIcons.panelLeft),
+                    onPressed: () => unawaited(_openContents(coordinator)),
+                  ),
+                // A phone's masthead holds the search and two actions at most.
+                if (!phone ||
+                    section == AppSection.home ||
+                    section == AppSection.logs)
+                  const ThemeModeButton(),
+              ],
+            ),
+      body: Row(
+        crossAxisAlignment: .stretch,
+        children: [
+          if (phone || maximized)
+            const SizedBox.shrink()
+          else
+            AppNavRail(
+              destinations: _destinations,
+              selectedIndex: selected,
+              onDestinationSelected: open,
+            ),
+          Expanded(key: _sectionKey, child: body),
+        ],
+      ),
+      bottomNavigationBar: phone && !maximized
+          ? AppBottomBar(
+              destinations: _destinations,
+              selectedIndex: selected,
+              onDestinationSelected: open,
+            )
+          : null,
     );
   }
 

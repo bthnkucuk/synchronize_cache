@@ -1,0 +1,116 @@
+import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
+import 'package:docs_example/config/di.dart';
+import 'package:docs_example/config/router/app_route.dart';
+import 'package:docs_example/config/router/coordinator.dart';
+import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
+import 'package:docs_example/config/router/stacked_route.dart';
+import 'package:docs_example/core/loadable.dart';
+import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/views/demo_view.dart';
+import 'package:docs_example/features/lab/data/search_lab_data.dart';
+import 'package:docs_example/features/search/model/search_kind.dart';
+import 'package:docs_example/features/search/views/search_tab_view.dart';
+import 'package:flutter/material.dart';
+
+/// `/app/search/items/:kind/:id`: one of the Search lab's rows — an
+/// article, a quote, a message — as a search hit opens it: a sheet over the
+/// search tab. The lab's kinds have nothing to edit, so they are shown as
+/// they are, an article with the text of its sections, which is what the
+/// hit usually matched.
+final class SearchItemSheetRoute extends AppRoute
+    with RequiresSignIn, StackedRoute, RouteSheet {
+  new({required this.kind, required this.id});
+
+  /// `articles`, `quotes` or `messages`.
+  final String kind;
+  final String id;
+
+  @override
+  List<Object?> get props => [kind, id];
+
+  @override
+  String get sheetName => 'SearchItemSheet';
+
+  /// Opened by its URL, over the search tab.
+  @override
+  AppRoute get parent => SearchTab();
+
+  /// Over the window, on the demo's stack.
+  @override
+  Type? get layout => DemoLayout;
+
+  @override
+  Uri toUri() => appLocation(
+    DemoRouteId.searchItem,
+    pathParameters: {'kind': kind, 'id': id},
+  );
+
+  @override
+  Widget build(covariant AppCoordinator coordinator, BuildContext context) {
+    final session = DI.session.value.session;
+    if (session == null) return const SizedBox.shrink();
+    return BlocSignalProvider<LoadCubit<LabItem?>>(
+      create: (_) => LoadCubit<LabItem?>(
+        () => session.labData.item(kind: kind, id: id),
+        name: 'SearchItemLoad',
+      )..load(),
+      child: SearchItemSheetView(route: this),
+    );
+  }
+}
+
+/// The row, as it is: its title — the author of a quote, the sender of a
+/// message — its channel, and its text.
+final class SearchItemSheetView extends StatelessWidget {
+  const new({super.key, required this.route});
+
+  final SearchItemSheetRoute route;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final kind = SearchKind.labelOf(route.kind);
+    return BlocSignalBuilder<LoadCubit<LabItem?>, Loadable<LabItem?>>(
+      builder: (context, item) => switch (item) {
+        Loading() => AppSheetLayout(
+          title: kind,
+          subtitle: route.id,
+          body: const Padding(
+            padding: .all(AppTokens.spaceLg),
+            child: Center(child: CircularProgressIndicator()),
+          ),
+        ),
+        LoadFailed(:final error) => AppSheetLayout(
+          title: kind,
+          subtitle: route.id,
+          body: AppCallout(
+            tone: AppTone.negative,
+            title: 'Could not read it',
+            child: Text('$error'),
+          ),
+        ),
+        Loaded(value: null) => AppSheetLayout(
+          title: kind,
+          subtitle: route.id,
+          body: const AppCallout(
+            tone: AppTone.caution,
+            title: 'Not on this device any more',
+            child: Text(
+              'The Search lab wiped it, or it was never here: a search '
+              'finds only what the index holds.',
+            ),
+          ),
+        ),
+        Loaded(value: final LabItem item) => AppSheetLayout(
+          title: item.title,
+          subtitle: switch (item.scope) {
+            final scope? => '$kind in #$scope',
+            null => kind,
+          },
+          body: SelectableText(item.body, style: theme.textTheme.bodyLarge),
+        ),
+      },
+    );
+  }
+}

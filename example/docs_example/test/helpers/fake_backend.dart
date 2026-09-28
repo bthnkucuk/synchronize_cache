@@ -12,6 +12,12 @@ import 'package:http/testing.dart';
 /// force headers, tombstones. Every record belongs to the user whose token
 /// wrote it, and nobody else sees it.
 ///
+/// `POST /reset` forgets what the caller wrote, and an attachment is as
+/// private as its note. And the lab's `/simulate/*` hooks, per user: `state`, `fail_writes`
+/// (every write, or one record's), `delay` (armed and used up, but the fake
+/// answers at once), `fail_attachments`, and the other device's
+/// `prioritize`, `edit_note` and `attach`.
+///
 /// [client] answers every request and records it in [requests].
 final class FakeBackend {
   new() {
@@ -35,6 +41,13 @@ final class FakeBackend {
   /// While set, every request waits for it before it is answered: a sync
   /// that stays under way as long as a test needs.
   Future<void>? hold;
+
+  /// What each user has armed with `/simulate/*`: hook → what is left of
+  /// it, in the shape of the body that armed it.
+  final Map<String, Map<String, Map<String, Object?>>> armed = {};
+
+  /// The texts `/simulate/attach` stored, by note id.
+  final Map<String, String> attachments = {};
 
   /// The server's clock: every write is stamped a second after the last.
   DateTime _clock = DateTime.utc(2026, 9, 28, 12);
@@ -83,6 +96,15 @@ final class FakeBackend {
     if (path == '/health') return _json({'status': 'ok'});
 
     final caller = tokens[_token(request)];
+    // A hook acts for the user of the token, or else the user it names.
+    if (segments.first == 'simulate' && segments.length == 2) {
+      final named = request.method == 'POST'
+          ? (jsonDecode(request.body) as Map<String, dynamic>)['user']
+          : request.url.queryParameters['user'];
+      final acting = caller ?? named as String?;
+      if (acting == null) return _json({'error': 'sign in first'}, 401);
+      return _simulate(segments[1], acting, request);
+    }
     if (caller == null) return _json({'error': 'sign in first'}, 401);
 
     if (path == '/auth/logout') {
@@ -90,9 +112,25 @@ final class FakeBackend {
       return http.Response('', 204);
     }
     if (path == '/auth/me') return _json({'userId': caller});
+    if (path == '/reset' && request.method == 'POST') {
+      // What the caller wrote, armed and attached goes; nobody else's.
+      records.removeWhere((_, record) => record['user_id'] == caller);
+      armed.remove(caller);
+      return _json({'message': 'reset'});
+    }
     if (segments.first == 'attachments' && segments.length == 2) {
+      // As private as its note: another user's is not found.
+      final note = records['notes/${segments[1]}'];
+      if (note != null && note['user_id'] != caller) {
+        return _json({'error': 'not found'}, 404);
+      }
+      if (_useUp(caller, 'fail_attachments') case final status?) {
+        return _json({'error': 'simulated'}, status);
+      }
+      _useUp(caller, 'delay', target: 'attachments');
       return http.Response(
-        'The transcript of ${segments[1]} mentions kestanelik.',
+        attachments[segments[1]] ??
+            'The transcript of ${segments[1]} mentions kestanelik.',
         200,
         headers: {'content-type': 'text/plain; charset=utf-8'},
       );
@@ -101,6 +139,13 @@ final class FakeBackend {
       return _json({'error': 'not found'}, 404);
     }
     final kind = segments.first;
+    _useUp(caller, 'delay', target: 'api');
+    if (segments.length == 2 &&
+        (request.method == 'PUT' || request.method == 'DELETE')) {
+      if (_useUp(caller, 'fail_writes', id: segments[1]) case final status?) {
+        return _json({'error': 'simulated failure'}, status);
+      }
+    }
     return switch ((segments.length, request.method)) {
       (1, 'GET') => _list(kind, caller, request.url.queryParameters),
       (2, 'GET') => _read(kind, segments[1], caller),
@@ -195,6 +240,92 @@ final class FakeBackend {
     final now = _tick().toIso8601String();
     records['$kind/$id'] = {...current, 'updated_at': now, 'deleted_at': now};
     return http.Response('', 204);
+  }
+
+  http.Response _simulate(String hook, String caller, http.Request request) {
+    if (hook == 'state' && request.method == 'GET') {
+      return _json({'user': caller, 'armed': armed[caller] ?? const {}});
+    }
+    if (request.method != 'POST') return _json({'error': 'not found'}, 404);
+    final body = (jsonDecode(request.body) as Map<String, dynamic>)
+        .cast<String, Object?>();
+    final slots = armed.putIfAbsent(caller, () => {});
+    switch (hook) {
+      case 'fail_writes' || 'fail_attachments':
+        if (body['requests'] == 0) {
+          slots.remove(hook);
+        } else {
+          slots[hook] = {
+            'status': body['status'],
+            'requests': body['requests'] ?? 1,
+            if (body['id'] != null) 'id': body['id'],
+          };
+        }
+        return _json({'message': 'armed'});
+      case 'delay':
+        if (body['requests'] == 0) {
+          slots.remove(hook);
+        } else {
+          slots[hook] = {
+            'milliseconds': body['milliseconds'],
+            'requests': body['requests'] ?? 1,
+            'target': body['target'] ?? 'api',
+          };
+        }
+        return _json({'message': 'armed'});
+      case 'prioritize':
+        return _change('todos', body, caller, {'priority': body['priority']});
+      case 'edit_note':
+        return _change('notes', body, caller, {
+          if (body['title'] != null) 'title': body['title'],
+          if (body['body'] != null) 'body': body['body'],
+        });
+      case 'attach':
+        attachments['${body['id']}'] = '${body['text']}';
+        return _change('notes', body, caller, {
+          'attachment_url': 'http://backend.test/attachments/${body['id']}',
+        });
+    }
+    return _json({'error': 'not found'}, 404);
+  }
+
+  /// Another device of [caller] changes [fields] of the record [body]
+  /// names.
+  http.Response _change(
+    String kind,
+    Map<String, Object?> body,
+    String caller,
+    Map<String, Object?> fields,
+  ) {
+    final current = _find(kind, '${body['id']}', caller);
+    if (current == null || current['deleted_at'] != null) {
+      return _json({'error': 'not found'}, 404);
+    }
+    final stored = {
+      ...current,
+      ...fields,
+      'updated_at': _tick().toIso8601String(),
+    };
+    records['$kind/${body['id']}'] = stored;
+    return _json(stored);
+  }
+
+  /// Uses up one request of [caller]'s [hook], when it is armed — for
+  /// [id], if the hook names a record; of [target], if it names one — and
+  /// returns its status.
+  int? _useUp(String caller, String hook, {String? id, String? target}) {
+    final slots = armed[caller];
+    final slot = slots?[hook];
+    if (slots == null || slot == null) return null;
+    if (slot['id'] != null && slot['id'] != id) return null;
+    if (target != null && slot['target'] != target) return null;
+    final left = (slot['requests']! as int) - 1;
+    if (left <= 0) {
+      slots.remove(hook);
+    } else {
+      slot['requests'] = left;
+    }
+    return slot['status'] as int? ?? 0;
   }
 
   Map<String, Object?>? _find(String kind, String id, String caller) {

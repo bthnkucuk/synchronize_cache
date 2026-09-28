@@ -1,0 +1,182 @@
+import 'dart:io';
+
+import 'package:docs_example/database/database.dart';
+import 'package:docs_example/database/device_database.dart';
+import 'package:docs_example/features/lab/data/scenarios/scenario.dart';
+import 'package:docs_example/features/lab/data/scenarios/search_scenarios.dart';
+import 'package:docs_example/features/lab/data/scenarios/sync_scenarios.dart';
+import 'package:docs_example/features/lab/data/scenarios/user_lab.dart';
+import 'package:docs_example/features/lab/data/scenarios/user_scenarios.dart';
+import 'package:docs_example/features/session/data/auth_client.dart';
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../helpers/fake_backend.dart';
+import '../../helpers/test_database.dart';
+
+/// The lab's scenarios, ported from todo_advanced, run the way the lab runs
+/// them: the ones that need nothing but a database, and the user scenarios
+/// against the backend in memory — the others need the real backend's
+/// `/simulate/*` hooks, and are proven against it by hand.
+void main() {
+  final backendUrl = Uri.parse('http://backend.test');
+
+  group('the runner', () {
+    test('every run is a user made up for it, on a wiped scratch database; '
+        'what it wrote on the server goes afterwards', () async {
+      final backend = FakeBackend();
+      final db = createTestDatabase();
+      addTearDown(db.close);
+      var wiped = 0;
+      final runner = ScenarioRunner(
+        db: db,
+        backendUrl: '$backendUrl',
+        wipe: (_) async => wiped++,
+        client: backend.client,
+      );
+      addTearDown(runner.close);
+      ScenarioContext? seen;
+
+      final outcome = await runner.run(
+        Scenario(
+          id: 'T1',
+          title: 'Looks around',
+          expectation: 'It runs.',
+          run: (ctx) async {
+            seen = ctx;
+            return const ScenarioOutcome.pass('It ran.');
+          },
+        ),
+      );
+
+      expect(outcome.passed, isTrue);
+      expect(wiped, 1);
+      expect(seen!.user, runner.user);
+      expect(seen!.user, matches(RegExp(r'^scenario-[0-9a-f]{6}$')));
+      expect(seen!.client, same(backend.client));
+      expect(
+        [for (final request in backend.requests) request.url.path],
+        ['/auth/login', '/reset', '/auth/logout'],
+      );
+      expect(backend.tokens.values, isNot(contains(seen!.user)));
+    });
+
+    test('a scenario that throws fails, with the error', () async {
+      final backend = FakeBackend();
+      final db = createTestDatabase();
+      addTearDown(db.close);
+      final runner = ScenarioRunner(
+        db: db,
+        backendUrl: '$backendUrl',
+        wipe: wipeScenarioDatabase,
+        client: backend.client,
+      );
+      addTearDown(runner.close);
+
+      final outcome = await runner.run(
+        Scenario(
+          id: 'T2',
+          title: 'Throws',
+          expectation: 'Nothing.',
+          run: (_) => throw StateError('boom'),
+        ),
+      );
+
+      expect(outcome.passed, isFalse);
+      expect(outcome.details, 'Scenario crashed: Bad state: boom');
+    });
+  });
+
+  group('sync scenarios that need no server', () {
+    for (final id in ['K1-3', 'K1-7']) {
+      test('$id passes', () async {
+        final db = createTestDatabase();
+        addTearDown(db.close);
+        final scenario = syncScenarios.singleWhere((s) => s.id == id);
+
+        final outcome = await scenario.run(
+          ScenarioContext(
+            db: db,
+            backendUrl: 'http://localhost:0',
+            user: 'alice',
+            token: 'unused',
+          ),
+        );
+
+        expect(outcome.passed, isTrue, reason: outcome.details);
+      });
+    }
+  });
+
+  test('S8 passes: the channels come from the data, and a #tag narrows the '
+      'search', () async {
+    final db = createTestDatabase();
+    addTearDown(db.close);
+    final s8 = searchScenarios.singleWhere((scenario) => scenario.id == 'S8');
+
+    final outcome = await s8.run(
+      ScenarioContext(
+        db: db,
+        backendUrl: 'http://localhost:0',
+        user: 'alice',
+        token: 'unused',
+      ),
+    );
+
+    expect(outcome.passed, isTrue, reason: outcome.details);
+    expect(
+      outcome.details,
+      contains('scopesOf(messages) is [destek, duyurular, random]'),
+    );
+  });
+
+  /// The user scenarios U1–U5, through the app's own session switch,
+  /// against the backend in memory — with the databases in a temporary
+  /// directory: a switch closes a user's database and switching back opens
+  /// it again, which is exactly what has to be kept.
+  group('the user scenarios', () {
+    late FakeBackend backend;
+    late Directory files;
+
+    setUp(() {
+      backend = FakeBackend();
+      files = Directory.systemTemp.createTempSync('user_scenarios');
+    });
+
+    tearDown(() => files.deleteSync(recursive: true));
+
+    File file(String name) => File('${files.path}/$name.sqlite');
+
+    UserLab lab(ScenarioContext ctx) => UserLab.open(
+      ctx,
+      openDatabase: (name) => AppDatabase(NativeDatabase(file(name))),
+      deviceDatabase: DeviceDatabase(NativeDatabase.memory()),
+      deleteDatabase: (name) async {
+        if (file(name).existsSync()) file(name).deleteSync();
+      },
+    );
+
+    for (final scenario in userScenarios(openLab: lab)) {
+      test('${scenario.id} passes: ${scenario.title}', () async {
+        final scratch = createTestDatabase();
+        addTearDown(scratch.close);
+        final auth = AuthClient(backendUrl: backendUrl, client: backend.client);
+        final token = await auth.login('lab');
+
+        final outcome = await scenario.run(
+          ScenarioContext(
+            db: scratch,
+            backendUrl: '$backendUrl',
+            user: 'lab',
+            token: token,
+            client: backend.client,
+          ),
+        );
+
+        expect(outcome.passed, isTrue, reason: outcome.details);
+        // The run forgot its users: their databases are gone.
+        expect(files.listSync(), isEmpty);
+      });
+    }
+  });
+}

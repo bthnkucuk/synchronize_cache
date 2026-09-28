@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:bloc_signals/bloc_signals.dart';
 import 'package:docs_example/core/message/message_sink.dart';
+import 'package:docs_example/features/sync/cubit/sync_service.dart';
 import 'package:docs_example/features/sync/data/session_sync.dart';
 import 'package:docs_example/features/sync/failures/sync_message.dart';
 import 'package:docs_example/features/sync/model/failure_reason.dart';
@@ -74,12 +75,19 @@ final class SyncStatus {
 /// The app bar's sync status, over the core's events and the wake
 /// package's connection status.
 ///
-/// Three sources, one word: a run of the engine starts and ends
-/// ([SyncStarted], [SyncCompleted], [SyncErrorEvent]); the live feed is
-/// connected, reconnecting or refused ([WakeLinkStatus]); the outbox holds
-/// so many changes. A run in progress says `Syncing` whatever else is true;
-/// a failed run says why until the next run succeeds; otherwise the feed
-/// decides between `Online` and `Offline`.
+/// Four sources, one word: whether a sync runs — the session's
+/// [SyncService] counts its own runs and the engine's
+/// ([SyncServiceState.isSyncing]); how the last run of a kind ended
+/// ([SyncCompleted], [SyncErrorEvent]); the live feed is connected,
+/// reconnecting or refused ([WakeLinkStatus]); the outbox holds so many
+/// changes. A run in progress says `Syncing` whatever else is true; a failed
+/// run says why until the next run succeeds; otherwise the feed decides
+/// between `Online` and `Offline`.
+///
+/// Without a service — a test's — the engine's events say when a run starts
+/// and ends too; but the engine runs every kind on its own and reports each,
+/// so with two kinds the first `SyncCompleted` would say `Online` while the
+/// second still runs. The service's count does not.
 ///
 /// [syncNow] runs a sync on request and says how it went — as a message
 /// through the `MessageSink`, which `ToastChrome` shows: the cubit never
@@ -90,7 +98,9 @@ final class SyncStatusCubit extends CubitSignal<SyncStatus> {
     required ValueListenable<WakeLinkStatus> link,
     required Stream<int> queued,
     required this._sync,
+    CubitSignal<SyncServiceState>? service,
   }) : _link = link,
+       _followsService = service != null,
        super(
          initialState: const SyncStatus(),
          options: const SignalOptions(name: 'SyncStatusCubit'),
@@ -98,6 +108,10 @@ final class SyncStatusCubit extends CubitSignal<SyncStatus> {
     _events = events.listen(_onEvent);
     _queuedCounts = queued.listen(_onQueued);
     link.addListener(_deriveAndEmit);
+    _stopService = service?.state.subscribe((state) {
+      _running = state.isSyncing;
+      _deriveAndEmit();
+    });
     _deriveAndEmit();
   }
 
@@ -107,12 +121,17 @@ final class SyncStatusCubit extends CubitSignal<SyncStatus> {
     link: sync.link,
     queued: sync.watchQueued(),
     sync: sync.syncNow,
+    service: sync.service,
   );
 
   final ValueListenable<WakeLinkStatus> _link;
   final Future<SyncStats> Function() _sync;
   late final StreamSubscription<SyncEvent> _events;
   late final StreamSubscription<int> _queuedCounts;
+
+  /// Whether a service says when a run is going, rather than the events.
+  final bool _followsService;
+  void Function()? _stopService;
 
   bool _running = false;
   SyncErrorInfo? _failure;
@@ -121,12 +140,12 @@ final class SyncStatusCubit extends CubitSignal<SyncStatus> {
   void _onEvent(SyncEvent event) {
     switch (event) {
       case SyncStarted():
-        _running = true;
+        if (!_followsService) _running = true;
       case SyncCompleted():
-        _running = false;
+        if (!_followsService) _running = false;
         _failure = null;
       case SyncErrorEvent(:final errorInfo):
-        _running = false;
+        if (!_followsService) _running = false;
         _failure = errorInfo;
       default:
         return;
@@ -194,6 +213,7 @@ final class SyncStatusCubit extends CubitSignal<SyncStatus> {
   Future<void> close() async {
     if (isClosed) return;
     _link.removeListener(_deriveAndEmit);
+    _stopService?.call();
     await _events.cancel();
     await _queuedCounts.cancel();
     await super.close();

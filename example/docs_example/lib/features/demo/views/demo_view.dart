@@ -14,8 +14,9 @@ import 'package:docs_example/features/shell/views/site_shell_view.dart';
 import 'package:flutter/widgets.dart';
 import 'package:zenrouter/zenrouter.dart';
 
-/// The demo section of the site: its stack — the sign-in, or the tabs with
-/// what is pushed over them — kept in step with the session by [DemoView].
+/// The demo section of the site: its stack — the sign-in, or the demo's
+/// window ([DemoTabsLayout]) with the sheets and dialogs over it — kept in
+/// step with the session by [DemoView].
 final class DemoLayout extends AppRoute with RouteLayout<AppRoute> {
   @override
   Type? get layout => SiteShellLayout;
@@ -53,9 +54,15 @@ final class DemoIndexRoute extends AppRoute {
 ///
 /// The router's rules decide where a visitor may go; this decides what
 /// happens when the session changes under a visitor who is already there.
-/// Somebody signed out, or forgotten: the screen they were on gives way to
-/// the sign-in, which will bring them back. Somebody signed in while the
-/// sign-in was on screen: it gives way to where they were going.
+///
+/// - A session closes (a sign-out, a switch, "Forget"): its tabs and their
+///   unsaved edits close with it — another user's items are not this one's.
+/// - Nobody is signed in any more: the window gives way to the sign-in,
+///   which will bring the reader back where they were (`?next=`).
+/// - Somebody signed in while the sign-in was on screen: it gives way to
+///   where they were going, opened the way its URL would be — a tab with
+///   the window around it, a sheet over the tab it belongs to — in the
+///   sign-in's place in the history.
 final class DemoView extends StatelessWidget {
   const new({super.key, required this.body});
 
@@ -69,29 +76,41 @@ final class DemoView extends StatelessWidget {
         listenWhen: (previous, current) =>
             !identical(previous.session, current.session) ||
             previous.opening != current.opening,
-        listener: (context, state) => unawaited(_follow(state)),
+        listener: (context, state) => unawaited(follow(state)),
         child: body,
       );
 
-  static Future<void> _follow(SessionState state) async {
+  /// What the demo does when the session becomes [state].
+  static Future<void> follow(SessionState state) async {
     final coordinator = DI.coordinator;
-    final showing = _showing(coordinator);
+    final module = coordinator.module;
+    // Where the reader was: the sign-in brings them back there.
+    final showing = showingIn(coordinator);
+    if (!state.signedIn) {
+      // The session that closed takes its tabs and drafts along.
+      module.demoTabs.closeOpened();
+      DI.drafts.clear();
+    }
     if (state.signedIn) {
       if (showing is SignInRoute) {
-        await coordinator.pushReplacement(
-          await showing.destination(coordinator),
-        );
+        final destination = await showing.destination(coordinator);
+        await coordinator.runNavigationTransaction(() async {
+          module.demoPath.remove(showing);
+          await coordinator.recover(destination);
+        }, historyIntent: .replace);
       }
     } else if (state.opening == null && showing is RequiresSignIn) {
-      await coordinator.pushReplacement(
-        SignInRoute(next: SignInRequiredRule.nextOf(showing)),
-      );
+      final next = SignInRequiredRule.nextOf(showing);
+      await coordinator.runNavigationTransaction(() async {
+        module.demoPath.reset();
+        await coordinator.navigate(SignInRoute(next: next));
+      }, historyIntent: .replace);
     }
   }
 
-  /// The demo's route on screen: the top of its stack, or the tab the tabs
-  /// show.
-  static Object? _showing(AppCoordinator coordinator) {
+  /// The demo's route on screen: the top of its stack, or the tab the
+  /// window shows.
+  static AppRoute? showingIn(AppCoordinator coordinator) {
     final top = coordinator.module.demoPath.activeRoute;
     return top is DemoTabsLayout
         ? coordinator.module.demoTabs.activeRoute

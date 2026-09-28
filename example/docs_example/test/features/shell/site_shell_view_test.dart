@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/design/views/design_sheet_view.dart';
@@ -25,16 +26,26 @@ void main() {
   double railEdge(WidgetTester tester) =>
       tester.getSize(find.byType(NavigationRail)).width + AppTokens.borderWidth;
 
-  testWidgets('on a desktop the demo stops at the content width, centred; '
-      'the docs take the whole width', (tester) async {
+  Rect windowFrame(WidgetTester tester) =>
+      tester.getRect(find.byKey(const ValueKey('app-window-frame')));
+
+  testWidgets("on a desktop the demo's window stops at its own width, "
+      'centred in the whole section; the docs take the whole width', (
+    tester,
+  ) async {
     final app = TestApp(bundle: bundle, signedIn: 'alice');
     await app.pump(tester, location: '/app/todos');
     final width = TestScreen.desktop.size.width;
-
-    final demo = tester.getRect(find.byType(DemoTabsView));
-    expect(demo.width, AppTokens.contentMaxWidth);
     final free = width - railEdge(tester);
-    expect(demo.left, closeTo(railEdge(tester) + (free - demo.width) / 2, 0.5));
+
+    // The section is the whole width: the window keeps its own margins.
+    expect(tester.getSize(find.byType(DemoTabsView)).width, free);
+    final window = windowFrame(tester);
+    expect(window.width, AppTokens.windowMaxWidth);
+    expect(
+      window.left,
+      closeTo(railEdge(tester) + (free - window.width) / 2, 0.5),
+    );
 
     await app.coordinator.navigate(DocsIndexRoute());
     await app.settle(tester);
@@ -46,13 +57,46 @@ void main() {
     await app.close(tester);
   });
 
-  testWidgets('on a tablet nothing is capped', (tester) async {
+  for (final closing in [false, true]) {
+    testWidgets('on a desktop with the demo on screen, the docs\' contents '
+        'sheet ${closing ? 'still closing' : 'left open'} in their section '
+        'is laid out in the width it has: no overflow', (tester) async {
+      final app = TestApp(bundle: bundle, signedIn: 'alice');
+      await app.pump(tester, location: '/docs/quick-start/contents');
+      expect(find.byType(AppSheetSurface), findsOneWidget);
+
+      if (closing) {
+        // Closed, and the demo opened while the sheet slides away.
+        unawaited(app.coordinator.tryPop());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      unawaited(app.coordinator.openSection(AppSection.demo));
+      for (var i = 0; i < 30; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+        expect(tester.takeException(), isNull, reason: 'frame $i');
+      }
+      await app.settle(tester);
+      expect(app.location.path, '/app/todos');
+      expect(tester.takeException(), isNull);
+
+      // The sheet, where it still is, is as wide as the docs' section holds.
+      final sheet = find.byType(AppSheetSurface, skipOffstage: false);
+      if (sheet.evaluate().isNotEmpty) {
+        expect(tester.getSize(sheet).width, AppTokens.sheetMaxWidth);
+      }
+
+      await app.close(tester);
+    });
+  }
+
+  testWidgets("on a tablet the demo's window fills the section but for its "
+      'margins', (tester) async {
     final app = TestApp(bundle: bundle, signedIn: 'alice');
     await app.pump(tester, location: '/app/todos', screen: TestScreen.tablet);
-    expect(
-      tester.getSize(find.byType(DemoTabsView)).width,
-      TestScreen.tablet.size.width - railEdge(tester),
-    );
+    final free = TestScreen.tablet.size.width - railEdge(tester);
+    expect(tester.getSize(find.byType(DemoTabsView)).width, free);
+    expect(windowFrame(tester).width, free - 2 * AppTokens.spaceMd);
     await app.close(tester);
   });
 

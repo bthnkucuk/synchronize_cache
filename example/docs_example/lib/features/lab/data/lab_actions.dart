@@ -1,0 +1,206 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+
+/// What `GET /simulate/state` says the signed-in user has armed: each hook
+/// under its own name (`fail_writes`, `delay`, …), with what is left of it,
+/// in the shape of the body that armed it.
+@immutable
+final class ArmedSimulations {
+  const new(this.slots);
+
+  /// Nothing armed.
+  static const none = ArmedSimulations({});
+
+  final Map<String, Map<String, Object?>> slots;
+
+  /// Whether every write of this user fails with [status] — not one record.
+  bool failsWrites(int status) {
+    final slot = slots['fail_writes'];
+    return slot != null && slot['status'] == status && slot['id'] == null;
+  }
+
+  /// The one record whose writes fail, when `fail_writes` names one.
+  String? get poisonedId => slots['fail_writes']?['id'] as String?;
+
+  /// Whether the sync API — not the attachment downloads — is slowed down.
+  bool get delaysSync => slots['delay']?['target'] == 'api';
+
+  /// Whether the attachment downloads fail or are slowed down.
+  bool get breaksAttachments =>
+      slots.containsKey('fail_attachments') ||
+      slots['delay']?['target'] == 'attachments';
+
+  @override
+  bool operator ==(Object other) =>
+      other is ArmedSimulations &&
+      mapEquals(
+        {
+          for (final MapEntry(:key, :value) in other.slots.entries)
+            key: '$value',
+        },
+        {for (final MapEntry(:key, :value) in slots.entries) key: '$value'},
+      );
+
+  @override
+  int get hashCode => Object.hashAllUnordered([
+    for (final MapEntry(:key, :value) in slots.entries) '$key=$value',
+  ]);
+
+  @override
+  String toString() => 'ArmedSimulations($slots)';
+}
+
+/// What the Sync lab does *to the server*, as if it were another device of
+/// the signed-in user — todo_advanced's `LabActions`.
+///
+/// It goes through the session's own client — the user's token, renewed
+/// after a `401` — and not through the device's network switch: the lab's
+/// "no connection" must cut this device off without also cutting off the
+/// pretend other device, or no experiment could be armed while offline.
+/// The backend arms what the lab asks for *for that user*: only their
+/// requests use it up, disarming it clears nobody else's, and the "another
+/// device edited it" hooks touch only their records.
+final class LabActions {
+  new({required this.backendUrl, required this.user, required this._client});
+
+  final Uri backendUrl;
+
+  /// The signed-in user the pretend other device belongs to.
+  final String user;
+
+  /// The session's client; the session closes it.
+  final http.Client _client;
+
+  /// Makes the next [requests] writes fail with [status].
+  ///
+  /// With [entityId] only that one record fails, and only it uses up a slot:
+  /// that is the difference between "everything is stuck" and "one poisoned
+  /// item is stuck".
+  Future<void> failWrites({
+    required int status,
+    int requests = 6,
+    String? entityId,
+  }) => _post('/simulate/fail_writes', {
+    'status': status,
+    'requests': requests,
+    'id': ?entityId,
+  });
+
+  /// Disarms [failWrites].
+  Future<void> stopFailingWrites() =>
+      _post('/simulate/fail_writes', {'status': 503, 'requests': 0});
+
+  /// Makes the next request answer only after [milliseconds].
+  Future<void> delayNextRequest({int milliseconds = 6000}) =>
+      _post('/simulate/delay', {'milliseconds': milliseconds, 'requests': 1});
+
+  /// Disarms [delayNextRequest] (and [delayAttachments]: the user has one
+  /// delay, for one of the two).
+  Future<void> stopDelaying() =>
+      _post('/simulate/delay', {'milliseconds': 0, 'requests': 0});
+
+  /// What the server has armed for this user right now — what the lab's
+  /// ARMED stamps show, rather than what the screen remembers having asked
+  /// for: a slot is used up by syncs, and may have been armed from another
+  /// tab.
+  Future<ArmedSimulations> armed() async {
+    final response = await _send(
+      () => _client.get(backendUrl.resolve('/simulate/state')),
+    );
+    if (response.statusCode != 200) {
+      throw StateError(
+        '/simulate/state failed: ${response.statusCode} ${response.body}',
+      );
+    }
+    final armed = (jsonDecode(response.body) as Map<String, dynamic>)['armed'];
+    return ArmedSimulations({
+      for (final MapEntry(:key, :value)
+          in (armed as Map<String, dynamic>).entries)
+        key: (value as Map<String, dynamic>).cast<String, Object?>(),
+    });
+  }
+
+  /// Another device attaches a document to a note.
+  ///
+  /// The text is stored on the server; the note only learns the *address*
+  /// of it, at the next pull. Downloading it is the search engine's
+  /// `content` callback — which is the whole reason this button exists.
+  Future<void> attachToNote(String id, {required String text}) =>
+      _post('/simulate/attach', {'id': id, 'text': text, 'user': user});
+
+  /// Makes the next [requests] attachment downloads fail with [status].
+  ///
+  /// Nothing else consumes these: an armed [failWrites] is untouched by a
+  /// download, so "the sync is broken" and "the document behind this note
+  /// is broken" stay separate experiments.
+  Future<void> failAttachments({int status = 503, int requests = 2}) => _post(
+    '/simulate/fail_attachments',
+    {'status': status, 'requests': requests},
+  );
+
+  /// Disarms [failAttachments].
+  Future<void> stopFailingAttachments() =>
+      _post('/simulate/fail_attachments', {'status': 503, 'requests': 0});
+
+  /// Makes the next [requests] attachment downloads answer only after
+  /// [milliseconds]. The sync API is not slowed down by this.
+  Future<void> delayAttachments({int milliseconds = 6000, int requests = 1}) =>
+      _post('/simulate/delay', {
+        'milliseconds': milliseconds,
+        'requests': requests,
+        'target': 'attachments',
+      });
+
+  /// Another device changes a todo's priority.
+  Future<void> editTodoElsewhere(String id, {int priority = 1}) => _post(
+    '/simulate/prioritize',
+    {'id': id, 'priority': priority, 'user': user},
+  );
+
+  /// Another device edits a note. Only the fields given change.
+  Future<void> editNoteElsewhere(String id, {String? title, String? body}) =>
+      _post('/simulate/edit_note', {
+        'id': id,
+        'title': ?title,
+        'body': ?body,
+        'user': user,
+      });
+
+  /// Another device deletes a record for good.
+  Future<void> deleteElsewhere(String kind, String id) async {
+    final response = await _send(
+      () => _client.delete(
+        backendUrl.resolve('/$kind/$id'),
+        headers: {'X-Force-Delete': 'true'},
+      ),
+    );
+    if (response.statusCode >= 300 && response.statusCode != 404) {
+      throw StateError(
+        'DELETE /$kind/$id failed: ${response.statusCode} ${response.body}',
+      );
+    }
+  }
+
+  Future<void> _post(String path, Map<String, Object?> body) async {
+    final response = await _send(
+      () => _client.post(
+        backendUrl.resolve(path),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode(body),
+      ),
+    );
+    if (response.statusCode >= 300) {
+      throw StateError('$path failed: ${response.statusCode} ${response.body}');
+    }
+  }
+
+  /// Sends [request], and once more after a `401`: the client has signed in
+  /// again by then (a restarted server forgets every token), and a button
+  /// that fails once for that would only be confusing.
+  Future<http.Response> _send(Future<http.Response> Function() request) async {
+    final response = await request();
+    return response.statusCode == 401 ? request() : response;
+  }
+}

@@ -1,0 +1,252 @@
+import 'dart:async';
+
+import 'package:docs_example/config/router/coordinator.dart';
+import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
+import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
+import 'package:docs_example/features/todos/views/todo_conflict_dialog_view.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
+
+import '../../helpers/demo_window.dart';
+import '../../helpers/docs_bundle.dart';
+import '../../helpers/test_app.dart';
+
+/// A todo that changed here and on another device: the window asks about
+/// it as soon as it may, with a dialog route no tap outside closes, and the
+/// answer reaches the waiting sync. Ported from todo_advanced's conflict
+/// dialog tests.
+void main() {
+  late DocsTestBundle bundle;
+  setUpAll(() => bundle = DocsTestBundle.load());
+
+  Conflict conflict({
+    String id = 'test-id',
+    String localTitle = 'Local Title',
+    String serverTitle = 'Server Title',
+    Object? localDescription,
+    Object? serverDescription,
+    bool delete = false,
+  }) {
+    final now = DateTime.now().toUtc();
+    Map<String, Object?> todo(
+      String title,
+      Object? description, {
+      bool done = false,
+      int priority = 3,
+    }) => {
+      'id': id,
+      'title': title,
+      'description': description,
+      'completed': done,
+      'priority': priority,
+      'updated_at': now.toIso8601String(),
+    };
+    return Conflict(
+      kind: 'todos',
+      entityId: id,
+      opId: 'op-$id',
+      localData: delete ? const {} : todo(localTitle, localDescription),
+      serverData: todo(serverTitle, serverDescription, done: true, priority: 1),
+      localTimestamp: now,
+      serverTimestamp: now,
+    );
+  }
+
+  Future<(TestApp, ConflictHandler)> open(WidgetTester tester) async {
+    final app = TestApp(bundle: bundle, signedIn: 'alice');
+    await app.pump(tester, location: '/app/todos');
+    return (app, app.session.value.session!.sync.conflicts);
+  }
+
+  Finder inDialog(Finder finder) =>
+      find.descendant(of: find.byType(AlertDialog), matching: finder);
+
+  testWidgets('a conflict opens its dialog over the window, with both '
+      'versions side by side and the changed fields stamped', (tester) async {
+    final (app, conflicts) = await open(tester);
+
+    final answer = conflicts.resolve(conflict());
+    await app.settle(tester);
+
+    expect(app.location.path, '/app/todos/test-id/conflict');
+    expect(app.coordinator.module.demoPath.stack, [
+      isA<DemoTabsLayout>(),
+      TodoConflictDialogRoute(id: 'test-id'),
+    ]);
+    expect(inDialog(find.text('Changed here and elsewhere')), findsOneWidget);
+    expect(inDialog(find.text('Local Title')), findsWidgets);
+    expect(inDialog(find.text('Server Title')), findsWidgets);
+    // Title, done and priority differ; description and due date do not.
+    expect(inDialog(find.text('CHANGED')), findsNWidgets(3));
+    for (final label in ['Use server', 'Merge', 'Use local']) {
+      expect(inDialog(find.text(label)), findsOneWidget, reason: label);
+    }
+
+    await tester.tap(find.text('Use local'));
+    await app.settle(tester);
+    expect(await TestApp.drive(tester, answer), isA<AcceptClient>());
+    expect(conflicts.hasConflicts, isFalse);
+    expect(app.location.path, '/app/todos');
+    expect(
+      find.descendant(
+        of: DemoWindowFinder.window,
+        matching: find.text('Settled: “Local Title”'),
+      ),
+      findsOneWidget,
+    );
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  testWidgets('no tap outside and no back closes it: only an answer does', (
+    tester,
+  ) async {
+    final (app, conflicts) = await open(tester);
+    final answer = conflicts.resolve(conflict());
+    await app.settle(tester);
+
+    await tester.tapAt(const Offset(5, 5));
+    await app.settle(tester);
+    await TestApp.drive(tester, app.coordinator.tryPop());
+    await app.settle(tester);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(app.location.path, '/app/todos/test-id/conflict');
+
+    await tester.tap(find.text('Use server'));
+    await app.settle(tester);
+    expect(await TestApp.drive(tester, answer), isA<AcceptServer>());
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  testWidgets('the merge editor picks a value per field — the empty '
+      'description too — and Apply merge sends exactly that', (tester) async {
+    final (app, conflicts) = await open(tester);
+    ConflictResolution? decided;
+    unawaited(
+      conflicts
+          .resolve(
+            conflict(
+              localTitle: 'Call Ann',
+              serverTitle: 'Call Ann',
+              serverDescription: 'About the lease',
+            ),
+          )
+          .then((resolution) => decided = resolution),
+    );
+    await app.settle(tester);
+
+    await tester.tap(find.text('Merge'));
+    await app.settle(tester);
+    Finder choice(String field, String side) =>
+        find.byKey(ValueKey('$field:$side'));
+    expect(choice('Description', 'Local'), findsOneWidget);
+
+    // The other device's description first, then back to none.
+    for (final side in ['Server', 'Local']) {
+      await tester.ensureVisible(choice('Description', side));
+      await tester.tap(choice('Description', side));
+      await tester.pump();
+    }
+    expect(
+      tester.widget<AppChoiceCard>(choice('Description', 'Local')).selected,
+      isTrue,
+    );
+    await tester.tap(find.text('Apply merge'));
+    await app.settle(tester);
+
+    expect(decided, isA<AcceptMerged>());
+    final merged = (decided! as AcceptMerged).mergedData;
+    expect(merged.containsKey('description'), isTrue);
+    expect(merged['description'], isNull);
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  testWidgets('a delete made here that another device outran asks one '
+      'question: delete anyway, or keep their version', (tester) async {
+    final (app, conflicts) = await open(tester);
+    final answer = conflicts.resolve(conflict(delete: true));
+    await app.settle(tester);
+
+    expect(
+      inDialog(find.text('Deleted here, changed elsewhere')),
+      findsOneWidget,
+    );
+    expect(inDialog(find.text('Merge')), findsNothing);
+
+    await tester.tap(find.text('Delete anyway'));
+    await app.settle(tester);
+    expect(await TestApp.drive(tester, answer), isA<AcceptClient>());
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  testWidgets('two conflicts are asked one after the other, each with a '
+      'dialog of its own', (tester) async {
+    final (app, conflicts) = await open(tester);
+    final first = conflicts.resolve(conflict(id: 'a'));
+    final second = conflicts.resolve(conflict(id: 'b'));
+    await app.settle(tester);
+    expect(app.location.path, '/app/todos/a/conflict');
+
+    await tester.tap(find.text('Use server'));
+    await app.settle(tester);
+    expect(await TestApp.drive(tester, first), isA<AcceptServer>());
+    expect(app.location.path, '/app/todos/b/conflict');
+    expect(app.coordinator.module.demoPath.stack, [
+      isA<DemoTabsLayout>(),
+      TodoConflictDialogRoute(id: 'b'),
+    ]);
+
+    await tester.tap(find.text('Use local'));
+    await app.settle(tester);
+    expect(await TestApp.drive(tester, second), isA<AcceptClient>());
+    expect(app.coordinator.module.demoPath.stack, [isA<DemoTabsLayout>()]);
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  testWidgets('found while the reader is in the docs, a conflict waits for '
+      'them to come back to the demo', (tester) async {
+    final (app, conflicts) = await open(tester);
+    await TestApp.drive(tester, app.coordinator.openSection(AppSection.docs));
+    await app.settle(tester);
+
+    final answer = conflicts.resolve(conflict());
+    await app.settle(tester);
+    expect(app.location.path, '/docs');
+    expect(find.byType(AlertDialog), findsNothing);
+
+    await TestApp.drive(tester, app.coordinator.openSection(AppSection.demo));
+    await app.settle(tester);
+    expect(app.location.path, '/app/todos/test-id/conflict');
+
+    await tester.tap(find.text('Use server'));
+    await app.settle(tester);
+    expect(await TestApp.drive(tester, answer), isA<AcceptServer>());
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  testWidgets('opened by its URL with nothing to decide, it says so and '
+      'closes', (tester) async {
+    final app = TestApp(bundle: bundle, signedIn: 'alice');
+    await app.pump(tester, location: '/app/todos/42/conflict');
+
+    expect(inDialog(find.text('Nothing to decide')), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await app.settle(tester);
+    expect(app.location.path, '/app/todos/42');
+
+    await app.close(tester);
+  });
+}

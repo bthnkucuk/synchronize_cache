@@ -1,6 +1,7 @@
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/sticky_query.dart';
+import 'package:docs_example/features/demo/views/close_tab_dialog_view.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/design/views/design_discard_dialog_view.dart';
@@ -12,6 +13,7 @@ import 'package:docs_example/features/docs/views/docs_index_view.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
 import 'package:docs_example/features/home/views/landing_view.dart';
 import 'package:docs_example/features/home/views/not_found_view.dart';
+import 'package:docs_example/features/lab/views/lab_new_item_sheet_view.dart';
 import 'package:docs_example/features/lab/views/lab_view.dart';
 import 'package:docs_example/features/lab/views/search_lab_view.dart';
 import 'package:docs_example/features/lab/views/sync_lab_view.dart';
@@ -19,15 +21,28 @@ import 'package:docs_example/features/lab/views/users_lab_view.dart';
 import 'package:docs_example/features/logs/model/logs_query.dart';
 import 'package:docs_example/features/logs/views/clear_logs_dialog_view.dart';
 import 'package:docs_example/features/logs/views/log_entry_sheet_view.dart';
+import 'package:docs_example/features/logs/views/logs_download_sheet_view.dart';
 import 'package:docs_example/features/logs/views/logs_filters_sheet_view.dart';
 import 'package:docs_example/features/logs/views/logs_view.dart';
+import 'package:docs_example/features/notes/views/note_delete_dialog_view.dart';
 import 'package:docs_example/features/notes/views/note_detail_view.dart';
+import 'package:docs_example/features/notes/views/note_edit_sheet_view.dart';
+import 'package:docs_example/features/notes/views/note_new_sheet_view.dart';
 import 'package:docs_example/features/notes/views/notes_view.dart';
+import 'package:docs_example/features/search/views/search_item_sheet_view.dart';
 import 'package:docs_example/features/search/views/search_tab_view.dart';
 import 'package:docs_example/features/search/views/search_view.dart';
 import 'package:docs_example/features/session/views/sign_in_view.dart';
+import 'package:docs_example/features/session/views/user_sheet_view.dart';
+import 'package:docs_example/features/sync/views/item_sync_sheet_view.dart';
+import 'package:docs_example/features/sync/views/sync_discard_dialog_view.dart';
+import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
 import 'package:docs_example/features/sync_log/views/sync_log_view.dart';
+import 'package:docs_example/features/todos/views/todo_conflict_dialog_view.dart';
+import 'package:docs_example/features/todos/views/todo_delete_dialog_view.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
+import 'package:docs_example/features/todos/views/todo_edit_sheet_view.dart';
+import 'package:docs_example/features/todos/views/todo_new_sheet_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:search_engine/search_engine.dart';
@@ -46,7 +61,7 @@ void main() {
   group('the manifest', () {
     test('is composed of one fragment per feature, and validates', () {
       final manifest = AppRouteModule.manifest;
-      expect(manifest.routes, hasLength(28));
+      expect(manifest.routes, hasLength(45));
       expect(manifest.layouts, hasLength(6));
       // The composed codec scopes each id by its fragment: the graph goes
       // through JSON and comes back the same.
@@ -60,12 +75,17 @@ void main() {
       );
     });
 
-    test('the demo tab shell is an indexed layout of the five tabs', () {
+    test("the demo window's tabs are a stack layout: the five sections and "
+        'every item tab are its children', () {
       final shell = AppRouteModule.manifest[DemoRouteId.tabs]!;
       expect(shell, isA<RouteManifestLayout<RouteId>>());
       final kind = (shell as RouteManifestLayout<RouteId>).kind;
-      expect(kind, isA<RouteManifestIndexedKind<RouteId>>());
-      expect(kind.childIds, demoTabIds);
+      expect(kind, isA<RouteManifestStackKind<RouteId>>());
+      final children = [
+        for (final route in AppRouteModule.manifest.routes)
+          if (route.parentId == DemoRouteId.tabs) route.id,
+      ];
+      expect(children, containsAll(demoTabIds));
       final sections = AppRouteModule.manifest[ShellRouteId.shell]!;
       expect((sections as RouteManifestLayout<RouteId>).kind.childIds, [
         HomeRouteId.layout,
@@ -115,12 +135,69 @@ void main() {
       ),
       '/app/todos': isA<TodosTab>(),
       '/app/todos/42': isA<TodoDetailRoute>().having((r) => r.id, 'id', '42'),
+      '/app/todos/new': isA<TodoNewSheetRoute>(),
+      '/app/todos/42/edit': isA<TodoEditSheetRoute>().having(
+        (r) => r.id,
+        'id',
+        '42',
+      ),
+      '/app/todos/42/conflict': isA<TodoConflictDialogRoute>().having(
+        (r) => r.id,
+        'id',
+        '42',
+      ),
+      '/app/todos/42/sync': isA<ItemSyncSheetRoute>()
+          .having((r) => r.kind, 'kind', 'todos')
+          .having((r) => r.id, 'id', '42'),
+      '/app/todos/42/delete': isA<TodoDeleteDialogRoute>().having(
+        (r) => r.id,
+        'id',
+        '42',
+      ),
+      '/app/notes/new': isA<NoteNewSheetRoute>(),
+      '/app/notes/7/edit': isA<NoteEditSheetRoute>().having(
+        (r) => r.id,
+        'id',
+        '7',
+      ),
+      '/app/notes/7/delete': isA<NoteDeleteDialogRoute>().having(
+        (r) => r.id,
+        'id',
+        '7',
+      ),
+      '/app/notes/7/sync': isA<ItemSyncSheetRoute>()
+          .having((r) => r.kind, 'kind', 'notes')
+          .having((r) => r.id, 'id', '7'),
+      '/app/sync': isA<SyncPanelSheetRoute>(),
+      '/app/sync/discard': isA<SyncDiscardDialogRoute>(),
+      '/app/todos/42/close': isA<CloseTabDialogRoute>().having(
+        (r) => r.tab,
+        'tab',
+        TodoDetailRoute(id: '42'),
+      ),
       '/app/notes': isA<NotesTab>(),
       '/app/notes/7': isA<NoteDetailRoute>().having((r) => r.id, 'id', '7'),
+      '/app/notes/7/close': isA<CloseTabDialogRoute>().having(
+        (r) => r.tab,
+        'tab',
+        NoteDetailRoute(id: '7'),
+      ),
+      '/app/user': isA<UserSheetRoute>(),
       '/app/search': isA<SearchTab>(),
+      '/app/search?q=sunucu&kinds=todos,messages&scopes=destek&sort=recency&page=2':
+          isA<SearchTab>()
+              .having((r) => r.search.text, 'text', 'sunucu')
+              .having((r) => r.search.kinds, 'kinds', {'todos', 'messages'})
+              .having((r) => r.search.scopes, 'scopes', {'destek'})
+              .having((r) => r.search.sort, 'sort', SearchSort.recency)
+              .having((r) => r.search.page, 'page', 2),
+      '/app/search/items/quotes/q1': isA<SearchItemSheetRoute>()
+          .having((r) => r.kind, 'kind', 'quotes')
+          .having((r) => r.id, 'id', 'q1'),
       '/app/lab': isA<LabTab>(),
       '/app/lab/sync': isA<SyncLabRoute>(),
       '/app/lab/search': isA<SearchLabRoute>(),
+      '/app/lab/search/new': isA<LabNewItemSheetRoute>(),
       '/app/lab/users': isA<UsersLabRoute>(),
       '/app/sync-log': isA<SyncLogTab>(),
       '/logs': isA<LogsRoute>(),
@@ -132,6 +209,7 @@ void main() {
       '/logs/0192f0c4-7b1e-7cc3-9a52-1c2d3e4f5a6b': isA<LogEntrySheetRoute>()
           .having((r) => r.id, 'id', '0192f0c4-7b1e-7cc3-9a52-1c2d3e4f5a6b'),
       '/logs/clear': isA<ClearLogsDialogRoute>(),
+      '/logs/download': isA<LogsDownloadSheetRoute>(),
       '/logs/filters': isA<LogsFiltersSheetRoute>(),
       '/logs/filters?levels=error+warning&since=1h&order=oldest':
           isA<LogsFiltersSheetRoute>()
@@ -192,6 +270,10 @@ void main() {
       ),
       '/search?q=cursor': ('/search?q=cursor', SearchRoute),
       '/docs/search?q=cursor': ('/search?q=cursor', SearchRoute),
+      '/app/search?q=harbour&kinds=notes': (
+        '/app/search?q=harbour&kinds=notes',
+        SearchTab,
+      ),
       '/app/todos': ('/app/todos', TodosTab),
       '/app/lab/users': ('/app/lab/users', UsersLabRoute),
       '/logs': ('/logs', LogsRoute),
@@ -255,10 +337,11 @@ void main() {
       expect(app.coordinator.module.docsPath.stack, [
         DocsPageRoute(slug: 'sync-engine'),
       ]);
-      expect(app.coordinator.module.demoPath.stack, [
-        isA<DemoTabsLayout>(),
+      expect(app.coordinator.module.demoPath.stack, [isA<DemoTabsLayout>()]);
+      expect(
+        app.coordinator.module.demoTabs.activeRoute,
         TodoDetailRoute(id: '42'),
-      ]);
+      );
       expect(
         app.coordinator.lastNavigationCommit!.historyIntent,
         NavigationHistoryIntent.push,

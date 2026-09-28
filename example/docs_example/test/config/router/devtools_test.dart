@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:zenrouter/zenrouter.dart';
 import 'package:zenrouter_devtools/zenrouter_devtools.dart';
 
+import '../../helpers/demo_window.dart';
 import '../../helpers/docs_bundle.dart';
 import '../../helpers/test_app.dart';
 
@@ -38,8 +39,8 @@ void main() {
       ('a page of the docs', () => find.text('Quick Start').first, null),
       ('App', () => destination('App'), '/app/sign-in'),
       ('the sign-in as alice', () => find.text('ALICE'), '/app/todos'),
-      ('the Notes tab', () => find.widgetWithText(ChoiceChip, 'Notes'), null),
-      ('the Todos tab', () => find.widgetWithText(ChoiceChip, 'Todos'), null),
+      ('the Notes section', () => DemoWindowFinder.section('Notes'), null),
+      ('the Todos section', () => DemoWindowFinder.section('Todos'), null),
       ('Home', () => destination('Home'), '/'),
       ('Logs', () => destination('Logs'), '/logs'),
     ];
@@ -192,6 +193,7 @@ void main() {
         },
         '/app/todos/42': {
           DemoRouteId.todo,
+          DemoRouteId.tabs,
           DemoRouteId.layout,
           ShellRouteId.shell,
         },

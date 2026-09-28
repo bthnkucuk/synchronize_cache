@@ -5,11 +5,13 @@ import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
+import 'package:docs_example/config/router/rules/signed_in_user_only_rule.dart';
 import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
 import 'package:flutter/material.dart';
+import 'package:zenrouter/zenrouter.dart';
 
 /// `/app/users/:id/forget`: "Forget … on this device?" — a confirm as a
 /// dialog route, ire's `WorkflowDiscardRoute`: pushed over the screen on
@@ -17,7 +19,9 @@ import 'package:flutter/material.dart';
 /// kept.
 ///
 /// The dialog forgets the user itself, once it is closed: its URL can be
-/// opened by a link or a refresh, where nobody waits for the answer.
+/// opened by a link or a refresh, where nobody waits for the answer. Only
+/// for the signed-in user: a URL naming anybody else goes to the first tab
+/// ([SignedInUserOnlyRule]).
 final class ForgetUserDialogRoute extends AppRoute
     with RequiresSignIn, StackedRoute, RouteDialog {
   new({required this.userId});
@@ -30,6 +34,14 @@ final class ForgetUserDialogRoute extends AppRoute
 
   @override
   List<Object?> get props => [userId];
+
+  @override
+  List<RedirectRule> get redirectRules => [
+    ...super.redirectRules,
+    SignedInUserOnlyRule(
+      userOf: (route) => (route as ForgetUserDialogRoute).userId,
+    ),
+  ];
 
   /// Over the first tab, when it is opened from its URL.
   @override

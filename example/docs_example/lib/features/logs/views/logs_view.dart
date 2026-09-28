@@ -14,6 +14,7 @@ import 'package:docs_example/features/logs/data/log_store.dart';
 import 'package:docs_example/features/logs/model/logs_query.dart';
 import 'package:docs_example/features/logs/views/clear_logs_dialog_view.dart';
 import 'package:docs_example/features/logs/views/log_entry_sheet_view.dart';
+import 'package:docs_example/features/logs/views/logs_download_sheet_view.dart';
 import 'package:docs_example/features/logs/views/logs_filters_sheet_view.dart';
 import 'package:docs_example/features/search/widgets/search_shortcuts.dart';
 import 'package:docs_example/features/shell/views/site_shell_view.dart';
@@ -252,7 +253,7 @@ class _Head extends StatelessWidget {
               children: [
                 Expanded(child: _LevelCounts(facets: facets)),
                 const SizedBox(width: AppTokens.spaceSm),
-                _Actions(state: state),
+                _Actions(route: route, state: state),
               ],
             ),
             const SizedBox(height: AppTokens.spaceSm),
@@ -312,9 +313,19 @@ class _LevelCounts extends StatelessWidget {
 /// What can be done with the lines: follow or pause them, copy them, save
 /// them, empty the log.
 class _Actions extends StatelessWidget {
-  const new({required this.state});
+  const new({required this.route, required this.state});
 
+  final LogsRoute route;
   final LogsState state;
+
+  /// The format picker, a sheet route over the log; a pick saves the lines
+  /// on screen, closing it saves nothing.
+  static Future<void> _download(LogsCubit cubit, LogsRoute route) async {
+    final format = await DI.coordinator.push<LogsFormat>(
+      LogsDownloadSheetRoute.over(route),
+    );
+    if (format != null) await cubit.export(format);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -334,20 +345,10 @@ class _Actions extends StatelessWidget {
           icon: const Icon(LucideIcons.copy),
           onPressed: () => unawaited(cubit.copyAll()),
         ),
-        PopupMenuButton<LogsFormat>(
+        IconButton(
           tooltip: 'Download these lines',
           icon: const Icon(LucideIcons.download),
-          onSelected: (format) => unawaited(cubit.export(format)),
-          itemBuilder: (context) => const [
-            PopupMenuItem(
-              value: LogsFormat.text,
-              child: Text('As text (.txt)'),
-            ),
-            PopupMenuItem(
-              value: LogsFormat.json,
-              child: Text('As JSON (.json)'),
-            ),
-          ],
+          onPressed: () => unawaited(_download(cubit, route)),
         ),
         IconButton(
           tooltip: 'Clear the log',

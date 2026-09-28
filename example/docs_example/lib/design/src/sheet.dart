@@ -61,8 +61,13 @@ abstract final class AppSheet {
   /// The padding that centers a sheet on a tablet or a desktop: at most
   /// [AppTokens.sheetMaxWidth] wide, floating [AppTokens.spaceLg] above the
   /// bottom edge. Nothing on a phone, where the sheet runs edge to edge.
-  static EdgeInsets adaptivePadding(BuildContext context) {
-    final width = MediaQuery.sizeOf(context).width;
+  ///
+  /// [width] is the width the sheet is given — its navigator's, which is
+  /// the screen's only when the navigator fills the screen; the screen's
+  /// when null. Centering by the screen in a narrower navigator (a section
+  /// beside a rail, a column with a cap) pads the sheet down to a strip.
+  static EdgeInsets adaptivePadding(BuildContext context, {double? width}) {
+    width ??= MediaQuery.sizeOf(context).width;
     if (width < AppTokens.compactBreakpoint) return EdgeInsets.zero;
     final side = math.max(
       AppTokens.spaceLg,
@@ -190,18 +195,27 @@ class AppSheetRoute<T> extends StupidSimpleSheetRoute<T> {
   Widget buildContent(BuildContext context) {
     final page = settings;
     final content = page is AppSheetPage<T> ? page.child : child;
-    final floating =
-        !disableAdaptiveBehavior &&
-        MediaQuery.sizeOf(context).width >= AppTokens.compactBreakpoint;
-    Widget sheet = Padding(
-      padding: disableAdaptiveBehavior
-          ? EdgeInsets.zero
-          : AppSheet.adaptivePadding(context),
-      child: AppSheetSurface(
-        floating: floating,
-        showHandle: draggable,
-        child: content,
-      ),
+    // Laid out by the width the sheet is given — its navigator's — never
+    // the screen's: a navigator narrower than the screen still gets a
+    // sheet as wide as it can hold.
+    Widget sheet = LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.hasBoundedWidth
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width;
+        final floating =
+            !disableAdaptiveBehavior && width >= AppTokens.compactBreakpoint;
+        return Padding(
+          padding: disableAdaptiveBehavior
+              ? EdgeInsets.zero
+              : AppSheet.adaptivePadding(context, width: width),
+          child: AppSheetSurface(
+            floating: floating,
+            showHandle: draggable,
+            child: content,
+          ),
+        );
+      },
     );
     if (!dismissible) sheet = PopScope<T>(canPop: false, child: sheet);
     return sheet;

@@ -1,6 +1,7 @@
 import 'package:bloc_signals/bloc_signals.dart';
 import 'package:docs_example/features/session/model/user_names.dart';
 import 'package:flutter/widgets.dart';
+import 'package:signals_core/signals_core.dart' show SignalOptions;
 
 /// A name field, checked the way the backend checks names — the sign-in's
 /// "Another name" and the "Sign in as" sheet. Its state is what is wrong
@@ -11,7 +12,11 @@ import 'package:flutter/widgets.dart';
 /// stateless (ire keeps such state in signals made in `build`; a provider is
 /// the bloc_signals way).
 final class UserNameFieldCubit extends CubitSignal<String?> {
-  new() : super(initialState: null);
+  new()
+    : super(
+        initialState: null,
+        options: const SignalOptions(name: 'UserNameFieldCubit'),
+      );
 
   /// The field's controller.
   final controller = TextEditingController();

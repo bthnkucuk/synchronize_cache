@@ -1,0 +1,116 @@
+import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
+import 'package:docs_example/features/sync/views/sync_discard_dialog_view.dart';
+import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../helpers/demo_window.dart';
+import '../../helpers/docs_bundle.dart';
+import '../../helpers/test_app.dart';
+
+/// The sync panel: the window's sync status opens it; it says what waits
+/// and when it goes, and its buttons send it now. How a run went is said in
+/// the window, once the panel no longer covers it.
+void main() {
+  late DocsTestBundle bundle;
+  setUpAll(() => bundle = DocsTestBundle.load());
+
+  Future<TestApp> openPanel(WidgetTester tester) async {
+    final app = TestApp(bundle: bundle, signedIn: 'alice');
+    await app.pump(tester, location: '/app/notes');
+    await tester.tap(
+      find.descendant(
+        of: DemoWindowFinder.window,
+        matching: find.text('Online'),
+      ),
+    );
+    await app.settle(tester);
+    return app;
+  }
+
+  testWidgets('the sync status opens the panel over the window: the '
+      'switches, the intervals, the buttons', (tester) async {
+    final app = await openPanel(tester);
+
+    expect(app.location.path, '/app/sync');
+    expect(app.coordinator.module.demoPath.stack, [
+      isA<DemoTabsLayout>(),
+      SyncPanelSheetRoute(),
+    ]);
+    for (final text in [
+      'Automatic sync',
+      'Send right after every change',
+      'Live updates',
+      'Send now',
+      'Get changes',
+      'Sync now',
+      'Full resync',
+    ]) {
+      expect(find.text(text), findsOneWidget, reason: text);
+    }
+
+    // Automatic sync on: the intervals and the countdown.
+    await tester.tap(find.text('Automatic sync'));
+    await app.settle(tester);
+    expect(find.text('every minute'), findsOneWidget);
+    expect(find.textContaining('Next automatic sync in'), findsOneWidget);
+    expect(
+      app.session.value.session!.sync.service.value.autoSync.enabled,
+      isTrue,
+    );
+
+    await tester.tap(find.text('Automatic sync'));
+    await app.settle(tester);
+    await app.close(tester);
+  });
+
+  testWidgets('Send now sends what waits; how it went is said in the '
+      'window once the panel is closed', (tester) async {
+    final app = await openPanel(tester);
+    final session = app.session.value.session!;
+    await TestApp.drive(tester, session.todos.create(title: 'Queued'));
+    await app.settle(tester);
+    expect(find.text('1 change(s) waiting to be sent'), findsOneWidget);
+
+    await tester.tap(find.text('Send now'));
+    await app.settleSync(tester);
+    expect(find.text('0 change(s) waiting to be sent'), findsOneWidget);
+    expect(find.textContaining('Last: Send now'), findsOneWidget);
+    // Not yet: the panel covers the window.
+    expect(find.text('Send now finished'), findsNothing);
+
+    await tester.tap(find.byTooltip('Close'));
+    await app.settle(tester);
+    await tester.pump(const Duration(seconds: 1));
+    expect(
+      find.descendant(
+        of: DemoWindowFinder.window,
+        matching: find.text('Send now finished'),
+      ),
+      findsOneWidget,
+    );
+    expect(session.sync.service.value.message, isNull, reason: 'shown once');
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  testWidgets('Discard stuck asks first, with a dialog route over the panel', (
+    tester,
+  ) async {
+    final app = TestApp(bundle: bundle, signedIn: 'alice');
+    await app.pump(tester, location: '/app/sync/discard');
+
+    expect(app.coordinator.module.demoPath.stack, [
+      isA<DemoTabsLayout>(),
+      SyncPanelSheetRoute(),
+      SyncDiscardDialogRoute(),
+    ]);
+    expect(find.text('Discard the stuck changes?'), findsOneWidget);
+
+    await tester.tap(find.text('Keep them queued'));
+    await app.settle(tester);
+    expect(app.location.path, '/app/sync');
+
+    await app.close(tester);
+  });
+}

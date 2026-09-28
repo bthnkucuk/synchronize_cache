@@ -1,14 +1,32 @@
+import 'dart:async';
+
+import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
+import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
-import 'package:docs_example/features/demo/model/demo_feature.dart';
+import 'package:docs_example/core/loadable.dart';
+import 'package:docs_example/core/message/message_toast.dart';
+import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/model/demo_section.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
-import 'package:docs_example/features/demo/widgets/coming_next_view.dart';
-import 'package:flutter/widgets.dart';
+import 'package:docs_example/features/notes/cubit/notes_cubit.dart';
+import 'package:docs_example/features/notes/model/note.dart';
+import 'package:docs_example/features/notes/views/note_delete_dialog_view.dart';
+import 'package:docs_example/features/notes/views/note_detail_view.dart';
+import 'package:docs_example/features/notes/views/note_new_sheet_view.dart';
+import 'package:docs_example/features/notes/widgets/note_row.dart';
+import 'package:docs_example/features/session/data/session.dart';
+import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:super_sliver_list/super_sliver_list.dart';
 
-/// `/app/notes`: the notes tab.
+/// `/app/notes`: the notes — the demo's second synced kind.
 final class NotesTab extends AppRoute with RequiresSignIn, DemoTab {
+  @override
+  DemoSection get section => DemoSection.notes;
+
   @override
   Uri toUri() => appLocation(DemoRouteId.notes);
 
@@ -17,10 +35,121 @@ final class NotesTab extends AppRoute with RequiresSignIn, DemoTab {
       const NotesView();
 }
 
-/// What the tab will be — ported from todo_advanced in the next phase; for
-/// now it says so.
+/// The signed-in user's notes, pinned first, then the newest — the same
+/// plumbing as the todos, and the difference is what happens when two
+/// devices change the same note: notes merge by themselves, todos ask.
 final class const NotesView({super.key}) extends StatelessWidget {
+  /// Opens the sheet that makes a new note.
+  static void newNote() => unawaited(DI.coordinator.push(NoteNewSheetRoute()));
+
   @override
-  Widget build(BuildContext context) =>
-      const ComingNextView(feature: DemoFeature.notes);
+  Widget build(BuildContext context) {
+    final session = DI.session.value.session;
+    if (session == null) return const SizedBox.shrink();
+    return BlocSignalProvider<NotesCubit>(
+      create: (_) => NotesCubit(session.notes),
+      child: BlocSignalConsumer<NotesCubit, NotesState>(
+        listenWhen: (previous, current) =>
+            current.message != null && current.message != previous.message,
+        listener: (context, state) {
+          state.message?.showToast(context);
+          context.read<NotesCubit>().clearMessage();
+        },
+        builder: (context, state) => Stack(
+          children: [
+            Positioned.fill(
+              child: switch (state.notes) {
+                Loading() => const Center(child: CircularProgressIndicator()),
+                LoadFailed(:final error) => AppEmptyState.error(
+                  title: 'Could not load the notes',
+                  message: '$error',
+                ),
+                Loaded(value: final notes) when notes.isEmpty => AppEmptyState(
+                  icon: LucideIcons.stickyNote,
+                  title: 'No notes yet',
+                  message:
+                      'Notes are the second synced kind — add one and watch '
+                      'it appear on the other device.',
+                  action: FilledButton.icon(
+                    onPressed: newNote,
+                    icon: const Icon(LucideIcons.plus),
+                    label: const Text('New note'),
+                  ),
+                ),
+                Loaded(value: final notes) => _NoteList(
+                  notes: notes,
+                  session: session,
+                ),
+              },
+            ),
+            const PositionedDirectional(
+              end: AppTokens.spaceMd,
+              bottom: AppTokens.spaceMd,
+              child: FloatingActionButton.extended(
+                heroTag: null,
+                onPressed: newNote,
+                icon: Icon(LucideIcons.plus),
+                label: Text('New note'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _NoteList extends StatelessWidget {
+  const new({required this.notes, required this.session});
+
+  final List<Note> notes;
+  final Session session;
+
+  @override
+  Widget build(BuildContext context) {
+    final list = context.read<NotesCubit>();
+    return SuperListView.builder(
+      padding: const .fromLTRB(
+        AppTokens.spaceMd,
+        AppTokens.spaceSm,
+        AppTokens.spaceMd,
+        AppTokens.space2xl + AppTokens.spaceXl,
+      ),
+      itemCount: notes.length + 2,
+      itemBuilder: (context, index) {
+        if (index == 0) {
+          return const Padding(
+            padding: .only(bottom: AppTokens.spaceSmPlus),
+            child: AppCallout(
+              tone: AppTone.info,
+              child: Text(
+                'Notes merge by themselves; todos ask you. Change the title '
+                'here while another device changes the body, and both '
+                'survive without a dialog — the sync log says which field '
+                'came from where.',
+              ),
+            ),
+          );
+        }
+        if (index == 1) {
+          return AppSectionHeader(
+            title: 'Notes',
+            count: notes.length,
+            dense: true,
+          );
+        }
+        final note = notes[index - 2];
+        return NoteRow(
+          key: ValueKey(note.id),
+          note: note,
+          syncStates: session.sync.itemStates,
+          onTogglePinned: () => unawaited(list.togglePinned(note)),
+          onOpen: () => unawaited(DemoTabs.open(NoteDetailRoute(id: note.id))),
+          onDelete: () => unawaited(
+            DI.coordinator.push(NoteDeleteDialogRoute(id: note.id)),
+          ),
+        );
+      },
+    );
+  }
 }

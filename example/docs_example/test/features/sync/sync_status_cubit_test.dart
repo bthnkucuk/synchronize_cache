@@ -1,10 +1,20 @@
 import 'dart:async';
 
+import 'package:bloc_signals/bloc_signals.dart';
+import 'package:docs_example/features/sync/cubit/sync_service.dart';
 import 'package:docs_example/features/sync/cubit/sync_status_cubit.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:sync_socket_wake_listener/sync_socket_wake_listener.dart';
+
+/// A session's sync service, as far as the status reads it: what it says
+/// about the runs.
+final class _Service extends CubitSignal<SyncServiceState> {
+  new() : super(initialState: const SyncServiceState());
+
+  void say(SyncServiceState state) => emit(state);
+}
 
 /// The app bar's one word on sync, from the engine's runs, the live feed
 /// and the outbox.
@@ -92,5 +102,35 @@ void main() {
     link.value = const WakeLinkStatus(WakeLinkState.connected);
     expect(status.value.health, SyncHealth.online);
     expect(status.value.detail, contains('Live updates on'));
+  });
+
+  test('with the session\'s service, Syncing lasts while the service counts '
+      'a run — one kind\'s run ending does not end it', () async {
+    final service = _Service();
+    final withService = SyncStatusCubit(
+      events: events.stream,
+      link: link,
+      queued: const Stream.empty(),
+      sync: () async => const SyncStats(),
+      service: service,
+    );
+    addTearDown(service.close);
+    addTearDown(withService.close);
+
+    events.add(const SyncStarted(SyncPhase.push));
+    expect(
+      withService.value.health,
+      SyncHealth.online,
+      reason: 'the service has not counted a run',
+    );
+
+    service.say(const SyncServiceState(activity: SyncActivity.syncing));
+    expect(withService.value.health, SyncHealth.syncing);
+    // The todos' run is done; the notes' is not.
+    events.add(SyncCompleted(const Duration(milliseconds: 5), DateTime(2026)));
+    expect(withService.value.health, SyncHealth.syncing);
+
+    service.say(const SyncServiceState());
+    expect(withService.value.health, SyncHealth.online);
   });
 }
