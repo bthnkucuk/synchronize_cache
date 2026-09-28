@@ -95,14 +95,7 @@ void main() {
     expect(syncDocs(docs: docs, assets: assets, check: true).upToDate, isTrue);
   });
 
-  test('a page with no place in the sidebar is refused; an excluded one is '
-      'left out', () {
-    page('article_todo_simple', '# An article\n');
-    expect(
-      syncDocs(docs: docs, assets: assets).files.map((f) => f.name),
-      isNot(contains('article_todo_simple.md')),
-    );
-
+  test('a page with no place in the sidebar is refused', () {
     page('brand-new', '# Brand new\n');
     expect(
       () => syncDocs(docs: docs, assets: assets, check: true),

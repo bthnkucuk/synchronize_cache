@@ -14,8 +14,8 @@ import 'package:markdown/markdown.dart' as md;
 
 /// Where a page is listed: its group in the sidebar and its short title.
 ///
-/// The groups and titles are the old VitePress site's (`adbc744`,
-/// `docs-site/.vitepress/config.ts`), the one place they were written down;
+/// The groups and titles are the old VitePress site's (its
+/// `.vitepress/config.ts` at `adbc744`), the one place they were written down;
 /// pages that came later joined the group they read with. The groups follow
 /// [groups], and within a group the pages follow their `sidebar_position`
 /// (a page without one last, a tie by file name — `migration` and
@@ -54,14 +54,6 @@ const descriptions = <String, String>{
       'offline-first.',
 };
 
-/// Pages of `docs/` the site does not show.
-///
-/// `article_todo_simple` walks through `example/todo_simple` line by line
-/// — an example that is being removed — and teaches two mistakes the other
-/// pages do not; what it has that they lack is noted for the landing page
-/// and the quick start instead (review of 2026-09-27, §5).
-const excluded = {'article_todo_simple'};
-
 /// One file the sync writes: where, and what.
 final class SyncedFile {
   const new(this.name, this.content);
@@ -89,8 +81,8 @@ final class SyncReport {
 /// `assets/docs/`). With [check] nothing is written; the report says what
 /// would have changed.
 ///
-/// Throws a [StateError] for a page that is neither in [sidebar] nor
-/// [excluded]: where a new page goes is a decision, not a default.
+/// Throws a [StateError] for a page that is not in [sidebar]: where a new
+/// page goes is a decision, not a default.
 SyncReport syncDocs({
   required Directory docs,
   required Directory assets,
@@ -101,12 +93,11 @@ SyncReport syncDocs({
     final name = file.uri.pathSegments.last;
     if (!name.endsWith('.md')) continue;
     final slug = name.substring(0, name.length - 3);
-    if (excluded.contains(slug)) continue;
     final place = sidebar[slug];
     if (place == null) {
       throw StateError(
         'docs/$name is not in the sidebar: add it to `sidebar` in '
-        'tool/docs_sync.dart, or to `excluded`.',
+        'tool/docs_sync.dart.',
       );
     }
     final bytes = file.readAsBytesSync();

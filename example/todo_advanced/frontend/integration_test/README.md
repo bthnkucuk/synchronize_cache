@@ -5,7 +5,6 @@
 ## Table of Contents
 
 - [Quick Start](#quick-start)
-- [Simple vs Advanced](#simple-vs-advanced)
 - [Architecture](#architecture)
 - [Test Structure](#test-structure)
 - [ConflictHandler](#conflicthandler)
@@ -30,55 +29,6 @@ flutter test integration_test/offline_test.dart
 cd ../backend && dart_frog dev &
 cd ../frontend && flutter test integration_test/network_recovery_test.dart
 ```
-
----
-
-## Simple vs Advanced
-
-```
-┌────────────────────────────────────────────────────────────────────────┐
-│                        FEATURE COMPARISON                               │
-├────────────────────────────────────────────────────────────────────────┤
-│                                                                         │
-│  todo_simple                         todo_advanced                      │
-│  ────────────                        ─────────────                      │
-│                                                                         │
-│  Todo Model:                         Todo Model:                        │
-│  ┌─────────────────┐                 ┌─────────────────┐               │
-│  │ • id            │                 │ • id            │               │
-│  │ • title         │                 │ • title         │               │
-│  │ • completed     │                 │ • completed     │               │
-│  │                 │                 │ • priority      │ ← NEW (1-5)   │
-│  │                 │                 │ • description   │ ← NEW         │
-│  └─────────────────┘                 └─────────────────┘               │
-│                                                                         │
-│  SyncService:                        SyncService:                       │
-│  ┌─────────────────┐                 ┌─────────────────┐               │
-│  │ • sync()        │                 │ • sync()        │               │
-│  │ • getPending()  │                 │ • getPending()  │               │
-│  │                 │                 │ • conflictHandler│ ← NEW        │
-│  └─────────────────┘                 └─────────────────┘               │
-│                                                                         │
-│  UI Components:                      UI Components:                     │
-│  ┌─────────────────┐                 ┌─────────────────┐               │
-│  │ • TodoListScreen│                 │ • TodoListScreen│               │
-│  │ • Sync button   │                 │ • Sync button   │               │
-│  │                 │                 │ • Simulation 🧪 │ ← NEW         │
-│  │                 │                 │ • Priority slider│ ← NEW        │
-│  │                 │                 │ • Conflict dialog│ ← NEW        │
-│  └─────────────────┘                 └─────────────────┘               │
-│                                                                         │
-└────────────────────────────────────────────────────────────────────────┘
-```
-
-| Feature | todo_simple | todo_advanced |
-|---------|:-----------:|:-------------:|
-| Priority field (1-5) | ❌ | ✅ |
-| Description field | ❌ | ✅ |
-| ConflictHandler | ❌ | ✅ |
-| Event logging | ❌ | ✅ |
-| Server simulation | ❌ | ✅ |
-| Conflict resolution UI | ❌ | ✅ |
 
 ---
 

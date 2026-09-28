@@ -247,12 +247,14 @@ void main() {
       await until(() => sync.value.pending == 0);
     });
 
-    // Why the repositories write an edit with `EditWriter`: the package's
-    // writer, called inside a transaction of the caller's own, starts the
-    // debounced push in that transaction's zone, where it reads through the
-    // committed transaction and fails without a word.
-    test('the package bug underneath: a writer inside a transaction of the '
-        "caller's own queues the edit, and it is never sent", () async {
+    // The package's writer, called inside a transaction of the caller's own,
+    // used to start the debounced push in that transaction's zone, where it
+    // read through the committed transaction and failed without a word;
+    // offline_first_sync_drift now makes the timer in the engine's zone.
+    // The repositories still write an edit with `EditWriter` — one
+    // transaction for the read, the edit and the write is the better shape.
+    test('the package bug underneath is fixed: a writer inside a transaction '
+        "of the caller's own still sends the edit", () async {
       final created = await todos.create(title: 'Nested');
       await sync.sync();
       await sync.setPushOnChange(enabled: true);
@@ -267,24 +269,9 @@ void main() {
           changedFields: {'completed'},
         );
       });
-      // Four times the debounce.
-      await Future<void>.delayed(sync.pushDebounce * 4);
-
-      expect(
-        sent('todos', created.id),
-        isFalse,
-        reason:
-            'When this fails, offline_first_sync_drift fires '
-            'onOutboxCommitted after the outermost commit, outside its '
-            'zone (see .claude/reviews/2026-09-28/qa_fixes.md, #1): '
-            'EditWriter can go, and TodoRepository.update and '
-            'NoteRepository.update can go back to one transaction around '
-            'replaceAndEnqueue. Turn this expectation around then.',
-      );
-      expect(sync.value.pending, 1);
-      // Not the engine's fault the same edit never goes: "Send now" sends it.
-      await sync.sendNow();
-      expect(sent('todos', created.id), isTrue);
+      await until(() => sent('todos', created.id));
+      expect(backend.records['todos/${created.id}']!['completed'], isTrue);
+      await until(() => sync.value.pending == 0);
     });
   });
 }

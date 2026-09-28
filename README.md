@@ -579,14 +579,17 @@ For API migration in the current release and schema migration patterns, see:
 
 ## CI/CD
 
-The GitHub Actions pipeline `.github/workflows/ci.yml` runs `dart analyze` and tests for all workspace packages (`packages/offline_first_sync_drift`, `packages/offline_first_sync_drift_rest`, `example`) on every push and pull request to `main`/`master`. Locally you can mirror the same checks with:
+The GitHub Actions pipeline `.github/workflows/ci.yml` runs on every push and pull request to `main`/`master`: `dart analyze .` over the whole workspace; the tests of the five packages (`packages/drift_helpers`, `packages/offline_first_sync_drift`, `packages/offline_first_sync_drift_rest`, `packages/search_engine`, `packages/sync_socket_wake_listener`), and the pub.dev examples of the core and REST packages, which run without a server; and the tests of the apps (`example/todo_advanced/frontend`, `example/todo_advanced/backend`, `example/docs_example`, which is also built for the web). `.github/workflows/docs.yml` deploys the docs app to GitHub Pages on every push to `main`. Locally you can mirror the same checks with (the apps and the REST, search and drift_helpers packages run `dart run build_runner build` first; `ci.yml` has every step):
 
 ```bash
-dart pub get
+flutter pub get
 dart analyze .
-dart test packages/offline_first_sync_drift
-dart test packages/offline_first_sync_drift_rest
-dart test
+(cd packages/offline_first_sync_drift && flutter test && dart run example/example.dart)
+(cd packages/offline_first_sync_drift_rest && flutter test && dart run example/example.dart)
+(cd packages/search_engine && dart test)
+(cd packages/sync_socket_wake_listener && flutter test)
+(cd packages/drift_helpers && dart test)
+(cd example/docs_example && dart run tool/sync_docs.dart --check && flutter test)
 ```
 
 ---

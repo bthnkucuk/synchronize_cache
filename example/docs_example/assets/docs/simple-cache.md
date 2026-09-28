@@ -26,8 +26,8 @@ Simple cache is suitable for applications where:
 The library uses the **Outbox pattern**:
 
 1. **Reading** — always from the local Drift database. Instant response, works offline.
-2. **Writing** — data is saved to the local DB and the operation is placed in a queue (outbox) via `db.enqueue(...)`.
-3. **Push** — when `engine.sync()` is called, all operations from the outbox are sent to the server.
+2. **Writing** — the row is saved to the local DB and the operation is placed in a queue (the outbox), both in one transaction.
+3. **Push** — when `engine.sync()` is called, the operations in the outbox are sent to the server.
 4. **Pull** — after push, the engine downloads new data from the server (cursor-based pagination) and applies it to the local DB.
 
 ```
@@ -41,23 +41,49 @@ UI  -->  Drift DB  -->  Outbox  -->  sync()  -->  Server
 
 ```yaml
 dependencies:
-  drift: ^2.26.1
-  drift_flutter: ^0.2.4
-  offline_first_sync_drift: ^0.2.2
+  drift: ^2.35.0
+  drift_flutter: ^0.3.1
+  json_annotation: ^4.12.0
+  offline_first_sync_drift: ^0.2.4
   offline_first_sync_drift_rest: ^0.2.2
   # uuid: ^4.5.1 # optional (only if you generate ids on the client)
 
 dev_dependencies:
-  drift_dev: ^2.26.1
-  build_runner: ^2.4.15
+  build_runner: ^2.16.1
+  drift_dev: ^2.35.0
+  json_serializable: ^6.14.1
 ```
 
-### 2. Data Model
+### 2. build.yaml
+
+Drift's code generation needs two options here — both required, not a matter of style:
+
+```yaml
+# build.yaml, next to pubspec.yaml
+targets:
+  $default:
+    builders:
+      drift_dev:
+        enabled: false
+      drift_dev:analyzer:
+        enabled: true
+        options: &options
+          store_date_time_values_as_text: true
+      drift_dev:modular:
+        enabled: true
+        options: *options
+```
+
+- **Modular generation** (`drift_dev:modular`): the sync tables come from the package through `include`, and modular generation uses the package's generated code for them instead of generating a second copy into your app.
+- **`store_date_time_values_as_text: true`**: by default drift stores a `DateTime` as unix **seconds**, which cuts the milliseconds off the server's `updated_at`. The app then sends that shortened value back as the version of every edit, it never equals the server's, and each edit is rejected as a conflict.
+
+### 3. Data Model
 
 Create a model with JSON serialization:
 
 ```dart
 // lib/models/todo.dart
+import 'package:drift/drift.dart' show Value;
 import 'package:json_annotation/json_annotation.dart';
 
 part 'todo.g.dart';
@@ -87,31 +113,35 @@ class Todo {
   factory Todo.fromJson(Map<String, dynamic> json) => _$TodoFromJson(json);
   Map<String, dynamic> toJson() => _$TodoToJson(this);
 
+  /// A nullable field takes a [Value], as in drift's own companions:
+  /// `description: const Value(null)` clears it, leaving it out keeps it.
+  /// With a plain `String?`, `null` would have to mean "keep", and no copy
+  /// could ever clear the field.
   Todo copyWith({
-    String? id,
     String? title,
-    String? description,
+    Value<String?> description = const Value.absent(),
     bool? completed,
     int? priority,
     DateTime? updatedAt,
-    DateTime? deletedAt,
-    DateTime? deletedAtLocal,
+    Value<DateTime?> deletedAt = const Value.absent(),
+    Value<DateTime?> deletedAtLocal = const Value.absent(),
   }) {
     return Todo(
-      id: id ?? this.id,
+      id: id,
       title: title ?? this.title,
-      description: description ?? this.description,
+      description: description.present ? description.value : this.description,
       completed: completed ?? this.completed,
       priority: priority ?? this.priority,
       updatedAt: updatedAt ?? this.updatedAt,
-      deletedAt: deletedAt ?? this.deletedAt,
-      deletedAtLocal: deletedAtLocal ?? this.deletedAtLocal,
+      deletedAt: deletedAt.present ? deletedAt.value : this.deletedAt,
+      deletedAtLocal:
+          deletedAtLocal.present ? deletedAtLocal.value : this.deletedAtLocal,
     );
   }
 }
 ```
 
-### 3. Drift Table
+### 4. Drift Table
 
 The table must use the `SyncColumns` mixin to add system fields (`updatedAt`, `deletedAt`, `deletedAtLocal`):
 
@@ -135,7 +165,15 @@ class Todos extends Table with SyncColumns {
 }
 ```
 
-### 4. Database
+Why these three columns:
+
+- **`updatedAt`** — the row's version, set by the server. The engine sends it back with every edit to detect conflicts, and pulls page through the rows by it.
+- **`deletedAt`** — a delete on the server. Rows are not removed, only marked, so that the delete reaches every device as a row it pulls (a tombstone).
+- **`deletedAtLocal`** — a delete on this device that the server has not heard of yet. It hides the row until the delete is synced.
+
+`generateInsertable: true` generates `todo.toInsertable()`, which the engine writes rows with.
+
+### 5. Database
 
 The DB class includes sync tables via `include` and applies `SyncDatabaseMixin`:
 
@@ -145,21 +183,33 @@ import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 
-import '../models/todo.dart';
+import 'database.drift.dart';
 import 'tables/todos.dart';
 
-part 'database.g.dart';
+// Modular generation puts `toInsertable()` next to the table: re-exported,
+// `import 'database.dart'` is the one import the rest of the app needs.
+export '../models/todo.dart';
+export 'tables/todos.drift.dart';
 
 @DriftDatabase(
   include: {'package:offline_first_sync_drift/src/sync_tables.drift'},
   tables: [Todos],
 )
-class AppDatabase extends _$AppDatabase with SyncDatabaseMixin {
+class AppDatabase extends $AppDatabase with SyncDatabaseMixin {
   AppDatabase([QueryExecutor? executor])
       : super(executor ?? _openConnection());
 
   static QueryExecutor _openConnection() {
-    return driftDatabase(name: 'todo_simple');
+    return driftDatabase(
+      name: 'app',
+      // In a browser the database runs on SQLite compiled to WebAssembly:
+      // put sqlite3.wasm and drift_worker.js into web/ (drift's web docs
+      // link both).
+      web: DriftWebOptions(
+        sqlite3Wasm: Uri.parse('sqlite3.wasm'),
+        driftWorker: Uri.parse('drift_worker.js'),
+      ),
+    );
   }
 
   @override
@@ -174,15 +224,26 @@ class AppDatabase extends _$AppDatabase with SyncDatabaseMixin {
 }
 ```
 
-> `SyncDatabaseMixin` provides the methods `enqueue()`, `takeOutbox()`, `ackOutbox()`, and cursor management.
+> `SyncDatabaseMixin` provides the methods `enqueue()`, `takeOutbox()`, `ackOutbox()`, and cursor management. The `include` brings three tables: the outbox (`sync_outbox`), its per-operation metadata (`sync_outbox_meta`) and the pull cursors (`sync_cursors`). Adding sync to an app that already has users needs a migration that creates them — see [Migration Structure](./migration.md#5-migration-structure-and-schemaversion).
+
+Then run `dart run build_runner build`; it writes `database.drift.dart`, `tables/todos.drift.dart` and `models/todo.g.dart`.
 
 ## SyncEngine Configuration
 
-For simple cache, use a minimal configuration:
+Register the table once — its kind on the server, its JSON both ways, and where a row keeps its id and version — and create the engine:
 
 ```dart
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:offline_first_sync_drift_rest/offline_first_sync_drift_rest.dart';
+
+final todoSync = database.todos.syncTable(
+  kind: 'todos',
+  fromJson: Todo.fromJson,
+  toJson: (t) => t.toJson(),
+  toInsertable: (t) => t.toInsertable(),
+  getId: (t) => t.id,
+  getUpdatedAt: (t) => t.updatedAt,
+);
 
 final transport = RestTransport(
   base: Uri.parse('https://api.example.com'),
@@ -192,15 +253,7 @@ final transport = RestTransport(
 final engine = SyncEngine(
   db: database,
   transport: transport,
-  tables: [
-    SyncableTable<Todo>(
-      kind: 'todos',
-      table: database.todos,
-      fromJson: Todo.fromJson,
-      toJson: (t) => t.toJson(),
-      toInsertable: (t) => t.toInsertable(),
-    ),
-  ],
+  tables: [todoSync],
   config: const SyncConfig(
     conflictStrategy: ConflictStrategy.serverWins,
     pageSize: 500,
@@ -264,9 +317,15 @@ Future<Todo?> getById(String id) {
 }
 ```
 
-### Creating
+### Writing
 
-Insert into the local DB and add the operation to the outbox:
+Every write goes through a `SyncWriter`: it writes the row and queues the operation for the server in **one transaction**, so the table and the outbox never disagree — a crash between the two cannot leave a change that is never sent, or an operation for a row that was not written.
+
+```dart
+final writer = db.syncWriter().forTable(todoSync);
+```
+
+### Creating
 
 ```dart
 Future<Todo> create({required String title, String? description}) async {
@@ -281,76 +340,57 @@ Future<Todo> create({required String title, String? description}) async {
     updatedAt: now,
   );
 
-  // 1. Save locally
-  await db.into(db.todos).insert(todo.toInsertable());
-
-  // 2. Enqueue for sync
-  await db.enqueue(
-    UpsertOp.create(
-      kind: 'todos',
-      id: id,
-      localTimestamp: now,
-      payloadJson: todo.toJson(),
-      // baseUpdatedAt: null -- new record, no conflicts possible
-    ),
-  );
-
+  // A new record: no base version, so it cannot conflict.
+  await writer.insertAndEnqueue(todo, localTimestamp: now);
   return todo;
 }
 ```
 
 ### Updating
 
-When updating, pass `baseUpdatedAt` — the timestamp of the last known server state. This allows the engine to detect a conflict if the server updated the record since the last pull.
+An update names the version it was made on, `baseUpdatedAt`: the `updatedAt` of the row as it was read. When the server has a newer version, the engine detects the conflict and resolves it with the configured strategy.
 
 ```dart
 Future<Todo> update(Todo todo, {String? title, bool? completed}) async {
   final now = DateTime.now().toUtc();
 
   final updated = todo.copyWith(
-    title: title ?? todo.title,
-    completed: completed ?? todo.completed,
+    title: title,
+    completed: completed,
     updatedAt: now,
   );
 
-  // 1. Update locally
-  await db.update(db.todos).replace(updated.toInsertable());
-
-  // 2. Enqueue
-  await db.enqueue(
-    UpsertOp.create(
-      kind: 'todos',
-      id: todo.id,
-      localTimestamp: now,
-      payloadJson: updated.toJson(),
-      baseUpdatedAt: todo.updatedAt, // for conflict detection
-    ),
+  await writer.replaceAndEnqueueDiff(
+    before: todo,
+    after: updated,
+    baseUpdatedAt: todo.updatedAt, // for conflict detection
+    localTimestamp: now,
   );
-
   return updated;
 }
 ```
 
+`replaceAndEnqueueDiff` also works out which fields changed, by comparing the JSON of `before` and `after`, and queues them as the operation's `changedFields` — what `autoPreserve` merges by. Nothing to list by hand, so no field can be listed under its Dart name (`dueDate`) when the JSON calls it `due_date`. `writer.replaceAndEnqueue(updated, baseUpdatedAt: ...)` queues the whole row instead.
+
 ### Deleting
 
-Deletion is a soft delete: mark `deletedAtLocal` and enqueue a `DeleteOp` in the outbox.
+Deletion is a soft delete: mark `deletedAtLocal` and queue a delete, again in one transaction.
 
 ```dart
 Future<void> delete(Todo todo) async {
   final now = DateTime.now().toUtc();
 
-  // 1. Soft delete locally
-  final deleted = todo.copyWith(deletedAtLocal: now);
-  await db.update(db.todos).replace(deleted.toInsertable());
+  // `updatedAt` moves too: whatever is derived from this table notices a
+  // row by its version. The base sent to the server stays the old one.
+  final deleted = todo.copyWith(deletedAtLocal: Value(now), updatedAt: now);
 
-  // 2. Enqueue
-  await db.enqueue(
-    DeleteOp.create(
-      kind: 'todos',
-      id: todo.id,
-      localTimestamp: now,
-      baseUpdatedAt: todo.updatedAt,
-    ),
+  await writer.writeAndEnqueueDelete(
+    localWrite: () async {
+      await db.update(db.todos).replace(deleted.toInsertable());
+    },
+    id: todo.id,
+    baseUpdatedAt: todo.updatedAt,
+    localTimestamp: now,
   );
 }
 ```
@@ -412,8 +452,13 @@ Connectivity().onConnectivityChanged.listen((result) {
 final stats = await engine.sync();
 print('Pushed: ${stats.pushed}, Pulled: ${stats.pulled}');
 
+// The same, with what the run did per phase
+final run = await engine.syncRun();
+print('pushed=${run.push.pushed}, pulled=${run.pull.pulled}, '
+    'stuck=${run.stuckOpsCount}');
+
 // Full resync (reset cursors + pull all data)
-final stats = await engine.fullResync();
+final resynced = await engine.fullResync();
 ```
 
 ## Error Handling
@@ -438,6 +483,8 @@ engine.events.listen((event) {
   }
 });
 ```
+
+> `SyncEvent` is sealed: a `switch` without `default` must name every event type, and a type added in a later version becomes a compile error instead of a silent gap. The package's example (`example/example.dart` of `offline_first_sync_drift`) has such a switch over all of them.
 
 ### Exception Types
 
@@ -477,12 +524,13 @@ class SyncService extends ChangeNotifier {
       db: db,
       transport: _transport,
       tables: [
-        SyncableTable<Todo>(
+        db.todos.syncTable(
           kind: 'todos',
-          table: db.todos,
           fromJson: Todo.fromJson,
           toJson: (t) => t.toJson(),
           toInsertable: (t) => t.toInsertable(),
+          getId: (t) => t.id,
+          getUpdatedAt: (t) => t.updatedAt,
         ),
       ],
       config: const SyncConfig(
@@ -496,7 +544,7 @@ class SyncService extends ChangeNotifier {
   }
 
   late final RestTransport _transport;
-  late final SyncEngine _engine;
+  late final SyncEngine<AppDatabase> _engine;
   late final StreamSubscription<SyncEvent> _subscription;
 
   SyncStatus _status = SyncStatus.idle;
@@ -554,6 +602,7 @@ class SyncService extends ChangeNotifier {
   void dispose() {
     _subscription.cancel();
     _engine.dispose();
+    _transport.close();
     super.dispose();
   }
 }
@@ -561,155 +610,32 @@ class SyncService extends ChangeNotifier {
 enum SyncStatus { idle, syncing, error }
 ```
 
-## Full Example: Todo App
+## A Complete App
 
-A complete working example is located in `example/todo_simple/frontend/`.
+- **Without a server:** the package's example, [`example/example.dart`](../packages/offline_first_sync_drift/example/example.dart), runs the whole cycle on this page — a table with the sync columns, writes through `SyncWriter`, a sync, a conflict, a delete — against a server kept in memory: `dart run example/example.dart` in `packages/offline_first_sync_drift`.
+- **A Flutter app:** [`example/todo_advanced`](../example/todo_advanced/) is the repository's showcase: this page's table, database and repository, plus conflict dialogs, notes, a sync log and a Dart Frog backend, on mobile, desktop and the web. Five files hold what this page describes:
 
-### Project Structure
+  | File | What it shows |
+  |---|---|
+  | [`lib/database/tables/todos.dart`](../example/todo_advanced/frontend/lib/database/tables/todos.dart) | The table with `SyncColumns` |
+  | [`lib/database/database.dart`](../example/todo_advanced/frontend/lib/database/database.dart) | The database, `include` and `SyncDatabaseMixin`, the web options |
+  | [`lib/models/todo.dart`](../example/todo_advanced/frontend/lib/models/todo.dart) | The model, its JSON and a `copyWith` that can clear a field |
+  | [`lib/repositories/todo_repository.dart`](../example/todo_advanced/frontend/lib/repositories/todo_repository.dart) | Reads, and writes through `SyncWriter` |
+  | [`lib/sync/todo_sync.dart`](../example/todo_advanced/frontend/lib/sync/todo_sync.dart) | The table's registration for sync |
 
-```
-example/todo_simple/frontend/lib/
-  main.dart                           # Entry point, DI via Provider
-  database/
-    database.dart                     # AppDatabase with SyncDatabaseMixin
-    tables/
-      todos.dart                      # Drift table Todos with SyncColumns
-  models/
-    todo.dart                         # Todo model with JSON serialization
-  repositories/
-    todo_repository.dart              # CRUD + operation enqueue
-  services/
-    sync_service.dart                 # SyncEngine wrapper with ChangeNotifier
-  ui/
-    screens/
-      todo_list_screen.dart           # Task list (StreamBuilder + watchAll)
-      todo_edit_screen.dart           # Task editing
-    widgets/
-      todo_card.dart                  # Task card
-      sync_status_indicator.dart      # Sync status indicator
-```
+  Its [README](../example/todo_advanced/README.md) says how to start the backend and the app.
 
-### Entry Point
+## Summary
 
-```dart
-void main() async {
-  WidgetsFlutterBinding.ensureInitialized();
+A minimal offline-first Flutter app consists of:
 
-  final db = AppDatabase();
-  final todoRepo = TodoRepository(db);
-  final syncService = SyncService(db: db, baseUrl: 'http://localhost:8080');
-
-  runApp(
-    MultiProvider(
-      providers: [
-        Provider<AppDatabase>.value(value: db),
-        Provider<TodoRepository>.value(value: todoRepo),
-        ChangeNotifierProvider<SyncService>.value(value: syncService),
-      ],
-      child: const MyApp(),
-    ),
-  );
-}
-```
-
-### List Display with Reactive Updates
-
-```dart
-class TodoListScreen extends StatelessWidget {
-  const TodoListScreen({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final repo = context.read<TodoRepository>();
-
-    return Scaffold(
-      appBar: AppBar(title: const Text('Todos')),
-      body: StreamBuilder<List<Todo>>(
-        stream: repo.watchAll(),
-        builder: (context, snapshot) {
-          final todos = snapshot.data ?? [];
-          if (todos.isEmpty) {
-            return const Center(child: Text('No tasks'));
-          }
-          return ListView.builder(
-            itemCount: todos.length,
-            itemBuilder: (context, index) {
-              final todo = todos[index];
-              return ListTile(
-                title: Text(todo.title),
-                trailing: Checkbox(
-                  value: todo.completed,
-                  onChanged: (_) => repo.toggleCompleted(todo),
-                ),
-              );
-            },
-          );
-        },
-      ),
-    );
-  }
-}
-```
-
-### Sync Indicator
-
-```dart
-class SyncStatusIndicator extends StatelessWidget {
-  const SyncStatusIndicator({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return Consumer<SyncService>(
-      builder: (context, syncService, _) {
-        if (syncService.isSyncing) {
-          return const SizedBox(
-            width: 24, height: 24,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          );
-        }
-        return IconButton(
-          icon: const Icon(Icons.sync),
-          onPressed: () async {
-            try {
-              final stats = await syncService.sync();
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text(
-                    'Pushed: ${stats.pushed}, Pulled: ${stats.pulled}',
-                  )),
-                );
-              }
-            } catch (_) {
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Sync failed')),
-                );
-              }
-            }
-          },
-        );
-      },
-    );
-  }
-}
-```
-
-## Running the Example
-
-```bash
-cd example/todo_simple/frontend
-
-# Install dependencies
-flutter pub get
-
-# Generate code (Drift, JSON)
-dart run build_runner build --delete-conflicting-outputs
-
-# Run
-flutter run
-```
-
-A backend server is required for sync to work (see `example/todo_simple/backend/`).
+1. **`build.yaml`** with modular generation and `store_date_time_values_as_text: true`
+2. **Model** with the system fields (`updatedAt`, `deletedAt`, `deletedAtLocal`)
+3. **Drift table** with the `SyncColumns` mixin
+4. **Database** with the sync tables' `include` and `SyncDatabaseMixin`
+5. **Repository** — reads from the table, writes through `SyncWriter`
+6. **`SyncEngine`** with the table's registration and a transport (`RestTransport`)
+7. **UI** reading with `watch()` streams, so a pulled change shows up by itself
 
 ## What's Next
 

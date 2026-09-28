@@ -31,6 +31,7 @@ jobs:
           - package: drift_helpers
             test_cmd: dart test
             coverage: false
+            run_example: false
             # The test database is committed, and regenerated here all the
             # same: the build fails (fatal_warnings) when drift_dev stops
             # accepting a converter on a column it maps.
@@ -39,18 +40,22 @@ jobs:
             test_cmd: flutter test --coverage
             coverage: true
             codegen_dir: ""
+            run_example: true
           - package: offline_first_sync_drift_rest
             test_cmd: flutter test
             coverage: false
             codegen_dir: packages/offline_first_sync_drift_rest
+            run_example: true
           - package: search_engine
             test_cmd: dart test
             coverage: false
             codegen_dir: packages/search_engine
+            run_example: false
           - package: sync_socket_wake_listener
             test_cmd: flutter test
             coverage: false
             codegen_dir: ""
+            run_example: false
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -80,6 +85,13 @@ jobs:
 
       - name: Run tests
         run: ${{ matrix.test_cmd }}
+        working-directory: packages/${{ matrix.package }}
+
+      - name: Run the pub.dev example
+        # example/example.dart runs against a server kept in memory: it has
+        # to keep running, not only compiling (the lint job analyzes it).
+        if: matrix.run_example
+        run: dart run example/example.dart
         working-directory: packages/${{ matrix.package }}
 
       - name: Filter coverage (strip drift-generated files)
@@ -126,13 +138,9 @@ jobs:
         run: |
           set -euo pipefail
           for dir in \
-            example \
-            example/todo_simple/frontend \
-            example/todo_simple/backend \
             example/todo_advanced/frontend \
             example/todo_advanced/backend \
-            example/todo_simple_new/frontend \
-            example/todo_simple_new/backend; do
+            example/docs_example; do
             echo "::group::build_runner in $dir"
             (cd "$dir" && dart run build_runner build --delete-conflicting-outputs)
             echo "::endgroup::"
@@ -146,19 +154,15 @@ jobs:
         run: dart analyze . --no-fatal-warnings
 
   test-example:
-    name: Test example/${{ matrix.app }}
+    name: Test ${{ matrix.app }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         app:
-          - example
-          - example/todo_simple/frontend
-          - example/todo_simple/backend
           - example/todo_advanced/frontend
           - example/todo_advanced/backend
-          - example/todo_simple_new/frontend
-          - example/todo_simple_new/backend
+          - example/docs_example
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -182,8 +186,8 @@ jobs:
         run: flutter pub get
 
       - name: Install dart_frog_cli
-        # Needed by the e2e tests in todo_simple/frontend and
-        # todo_advanced/frontend which spawn a real Dart Frog backend.
+        # Needed by the e2e tests in todo_advanced/frontend, which spawn a
+        # real Dart Frog backend.
         # `dart pub global activate` places the binary at
         # $HOME/.pub-cache/bin which subosito/flutter-action already adds
         # to PATH.
@@ -211,9 +215,22 @@ jobs:
             fi
           fi
 
+      - name: Docs copies are fresh
+        # assets/docs are the app's copies of docs/*.md, and its manifest.
+        if: matrix.app == 'example/docs_example'
+        run: dart run tool/sync_docs.dart --check
+        working-directory: example/docs_example
+
       - name: Run tests
         run: flutter test
         working-directory: ${{ matrix.app }}
+
+      - name: Web build (catches web-only compile errors)
+        # The tests run on the VM; only a web build compiles the code that
+        # runs in the browser alone.
+        if: matrix.app == 'example/docs_example'
+        run: flutter build web --release --no-web-resources-cdn
+        working-directory: example/docs_example
 
   coverage:
     name: Coverage badge & Codecov

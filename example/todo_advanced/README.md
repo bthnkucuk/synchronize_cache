@@ -1072,6 +1072,5 @@ dart run drift_dev schema generate --data-classes --companions \
 
 ## Related
 
-- [todo_simple](../todo_simple/) - Simplified flow without conflicts
-- [offline_first_sync_drift documentation](../../../packages/offline_first_sync_drift/)
-- [Backend transport guide](../../../docs/backend-transport.md)
+- [offline_first_sync_drift documentation](../../packages/offline_first_sync_drift/)
+- [Backend transport guide](../../docs/backend-transport.md)

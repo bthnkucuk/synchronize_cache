@@ -405,12 +405,15 @@ print('Ошибок: ${stats.errors}');
 
 ## CI/CD
 
-GitHub Actions пайплайн `.github/workflows/ci.yml` гоняет `dart analyze` и тесты для всех пакетов воркспейса (`packages/offline_first_sync_drift`, `packages/offline_first_sync_drift_rest`, `example`) на каждом push и pull request в ветки `main`/`master`. Локально можно повторить те же проверки командами:
+GitHub Actions пайплайн `.github/workflows/ci.yml` запускается на каждом push и pull request в ветки `main`/`master`: `dart analyze .` по всему воркспейсу; тесты пяти пакетов (`packages/drift_helpers`, `packages/offline_first_sync_drift`, `packages/offline_first_sync_drift_rest`, `packages/search_engine`, `packages/sync_socket_wake_listener`) и pub.dev-примеры пакетов core и REST, которые работают без сервера; тесты приложений (`example/todo_advanced/frontend`, `example/todo_advanced/backend`, `example/docs_example` — последнее ещё и собирается для веба). `.github/workflows/docs.yml` публикует приложение документации на GitHub Pages при каждом push в `main`. Локально можно повторить те же проверки командами (приложения и пакеты REST, search и drift_helpers сначала запускают `dart run build_runner build`; все шаги — в `ci.yml`):
 
 ```bash
-dart pub get
+flutter pub get
 dart analyze .
-dart test packages/offline_first_sync_drift
-dart test packages/offline_first_sync_drift_rest
-dart test
+(cd packages/offline_first_sync_drift && flutter test && dart run example/example.dart)
+(cd packages/offline_first_sync_drift_rest && flutter test && dart run example/example.dart)
+(cd packages/search_engine && dart test)
+(cd packages/sync_socket_wake_listener && flutter test)
+(cd packages/drift_helpers && dart test)
+(cd example/docs_example && dart run tool/sync_docs.dart --check && flutter test)
 ```

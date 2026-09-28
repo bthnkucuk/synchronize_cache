@@ -1,9 +1,10 @@
 import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-/// What the landing page says — the old documentation site's copy
-/// (`docs-site/index.md`), brought up to date: the current versions, the
-/// search and wake packages, and no claim the code does not back.
+/// What the landing page says — the landing copy of the old VitePress
+/// documentation site (its `index.md`, removed with it), brought up to date:
+/// the current versions, the search and wake packages, and no claim the code
+/// does not back.
 
 /// One thing the family does.
 final class LandingFeature {

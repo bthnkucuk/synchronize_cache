@@ -1,104 +1,92 @@
-name: Deploy Documentation
+name: Deploy docs app
+
+# The docs app (example/docs_example) on GitHub Pages, at
+# https://<owner>.github.io/synchronize_cache/. Pages has to be switched on
+# once, by an admin of the repository: Settings -> Pages -> Source: GitHub
+# Actions. Until then the "Configure Pages" step fails.
 
 on:
-  # push:
-  #   branches: [main]
-  workflow_dispatch:
+  push:
+    branches:
+      - main
 
 permissions:
   contents: read
   pages: write
   id-token: write
 
+# One deployment at a time; a newer push waits instead of cancelling one
+# that is under way.
 concurrency:
   group: pages
   cancel-in-progress: false
 
+env:
+  # As in ci.yml: every JavaScript action on Node.js 24.
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
 jobs:
   build:
+    name: Build the docs app
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v5
 
-      - name: Setup Flutter
+      - name: Set up Flutter (the version in .fvmrc)
         uses: subosito/flutter-action@v2
         with:
+          flutter-version-file: .fvmrc
           channel: stable
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
+          cache: true
 
       - name: Install workspace dependencies
         run: flutter pub get
 
-      - name: Run code generation
-        run: |
-          for dir in \
-            example \
-            example/todo_simple/frontend \
-            example/todo_simple/backend \
-            example/todo_advanced/frontend \
-            example/todo_advanced/backend \
-            packages/offline_first_sync_drift_rest; do
-            if [ -d "$dir" ]; then
-              echo "Running build_runner in $dir..."
-              cd "$dir"
-              dart run build_runner build --delete-conflicting-outputs
-              cd "$GITHUB_WORKSPACE"
-            else
-              echo "Skipping $dir (not found)"
-            fi
-          done
+      - name: Generate code
+        run: dart run build_runner build --delete-conflicting-outputs
+        working-directory: example/docs_example
 
-      - name: Install dartdoc_vitepress (latest)
-        run: dart pub global activate --overwrite --source git https://github.com/777genius/dartdoc_vitepress.git
+      - name: Docs copies are fresh
+        run: dart run tool/sync_docs.dart --check
+        working-directory: example/docs_example
 
-      - name: Generate API documentation
-        run: |
-          dart pub global run dartdoc_vitepress \
-            --format vitepress \
-            --workspace-docs \
-            --output docs-site \
-            --exclude-packages 'example,todo_simple_backend,todo_simple_frontend,todo_advanced_backend,todo_advanced_frontend'
+      - name: Configure Pages
+        id: pages
+        uses: actions/configure-pages@v6
 
-      - name: Copy guide files
-        run: |
-          mkdir -p docs-site/guide
-          for f in docs/*.md; do
-            [ -f "$f" ] && cp "$f" docs-site/guide/
-          done
+      - name: Build for the web
+        # Served under the repository's name; nothing is fetched from a CDN
+        # (CanvasKit comes from the build, the fonts are bundled).
+        run: flutter build web --release --no-web-resources-cdn --base-href /synchronize_cache/
+        working-directory: example/docs_example
 
-      - name: Install npm dependencies
-        working-directory: docs-site
-        run: npm install
+      - name: Sitemap
+        # The landing page, the docs' index and every page, at the URL
+        # Pages serves the site at.
+        run: dart run tool/sitemap.dart --origin "${{ steps.pages.outputs.base_url }}/"
+        working-directory: example/docs_example
 
-      - name: Build VitePress site
-        working-directory: docs-site
-        run: npx vitepress build
+      - name: Deep links
+        # Pages has no rewrite rule: a path without a file of its own is
+        # answered with 404.html. As a copy of index.html it starts the app,
+        # which routes by the path (a refresh of /docs/quick-start).
+        run: cp build/web/index.html build/web/404.html
+        working-directory: example/docs_example
 
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@v5
         with:
-          enablement: true
-
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: docs-site/.vitepress/dist
+          path: example/docs_example/build/web
 
   deploy:
+    name: Deploy to GitHub Pages
     needs: build
     runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Deploy to GitHub Pages
+      - name: Deploy
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
