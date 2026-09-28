@@ -1,5 +1,7 @@
+import 'dart:math' as math;
+
 import 'package:docs_example/design/src/colors.dart';
-import 'package:docs_example/design/src/components/section_header.dart';
+import 'package:docs_example/design/src/components/masthead_action.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
@@ -50,6 +52,102 @@ class AppStamp extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A count printed on a small sticker of its [tone]: the rail's most urgent
+/// count, the filters a button has on. Mono, at least 18 square, "99+"
+/// past 99. It is a picture of the number: say the count in the words of
+/// the control it sits on.
+class AppCountSticker extends StatelessWidget {
+  const new({super.key, required this.count, this.tone = AppTone.accent});
+
+  final int count;
+  final AppTone tone;
+
+  static const double _side = 18;
+  static const double _padding = 3;
+  static const double _line = 1.5;
+
+  static TextStyle _style(BuildContext context, Color ink) =>
+      AppTypography.of(context).stamp
+          .copyWith(color: ink, fontSize: 10, letterSpacing: 0);
+
+  /// How wide a sticker is at most — "99+" — at the reader's text size: the
+  /// room to keep for one whose count changes.
+  static double widest(BuildContext context) {
+    final text = TextPainter(
+      text: TextSpan(
+        text: '99+',
+        style: DefaultTextStyle.of(context).style
+            .merge(_style(context, AppColors.of(context).stickerInk)),
+      ),
+      textScaler: MediaQuery.textScalerOf(context),
+      textDirection: .ltr,
+      maxLines: 1,
+    )..layout();
+    final width = math.max(_side, text.width + 2 * (_padding + _line));
+    text.dispose();
+    return width.ceilToDouble();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    return Container(
+      constraints: const BoxConstraints(minWidth: _side, minHeight: _side),
+      padding: const .symmetric(horizontal: _padding),
+      decoration: BoxDecoration(
+        color: colors.fill(tone),
+        borderRadius: const .all(Radius.circular(AppTokens.radiusSm)),
+        border: Border.all(color: colors.stickerInk, width: _line),
+      ),
+      // Centered in its square, and never grown to what holds it.
+      child: Align(
+        widthFactor: 1,
+        heightFactor: 1,
+        child: Text(
+          count > 99 ? '99+' : '$count',
+          maxLines: 1,
+          style: _style(context, colors.stickerInk),
+        ),
+      ),
+    );
+  }
+}
+
+/// [child] — an icon — with [count] on an [AppCountSticker] over its top end
+/// corner, the way the rail marks a section: a filter button with the
+/// filters it has on. Nothing while [count] is 0. The sticker is drawn
+/// outside [child]'s box and takes no room of its own, so the icon never
+/// moves when a count comes or goes; it is not read out — say the count in
+/// the button's tooltip.
+class AppIconBadge extends StatelessWidget {
+  const new({
+    super.key,
+    required this.child,
+    required this.count,
+    this.tone = AppTone.accent,
+  });
+
+  final Widget child;
+  final int count;
+  final AppTone tone;
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    clipBehavior: .none,
+    children: [
+      child,
+      if (count > 0)
+        PositionedDirectional(
+          top: -AppTokens.spaceSm,
+          end: -AppTokens.spaceSm - AppTokens.space2xs,
+          child: ExcludeSemantics(
+            child: AppCountSticker(count: count, tone: tone),
+          ),
+        ),
+    ],
+  );
 }
 
 /// Where one item stands between this device and the server.
@@ -268,16 +366,25 @@ enum AppConnection {
 }
 
 /// The masthead's one-glance sync summary: a colored lamp, the state in
-/// words, and how many changes wait to be sent. Tapping it opens the sync
-/// panel.
+/// words, and how many changes wait to be sent — on a sticker. Tapping it
+/// opens the sync panel.
+///
+/// It is a masthead action ([AppMastheadAction]):
+/// [AppTokens.mastheadActionHeight] tall in the masthead's style, and **one
+/// width whatever it says** — as wide as its widest words (every
+/// [AppConnection]'s, and [label]) and its widest count ("99+"), measured
+/// in its own text style at the reader's text size. A tap, a sync that
+/// starts or ends, a change queued: the pill keeps its size, and nothing
+/// beside it moves. Its words and its count sit in the middle of it.
 ///
 /// [compact] — a phone's masthead, which also holds the search — keeps the
-/// lamp and the count; the words stay in what a screen reader hears.
+/// lamp and the count. The words, and "N waiting", are always in what a
+/// screen reader hears.
 ///
 /// While [AppConnection.syncing] the lamp is a small spinner — the only
 /// thing in the app that moves on its own, because it says work is
 /// happening — and a still icon when reduced motion is on.
-class AppStatusPill extends StatefulWidget {
+class AppStatusPill extends StatelessWidget {
   const new({
     super.key,
     required this.connection,
@@ -297,34 +404,59 @@ class AppStatusPill extends StatefulWidget {
   /// The lamp and the count only.
   final bool compact;
 
-  @override
-  State<AppStatusPill> createState() => _AppStatusPillState();
-}
+  static const double _lamp = 12;
 
-class _AppStatusPillState extends State<AppStatusPill> {
-  bool _hovered = false;
-  bool _focused = false;
-  bool _pressed = false;
+  /// Between the words and the count.
+  static const double _countGap = AppTokens.spaceXs + AppTokens.space2xs;
+
+  /// The pill's width: its padding and outline, the lamp, the widest words
+  /// it can say and the widest count, in [words] at the reader's text size.
+  double _width(BuildContext context, TextStyle words, double padding) {
+    final scaler = MediaQuery.textScalerOf(context);
+    double measure(String text) {
+      final painter = TextPainter(
+        text: TextSpan(text: text, style: words),
+        textScaler: scaler,
+        textDirection: .ltr,
+        maxLines: 1,
+      )..layout();
+      final width = painter.width;
+      painter.dispose();
+      return width;
+    }
+
+    final says = compact
+        ? 0.0
+        : AppTokens.spaceSm +
+              [
+                for (final connection in AppConnection.values) connection.label,
+                ?label,
+              ].map(measure).reduce(math.max);
+    return (2 * (padding + AppTokens.borderWidth) +
+            _lamp +
+            says +
+            _countGap +
+            AppCountSticker.widest(context))
+        .ceilToDouble();
+  }
 
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    final typo = AppTypography.of(context);
     final theme = Theme.of(context);
-    final connection = widget.connection;
-    final label = widget.label ?? connection.label;
-    final waiting = widget.pending > 0 ? '${widget.pending} waiting' : null;
+    final label = this.label ?? connection.label;
+    final waiting = pending > 0 ? '$pending waiting' : null;
 
     final Widget lamp;
     if (connection == AppConnection.syncing && !AppMotion.reduced(context)) {
       lamp = SizedBox.square(
-        dimension: 12,
+        dimension: _lamp,
         child: CircularProgressIndicator(strokeWidth: 2, color: colors.ink),
       );
     } else {
       lamp = Container(
-        width: 12,
-        height: 12,
+        width: _lamp,
+        height: _lamp,
         decoration: AppDecorations.sticker(
           colors,
           connection.tone,
@@ -333,96 +465,37 @@ class _AppStatusPillState extends State<AppStatusPill> {
       );
     }
 
-    final depth = widget.onTap == null
-        ? 0.0
-        : _pressed
-        ? 0.0
-        : _hovered
-        ? AppTokens.shadowMd
-        : AppTokens.shadowSm;
-
-    Widget pill = AnimatedContainer(
-      duration: AppMotion.duration(context, AppMotion.fast),
-      padding: const .symmetric(horizontal: 10, vertical: 6),
-      decoration: AppDecorations.raised(
-        colors,
-        radius: AppTokens.radiusSm,
-        depth: depth,
-      ),
-      foregroundDecoration: _focused
-          ? BoxDecoration(
-              borderRadius: const .all(Radius.circular(AppTokens.radiusSm)),
-              border: Border.all(
-                color: colors.focus,
-                width: AppTokens.focusWidth,
-              ),
-            )
-          : null,
-      child: Row(
-        mainAxisSize: .min,
-        children: [
-          lamp,
-          if (!widget.compact) ...[
-            const SizedBox(width: AppTokens.spaceSm),
-            Flexible(
-              child: Text.rich(
-                TextSpan(
-                  text: label,
-                  children: [
-                    if (waiting != null)
-                      TextSpan(
-                        text: ' · $waiting',
-                        style: typo.data.copyWith(color: colors.inkMuted),
-                      ),
-                  ],
-                ),
-                maxLines: 1,
-                overflow: .ellipsis,
-                style: theme.textTheme.labelMedium?.copyWith(color: colors.ink),
-              ),
-            ),
-          ] else if (widget.pending > 0) ...[
-            const SizedBox(width: AppTokens.spaceXs + AppTokens.space2xs),
-            Text(
-              groupDigits(widget.pending),
-              maxLines: 1,
-              style: typo.data.copyWith(color: colors.ink),
-            ),
-          ],
-        ],
-      ),
-    );
-
-    final semantics = waiting == null ? label : '$label, $waiting';
-    if (widget.onTap == null) {
-      return Semantics(label: semantics, excludeSemantics: true, child: pill);
-    }
+    final words = DefaultTextStyle.of(context).style
+        .merge(theme.textTheme.labelMedium?.copyWith(color: colors.ink));
+    final padding = compact ? AppTokens.spaceSm : AppTokens.spaceSmPlus;
     return Semantics(
-      button: true,
-      label: semantics,
+      button: onTap != null,
+      label: waiting == null ? label : '$label, $waiting',
       excludeSemantics: true,
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          onTap: widget.onTap,
-          onHover: (value) => setState(() => _hovered = value),
-          onFocusChange: (value) => setState(() => _focused = value),
-          onHighlightChanged: (value) => setState(() => _pressed = value),
-          overlayColor: const WidgetStatePropertyAll(Colors.transparent),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: AppTokens.minTarget),
-            child: Align(
-              widthFactor: 1,
-              heightFactor: 1,
-              child: Padding(
-                padding: const .only(
-                  right: AppTokens.shadowMd,
-                  bottom: AppTokens.shadowMd,
+      child: AppMastheadFrame(
+        width: _width(context, words, padding),
+        onTap: onTap,
+        padding: .symmetric(horizontal: padding),
+        child: Row(
+          mainAxisAlignment: .center,
+          children: [
+            lamp,
+            if (!compact) ...[
+              const SizedBox(width: AppTokens.spaceSm),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: .ellipsis,
+                  style: words,
                 ),
-                child: pill,
               ),
-            ),
-          ),
+            ],
+            if (pending > 0) ...[
+              const SizedBox(width: _countGap),
+              AppCountSticker(count: pending, tone: AppTone.info),
+            ],
+          ],
         ),
       ),
     );

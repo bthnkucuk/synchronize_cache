@@ -6,6 +6,7 @@ import 'package:docs_example/features/logs/data/log_store.dart';
 import 'package:docs_example/features/logs/model/logs_query.dart';
 import 'package:flutter/foundation.dart';
 import 'package:search_engine/search_engine.dart';
+import 'package:signals_core/signals_core.dart' show SignalOptions;
 
 /// What the log's chips offer: the levels and the types there are, each
 /// with how many lines it has.
@@ -68,7 +69,10 @@ final class LogFacets {
 /// every line as it is written, whether or not the list is paused.
 final class LogFacetsCubit extends CubitSignal<LogFacets> {
   new({required LogStore store, required SearchEngine<DeviceDatabase> engine})
-    : super(initialState: const LogFacets()) {
+    : super(
+        initialState: const LogFacets(),
+        options: const SignalOptions(name: 'LogFacetsCubit'),
+      ) {
     _scopes = engine
         .watchScopesOf(LogStore.kind)
         .listen((scopes) => _emit(scopes: scopes), onError: _failed);

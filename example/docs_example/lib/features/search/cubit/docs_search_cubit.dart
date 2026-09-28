@@ -7,6 +7,7 @@ import 'package:docs_example/features/docs/model/doc_page.dart';
 import 'package:docs_example/features/search/model/docs_search_query.dart';
 import 'package:flutter/foundation.dart';
 import 'package:search_engine/search_engine.dart';
+import 'package:signals_core/signals_core.dart' show SignalOptions;
 
 /// One hit, and where in its page it is.
 @immutable
@@ -102,6 +103,7 @@ final class DocsSearchCubit extends CubitSignal<DocsSearchState> {
          initialState: DocsSearchState(
            query: DocsSearchQuery.fromQueries(queries.value).toSearchQuery(),
          ),
+         options: const SignalOptions(name: 'DocsSearchCubit'),
        ) {
     queries.addListener(_urlChanged);
     _follow(_searchQuery, at: Duration.zero);

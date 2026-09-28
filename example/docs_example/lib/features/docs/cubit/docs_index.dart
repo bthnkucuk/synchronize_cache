@@ -10,6 +10,7 @@ import 'package:docs_example/features/docs/data/docs_source.dart';
 import 'package:flutter/foundation.dart' show immutable;
 import 'package:http/http.dart' as http;
 import 'package:search_engine/search_engine.dart';
+import 'package:signals_core/signals_core.dart' show SignalOptions;
 
 /// How the docs are indexed and searched: like the demo app's search —
 /// dotless `ı` folded for Turkish readers, the long tail of Latin letters
@@ -101,7 +102,10 @@ final class DocsIndex extends CubitSignal<DocsIndexState> {
     DateTime Function()? clock,
   }) : _ownsSearch = search == null,
        _now = clock ?? DateTime.now,
-       super(initialState: const DocsIndexState()) {
+       super(
+         initialState: const DocsIndexState(),
+         options: const SignalOptions(name: 'DocsIndex'),
+       ) {
     _search =
         search ??
         DeviceSearch(

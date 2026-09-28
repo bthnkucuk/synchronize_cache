@@ -8,6 +8,7 @@ import 'package:docs_example/features/sync/model/item_sync_state.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show VoidCallback, mapEquals;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
+import 'package:signals_core/signals_core.dart' show SignalOptions;
 
 /// Where each item on screen stands between this device and the server —
 /// the live version of [deriveItemSyncStates], for the items on screen and
@@ -30,7 +31,10 @@ final class ItemSyncStateStore
     required this.maxTryCount,
     ConflictHandler? conflicts,
     Stream<SyncEvent>? events,
-  }) : super(initialState: const {}) {
+  }) : super(
+         initialState: const {},
+         options: const SignalOptions(name: 'ItemSyncStateStore'),
+       ) {
     if (conflicts != null) {
       _stopFollowingConflicts = conflicts.state.subscribe((queue) {
         _conflicted = queue.conflicted;

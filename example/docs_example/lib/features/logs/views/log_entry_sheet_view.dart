@@ -53,7 +53,9 @@ final class LogEntrySheetView extends StatelessWidget {
   @override
   Widget build(BuildContext context) =>
       BlocSignalProvider<LoadCubit<LogEntry?>>(
-        create: (_) => LoadCubit<LogEntry?>(() => DI.logs.entry(id))..load(),
+        create: (_) =>
+            LoadCubit<LogEntry?>(() => DI.logs.entry(id), name: 'LogEntryLoad')
+              ..load(),
         child: BlocSignalBuilder<LoadCubit<LogEntry?>, Loadable<LogEntry?>>(
           builder: (context, entry) => switch (entry) {
             Loaded(value: final entry?) => _Entry(entry: entry),

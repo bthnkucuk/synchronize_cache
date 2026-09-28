@@ -18,6 +18,7 @@ import 'package:docs_example/features/lab/views/sync_lab_view.dart';
 import 'package:docs_example/features/lab/views/users_lab_view.dart';
 import 'package:docs_example/features/logs/views/clear_logs_dialog_view.dart';
 import 'package:docs_example/features/logs/views/log_entry_sheet_view.dart';
+import 'package:docs_example/features/logs/views/logs_filters_sheet_view.dart';
 import 'package:docs_example/features/logs/views/logs_view.dart';
 import 'package:docs_example/features/notes/views/note_detail_view.dart';
 import 'package:docs_example/features/notes/views/notes_view.dart';
@@ -91,9 +92,10 @@ enum DemoRouteId implements RouteId {
   syncLog,
 }
 
-/// `/logs`, a line of it as a sheet (`/logs/:id`), and the confirm that
-/// empties it (`/logs/clear`).
-enum LogsRouteId implements RouteId { layout, logs, entry, clear }
+/// `/logs`, a line of it as a sheet (`/logs/:id`), the confirm that
+/// empties it (`/logs/clear`), and its filters as a sheet
+/// (`/logs/filters`).
+enum LogsRouteId implements RouteId { layout, logs, entry, clear, filters }
 
 /// The demo's tabs, in the order the strip of tabs shows them.
 const demoTabIds = [
@@ -283,13 +285,15 @@ final class AppRouteModule extends RouteModule<AppRoute>
         parentId: ShellRouteId.shell,
       ),
     ],
-    // `/logs/clear` is more specific than `/logs/:id` — two literal
-    // segments against one — and no line's id is `clear`: they are UUIDs.
+    // `/logs/clear` and `/logs/filters` are more specific than `/logs/:id`
+    // — two literal segments against one — and no line's id is `clear` or
+    // `filters`: they are UUIDs.
     routes: [
       for (final (id, path) in const [
         (LogsRouteId.logs, '/logs'),
         (LogsRouteId.entry, '/logs/:id'),
         (LogsRouteId.clear, '/logs/clear'),
+        (LogsRouteId.filters, '/logs/filters'),
       ])
         RouteManifestRoute<RouteId>(
           id: id,
@@ -377,6 +381,11 @@ final class AppRouteModule extends RouteModule<AppRoute>
         id: LogsRouteId.clear,
         create: (_) => ClearLogsDialogRoute(),
       ),
+      RouteBinding(
+        id: LogsRouteId.filters,
+        create: (match) =>
+            LogsFiltersSheetRoute(queries: match.uri.queryParameters),
+      ),
     ],
   );
 
@@ -411,7 +420,8 @@ final class AppRouteModule extends RouteModule<AppRoute>
     label: 'demo-tabs',
   )..bindLayout(DemoTabsLayout.new);
 
-  /// The log, a line of it as a sheet, and the confirm that empties it.
+  /// The log, a line of it as a sheet, the confirm that empties it, and
+  /// the log's filters as a sheet.
   late final logsPath = NavigationPath<AppRoute>.createWith(
     coordinator: coordinator,
     label: 'logs',
@@ -523,4 +533,8 @@ final class AppLocations {
       appLocation(LogsRouteId.entry, pathParameters: {'id': id});
 
   Uri get clearLogs => appLocation(LogsRouteId.clear);
+
+  /// The log's filters, over a log of [queries].
+  Uri logsFilters({Map<String, String> queries = const {}}) =>
+      appLocation(LogsRouteId.filters, query: queries);
 }

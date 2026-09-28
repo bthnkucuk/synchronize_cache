@@ -1,8 +1,10 @@
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/logs/data/log_store.dart';
+import 'package:docs_example/features/logs/model/logs_query.dart';
 import 'package:docs_example/features/logs/views/clear_logs_dialog_view.dart';
 import 'package:docs_example/features/logs/views/log_entry_sheet_view.dart';
+import 'package:docs_example/features/logs/views/logs_filters_sheet_view.dart';
 import 'package:docs_example/features/logs/views/logs_view.dart';
 import 'package:docs_example/features/search/views/search_view.dart';
 import 'package:flutter/material.dart';
@@ -14,8 +16,10 @@ import '../../helpers/docs_bundle.dart';
 import '../../helpers/test_app.dart';
 
 /// `/logs`: the app's own log on its own packages — what the app writes
-/// is listed, searched and filtered live; a line opens as a sheet route and
-/// the log is emptied through a dialog route, the page beneath unchanged.
+/// is listed, searched and filtered live; the levels, how far back and the
+/// order are set in a sheet route over the page, a line opens as a sheet
+/// route and the log is emptied through a dialog route, the page beneath
+/// unchanged.
 void main() {
   late DocsTestBundle bundle;
   setUpAll(() => bundle = DocsTestBundle.load());
@@ -59,7 +63,6 @@ void main() {
     expect(row('Push failed for the quokka outbox'), findsOneWidget);
     expect(row('Read the wombat page'), findsOneWidget);
     expect(find.text('1 ERROR'), findsOneWidget);
-    expect(find.byKey(const ValueKey('level error')), findsOneWidget);
     expect(find.byKey(const ValueKey('type sync')), findsOneWidget);
     expect(find.textContaining(RegExp(r'lines? · live$')), findsOneWidget);
 
@@ -200,21 +203,163 @@ void main() {
     await app.close(tester);
   });
 
-  testWidgets('a chip narrows the list, and says so in the URL', (
-    tester,
-  ) async {
+  Finder filterButton() => find.byKey(const ValueKey('logs filters'));
+
+  /// Opens the filters sheet from the button at the end of the search field.
+  Future<void> openFilters(WidgetTester tester, TestApp app) async {
+    await tester.tap(filterButton());
+    await app.settle(tester);
+    await tester.pump(const Duration(seconds: 1)); // the sheet slides in
+  }
+
+  testWidgets('under the search only the types stay; the levels, how far '
+      'back and the order are behind the filter button at the end of the '
+      'field, the level counts in the page\'s head', (tester) async {
     final app = await opened(tester);
 
-    await tester.tap(find.byKey(const ValueKey('level error')));
+    final field = tester.getRect(
+      find.descendant(
+        of: find.byType(LogsView),
+        matching: find.byType(TextField),
+      ),
+    );
+    final button = tester.getRect(filterButton());
+    expect(button.right, lessThanOrEqualTo(field.right));
+    expect(button.left, greaterThan(field.center.dx), reason: 'its end');
+    // Below the field: the types, and not a level, a time or an order.
+    expect(
+      tester.getRect(find.byKey(const ValueKey('type sync'))).top,
+      greaterThan(field.bottom),
+    );
+    expect(find.byKey(const ValueKey('level error')), findsNothing);
+    expect(find.byKey(const ValueKey('since all')), findsNothing);
+    expect(find.byKey(const ValueKey('order')), findsNothing);
+    // The level counts are in the head, above the field.
+    expect(tester.getRect(find.text('1 ERROR')).bottom, lessThan(field.top));
+    expect(find.byTooltip('Filter the log — level, time, order'), findsOne);
+
+    await app.close(tester);
+  });
+
+  testWidgets('a type chip narrows the list in place, and says so in the '
+      'URL', (tester) async {
+    final app = await opened(tester);
+
+    await tester.tap(find.byKey(const ValueKey('type sync')));
     await app.settle(tester);
-    expect(app.location.toString(), '/logs?levels=error');
+    expect(app.location.toString(), '/logs?types=sync');
     expect(row('Push failed for the quokka outbox'), findsOneWidget);
     expect(row('Read the wombat page'), findsNothing);
 
+    await app.close(tester);
+  });
+
+  testWidgets('the filters are a sheet route over the log — /logs/filters — '
+      'that writes the log\'s own URL: a pick narrows the list beneath at '
+      'once, Done leaves the log\'s URL with it and the count on the '
+      'button', (tester) async {
+    final app = await opened(tester);
+    final page = tester.element(find.byType(LogsView));
+
+    await openFilters(tester, app);
+    final stack = app.coordinator.module.logsPath.stack;
+    expect(stack, hasLength(2));
+    expect(stack.last, isA<LogsFiltersSheetRoute>());
+    expect(app.location.toString(), '/logs/filters');
+    expect(find.text('Filter the log'), findsOneWidget);
+    expect(identical(tester.element(find.byType(LogsView)), page), isTrue);
+
+    await tester.tap(find.byKey(const ValueKey('level error')));
+    await app.settle(tester);
+    expect(app.location.toString(), '/logs/filters?levels=error');
+    // The page beneath follows while the sheet is open.
+    expect(row('Push failed for the quokka outbox'), findsOneWidget);
+    expect(row('Read the wombat page'), findsNothing);
+    expect(app.coordinator.module.logsPath.stack, hasLength(2));
+
     await tester.tap(find.byKey(const ValueKey('since 5m')));
     await app.settle(tester);
-    expect(app.location.queryParameters, {'levels': 'error', 'since': '5m'});
-    expect(row('Push failed for the quokka outbox'), findsOneWidget);
+    await tester.tap(find.text('As written'));
+    await app.settle(tester);
+    expect(app.location.path, '/logs/filters');
+    expect(app.location.queryParameters, {
+      'levels': 'error',
+      'since': '5m',
+      'order': 'oldest',
+    });
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Done'));
+    await app.settle(tester);
+    await tester.pump(const Duration(seconds: 1));
+    expect(app.location.path, '/logs');
+    expect(app.location.queryParameters, {
+      'levels': 'error',
+      'since': '5m',
+      'order': 'oldest',
+    });
+    expect(app.coordinator.module.logsPath.stack, hasLength(1));
+    expect(identical(tester.element(find.byType(LogsView)), page), isTrue);
+    expect(row('Read the wombat page'), findsNothing);
+    expect(find.byTooltip('Filter the log — 3 on'), findsOne);
+    expect(
+      find.descendant(of: filterButton(), matching: find.text('3')),
+      findsOne,
+    );
+
+    // Reset puts the defaults back — the search and the types stay the
+    // page's — and the count goes.
+    await tester.tap(find.byKey(const ValueKey('type sync')));
+    await app.settle(tester);
+    await openFilters(tester, app);
+    await tester.tap(find.widgetWithText(TextButton, 'Reset'));
+    await app.settle(tester);
+    expect(app.location.toString(), '/logs/filters?types=sync');
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await app.settle(tester);
+    await tester.pump(const Duration(seconds: 1));
+    expect(app.location.toString(), '/logs?types=sync');
+    expect(find.byTooltip('Filter the log — level, time, order'), findsOne);
+    expect(
+      find.descendant(
+        of: filterButton(),
+        matching: find.byType(AppCountSticker),
+      ),
+      findsNothing,
+    );
+
+    await app.close(tester);
+  });
+
+  testWidgets('the filters sheet opened by its URL lies over the log with '
+      'its filters', (tester) async {
+    final app = TestApp(bundle: bundle);
+    await TestApp.drive(tester, app.search.start());
+    await app.pump(tester, location: '/logs/filters?levels=error&since=1h');
+    await tester.pump(const Duration(seconds: 1));
+
+    expect(app.location.path, '/logs/filters');
+    expect(app.location.queryParameters, {'levels': 'error', 'since': '1h'});
+    final stack = app.coordinator.module.logsPath.stack;
+    expect(stack.first, isA<LogsRoute>());
+    expect(
+      (stack.first as LogsRoute).logs,
+      const LogsQuery(levels: {'error'}, since: LogsSince.hour),
+    );
+    expect(stack.last, isA<LogsFiltersSheetRoute>());
+    expect(find.text('Filter the log'), findsOneWidget);
+    expect(
+      tester
+          .widget<ChoiceChip>(find.byKey(const ValueKey('since 1h')))
+          .selected,
+      isTrue,
+    );
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Done'));
+    await app.settle(tester);
+    await tester.pump(const Duration(seconds: 1));
+    expect(app.location.path, '/logs');
+    expect(app.location.queryParameters, {'levels': 'error', 'since': '1h'});
+    expect(find.byTooltip('Filter the log — 2 on'), findsOne);
 
     await app.close(tester);
   });

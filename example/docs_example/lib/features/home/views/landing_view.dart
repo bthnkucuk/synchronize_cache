@@ -115,10 +115,6 @@ final class const LandingView({super.key}) extends StatelessWidget {
             _Steps(stacked: size == AppWindowSize.compact),
             const SizedBox(height: AppTokens.spaceLg),
             const _QuickStart(),
-            if (size == AppWindowSize.compact) ...[
-              const SizedBox(height: AppTokens.spaceLg),
-              const AppSyncDiagram(scene: AppSyncScene.multi),
-            ],
           ],
         ),
       ),
@@ -240,17 +236,24 @@ class _Hero extends StatelessWidget {
         const AppCodeBlock(code: landingInstall, language: 'bash'),
       ],
     );
+    // The two diagrams are one group at every width — the single client
+    // above the multi-client, one gap apart: beside the words on a
+    // desktop, under them anywhere narrower.
+    const diagrams = Column(
+      crossAxisAlignment: .stretch,
+      children: [
+        AppSyncDiagram(),
+        SizedBox(height: AppTokens.spaceLg),
+        AppSyncDiagram(scene: AppSyncScene.multi),
+      ],
+    );
     if (size != AppWindowSize.expanded) {
       return Column(
         crossAxisAlignment: .stretch,
         children: [
           words,
           const SizedBox(height: AppTokens.spaceLg),
-          const AppSyncDiagram(),
-          if (!phone) ...[
-            const SizedBox(height: AppTokens.spaceLg),
-            const AppSyncDiagram(scene: AppSyncScene.multi),
-          ],
+          diagrams,
         ],
       );
     }
@@ -259,17 +262,7 @@ class _Hero extends StatelessWidget {
       children: [
         Expanded(flex: 7, child: words),
         const SizedBox(width: AppTokens.spaceXl),
-        const Expanded(
-          flex: 5,
-          child: Column(
-            crossAxisAlignment: .stretch,
-            children: [
-              AppSyncDiagram(),
-              SizedBox(height: AppTokens.spaceLg),
-              AppSyncDiagram(scene: AppSyncScene.multi),
-            ],
-          ),
-        ),
+        const Expanded(flex: 5, child: diagrams),
       ],
     );
   }
@@ -425,7 +418,7 @@ class _QuickStart extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => BlocSignalProvider<ValueCubit<int>>(
-    create: (_) => ValueCubit(0),
+    create: (_) => ValueCubit(0, name: 'QuickStartFile'),
     child: BlocSignalBuilder<ValueCubit<int>, int>(
       builder: (context, shown) {
         final (name, language, code) = landingQuickStart[shown];

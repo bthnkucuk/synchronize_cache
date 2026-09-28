@@ -1,5 +1,6 @@
 import 'package:bloc_signals_hydrate/bloc_signals_hydrate.dart';
 import 'package:flutter/material.dart' show ThemeMode;
+import 'package:signals_core/signals_core.dart' show SignalOptions;
 
 /// Light or dark — the paper, or the print as a negative — remembered on
 /// this device. Nothing follows the system: the reader picks, and one tap
@@ -16,7 +17,10 @@ final class ThemeModeCubit extends HydratedCubitSignal<ThemeMode> {
   /// is remembered. There is no system mode: [initial] is light or dark.
   new({super.storage, ThemeMode initial = ThemeMode.light})
     : assert(initial != ThemeMode.system, 'Light or dark, not the system'),
-      super(initialState: initial);
+      super(
+        initialState: initial,
+        options: const SignalOptions(name: 'ThemeModeCubit'),
+      );
 
   /// Where the mode is kept. Not the class's name, which a release build
   /// for the web minifies — a new build would forget every choice.

@@ -153,23 +153,33 @@ class _AppCodeBlockState extends State<AppCodeBlock> {
                     final narrow = constraints.maxWidth < 360;
                     return Row(
                       children: [
+                        // The stamp at its own width, at most a third of the
+                        // header. A flexible stamp would split the free room
+                        // with the flexible child after it, and the half it
+                        // does not use would be left after Copy.
                         if (language != null && language.isNotEmpty) ...[
-                          Flexible(
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: constraints.maxWidth / 3,
+                            ),
                             child: AppStamp(language, tone: AppTone.accent),
                           ),
                           const SizedBox(width: AppTokens.spaceSm),
                         ],
-                        if (widget.title != null)
-                          Expanded(
-                            child: Text(
-                              widget.title!,
-                              maxLines: 1,
-                              overflow: .ellipsis,
-                              style: typo.data.copyWith(color: colors.inkMuted),
-                            ),
-                          )
-                        else
-                          const Spacer(),
+                        // Everything that is left — the file name, or
+                        // nothing — so Copy always ends the header.
+                        Expanded(
+                          child: widget.title == null
+                              ? const SizedBox.shrink()
+                              : Text(
+                                  widget.title!,
+                                  maxLines: 1,
+                                  overflow: .ellipsis,
+                                  style: typo.data.copyWith(
+                                    color: colors.inkMuted,
+                                  ),
+                                ),
+                        ),
                         if (widget.copyable)
                           narrow
                               ? IconButton(

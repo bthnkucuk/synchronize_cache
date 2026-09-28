@@ -4,6 +4,7 @@ import 'package:docs_example/core/message/message_sink.dart';
 import 'package:docs_example/core/message/message_toast.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:flutter/widgets.dart';
+import 'package:signals_core/signals_core.dart' show SignalOptions;
 
 /// Where toasts appear, and the one place that shows every sent [Message]:
 /// ire's `ToastChrome`, in `MaterialApp.router`'s `builder`.
@@ -20,6 +21,7 @@ final class const ToastChrome({super.key, required final Widget child})
       create: (_) => StreamBlocSignal(
         MessageSink.stream.map(_Sent.new),
         initialState: null,
+        options: const SignalOptions(name: 'SentMessages'),
       ),
       lazy: false,
       child: BlocSignalListener<StreamBlocSignal<_Sent?>, _Sent?>(

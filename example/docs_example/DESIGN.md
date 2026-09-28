@@ -141,7 +141,9 @@ buttons.
   Material clips — clip the child instead); `AppDecorations.raised` /
   `.sticker` for everything else.
 - **Sizes**: `minTarget` 44, icons 16 / 20 / 24 (`iconSm/Md/Lg`, 20 is the
-  default), app bar 64. The demo's window: title bar 52
+  default), app bar 64; every action of the masthead 40 tall
+  (`mastheadActionHeight`), 12 from one outline to the next
+  (`mastheadGap`). The demo's window: title bar 52
   (`windowTitleBarHeight`; it grows with the text), tab strip 48
   (`tabStripHeight`; a tab is 44 tall and at most 240 wide, `tabMaxWidth`),
   sidebar 240 open and 72 as a rail (`windowSidebarWidth`, `windowRailWidth`),
@@ -212,6 +214,18 @@ these pieces.
   opens the search palette (below); so do ⌘K, Ctrl+K and `/` anywhere
   outside a text field (a page with a search field of its own — the log —
   takes `/` for that field).
+- **Every action of the masthead is one height and one style**, whatever a
+  section puts there: `AppMasthead` lays each out in an `AppMastheadAction`
+  — drawn 40 tall (`mastheadActionHeight`), hit 44 — as a sheet with a 2 px
+  ink outline, radius 4 and a 2 px hard shadow; hovered, the wash; pressed,
+  the face sinks onto its shadow; focused, the ring over the outline. The
+  search trigger and the status pill draw it themselves; an `IconButton`
+  (the theme switch, Contents, a menu's icon) becomes a 40 square and a
+  `Chip` (a user's name) 40 tall through the action's themes. 12 px
+  (`mastheadGap`) from one outline to the next — the search to the actions,
+  an action to the next — and an action with nothing to show takes no gap.
+  Nothing in the row changes size on hover, press, focus or a new state:
+  a neighbour never moves.
 - One tree at every width: only the chrome around the body changes — the
   rail, the bottom bar, the cap — so a resize keeps the navigators, the
   routes pushed on them and what was typed.
@@ -236,8 +250,9 @@ Full width inside the shell (or without it), content capped at 1200 with
    an `AppCodeBlock` (`bash`). Right: `AppSyncDiagram()` and, under it,
    `AppSyncDiagram(scene: AppSyncScene.multi)`. Tablet: one column, the
    diagrams under the buttons. **Phone**: `displaySmall` headline, the lead,
-   the two buttons stacked at full width, then the single-client diagram at
-   full width (it works from 280 px); the multi-client one comes further down.
+   the two buttons stacked at full width, then the two diagrams at full
+   width (they work from 280 px). At every width the two are one group in
+   the hero, the single client above the multi-client, 24 apart.
 3. **Features**: an `AppSectionHeader` (eyebrow + title), then `AppCard`s in
    3 / 2 / 1 columns (≥ 1024 / ≥ 640 / below) with 24 px gaps. A card: a
    32 px sticker with the icon, the title on the same line, the text below.
@@ -269,8 +284,9 @@ around it come and go with the window's width.
   markdownGenerator: AppMarkdownStyle.generator())`, then previous / next as
   two `AppCard`s. Front matter is stripped before rendering.
 - **On-page TOC** (≥ 1280, scrolls on its own): "ON THIS PAGE" as an eyebrow,
-  the h2 and h3 headings as text links (h3 indented 12), the current section in
-  `titleSmall` with a 2 px ink bar at its start.
+  the h2 and h3 headings as text links (h3 indented 12) in `bodyMedium`,
+  muted; the current section in ink with a 2 px ink bar at its start — the
+  same type, so following the reader never re-wraps a heading.
 - **Below 1024**: a "Contents" `IconButton` (`LucideIcons.panelLeft`) in the
   masthead pushes the page's contents as a sheet route
   (`/docs/:slug/contents`); the TOC folds into
@@ -278,7 +294,8 @@ around it come and go with the window's width.
 - **Search results** are the search palette's: an `AppListRow` per page,
   the page and the section its snippet is in as the title (`Page › Section`),
   the snippet as the subtitle, both through `AppSearchMark`; the active
-  answer is the `selected` row with a `↵` keycap.
+  answer is the `selected` row with a `↵` keycap, whose room every answer
+  keeps: moving the active answer — the arrows, the pointer — moves no row.
 
 ### The log (`/logs`)
 
@@ -288,16 +305,23 @@ section's whole width, 32 px gutters (16 on a phone).
 - **Head**: an `AppSectionHeader` (eyebrow "Log"), then the page's own
   masthead — how many lines of each level the log keeps, as `AppStamp`s in
   the level's tone (critical and error negative, warning caution, info info,
-  the rest neutral).
-- **Toolbar**: the search `TextField` (≤ 420 wide; `/` focuses it while the
-  page is on screen, Esc clears it; `#error #sync` name a level and a type),
-  then `IconButton`s — pause / follow (`pause` / `play`), the order
-  (`arrowDownWideNarrow` / `arrowUpNarrowWide`), copy, download (a menu:
-  text or JSON), clear (`trash2`, a dialog route that asks first).
-- **Chips**, a row each, scrolling sideways on a narrow window: the levels
-  and the types as `FilterChip`s with their counts in `data` style, how far
-  back as `ChoiceChip`s (Last 5 min, Last hour, This session, All). A picked
+  the rest neutral) — with the page's `IconButton`s at its end: pause /
+  follow (`pause` / `play`), copy, download (a menu: text or JSON), clear
+  (`trash2`, a dialog route that asks first).
+- **Search**: the `TextField` (≤ 420 wide; `/` focuses it while the page is
+  on screen, Esc clears it; `#error #sync` name a level and a type) with the
+  filter button at its end (`listFilter`): the log's filters sheet
+  (`/logs/filters`), and on the button an `AppIconBadge` with how many of
+  its filters are on.
+- **Under the search, only the types**: `FilterChip`s with their counts in
+  `data` style, in a row that scrolls sideways on a narrow window. A picked
   chip stays while it is picked, whether or not the log has its lines.
+- **The filters sheet** (`/logs/filters`, a sheet route over the log): the
+  levels as `FilterChip`s with their counts (every level, with lines or
+  not), how far back as `ChoiceChip`s (Last 5 min, Last hour, This session,
+  All), the order as a `SegmentedButton` (Newest first / As written); Reset
+  and Done. It edits the log's own URL queries, live: the list beneath
+  follows each pick.
 - **The summary** in `data` style — "12 matches of 1,234 kept · showing 12 ·
   live" — a live region.
 - **Lines**: `AppListRow(dense: true)` in a `SuperSliverList`, the level as a
@@ -448,10 +472,21 @@ Every component is in `DesignGallery`; states are listed as they appear.
   itself; `dense` for crowded rows; long labels ellipsize.
 - **Status pill** (`AppStatusPill`) — the masthead's sync summary: a small lamp
   (lime online, sky syncing — a spinner while it syncs —, putty offline, tomato
-  "Sync failed"), the state, and "· N waiting". A sheet with an outline and a
-  2 px shadow; tapping opens the sync panel. `compact` (a phone's masthead,
-  which also holds the search) keeps the lamp and the count; the words stay
-  in what a screen reader hears and in the tooltip.
+  "Sync failed"), the state, and how many changes wait, on a sky
+  `AppCountSticker`. A masthead action — 40 tall, the masthead's style;
+  tapping opens the sync panel — of **one width whatever it says**: as wide
+  as its widest words and its widest count ("99+"), measured in its own
+  style at the reader's text size, its content centered. A tap, a sync
+  that starts or ends, a change queued: nothing beside it moves. `compact`
+  (a phone's masthead, which also holds the search) keeps the lamp and the
+  count; the words, and "N waiting", stay in what a screen reader hears and
+  in the tooltip.
+- **Count stickers** (`AppCountSticker`, `AppIconBadge`) — a count on a
+  small sticker of a tone, mono, at least 18 square, "99+" past 99: the
+  rail's most urgent count, the filters a button has on (`AppIconBadge`
+  puts one on an icon's top end corner, drawn outside the icon's box so the
+  icon never moves). A picture of the number: say the count in the
+  control's words.
 - **Stamps** (`AppStamp`) — verdicts and labels in mono capitals on a
   sticker: PASS, FAIL, ARMED, CHANGED, DART, `#channel`, "P1", "Due today".
 - **Chips** — `ChoiceChip` / `FilterChip`: a sheet with an ink outline;
@@ -505,13 +540,17 @@ Every component is in `DesignGallery`; states are listed as they appear.
   keycap — a close button on a phone), the filter chips, a 2 px ink rule,
   the answers as `AppListRow`s (the active one `selected`, with a `↵`
   keycap), and a wash footer with the keys and the count (a live region).
-  It fades in over 160 ms (120 out) while its last 2 % drops into place;
-  nothing moves with reduced motion.
+  It fades in over 240 ms (`AppMotion.slow`, 200 out) while its last 2 %
+  drops into place, the scrim darkening and clearing with it; every way
+  out — Esc, the scrim, the close key, ⌘K again, back, a result picked —
+  plays the exit. Nothing moves with reduced motion.
 - **Search trigger** (`AppSearchTrigger`) — the masthead's way into the
-  palette: a sheet with a 2 px ink outline and radius 4, like an input, 40
-  tall — search icon, placeholder in muted ink, the shortcut as a keycap.
-  Hover washes it, the focus ring is the input's. `compact` is the search
-  `IconButton`. A screen reader hears "Search the docs, ⌘K".
+  palette: a masthead action — a sheet with a 2 px ink outline, radius 4
+  and a 2 px shadow, 40 tall — that looks like the field it opens: search
+  icon, placeholder in muted ink, the shortcut as a keycap. Hover washes
+  it; the focus ring lies over the outline. `compact` is the search
+  `IconButton`, which the masthead draws the same way. A screen reader
+  hears "Search the docs, ⌘K".
 - **Key hints** (`AppKeyHint`) — a key printed like a keycap: mono on the
   wash, a hairline of muted ink, radius 4 — `⌘K` (`AppKeyHint.command('K')`
   writes `Ctrl K` off Apple's systems), `/`, `↑`, `↓`, `↵`, `esc`. It says
@@ -521,10 +560,11 @@ Every component is in `DesignGallery`; states are listed as they appear.
   title, one sentence that says what to do, at most one action. Centered, ≤ 440
   wide, scrolls if the space is short; in a sliver list put it in
   `SliverFillRemaining(hasScrollBody: false)`.
-- **Code blocks** (`AppCodeBlock`) — a raised sheet: a wash header with the
-  language as a yellow stamp, the file name in `data` style and Copy (it turns
-  into "Copied" with a check for 2 s; an icon button when the header is
-  narrow); the code in JetBrains Mono 13.5 with syntax colors from the tone
+- **Code blocks** (`AppCodeBlock`) — a raised sheet: a wash header across
+  the whole block with the language as a yellow stamp at its start (at most
+  a third of it), the file name in `data` style, and Copy at its end (it
+  turns into "Copied" with a check for 2 s; an icon button when the header
+  is narrow) — at every width, however long a line of the code; the code in JetBrains Mono 13.5 with syntax colors from the tone
   inks (keywords info blue and bold, strings positive green, numbers conflict
   pink, types caution, comments muted, meta negative), all ≥ 4.5:1; long lines
   scroll sideways with a scrollbar, nothing wraps; selectable. Unknown
@@ -663,6 +703,10 @@ MaterialApp.router(
       nothing overflows, nothing is cut without an ellipsis.
 - [ ] Every tappable thing is ≥ 44 px and shows the focus ring from the
       keyboard.
+- [ ] Hover, focus, selection and a new state change colors, never sizes:
+      no weight, family, outline width, padding or text that comes and
+      goes — or its room is kept (a transparent outline, a hidden keycap
+      that keeps its size). Nothing next to it moves.
 - [ ] Loading, empty and error states exist (`AppEmptyState`,
       `AppEmptyState.error`).
 - [ ] Item sync state is an `AppStatusChip`, connection state the

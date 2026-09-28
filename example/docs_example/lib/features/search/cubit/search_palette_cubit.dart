@@ -5,6 +5,7 @@ import 'package:docs_example/features/search/model/docs_search_query.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:search_engine/search_engine.dart';
+import 'package:signals_core/signals_core.dart' show SignalOptions;
 import 'package:super_sliver_list/super_sliver_list.dart';
 
 /// The search palette's field and keyboard: what is typed, which answer
@@ -23,7 +24,10 @@ final class SearchPaletteCubit extends CubitSignal<int> {
     required this._queries,
     required this._write,
     this.debounce = const Duration(milliseconds: 60),
-  }) : super(initialState: 0) {
+  }) : super(
+         initialState: 0,
+         options: const SignalOptions(name: 'SearchPaletteCubit'),
+       ) {
     final text = _search.text;
     // The palette opens with its search selected: typing replaces it,
     // and the arrows and Enter act on its answers.

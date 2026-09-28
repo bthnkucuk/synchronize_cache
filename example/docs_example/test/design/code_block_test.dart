@@ -1,6 +1,7 @@
 import 'package:docs_example/design/design.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:markdown_widget/markdown_widget.dart' show highLightSpans;
 import 'package:super_sliver_list/super_sliver_list.dart';
 
@@ -162,6 +163,53 @@ Future<void> sync({Set<String>? kinds}) async {
       await tester.pump(const Duration(milliseconds: 20));
     }
     expect(keywordColor(), AppColors.dark.infoText);
+  });
+
+  group('the header runs the whole width of the block', () {
+    // One line far wider than any window: the code scrolls sideways under
+    // the header, and the header stays as wide as the block.
+    final line = 'dependencies: ${'drift_flutter_and_friends: any ' * 40}';
+    Finder copyButton() => find.ancestor(
+      of: find.byIcon(LucideIcons.copy),
+      matching: find.byWidgetPredicate(
+        (widget) => widget is IconButton || widget is TextButton,
+      ),
+    );
+
+    for (final size in [narrowPhone, desktop]) {
+      for (final title in [null, 'pubspec.yaml']) {
+        testWidgets('${size.width.toInt()} wide'
+            '${title == null ? '' : ', with a file name'}: the stamp at its '
+            'start, Copy at its end', (tester) async {
+          await pumpDesign(
+            tester,
+            AppCodeBlock(code: line, language: 'yaml', title: title),
+            size: size,
+            scroll: true,
+          );
+          final block = tester.getRect(find.byType(AppCodeBlock));
+          final stamp = tester.getRect(find.byType(AppStamp));
+          final copy = tester.getRect(copyButton());
+          // Inside the block's outline, then the header's own padding.
+          const outline = AppTokens.borderWidth;
+          expect(
+            stamp.left,
+            moreOrLessEquals(block.left + outline + AppTokens.spaceSmPlus),
+          );
+          expect(
+            copy.right,
+            moreOrLessEquals(block.right - outline - AppTokens.spaceXs),
+          );
+          expect(copy.left, greaterThan(stamp.right));
+          if (title != null) {
+            final name = tester.getRect(find.text(title));
+            expect(name.left, greaterThan(stamp.right));
+            expect(name.right, lessThanOrEqualTo(copy.left));
+          }
+          expect(tester.takeException(), isNull);
+        });
+      }
+    }
   });
 }
 

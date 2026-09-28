@@ -2,6 +2,7 @@ import 'package:bloc_signals/bloc_signals.dart';
 import 'package:docs_example/features/logs/model/logs_query.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:signals_core/signals_core.dart' show SignalOptions;
 
 /// The log's search field: its text follows the URL — the browser's back
 /// and forward included — typing writes it, Esc clears it, and its focus
@@ -18,7 +19,10 @@ final class LogsFieldCubit extends CubitSignal<String> {
     this._attach,
     this._detach,
   }) : _queries = queries,
-       super(initialState: LogsQuery.fromQueries(queries.value).text) {
+       super(
+         initialState: LogsQuery.fromQueries(queries.value).text,
+         options: const SignalOptions(name: 'LogsFieldCubit'),
+       ) {
     controller = TextEditingController(text: value);
     queries.addListener(_followUrl);
     _attach?.call(focusNode);

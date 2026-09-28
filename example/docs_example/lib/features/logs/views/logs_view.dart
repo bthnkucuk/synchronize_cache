@@ -14,6 +14,7 @@ import 'package:docs_example/features/logs/data/log_store.dart';
 import 'package:docs_example/features/logs/model/logs_query.dart';
 import 'package:docs_example/features/logs/views/clear_logs_dialog_view.dart';
 import 'package:docs_example/features/logs/views/log_entry_sheet_view.dart';
+import 'package:docs_example/features/logs/views/logs_filters_sheet_view.dart';
 import 'package:docs_example/features/search/widgets/search_shortcuts.dart';
 import 'package:docs_example/features/shell/views/site_shell_view.dart';
 import 'package:flutter/material.dart';
@@ -28,9 +29,12 @@ import 'package:zenrouter/zenrouter.dart';
 /// RouteQueryParameters`: the whole view is in the URL ([LogsQuery]), so a
 /// refresh or a shared link shows the same lines.
 ///
-/// Typing and the chips write the URL through [setLogs] — `updateQueries`,
-/// in place, no history entry per keystroke. `/` focuses the page's search
-/// field while the page is on screen ([PageSearchField]).
+/// Typing and the type chips write the URL through [setLogs] —
+/// `updateQueries`, in place, no history entry per keystroke. The levels,
+/// how far back and the order are set in the filters sheet over the page
+/// (`/logs/filters`, [LogsFiltersSheetRoute]), which edits the same queries
+/// through [showBeneath]. `/` focuses the page's search field while the
+/// page is on screen ([PageSearchField]).
 final class LogsRoute extends AppRoute
     with RouteQueryParameters, PageSearchField {
   new({Map<String, String> queries = const {}})
@@ -54,6 +58,16 @@ final class LogsRoute extends AppRoute
   void setLogs(Coordinator coordinator, LogsQuery next) {
     if (_discarded) return;
     updateQueries(coordinator, queries: next.applyToQueries(queries));
+  }
+
+  /// What the filters sheet over this page writes ([LogsFiltersSheetRoute]):
+  /// [next] is shown at once, beneath the sheet. The URL is the sheet's to
+  /// write while it is on screen — `updateQueries` from here would navigate
+  /// back to this page, and close the sheet. A route on its way out shows
+  /// nothing.
+  void showBeneath(LogsQuery next) {
+    if (_discarded) return;
+    queryNotifier.value = next.applyToQueries(queries);
   }
 
   /// The page's search field hands its focus here while it is built.
@@ -98,14 +112,16 @@ final class LogsLayout extends AppRoute with RouteLayout<AppRoute> {
 /// `/logs`: what talker's own screen offered, on the app's own packages —
 /// the lines in a drift table, searched and filtered by `search_engine`.
 ///
-/// On top: how many lines of each level the log keeps, the search field
-/// (`#error #sync` name a level and a type), and the actions — follow or
-/// pause the list, flip its order, copy it, save it, empty the log. Then
-/// the chips: the levels and the types with their counts, and how far
-/// back. Then the lines, newest first — the level stamped, the time, the
-/// type, the head of the message, the words the search found marked — as
-/// long as the log is written, until it is paused. A line opens as a sheet
-/// (`/logs/:id`) with all of its text.
+/// On top, the page's own masthead: how many lines of each level the log
+/// keeps, and the actions — follow or pause the list, copy it, save it,
+/// empty the log. Then the search field (`#error #sync` name a level and a
+/// type) with the filter button at its end — the levels, how far back and
+/// the order, in a sheet (`/logs/filters`), with a count of those that are
+/// on — and under it only the types, as chips with their counts. Then the
+/// lines, newest first — the level stamped, the time, the type, the head of
+/// the message, the words the search found marked — as long as the log is
+/// written, until it is paused. A line opens as a sheet (`/logs/:id`) with
+/// all of its text.
 final class LogsView extends StatelessWidget {
   const new({super.key, required this.route});
 
@@ -209,8 +225,8 @@ class _LogsPage extends StatelessWidget {
   );
 }
 
-/// The top of the page: the counts, the search, the actions, the chips and
-/// what is shown.
+/// The top of the page: the counts and the actions, the search with its
+/// filter button, the types, and what is shown.
 class _Head extends StatelessWidget {
   const new({required this.route, required this.state});
 
@@ -232,11 +248,28 @@ class _Head extends StatelessWidget {
                   'the docs are searched with.',
             ),
             const SizedBox(height: AppTokens.spaceSm),
-            _LevelCounts(facets: facets),
-            const SizedBox(height: AppTokens.spaceMd),
-            _Toolbar(route: route, state: state),
+            Row(
+              children: [
+                Expanded(child: _LevelCounts(facets: facets)),
+                const SizedBox(width: AppTokens.spaceSm),
+                _Actions(state: state),
+              ],
+            ),
             const SizedBox(height: AppTokens.spaceSm),
-            _Chips(route: route, query: state.query, facets: facets),
+            LayoutBuilder(
+              builder: (context, constraints) => Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: SizedBox(
+                  width: math.min(constraints.maxWidth, 420),
+                  child: _Field(
+                    route: route,
+                    changed: LogsFiltersSheetRoute.changed(state.query),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: AppTokens.spaceSm),
+            _TypeChips(route: route, query: state.query, facets: facets),
             const SizedBox(height: AppTokens.spaceSm),
             _Summary(state: state, kept: facets.total),
           ],
@@ -276,19 +309,17 @@ class _LevelCounts extends StatelessWidget {
   }
 }
 
-/// The search field and the actions.
-class _Toolbar extends StatelessWidget {
-  const new({required this.route, required this.state});
+/// What can be done with the lines: follow or pause them, copy them, save
+/// them, empty the log.
+class _Actions extends StatelessWidget {
+  const new({required this.state});
 
-  final LogsRoute route;
   final LogsState state;
 
   @override
   Widget build(BuildContext context) {
     final cubit = context.read<LogsCubit>();
-    final query = state.query;
-    final newest = query.order == LogsOrder.newest;
-    final actions = Row(
+    return Row(
       mainAxisSize: .min,
       children: [
         IconButton(
@@ -297,20 +328,6 @@ class _Toolbar extends StatelessWidget {
               : 'Live — pause the list',
           icon: Icon(state.paused ? LucideIcons.play : LucideIcons.pause),
           onPressed: state.paused ? cubit.resume : cubit.pause,
-        ),
-        IconButton(
-          tooltip: newest
-              ? 'Newest first — list them as they were written'
-              : 'As they were written — list the newest first',
-          icon: Icon(
-            newest
-                ? LucideIcons.arrowDownWideNarrow
-                : LucideIcons.arrowUpNarrowWide,
-          ),
-          onPressed: () => route.setLogs(
-            DI.coordinator,
-            query.copyWith(order: newest ? LogsOrder.oldest : LogsOrder.newest),
-          ),
         ),
         IconButton(
           tooltip: 'Copy these lines',
@@ -340,30 +357,35 @@ class _Toolbar extends StatelessWidget {
         ),
       ],
     );
-    return LayoutBuilder(
-      builder: (context, constraints) => Wrap(
-        spacing: AppTokens.spaceSm,
-        runSpacing: AppTokens.spaceSm,
-        crossAxisAlignment: .center,
-        children: [
-          SizedBox(
-            width: math.min(constraints.maxWidth, 420),
-            child: const _Field(),
-          ),
-          actions,
-        ],
-      ),
-    );
   }
 }
 
-/// The search field: `/` gives it the focus, Esc clears it.
+/// The search field: `/` gives it the focus, Esc clears it. At its end the
+/// filter button opens the filters sheet over the page, with a count of
+/// the filters that are on.
 class _Field extends StatelessWidget {
-  const new();
+  const new({required this.route, required this.changed});
+
+  final LogsRoute route;
+
+  /// How many of the sheet's filters are not their defaults.
+  final int changed;
 
   @override
   Widget build(BuildContext context) {
     final field = context.read<LogsFieldCubit>();
+    final filters = IconButton(
+      key: const ValueKey('logs filters'),
+      tooltip: changed == 0
+          ? 'Filter the log — level, time, order'
+          : 'Filter the log — $changed on',
+      icon: AppIconBadge(
+        count: changed,
+        child: const Icon(LucideIcons.listFilter),
+      ),
+      onPressed: () =>
+          unawaited(DI.coordinator.push(LogsFiltersSheetRoute.over(route))),
+    );
     return BlocSignalBuilder<LogsFieldCubit, String>(
       builder: (context, text) => CallbackShortcuts(
         bindings: {
@@ -377,13 +399,18 @@ class _Field extends StatelessWidget {
           decoration: InputDecoration(
             hintText: 'Search the log — #error #sync narrow it',
             prefixIcon: const Icon(LucideIcons.search),
-            suffixIcon: text.isEmpty
-                ? null
-                : IconButton(
+            suffixIcon: Row(
+              mainAxisSize: .min,
+              children: [
+                if (text.isNotEmpty)
+                  IconButton(
                     tooltip: 'Clear the search',
                     icon: const Icon(LucideIcons.x),
                     onPressed: field.escape,
                   ),
+                filters,
+              ],
+            ),
           ),
         ),
       ),
@@ -391,29 +418,30 @@ class _Field extends StatelessWidget {
   }
 }
 
-/// The chips: the levels and the types, each with its count — from the
-/// search index's scopes — and how far back.
-class _Chips extends StatelessWidget {
+/// Under the search, the types — each with how many lines it has, from the
+/// search index's scopes — in a row that scrolls sideways on a narrow
+/// window: the one filter that stays on the page.
+class _TypeChips extends StatelessWidget {
   const new({required this.route, required this.query, required this.facets});
 
   final LogsRoute route;
   final LogsQuery query;
   final LogFacets facets;
 
-  void _write(LogsQuery next) => route.setLogs(DI.coordinator, next);
-
   @override
   Widget build(BuildContext context) {
-    final data = AppTypography.of(context).data;
-    Widget row(String label, List<Widget> chips) => Row(
-      crossAxisAlignment: .center,
+    // A picked chip stays, whether or not the log still has its lines: it
+    // is how the filter is taken off again.
+    final types = {...facets.types, ...query.types}.toList()..sort();
+    if (types.isEmpty) return const SizedBox.shrink();
+    final typo = AppTypography.of(context);
+    return Row(
       children: [
         SizedBox(
           width: 56,
           child: Text(
-            label.toUpperCase(),
-            style: AppTypography.of(context).eyebrow
-                .copyWith(color: AppColors.of(context).inkMuted),
+            'TYPE',
+            style: typo.eyebrow.copyWith(color: AppColors.of(context).inkMuted),
           ),
         ),
         Expanded(
@@ -425,66 +453,33 @@ class _Chips extends StatelessWidget {
             ),
             child: Row(
               children: [
-                for (final chip in chips)
+                for (final type in types)
                   Padding(
                     padding: const .only(right: AppTokens.spaceSm),
-                    child: chip,
+                    child: FilterChip(
+                      key: ValueKey('type $type'),
+                      label: Text.rich(
+                        TextSpan(
+                          text: type,
+                          children: [
+                            TextSpan(
+                              text:
+                                  '  ${groupDigits(facets.countOfType(type))}',
+                              style: typo.data,
+                            ),
+                          ],
+                        ),
+                      ),
+                      showCheckmark: false,
+                      selected: query.types.contains(type),
+                      onSelected: (_) =>
+                          route.setLogs(DI.coordinator, query.toggleType(type)),
+                    ),
                   ),
               ],
             ),
           ),
         ),
-      ],
-    );
-    Widget label(String name, int count) => Text.rich(
-      TextSpan(
-        text: name,
-        children: [TextSpan(text: '  ${groupDigits(count)}', style: data)],
-      ),
-    );
-    // A picked chip stays, whether or not the log still has its lines:
-    // it is how the filter is taken off again.
-    final levels = [
-      ...facets.levels,
-      for (final level in logLevels)
-        if (query.levels.contains(level.name) &&
-            !facets.levels.contains(level.name))
-          level.name,
-    ];
-    final types = {...facets.types, ...query.types}.toList()..sort();
-    return Column(
-      crossAxisAlignment: .stretch,
-      children: [
-        row('Level', [
-          for (final level in levels)
-            FilterChip(
-              key: ValueKey('level $level'),
-              label: label(level, facets.countOfLevel(level)),
-              showCheckmark: false,
-              selected: query.levels.contains(level),
-              onSelected: (_) => _write(query.toggleLevel(level)),
-            ),
-        ]),
-        row('Type', [
-          for (final type in types)
-            FilterChip(
-              key: ValueKey('type $type'),
-              label: label(type, facets.countOfType(type)),
-              showCheckmark: false,
-              selected: query.types.contains(type),
-              onSelected: (_) => _write(query.toggleType(type)),
-            ),
-        ]),
-        row('Since', [
-          for (final since in LogsSince.values)
-            ChoiceChip(
-              key: ValueKey('since ${since.code}'),
-              label: Text(since.label),
-              showCheckmark: false,
-              selected: query.since == since,
-              onSelected: (_) => _write(query.copyWith(since: since, page: 1)),
-            ),
-        ]),
       ],
     );
   }

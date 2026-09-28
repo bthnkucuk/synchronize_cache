@@ -635,39 +635,11 @@ class _IconSticker extends StatelessWidget {
           top: -AppTokens.spaceXs - AppTokens.space2xs,
           end: -AppTokens.spaceSm,
           // Said in words as the item's value.
-          child: ExcludeSemantics(child: _CountSticker(badge: badge)),
+          child: ExcludeSemantics(
+            child: AppCountSticker(count: badge.count, tone: badge.kind.tone),
+          ),
         ),
       ],
-    );
-  }
-}
-
-/// A count on a navigation icon: a small sticker of the badge's tone.
-class _CountSticker extends StatelessWidget {
-  const new({required this.badge});
-
-  final AppSidebarBadge badge;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    return Container(
-      constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
-      padding: const EdgeInsets.symmetric(horizontal: 3),
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: colors.fill(badge.kind.tone),
-        borderRadius: const BorderRadius.all(
-          Radius.circular(AppTokens.radiusSm),
-        ),
-        border: Border.all(color: colors.stickerInk, width: 1.5),
-      ),
-      child: Text(
-        badge.count > 99 ? '99+' : '${badge.count}',
-        maxLines: 1,
-        style: AppTypography.of(context).stamp
-            .copyWith(color: colors.stickerInk, fontSize: 10, letterSpacing: 0),
-      ),
     );
   }
 }

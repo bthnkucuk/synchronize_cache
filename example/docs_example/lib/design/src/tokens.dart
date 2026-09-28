@@ -64,6 +64,18 @@ abstract final class AppTokens {
   static const double iconLg = 24;
   static const double appBarHeight = 64;
 
+  // The site's masthead (`AppMasthead`).
+
+  /// How tall every action of the masthead is drawn — the search trigger, a
+  /// button, the status pill, a chip — each a sheet with a [borderWidth] ink
+  /// outline, [radiusSm] corners and a [shadowSm] hard shadow. It is hit
+  /// [minTarget] tall.
+  static const double mastheadActionHeight = 40;
+
+  /// Between the search trigger and the actions, and between two actions:
+  /// from one outline to the next.
+  static const double mastheadGap = spaceSmPlus;
+
   // Breakpoints.
 
   /// Below this width the frame is a phone's: bottom navigation, one column.

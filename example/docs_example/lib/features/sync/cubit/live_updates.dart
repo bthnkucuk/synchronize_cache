@@ -7,6 +7,7 @@ import 'package:docs_example/features/sync/cubit/sync_log.dart';
 import 'package:docs_example/features/sync/data/live_feed_socket.dart';
 import 'package:drift/drift.dart' show GeneratedDatabase;
 import 'package:flutter/foundation.dart' show ValueListenable, immutable;
+import 'package:signals_core/signals_core.dart' show SignalOptions;
 import 'package:sync_socket_wake_listener/sync_socket_wake_listener.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -104,7 +105,10 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
     WebSocketChannel Function(Uri url)? connect,
     this.debounce = const Duration(milliseconds: 300),
   }) : _connect = connect ?? openLiveFeedSocket,
-       super(initialState: const LiveUpdatesStatus()) {
+       super(
+         initialState: const LiveUpdatesStatus(),
+         options: const SignalOptions(name: 'LiveUpdates'),
+       ) {
     _channel = WebSocketWakeChannel(
       url: feedUrl(backendUrl),
       parse: _readChange,

@@ -778,6 +778,25 @@ class _ChipsState extends State<_Chips> {
             const AppStatusPill(connection: AppConnection.error, pending: 1),
           ],
         ),
+        const _Label('Count stickers'),
+        Wrap(
+          spacing: AppTokens.spaceMd,
+          runSpacing: AppTokens.spaceSm,
+          crossAxisAlignment: .center,
+          children: [
+            const AppCountSticker(count: 3),
+            const AppCountSticker(count: 42, tone: AppTone.info),
+            const AppCountSticker(count: 1204, tone: AppTone.conflict),
+            IconButton(
+              tooltip: 'Filters — 2 on',
+              onPressed: noop,
+              icon: const AppIconBadge(
+                count: 2,
+                child: Icon(LucideIcons.listFilter),
+              ),
+            ),
+          ],
+        ),
         const _Label('Stamps'),
         const Wrap(
           spacing: AppTokens.spaceSm,

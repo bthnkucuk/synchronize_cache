@@ -39,6 +39,7 @@ export 'src/components/empty_state.dart' show AppEmptyState;
 export 'src/components/list_row.dart' show AppListRow;
 export 'src/components/logo.dart' show AppLogo;
 export 'src/components/markdown.dart' show AppMarkdownStyle, AppTableFrame;
+export 'src/components/masthead_action.dart' show AppMastheadAction;
 export 'src/components/palette.dart'
     show
         AppKeyHint,
@@ -58,7 +59,14 @@ export 'src/components/sidebar.dart'
         AppSidebarSection,
         AppWindowBottomBar;
 export 'src/components/status.dart'
-    show AppConnection, AppStamp, AppStatusChip, AppStatusKind, AppStatusPill;
+    show
+        AppConnection,
+        AppCountSticker,
+        AppIconBadge,
+        AppStamp,
+        AppStatusChip,
+        AppStatusKind,
+        AppStatusPill;
 export 'src/components/sync_diagram.dart' show AppSyncDiagram, AppSyncScene;
 export 'src/components/tab_strip.dart' show AppTab, AppTabStrip;
 export 'src/components/window.dart' show AppWindow;

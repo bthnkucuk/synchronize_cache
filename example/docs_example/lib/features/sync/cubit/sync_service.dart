@@ -21,6 +21,7 @@ import 'package:flutter/foundation.dart' show immutable;
 import 'package:http/http.dart' as http;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:offline_first_sync_drift_rest/offline_first_sync_drift_rest.dart';
+import 'package:signals_core/signals_core.dart' show SignalOptions;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 /// What the sync is doing.
@@ -182,7 +183,10 @@ final class SyncService extends CubitSignal<SyncServiceState> {
        _ownsNetwork = network == null,
        _liveUpdatesAllowed = liveUpdates,
        _now = clock ?? DateTime.now,
-       super(initialState: const SyncServiceState()) {
+       super(
+         initialState: const SyncServiceState(),
+         options: const SignalOptions(name: 'SyncService'),
+       ) {
     _client = SwitchableClient(this.network, inner: client);
     _engine = _buildEngine();
     live = LiveUpdates(

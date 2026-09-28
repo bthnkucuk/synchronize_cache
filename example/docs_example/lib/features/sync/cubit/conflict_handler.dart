@@ -7,6 +7,7 @@ import 'package:docs_example/features/sync/model/item_sync_state.dart';
 import 'package:docs_example/features/todos/model/todo.dart';
 import 'package:flutter/foundation.dart' show immutable, setEquals;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
+import 'package:signals_core/signals_core.dart' show SignalOptions;
 
 /// A conflict on a todo, as the dialog shows it.
 @immutable
@@ -114,7 +115,10 @@ final class ConflictHandler extends CubitSignal<ConflictQueue> {
   new({
     required this._log,
     this._resolutionTimeout = const Duration(minutes: 5),
-  }) : super(initialState: ConflictQueue.empty);
+  }) : super(
+         initialState: ConflictQueue.empty,
+         options: const SignalOptions(name: 'ConflictHandler'),
+       );
 
   final SyncLog _log;
   final Duration _resolutionTimeout;

@@ -1,6 +1,7 @@
 import 'package:bloc_signals/bloc_signals.dart';
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:flutter/foundation.dart' show immutable;
+import 'package:signals_core/signals_core.dart' show SignalOptions;
 
 /// How much a line of the sync log matters.
 enum SyncLogLevel { info, warning, error }
@@ -43,7 +44,10 @@ final class SyncLogEntry {
 final class SyncLog extends CubitSignal<List<SyncLogEntry>> {
   new({DateTime Function()? clock})
     : _now = clock ?? DateTime.now,
-      super(initialState: const []);
+      super(
+        initialState: const [],
+        options: const SignalOptions(name: 'SyncLog'),
+      );
 
   /// How many lines are kept.
   static const maxEntries = 100;

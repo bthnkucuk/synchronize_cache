@@ -16,8 +16,10 @@ import 'package:docs_example/features/lab/views/lab_view.dart';
 import 'package:docs_example/features/lab/views/search_lab_view.dart';
 import 'package:docs_example/features/lab/views/sync_lab_view.dart';
 import 'package:docs_example/features/lab/views/users_lab_view.dart';
+import 'package:docs_example/features/logs/model/logs_query.dart';
 import 'package:docs_example/features/logs/views/clear_logs_dialog_view.dart';
 import 'package:docs_example/features/logs/views/log_entry_sheet_view.dart';
+import 'package:docs_example/features/logs/views/logs_filters_sheet_view.dart';
 import 'package:docs_example/features/logs/views/logs_view.dart';
 import 'package:docs_example/features/notes/views/note_detail_view.dart';
 import 'package:docs_example/features/notes/views/notes_view.dart';
@@ -44,7 +46,7 @@ void main() {
   group('the manifest', () {
     test('is composed of one fragment per feature, and validates', () {
       final manifest = AppRouteModule.manifest;
-      expect(manifest.routes, hasLength(27));
+      expect(manifest.routes, hasLength(28));
       expect(manifest.layouts, hasLength(6));
       // The composed codec scopes each id by its fragment: the graph goes
       // through JSON and comes back the same.
@@ -130,6 +132,12 @@ void main() {
       '/logs/0192f0c4-7b1e-7cc3-9a52-1c2d3e4f5a6b': isA<LogEntrySheetRoute>()
           .having((r) => r.id, 'id', '0192f0c4-7b1e-7cc3-9a52-1c2d3e4f5a6b'),
       '/logs/clear': isA<ClearLogsDialogRoute>(),
+      '/logs/filters': isA<LogsFiltersSheetRoute>(),
+      '/logs/filters?levels=error+warning&since=1h&order=oldest':
+          isA<LogsFiltersSheetRoute>()
+              .having((r) => r.logs.levels, 'levels', {'error', 'warning'})
+              .having((r) => r.logs.since, 'since', LogsSince.hour)
+              .having((r) => r.logs.order, 'order', LogsOrder.oldest),
       '/no/such/page': isA<NotFoundRoute>(),
     };
     for (final MapEntry(key: url, value: matcher) in cases.entries) {
@@ -187,6 +195,10 @@ void main() {
       '/app/todos': ('/app/todos', TodosTab),
       '/app/lab/users': ('/app/lab/users', UsersLabRoute),
       '/logs': ('/logs', LogsRoute),
+      '/logs/filters?levels=error': (
+        '/logs/filters?levels=error',
+        LogsFiltersSheetRoute,
+      ),
       '/nowhere': ('/nowhere', NotFoundRoute),
     };
     for (final MapEntry(key: url, value: (expected, type)) in pages.entries) {

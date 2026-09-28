@@ -1,5 +1,6 @@
 import 'package:bloc_signals/bloc_signals.dart';
 import 'package:docs_example/features/session/data/device_settings.dart';
+import 'package:signals_core/signals_core.dart' show SignalOptions;
 
 /// The searches of the docs that led somewhere on this device, the last
 /// one first: what the search palette offers before anything is typed.
@@ -9,7 +10,11 @@ import 'package:docs_example/features/session/data/device_settings.dart';
 /// remembered when one of its results is opened — a search that found
 /// nothing, or was left, is not worth offering again.
 final class RecentSearchesCubit extends CubitSignal<List<String>> {
-  new(this._settings) : super(initialState: const []);
+  new(this._settings)
+    : super(
+        initialState: const [],
+        options: const SignalOptions(name: 'RecentSearchesCubit'),
+      );
 
   final DeviceSettings _settings;
 

@@ -10,6 +10,7 @@ import 'package:docs_example/features/logs/model/logs_query.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:search_engine/search_engine.dart';
+import 'package:signals_core/signals_core.dart' show SignalOptions;
 
 /// Where a copy of the log is saved: `saveLogFile` in the app, anything
 /// that keeps what it is given in a test.
@@ -166,6 +167,7 @@ final class LogsCubit extends CubitSignal<LogsState> {
        _now = clock ?? DateTime.now,
        super(
          initialState: LogsState(query: LogsQuery.fromQueries(queries.value)),
+         options: const SignalOptions(name: 'LogsCubit'),
        ) {
     queries.addListener(_urlChanged);
     _follow();

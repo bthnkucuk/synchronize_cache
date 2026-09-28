@@ -7,6 +7,7 @@ import 'package:docs_example/features/sync/failures/sync_message.dart';
 import 'package:docs_example/features/sync/model/failure_reason.dart';
 import 'package:flutter/foundation.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
+import 'package:signals_core/signals_core.dart' show SignalOptions;
 import 'package:sync_socket_wake_listener/sync_socket_wake_listener.dart';
 
 /// The one word the app bar says about sync.
@@ -90,7 +91,10 @@ final class SyncStatusCubit extends CubitSignal<SyncStatus> {
     required Stream<int> queued,
     required this._sync,
   }) : _link = link,
-       super(initialState: const SyncStatus()) {
+       super(
+         initialState: const SyncStatus(),
+         options: const SignalOptions(name: 'SyncStatusCubit'),
+       ) {
     _events = events.listen(_onEvent);
     _queuedCounts = queued.listen(_onQueued);
     link.addListener(_deriveAndEmit);

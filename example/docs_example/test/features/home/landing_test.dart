@@ -55,6 +55,58 @@ void main() {
     });
   }
 
+  for (final screen in [TestScreen.phone, TestScreen.desktop]) {
+    testWidgets('on a ${screen.name}: the two sync diagrams are together in '
+        'the hero — the single client above the multi-client, one gap '
+        'apart', (tester) async {
+      final app = TestApp(bundle: bundle);
+      await app.pump(tester, screen: screen);
+
+      final diagrams = find.descendant(
+        of: find.byType(LandingView),
+        matching: find.byType(AppSyncDiagram),
+      );
+      expect(diagrams, findsNWidgets(2));
+      expect(
+        [
+          for (final e in diagrams.evaluate())
+            (e.widget as AppSyncDiagram).scene,
+        ],
+        [AppSyncScene.single, AppSyncScene.multi],
+      );
+      final single = tester.getRect(diagrams.at(0));
+      final multi = tester.getRect(diagrams.at(1));
+      expect(multi.top - single.bottom, AppTokens.spaceLg);
+      expect(multi.left, single.left);
+      expect(multi.width, single.width);
+      // Siblings in one column: the same group, in the same section.
+      Finder column(Finder diagram) =>
+          find.ancestor(of: diagram, matching: find.byType(Column)).first;
+      expect(
+        tester.element(column(diagrams.at(0))),
+        same(tester.element(column(diagrams.at(1)))),
+      );
+      // The hero's: above the first section after it.
+      final page = find
+          .descendant(
+            of: find.byType(LandingView),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.text('Offline first, in every part'),
+        300,
+        scrollable: page,
+      );
+      expect(
+        tester.getRect(diagrams.at(1)).bottom,
+        lessThan(tester.getRect(find.text('Offline first, in every part')).top),
+      );
+
+      await app.close(tester);
+    });
+  }
+
   testWidgets('"Quick start" opens the first page of the docs', (tester) async {
     final app = TestApp(bundle: bundle);
     await app.pump(tester, screen: TestScreen.phone);

@@ -490,7 +490,18 @@ class _AnswerRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = AppColors.of(context);
-    final trailing = active && keyboard ? const AppKeyHint('↵') : null;
+    // The keycap's room is kept on every answer, and the keycap shown on
+    // the active one: the active answer moving — the arrows, the pointer —
+    // never narrows a title into one more line, or moves a row.
+    final trailing = keyboard
+        ? Visibility(
+            visible: active,
+            maintainState: true,
+            maintainAnimation: true,
+            maintainSize: true,
+            child: const AppKeyHint('↵'),
+          )
+        : null;
     return switch (answer) {
       _RecentAnswer(:final text) => AppListRow(
         dense: true,

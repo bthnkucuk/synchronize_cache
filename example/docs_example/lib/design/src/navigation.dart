@@ -1,4 +1,5 @@
 import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/components/masthead_action.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/material.dart';
 
@@ -22,6 +23,11 @@ class AppDestination {
 /// A piece, not a frame: the layout route that owns the screen puts it in
 /// its `Scaffold` as the `appBar`, next to an [AppNavRail] or an
 /// [AppBottomBar] and the content.
+///
+/// Its row of actions — [search], then [actions] — is laid out by the
+/// design: every action in an [AppMastheadAction], one height and one style
+/// whatever it is, [AppTokens.mastheadGap] from one outline to the next, an
+/// action with nothing to show taking no gap.
 class AppMasthead extends StatelessWidget implements PreferredSizeWidget {
   const new({
     super.key,
@@ -51,10 +57,19 @@ class AppMasthead extends StatelessWidget implements PreferredSizeWidget {
   Widget build(BuildContext context) => AppBar(
     title: title,
     leading: leading,
+    actionsPadding: const EdgeInsetsDirectional.only(
+      end: AppTokens.spaceMd - mastheadActionSlack,
+    ),
     actions: [
-      ?search,
-      ...actions,
-      const SizedBox(width: AppTokens.spaceSm),
+      AppMastheadActionRow(
+        // From hit area to hit area: each is hit this much beyond its
+        // outline on either side.
+        gap: AppTokens.mastheadGap - 2 * mastheadActionSlack,
+        children: [
+          for (final action in [?search, ...actions])
+            AppMastheadAction(child: action),
+        ],
+      ),
     ],
   );
 }

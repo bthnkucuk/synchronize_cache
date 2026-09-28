@@ -44,7 +44,8 @@ final class DesignSortSheetRoute extends AppRoute
 final class const DesignSortSheetView({super.key}) extends StatelessWidget {
   @override
   Widget build(BuildContext context) => BlocSignalProvider<ValueCubit<String>>(
-    create: (_) => ValueCubit(DesignSortSheetRoute.sorts.first.$1),
+    create: (_) =>
+        ValueCubit(DesignSortSheetRoute.sorts.first.$1, name: 'DesignSortPick'),
     child: BlocSignalBuilder<ValueCubit<String>, String>(
       builder: (context, picked) => AppSheetLayout(
         title: 'Sort results',

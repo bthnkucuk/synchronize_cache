@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/components/masthead_action.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
@@ -56,7 +57,11 @@ class AppKeyHint extends StatelessWidget {
 ///
 /// It opens the search; it takes no text itself. The search is a palette
 /// over the page ([AppPalette]), which is where the typing happens.
-class AppSearchTrigger extends StatefulWidget {
+///
+/// It is a masthead action ([AppMastheadAction]): the field is drawn in the
+/// masthead's style, [AppTokens.mastheadActionHeight] tall; the icon alone
+/// is an `IconButton`, which the masthead draws the same way.
+class AppSearchTrigger extends StatelessWidget {
   const new({
     super.key,
     required this.onPressed,
@@ -82,87 +87,52 @@ class AppSearchTrigger extends StatefulWidget {
   /// How wide the field is when it is not [compact].
   final double width;
 
-  @override
-  State<AppSearchTrigger> createState() => _AppSearchTriggerState();
-}
-
-class _AppSearchTriggerState extends State<AppSearchTrigger> {
-  bool _hovered = false;
-  bool _focused = false;
-
-  String get _name => widget.label.replaceAll('…', '').trim();
+  String get _name => label.replaceAll('…', '').trim();
 
   @override
   Widget build(BuildContext context) {
-    if (widget.compact) {
+    if (compact) {
       return IconButton(
         tooltip: _name,
-        onPressed: widget.onPressed,
+        onPressed: onPressed,
         icon: const Icon(LucideIcons.search),
       );
     }
     final colors = AppColors.of(context);
     final theme = Theme.of(context);
-    final shortcut = widget.shortcut;
+    final shortcut = this.shortcut;
     return Semantics(
       button: true,
       label: shortcut == null ? _name : '$_name, $shortcut',
       excludeSemantics: true,
       child: Tooltip(
         message: shortcut == null ? _name : '$_name ($shortcut)',
-        child: SizedBox(
-          width: widget.width,
-          height: AppTokens.minTarget - AppTokens.spaceXs,
-          child: Material(
-            type: MaterialType.transparency,
-            child: InkWell(
-              onTap: widget.onPressed,
-              onHover: (value) => setState(() => _hovered = value),
-              onFocusChange: (value) => setState(() => _focused = value),
-              borderRadius: const .all(Radius.circular(AppTokens.radiusSm)),
-              overlayColor: WidgetStateProperty.resolveWith(
-                (states) => states.contains(WidgetState.pressed)
-                    ? colors.ink.withValues(alpha: 0.08)
-                    : Colors.transparent,
+        child: AppMastheadFrame(
+          width: width,
+          onTap: onPressed,
+          child: Row(
+            children: [
+              Icon(
+                LucideIcons.search,
+                size: AppTokens.iconSm,
+                color: colors.inkMuted,
               ),
-              child: Ink(
-                decoration: BoxDecoration(
-                  color: _hovered ? colors.wash : colors.sheet,
-                  borderRadius: const .all(Radius.circular(AppTokens.radiusSm)),
-                  border: Border.all(
-                    color: _focused ? colors.focus : colors.ink,
-                    width: _focused
-                        ? AppTokens.focusWidth
-                        : AppTokens.borderWidth,
+              const SizedBox(width: AppTokens.spaceSm),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: .ellipsis,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: colors.inkMuted,
                   ),
                 ),
-                padding: const .symmetric(horizontal: AppTokens.spaceSmPlus),
-                child: Row(
-                  children: [
-                    Icon(
-                      LucideIcons.search,
-                      size: AppTokens.iconSm,
-                      color: colors.inkMuted,
-                    ),
-                    const SizedBox(width: AppTokens.spaceSm),
-                    Expanded(
-                      child: Text(
-                        widget.label,
-                        maxLines: 1,
-                        overflow: .ellipsis,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: colors.inkMuted,
-                        ),
-                      ),
-                    ),
-                    if (shortcut != null) ...[
-                      const SizedBox(width: AppTokens.spaceSm),
-                      AppKeyHint(shortcut),
-                    ],
-                  ],
-                ),
               ),
-            ),
+              if (shortcut != null) ...[
+                const SizedBox(width: AppTokens.spaceSm),
+                AppKeyHint(shortcut),
+              ],
+            ],
           ),
         ),
       ),
@@ -449,9 +419,11 @@ class AppPalettePage<T> extends Page<T> {
   /// What a screen reader calls the scrim; Material's "Dismiss" when null.
   final String? barrierLabel;
 
-  /// How long the palette takes to come; it goes a little faster.
-  static const Duration enterDuration = AppMotion.base;
-  static const Duration exitDuration = Duration(milliseconds: 120);
+  /// How long the palette takes to come — something that enters, the
+  /// design's [AppMotion.slow] — and to go, a little faster. The scrim
+  /// fades with it, both ways.
+  static const Duration enterDuration = AppMotion.slow;
+  static const Duration exitDuration = Duration(milliseconds: 200);
 
   @override
   Route<T> createRoute(BuildContext context) {
@@ -471,7 +443,8 @@ class AppPalettePage<T> extends Page<T> {
 
 /// The route behind [AppPalettePage]: a transparent [PageRoute] that keeps
 /// the page beneath it painted and mounted, dims it with the scrim, and
-/// fades its palette in while it drops the last 2 % into place.
+/// fades its palette in while it drops the last 2 % into place — out the
+/// same way, back up and faded, the scrim with it.
 ///
 /// A tap on the scrim, Esc and the back button pop it. The page beneath
 /// does not move while it comes and goes.
@@ -503,6 +476,10 @@ class AppPaletteRoute<T> extends PageRoute<T> {
 
   @override
   bool get barrierDismissible => true;
+
+  /// The scrim darkens and clears on the palette's own curve.
+  @override
+  Curve get barrierCurve => AppMotion.enter;
 
   @override
   bool get maintainState => true;

@@ -3,11 +3,16 @@ import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/docs/model/doc_page.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
 import 'package:flutter/material.dart';
+import 'package:signals_core/signals_core.dart' show SignalOptions;
 import 'package:super_sliver_list/super_sliver_list.dart';
 
 /// A page's `##` and `###` headings — the table of contents of one page —
-/// as links, `###` indented, the heading the reader is at in `titleSmall`
-/// with an ink bar at its start.
+/// as links, `###` indented, the heading the reader is at in ink with an
+/// ink bar at its start, the others muted.
+///
+/// Every heading is set in the same type, whether the reader is at it or
+/// not, hovered or not: marking one changes a color, never a line — the
+/// outline does not move under the pointer as the reader scrolls.
 ///
 /// [onSelect] is what a tap does: the page's column scrolls the page, the
 /// contents sheet closes itself first.
@@ -52,7 +57,9 @@ final class DocOutline extends StatelessWidget {
     if (route == null) return list(null);
     return BlocSignalProvider<SignalBlocSignal<String?>>(
       key: ObjectKey(route),
-      create: (_) => route.reading.toBlocSignal(),
+      create: (_) => route.reading.toBlocSignal(
+        options: const SignalOptions(name: 'DocReadingPosition'),
+      ),
       child: BlocSignalBuilder<SignalBlocSignal<String?>, String?>(
         builder: (context, current) => list(current),
       ),
@@ -76,9 +83,11 @@ class _HeadingLink extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = AppColors.of(context);
-    final style = current
-        ? theme.textTheme.titleSmall!.copyWith(color: colors.ink)
-        : theme.textTheme.bodyMedium!.copyWith(color: colors.inkMuted);
+    // One type for every heading: the current one is marked by its ink and
+    // its bar alone, so it takes no more room than it did.
+    final style = theme.textTheme.bodyMedium!.copyWith(
+      color: current ? colors.ink : colors.inkMuted,
+    );
     return Semantics(
       link: true,
       selected: current,

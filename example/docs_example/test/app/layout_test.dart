@@ -21,6 +21,7 @@ void main() {
     '/app/todos/42',
     '/app/lab/sync',
     '/logs',
+    '/logs/filters?levels=error',
     '/nowhere',
   ];
 
