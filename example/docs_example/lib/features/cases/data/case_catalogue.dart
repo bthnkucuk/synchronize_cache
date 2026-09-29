@@ -412,12 +412,7 @@ const syncCases = <SyncCase>[
     feature:
         'The edits that waited unsent too long are dropped from the outbox: '
         'the rows keep them, the server never gets them.',
-    // SEAM(package round C): `purgeOlderThan` takes `kinds:` now — the api
-    // line becomes 'OutboxService.purgeOlderThan(threshold, kinds: {labels})'
-    // once `FeatureRepository.purgeLabelEdits` uses it.
-    api:
-        'OutboxService.purgeOlderThan (every kind); one kind\'s: '
-        'getOutboxEntries + ackOutbox',
+    api: 'OutboxService.purgeOlderThan(threshold, kinds: {labels})',
     place: CasePlace.tables,
     at: 'labels',
     steps:

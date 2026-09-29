@@ -158,7 +158,7 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
     );
     _listener = SocketWakeListener<GeneratedDatabase>.channel(
       channel: _channel,
-      onWake: (kind) => _oneAtATime(kind, () => _pull(kind)),
+      onWakeEvent: (event) => _oneAtATime(event.kind, () => _pull(event)),
       catchUp: _catchUp,
       debounce: debounce,
       reconnectionDelay: const Duration(seconds: 1),
@@ -215,16 +215,17 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
   /// user's pull anyway. `null` follows every frame.
   final String? userId;
 
-  /// This device (`X-Device-Id`): a `changed` frame that names it as the
-  /// writer is this device's own change — should the backend say so.
+  /// This device (`X-Device-Id`). The backend's `changed` frame names the
+  /// device that wrote the change: a run woken by frames that all name this
+  /// one is this device's own write coming back, and pulls nothing
+  /// (`WakeEvent.onlyFrom`).
   final String? device;
 
   /// What a (re)connect pulls: everything may have changed meanwhile.
   final Set<String> kinds;
 
-  /// How long several `changed` frames are collected before one pull runs.
-  /// The server cannot tell whose write it was, so this device is woken by
-  /// its own pushes too: a burst of five writes must not cause five pulls.
+  /// How long several `changed` frames are collected before one pull runs:
+  /// a burst of five writes elsewhere is one pull, not five.
   final Duration debounce;
 
   final Future<void> Function(String kind) _onChanged;
@@ -247,59 +248,6 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
   /// each kind on its own: a pull that waits (for a todo's conflict to be
   /// answered) holds up the pulls of its kind, never another kind's.
   final Map<String, Future<void>> _pulls = {};
-
-  /// The writes of this device the server accepted lately, by kind and id:
-  /// the version the server stored (`updated_at` of its answer), or `null`
-  /// for a delete, which is answered with nothing — and when each was
-  /// accepted.
-  final Map<(String, String), ({DateTime? version, DateTime at})> _ownWrites =
-      {};
-
-  /// The `changed` frames heard since each kind's last pull: the record
-  /// and its version.
-  final Map<String, List<({String? id, DateTime? at})>> _heard = {};
-
-  /// How long a write of this device is remembered, to know its frame.
-  static const _ownWindow = Duration(seconds: 30);
-
-  /// How long after a delete of this device its frame is taken for its
-  /// own: a delete's answer carries no version to compare.
-  static const _ownDeleteWindow = Duration(seconds: 10);
-
-  /// Notes a write of this device that the server accepted — [version] is
-  /// the stored record's `updated_at`, `null` for a delete — so that the
-  /// `changed` frame it causes wakes nothing: the server sends it to the
-  /// writer too (QA 2026-09-28 F11: every push cost a pull of its own row
-  /// and a "Live update — 1 received" run told as a change "elsewhere").
-  ///
-  /// SEAM(package round C): the backend's `changed` frame now names the
-  /// device that wrote (`"device": "A"`), and [_readChange] drops the frames
-  /// of this device by it; the listener also offers `onWakeEvent`
-  /// (`WakeEvent(kind, id, device)`, `onlyFrom(device)`). Once the dev
-  /// backend runs that version, this version bookkeeping — this method,
-  /// `_ownWrites`, `_isOwn`, its 30 s and 10 s windows, and
-  /// `SessionSync.tellFeed` — can go.
-  void noteOwnWrite(String kind, String id, {DateTime? version}) {
-    final now = DateTime.now();
-    _ownWrites
-      ..removeWhere((_, write) => now.difference(write.at) > _ownWindow)
-      ..[(kind, id)] = (version: version, at: now);
-  }
-
-  /// Whether a frame about [id] of [kind] at [at] is this device's own
-  /// write coming back: its version, or an older one; for a delete, one
-  /// made a moment ago.
-  bool _isOwn(String kind, ({String? id, DateTime? at}) frame) {
-    final id = frame.id;
-    if (id == null) return false;
-    final own = _ownWrites[(kind, id)];
-    if (own == null) return false;
-    final version = own.version;
-    final at = frame.at;
-    if (version != null && at != null) return !at.isAfter(version);
-    return version == null &&
-        DateTime.now().difference(own.at) < _ownDeleteWindow;
-  }
 
   /// How the connection stands — the app bar's status reads it.
   ValueListenable<WakeLinkStatus> get link => _listener.status;
@@ -393,10 +341,9 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
     _emitStatus(value.copyWith(clients: count));
   }
 
-  /// `changed` wakes its kind — unless it is another user's record, or a
-  /// frame that names this device as its writer. Whether it was this
-  /// device's own write is known for sure only once the push's answer is
-  /// in, which may come after the frame: the pull decides ([_pull]).
+  /// `changed` wakes its kind — unless it is another user's record — with
+  /// the record and the device that wrote it, as the backend names them:
+  /// what [_pull] tells this device's own writes by.
   WakeMessage? _readChange(Object? message) {
     final frame = _decode(message);
     if (frame == null || frame['type'] != 'changed') return null;
@@ -406,19 +353,19 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
     // everybody's business.
     final owner = frame['userId'];
     if (userId != null && owner is String && owner != userId) return null;
-    final writer = frame['device'];
-    if (device != null && writer is String && writer == device) {
-      _log.add('Woken by this device\'s own change of $kind', verbose: true);
-      return null;
-    }
     final id = frame['id'];
-    final at = frame['at'];
-    (_heard[kind] ??= []).add((
+    final writer = frame['device'];
+    _log.add(
+      device != null && writer == device
+          ? 'Woken by this device\'s own change of $kind'
+          : 'Woken by the server: $kind changed',
+      verbose: true,
+    );
+    return WakeMessage(
+      kind,
       id: id is String ? id : null,
-      at: at is String ? DateTime.tryParse(at) : null,
-    ));
-    _log.add('Woken by the server: $kind changed', verbose: true);
-    return WakeMessage(kind);
+      device: writer is String ? writer : null,
+    );
   }
 
   static Map<String, Object?>? _decode(Object? message) {
@@ -434,11 +381,14 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
   Future<void> _oneAtATime(String kind, Future<void> Function() pull) =>
       _pulls[kind] = (_pulls[kind] ?? Future.value()).then((_) => pull());
 
-  Future<void> _pull(String kind) async {
-    // Every frame since the last pull was this device's own write coming
-    // back: nothing changed elsewhere, nothing to pull.
-    final heard = _heard.remove(kind) ?? const [];
-    if (heard.isNotEmpty && heard.every((frame) => _isOwn(kind, frame))) {
+  /// Pulls the kind of [event] — unless every wake of it names this device
+  /// as the writer: its own write coming back, nothing changed elsewhere
+  /// (QA 2026-09-28 F11: every push cost a pull of its own row, told as a
+  /// change "elsewhere"). A wake that names no device may be anybody's.
+  Future<void> _pull(WakeEvent event) async {
+    final kind = event.kind;
+    final self = device;
+    if (self != null && event.onlyFrom(self)) {
       _log.add(
         'Woken by this device\'s own change of $kind: nothing to pull',
         verbose: true,

@@ -177,65 +177,67 @@ void main() {
 
   // QA 2026-09-28 F11: the server sends a change to every app of its
   // user, the writer's included: each push cost a pull of its own row and a
-  // "Live update — 1 received" told as a change "elsewhere".
-  test("this device's own write coming back wakes nothing; a later version "
-      'of it, or another record, does', () async {
-    await connect();
-    Future<void> frame(String id, String at) async {
-      channel.emit(
-        jsonEncode({'type': 'changed', 'kind': 'todos', 'id': id, 'at': at}),
+  // "Live update — 1 received" told as a change "elsewhere". The backend's
+  // `changed` frame names the device that wrote (package round C), and the
+  // listener hands the wakes of a run over (`onWakeEvent`): a run whose
+  // wakes all name this device is its own write coming back.
+  group('the device a frame names', () {
+    setUp(() async {
+      await live.close();
+      live = LiveUpdates(
+        backendUrl: Uri.parse('http://localhost:8080'),
+        kinds: const {'todos', 'notes'},
+        onChanged: (kind) async => pulled.add(kind),
+        log: log,
+        device: 'A',
+        connect: (_) => channel,
+        debounce: const Duration(milliseconds: 10),
       );
+      await connect();
+    });
+
+    Future<void> frames(List<Map<String, Object?>> sent) async {
+      for (final frame in sent) {
+        channel.emit(
+          jsonEncode({'type': 'changed', 'kind': 'todos', ...frame}),
+        );
+      }
       await Future<void>.delayed(const Duration(milliseconds: 40));
     }
 
-    live.noteOwnWrite(
-      'todos',
-      'mine',
-      version: DateTime.parse('2026-09-29T10:00:00.000Z'),
-    );
-    await frame('mine', '2026-09-29T10:00:00.000Z');
-    expect(pulled, isEmpty, reason: 'its own write');
-    expect(
-      lines(),
-      contains("Woken by this device's own change of todos: nothing to pull"),
-    );
+    test("this device's own write coming back wakes nothing", () async {
+      await frames([
+        {'id': 'mine', 'device': 'A'},
+      ]);
+      expect(pulled, isEmpty);
+      expect(
+        lines(),
+        contains("Woken by this device's own change of todos: nothing to pull"),
+      );
+    });
 
-    await frame('mine', '2026-09-29T10:00:05.000Z');
-    expect(pulled, ['todos'], reason: 'changed elsewhere since');
-    pulled.clear();
+    test("another device's write wakes its kind", () async {
+      await frames([
+        {'id': 'theirs', 'device': 'B'},
+      ]);
+      expect(pulled, ['todos']);
+    });
 
-    await frame('theirs', '2026-09-29T10:00:06.000Z');
-    expect(pulled, ['todos'], reason: 'another record');
-    pulled.clear();
+    test('a burst of its own writes and another device\'s is one pull; a '
+        'frame that names no device may be anybody\'s, and pulls', () async {
+      await frames([
+        {'id': 'mine', 'device': 'A'},
+        {'id': 'mine-too', 'device': 'A'},
+        {'id': 'theirs', 'device': 'B'},
+      ]);
+      expect(pulled, ['todos']);
+      pulled.clear();
 
-    // A delete is answered with nothing: taken for its own for a moment.
-    live.noteOwnWrite('todos', 'deleted');
-    await frame('deleted', '2026-09-29T10:00:07.000Z');
-    expect(pulled, isEmpty);
-  });
-
-  test('a frame that names this device as the writer wakes nothing', () async {
-    await live.close();
-    live = LiveUpdates(
-      backendUrl: Uri.parse('http://localhost:8080'),
-      kinds: const {'todos', 'notes'},
-      onChanged: (kind) async => pulled.add(kind),
-      log: log,
-      device: 'A',
-      connect: (_) => channel,
-      debounce: const Duration(milliseconds: 10),
-    );
-    await connect();
-    channel.emit(
-      jsonEncode({
-        'type': 'changed',
-        'kind': 'todos',
-        'id': 'todo-1',
-        'device': 'A',
-      }),
-    );
-    await Future<void>.delayed(const Duration(milliseconds: 40));
-    expect(pulled, isEmpty);
+      await frames([
+        {'id': 'somebody'},
+      ]);
+      expect(pulled, ['todos']);
+    });
   });
 
   test('a changed frame pulls that kind and logs why', () async {

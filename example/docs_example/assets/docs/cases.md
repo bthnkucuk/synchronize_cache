@@ -283,8 +283,9 @@ to change.
 - **Table / flow:** `labels` (`name`, `colour`, `note`).
 - **Run it:** `/app/tables?table=labels`: an edit that waited a minute, then **Give up on edits older
   than a minute…** — a dialog (`/app/tables/purge`) names each edit that goes; scenario W9.
-- **The sync log shows:** nothing — nothing is sent; the label keeps its chip's "Synced" while the
-  server still has the older value (**Ask the server**).
+- **The sync log shows:** nothing — nothing is sent; the label's chip says **Given up here** (this
+  device keeps its version, the server the older one — **Ask the server** shows it) until the
+  server's next version of the row replaces it.
 - **Code:** `example/docs_example/lib/features/tables/data/feature_repository.dart`.
 
 ## Pulling

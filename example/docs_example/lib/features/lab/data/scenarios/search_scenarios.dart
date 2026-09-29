@@ -122,15 +122,15 @@ List<Scenario> searchScenariosWith({UserLabOpener openLab = openUserLab}) => [
   // (S9 – S12).
   const Scenario(
     id: 'SR-1',
-    title: 'A kind that cannot be read is named, and the others answer',
+    title: 'A kind that cannot be searched is named, and the others answer',
     expectation:
-        'While the notes of this run\'s user cannot be read — for that user '
-        'alone, and without touching an index table — a search for a word '
-        'that a todo\'s title and a note\'s text hold still answers from the '
-        'todo, the engine names the notes and nothing else in its failures, '
-        'and once they can be read the next pass indexes them: the same '
-        'search finds the note. Every other user\'s index in the scratch '
-        'database is left as it was.',
+        'With the notes\' index of this run\'s user made to look damaged by '
+        'the engine\'s own seam (simulateDamage — no index table touched, '
+        'nobody else\'s concerned), a search still answers from the todos '
+        'and names the notes in failedKinds (the search tab\'s status line '
+        'says they were left out), the engine reports the damage once, and '
+        'the next pass builds the notes again. Every other user\'s index in '
+        'the scratch database is left as it was.',
     run: _failedKindIsNamed,
   ),
   Scenario(
@@ -917,6 +917,16 @@ final class _EventLog {
   List<DocumentFailedEvent> get failures =>
       _events.whereType<DocumentFailedEvent>().toList();
 
+  /// The kinds a search found damaged, as the engine reported them.
+  List<String?> get damagedKinds => [
+    for (final event in _events.whereType<IndexingErrorEvent>()) event.kind,
+  ];
+
+  /// The kinds of every rebuild the engine started.
+  List<Set<String>> get rebuiltKinds => [
+    for (final event in _events.whereType<RebuildStarted>()) event.kinds,
+  ];
+
   /// Batches reported so far.
   int get batches => _events.whereType<IndexingProgress>().length;
 
@@ -1049,95 +1059,106 @@ String _ms(Duration duration) =>
 // ---------------------------------------------------------------------------
 
 Future<ScenarioOutcome> _failedKindIsNamed(ScenarioContext ctx) async {
-  // SEAM(package round C): `SearchEngine.simulateDamage('notes')` takes the
-  // place of this switch — package round C's seam for damage of one kind of
-  // the signed-in user, keyed by (user, kind), no table touched. Call it after
-  // the first pass, drop the `content` refusal, and check what SR-1 checked
-  // before round C: `during.failedKinds.keys` is `[notes]` (a
-  // `SimulatedIndexDamage`), the hits are the todo alone, `searchStatusLine`
-  // says "Notes left out: their index is being repaired", the next
-  // `indexNow()` rebuilds the notes (`RebuildStarted({notes})`) and ends the
-  // simulation, and `after` has both hits and no failed kind. What it must
-  // never do again is what it did then: empty the FTS5 shadow tables with SQL,
-  // which took `LIKE 'global_search__notes__%_data'` — every scenario user's
-  // notes index in the scratch database, repaired for its own user only —
-  // and made every scenario after it crash on another run's table (QA round
-  // 3, N1).
-  var unreadable = true;
-  var refusals = 0;
-  const text = 'The lantern in the workshop needs a new wick.';
-  final search = _engine(
-    ctx,
-    config: _quiet,
-    tables: (db) => [
-      db.todos,
-      SearchableTable.of(
-        db.notes,
-        // The text behind a note — its attachment, in the app — cannot be
-        // read for this run's user; anybody else's reads as usual.
-        content: (Note note) async {
-          if (unreadable && note.userId == ctx.user) {
-            refusals++;
-            throw StateError('the notes of ${ctx.user} cannot be read');
-          }
-          return text;
-        },
-      ),
-    ],
-  );
+  // The engine's own seam for damage (`simulateDamage`, package round C):
+  // the notes' index of this run's user behaves as a table SQLite found
+  // damaged — left out and named, reported, built again by the next pass —
+  // and no table is touched, nobody else's concerned. SR-1 used to empty
+  // FTS5's shadow tables with SQL: `LIKE 'global_search__notes__%_data'`,
+  // every scenario user's notes index in the scratch database, repaired for
+  // its own user only, and every scenario after it crashed on another run's
+  // table (QA round 3, N1).
+  final search = _engine(ctx, config: _quiet);
   final seen = _EventLog(search);
   try {
     final bystanders = await _indexTablesOfOthers(ctx);
     final todo = await _putTodo(ctx, title: 'Buy a lantern');
-    final note = await _putNote(ctx, title: 'Workshop notes');
+    final note = await _putNote(ctx, title: 'Lantern repair notes');
     await _start(ctx, search);
     await search.indexNow();
     const query = SearchQuery(text: 'lantern');
-    final during = await search.search(query);
-    final failed = seen.failures;
-    final named = {for (final failure in failed) failure.kind};
-    final ids = {for (final failure in failed) failure.id};
+    final before = await search.search(query);
+    final tables = await _indexTables(ctx);
+    // What the engine said so far — the first pass built every kind — is
+    // not what the damage causes.
+    await Future<void>.delayed(Duration.zero);
+    final earlier = (
+      damaged: seen.damagedKinds.length,
+      rebuilt: seen.rebuiltKinds.length,
+    );
 
-    unreadable = false;
-    var after = await search.search(query);
-    for (var pass = 0; pass < 3 && after.total < 2; pass++) {
-      // The failed text is due again after the scenario's 1 ms backoff.
-      await Future<void>.delayed(const Duration(milliseconds: 5));
-      await search.indexNow();
-      after = await search.search(query);
-    }
+    search.simulateDamage('notes');
+    final during = await search.search(query);
+    final line = searchStatusLine(
+      AppSearchState(
+        query: const AppSearchQuery(text: 'lantern'),
+        results: PagedResults(first: during),
+      ),
+    );
+    final whileDamaged = await _indexTables(ctx);
+    final repair = await search.indexNow();
+    final after = await search.search(query);
     final untouched = await _indexTablesOfOthers(ctx);
+    // The engine's events reach their listeners a turn later.
+    await Future<void>.delayed(Duration.zero);
+    final reported = seen.damagedKinds.skip(earlier.damaged).toList();
+    final rebuilt = {
+      for (final kinds in seen.rebuiltKinds.skip(earlier.rebuilt)) ...kinds,
+    };
+    final error = during.failedKinds['notes'];
+    final sameTables =
+        tables.length == whileDamaged.length &&
+        tables.containsAll(whileDamaged);
 
     final evidence =
-        'While the notes of ${ctx.user} could not be read: $refusals '
-        'refusal(s), the engine named ${named.toList()} '
-        '(${ids.length} document(s): ${ids.contains(note) ? 'the note' : ids.toList()}), '
-        '“lantern” found ${during.total} hit(s) — '
-        '${during.hits.map((hit) => hit.kind).toList()} — with '
-        '${during.failedKinds.isEmpty ? 'no kind' : during.failedKinds.keys.toList()} left out. '
-        'Readable again, the next pass: “lantern” found ${after.total} hits '
-        '(${after.totalsByKind}). Index tables of other users: '
+        'Before: ${before.total} hits (${before.totalsByKind}). The notes '
+        'made to look damaged (simulateDamage): failedKinds '
+        '${during.failedKinds.keys.toList()} '
+        '(${error?.runtimeType ?? 'nothing'}), ${during.total} hit(s) from '
+        '${during.totalsByKind.keys.toList()}; the search tab says “$line”; '
+        'reported once: ${reported.toList()}; '
+        '${sameTables ? 'no index table touched (${tables.length} before, '
+                  '${whileDamaged.length} while damaged)' : 'the index tables changed: $tables → $whileDamaged'}. '
+        'The next pass (${repair.indexed} indexed) built again: '
+        '${rebuilt.toList()}: failedKinds ${after.failedKinds.keys.toList()}, '
+        '${after.total} hits. Index tables of other users: '
         '${bystanders.length} before, ${untouched.length} after, '
         '${bystanders.difference(untouched).isEmpty ? 'none of them touched' : 'changed'}.';
-    return refusals > 0 &&
-            named.length == 1 &&
-            named.single == 'notes' &&
-            ids.contains(note) &&
+    return before.total == 2 &&
+            error is SimulatedIndexDamage &&
+            during.failedKinds.keys.toList().join() == 'notes' &&
             during.hits.map((hit) => hit.id).toList().join() == todo &&
-            during.failedKinds.isEmpty &&
+            line.contains('Notes left out') &&
+            reported.length == 1 &&
+            reported.single == 'notes' &&
+            sameTables &&
+            rebuilt.contains('notes') &&
+            after.failedKinds.isEmpty &&
             after.hits.map((hit) => hit.id).toSet().containsAll({todo, note}) &&
             bystanders.length == untouched.length &&
             bystanders.difference(untouched).isEmpty
         ? ScenarioOutcome.pass(evidence)
         : ScenarioOutcome.fail(
-            'A kind that could not be read took the others with it, went '
-            'unnamed, was not indexed once it could be read, or another '
-            "user's index changed. $evidence",
+            'A damaged kind took the others with it, went unnamed or '
+            "unreported, was not built again, or a table — another user's — "
+            'changed. $evidence',
           );
   } finally {
     await seen.cancel();
     search.dispose();
   }
+}
+
+/// Every document table of the search index in the scratch database: the
+/// engine's FTS5 tables (their shadow tables go with them).
+Future<Set<String>> _indexTables(ScenarioContext ctx) async {
+  final rows = await ctx.db
+      .customSelect(
+        "SELECT name FROM sqlite_master WHERE type = 'table' "
+        r"AND name LIKE 'global\_search\_\_%' ESCAPE '\' "
+        "AND sql LIKE 'CREATE VIRTUAL TABLE%'",
+      )
+      .get();
+  return {for (final row in rows) row.read<String>('name')};
 }
 
 /// The document tables of the search index that belong to neither the
@@ -1149,18 +1170,9 @@ Future<Set<String>> _indexTablesOfOthers(ScenarioContext ctx) async {
     for (final byte in utf8.encode(ctx.user))
       byte.toRadixString(16).padLeft(2, '0'),
   ].join();
-  final rows = await ctx.db
-      .customSelect(
-        "SELECT name FROM sqlite_master WHERE type = 'table' "
-        r"AND name LIKE 'global\_search\_\_%' ESCAPE '\' "
-        "AND sql LIKE 'CREATE VIRTUAL TABLE%'",
-      )
-      .get();
   return {
-    for (final row in rows)
-      if (row.read<String>('name') case final name
-          when name.contains('__u') && !name.contains('__u${own}__'))
-        name,
+    for (final name in await _indexTables(ctx))
+      if (name.contains('__u') && !name.contains('__u${own}__')) name,
   };
 }
 

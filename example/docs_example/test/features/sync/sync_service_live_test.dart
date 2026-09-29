@@ -152,49 +152,73 @@ void main() {
   });
 
   // QA 2026-09-28 F11: a push of this device came back as a live update of
-  // its own row.
-  test(
-    "this device's push, announced back to it on /ws, pulls nothing",
-    () async {
-      await harness.close();
-      sockets.clear();
-      harness = TestSync(
-        db,
-        backend,
-        authorization: await signIn(backend, 'alice'),
-        device: 'A',
-        connectLiveFeed: (url) {
-          final socket = FakeFeedChannel();
-          sockets.add(socket);
-          return socket;
-        },
-      );
-      await harness.sync.start();
-      feed().emit(jsonEncode({'type': 'hello', 'clients': 1}));
-      await until(
-        () => harness.sync.value.lastSync?.what == 'Live updates connected',
-      );
-      final todos = TodoRepository(db, harness.sync.todoTable, userId: 'alice');
-      final todo = await todos.create(title: 'Mine');
-      await harness.sync.sendNow();
-      backend.requests.clear();
+  // its own row. The backend's frame names the device that wrote it
+  // (`X-Device-Id`, package round C).
+  test("this device's push, announced back to it on /ws, pulls nothing; "
+      "another device's write to it pulls", () async {
+    await harness.close();
+    sockets.clear();
+    harness = TestSync(
+      db,
+      backend,
+      authorization: await signIn(backend, 'alice'),
+      device: 'A',
+      connectLiveFeed: (url) {
+        final socket = FakeFeedChannel();
+        sockets.add(socket);
+        return socket;
+      },
+    );
+    await harness.sync.start();
+    feed().emit(jsonEncode({'type': 'hello', 'clients': 1}));
+    await until(
+      () => harness.sync.value.lastSync?.what == 'Live updates connected',
+    );
+    final todos = TodoRepository(db, harness.sync.todoTable, userId: 'alice');
+    final todo = await todos.create(title: 'Mine');
+    await harness.sync.sendNow();
+    backend.requests.clear();
 
-      feed().emit(
-        jsonEncode({
-          'type': 'changed',
-          'kind': 'todos',
-          'userId': 'alice',
-          'id': todo.id,
-          'at': backend.records['todos/${todo.id}']!['updated_at'],
-        }),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 600));
+    feed().emit(
+      jsonEncode({
+        'type': 'changed',
+        'kind': 'todos',
+        'userId': 'alice',
+        'id': todo.id,
+        'at': backend.records['todos/${todo.id}']!['updated_at'],
+        'device': 'A',
+      }),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 600));
 
-      expect(
-        backend.requests.where((request) => request.method == 'GET'),
-        isEmpty,
-      );
-      expect(harness.sync.value.lastSync?.what, 'Send now');
-    },
-  );
+    expect(
+      backend.requests.where((request) => request.method == 'GET'),
+      isEmpty,
+    );
+    expect(harness.sync.value.lastSync?.what, 'Send now');
+
+    // Device B changes it: its frame wakes the todos.
+    final stored = backend.write('todos', {
+      ...backend.records['todos/${todo.id}']!,
+      'title': 'Changed on B',
+    }, userId: 'alice');
+    feed().emit(
+      jsonEncode({
+        'type': 'changed',
+        'kind': 'todos',
+        'userId': 'alice',
+        'id': todo.id,
+        'at': stored['updated_at'],
+        'device': 'B',
+      }),
+    );
+    await until(() => harness.sync.value.lastSync?.what == 'Live update');
+    expect(
+      backend.requests.where(
+        (request) => request.method == 'GET' && request.url.path == '/todos',
+      ),
+      isNotEmpty,
+    );
+    expect((await todos.getById(todo.id))!.title, 'Changed on B');
+  });
 }

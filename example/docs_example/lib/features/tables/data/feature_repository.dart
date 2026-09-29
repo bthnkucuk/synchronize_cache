@@ -123,10 +123,10 @@ final class FeatureRepository {
   /// The label edits queued [olderThan] ago or longer and never sent,
   /// oldest first, each with its label's name — what [purgeLabelEdits]
   /// would drop.
-  Future<List<StaleEdit>> staleLabelEdits({
-    Duration olderThan = staleAfter,
-  }) async {
-    final cut = _now().subtract(olderThan);
+  Future<List<StaleEdit>> staleLabelEdits({Duration olderThan = staleAfter}) =>
+      _staleLabelEdits(_now().subtract(olderThan));
+
+  Future<List<StaleEdit>> _staleLabelEdits(DateTime cut) async {
     final entries = await _db.getOutboxEntries(
       kinds: const {FeatureKinds.labels},
     );
@@ -150,15 +150,20 @@ final class FeatureRepository {
   /// is that version — the server holds another — instead of "Synced" (QA
   /// round 3's N9). A pull that brings the server's next version, or a full
   /// resync, replaces the row, and the chip is the session's again.
+  ///
+  /// The package purges them by their age, of the labels alone
+  /// (`purgeOutboxOlderThan(threshold, kinds:)`, package round C) — every
+  /// other kind's queue waits as it was; it took an ack of the operations
+  /// listed before. They are still read first, to be remembered.
   Future<int> purgeLabelEdits({Duration olderThan = staleAfter}) async {
-    final stale = await staleLabelEdits(olderThan: olderThan);
-    // SEAM(package round C): `_db.purgeOutboxOlderThan(threshold, kinds:
-    // const {FeatureKinds.labels})` (or `OutboxService.purgeOlderThan(…,
-    // kinds:)`) replaces this ack of the listed operations — the entries are
-    // still read first, to name them in the dialog and to remember them.
-    await _db.ackOutbox([for (final edit in stale) edit.entry.opId]);
+    final cut = _now().subtract(olderThan);
+    final stale = await _staleLabelEdits(cut);
+    final gone = await _db.purgeOutboxOlderThan(
+      cut,
+      kinds: const {FeatureKinds.labels},
+    );
     await _rememberGivenUp({for (final edit in stale) edit.entry.entityId});
-    return stale.length;
+    return gone;
   }
 
   /// Where the label edits given up on this device are kept: the user's own

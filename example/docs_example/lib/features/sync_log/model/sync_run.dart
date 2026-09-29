@@ -429,6 +429,7 @@ final class SyncRunOperation {
     this.mergedServer,
     this.forced = false,
     this.forceKey,
+    this.alreadyOnServer = false,
     this.localTime,
     this.serverTime,
     this.unresolvedReason,
@@ -510,6 +511,13 @@ final class SyncRunOperation {
   final bool forced;
   final String? forceKey;
 
+  /// Whether the conflict settled itself because the server had what the
+  /// operation would send already — the same edit made on both sides, or a
+  /// delete of a row deleted there too: nothing was sent, nobody was asked,
+  /// and the row became the server's (`ConflictResolvedEvent
+  /// .alreadyOnServer`; QA round 3's N22).
+  final bool alreadyOnServer;
+
   /// When the change was made, by this device's clock
   /// (`Conflict.localTimestamp`), and the server's time of its version
   /// (`Conflict.serverTimestamp`) — what `lastWriteWins` compares.
@@ -566,6 +574,7 @@ final class SyncRunOperation {
     Set<String>? mergedServer,
     bool? forced,
     String? forceKey,
+    bool? alreadyOnServer,
     DateTime? localTime,
     DateTime? serverTime,
     String? unresolvedReason,
@@ -600,6 +609,7 @@ final class SyncRunOperation {
     mergedServer: mergedServer ?? this.mergedServer,
     forced: forced ?? this.forced,
     forceKey: forceKey ?? this.forceKey,
+    alreadyOnServer: alreadyOnServer ?? this.alreadyOnServer,
     localTime: localTime ?? this.localTime,
     serverTime: serverTime ?? this.serverTime,
     unresolvedReason: unresolvedReason ?? this.unresolvedReason,
@@ -650,6 +660,7 @@ final class SyncRunOperation {
     if (mergedServer != null) 'mergedServer': mergedServer!.toList(),
     if (forced) 'forced': true,
     'forceKey': ?forceKey,
+    if (alreadyOnServer) 'alreadyOnServer': true,
     if (localTime != null) 'localTime': localTime!.toUtc().toIso8601String(),
     if (serverTime != null) 'serverTime': serverTime!.toUtc().toIso8601String(),
     'unresolvedReason': ?unresolvedReason,
@@ -689,6 +700,7 @@ final class SyncRunOperation {
     mergedServer: _strings(json['mergedServer']),
     forced: json['forced'] as bool? ?? false,
     forceKey: json['forceKey'] as String?,
+    alreadyOnServer: json['alreadyOnServer'] as bool? ?? false,
     localTime: _date(json['localTime']),
     serverTime: _date(json['serverTime']),
     unresolvedReason: json['unresolvedReason'] as String?,

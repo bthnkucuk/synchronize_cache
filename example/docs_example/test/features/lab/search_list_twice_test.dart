@@ -77,11 +77,15 @@ void main() {
 
   /// The database QA's browsers kept: an earlier run's user with a notes
   /// index whose data blocks the SR-1 of that version emptied with SQL —
-  /// reproduced here the way it did it, to have that database. On it, no
-  /// engine of any user could start again; the reset drops the table, and
-  /// the list runs on it as on a new one.
-  test('a scratch database the SR-1 of QA round 3 damaged is repaired by '
-      'the reset, and the list passes on it', () async {
+  /// reproduced here the way it did it, to have that database. On it no
+  /// engine of any user could start again (N1's crash), until package round
+  /// C: another user's damaged table no longer stands in anybody's way. It
+  /// stays, though — a made-up user signs in never again, and nobody
+  /// repairs it —: the reset drops it, and the list runs on it as on a new
+  /// one.
+  test('a scratch database the SR-1 of QA round 3 damaged: another user '
+      'starts on it, the reset drops the damaged table, and the list passes '
+      'on it', () async {
     final scratch = createTestDatabase();
     addTearDown(scratch.close);
     await scratch
@@ -113,15 +117,14 @@ void main() {
       'DELETE FROM "${damaged.single.read<String>('name')}"',
     );
 
-    // N1's crash: another user's engine opens every table on start().
+    // N1's crash — another user's engine wrote a setting into every
+    // user's table on start() — is gone with package round C.
     final next = SearchEngine<AppDatabase>(
       db: scratch,
       tables: [scratch.todos, scratch.notes],
     );
-    await expectLater(
-      next.start(userId: 'scenario-new'),
-      throwsA(predicate((e) => '$e'.contains('malformed'))),
-    );
+    await next.start(userId: 'scenario-new');
+    await next.stop();
     next.dispose();
 
     final done = await resetScratchDatabase(scratch);
