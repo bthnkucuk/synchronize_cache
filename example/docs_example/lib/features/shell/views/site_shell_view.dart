@@ -9,6 +9,7 @@ import 'package:docs_example/config/router/rules/close_overlays_rule.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/cubit/demo_window_cubit.dart';
 import 'package:docs_example/features/demo/views/demo_layout.dart';
+import 'package:docs_example/features/demo/views/demo_windows_view.dart';
 import 'package:docs_example/features/docs/views/docs_contents_sheet_view.dart';
 import 'package:docs_example/features/docs/views/docs_index_view.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
@@ -81,23 +82,33 @@ final class SiteShellView extends StatelessWidget {
   /// The branched path of the sections: their navigators, one on screen.
   final Widget body;
 
-  static const _destinations = [
-    AppDestination(
+  /// The sections — "App" with the demo's devices as its menu: a
+  /// right-click or a long-press on it (or the menu key) lists the windows
+  /// on the page, opens another device's, closes one; next to the rail's
+  /// item on a tablet or a desktop, as a sheet route on a phone. A tap
+  /// still opens the demo.
+  static List<AppDestination> _destinations(AppCoordinator coordinator) => [
+    const AppDestination(
       label: 'Home',
       icon: Icon(LucideIcons.house),
       selectedIcon: Icon(LucideIcons.house),
     ),
-    AppDestination(
+    const AppDestination(
       label: 'Docs',
       icon: Icon(LucideIcons.bookOpen),
       selectedIcon: Icon(LucideIcons.bookOpenText),
     ),
     AppDestination(
       label: 'App',
-      icon: Icon(LucideIcons.listChecks),
-      selectedIcon: Icon(LucideIcons.listChecks),
+      icon: const Icon(LucideIcons.listChecks),
+      selectedIcon: const Icon(LucideIcons.listChecks),
+      menu: AppDestinationMenu(
+        label: 'Devices',
+        entries: () => DemoWindowsView.devicesMenu(coordinator),
+        onSheet: () => unawaited(DemoWindowsView.openDevicesSheet(coordinator)),
+      ),
     ),
-    AppDestination(
+    const AppDestination(
       label: 'Logs',
       icon: Icon(LucideIcons.scrollText),
       selectedIcon: Icon(LucideIcons.scrollText),
@@ -111,17 +122,23 @@ final class SiteShellView extends StatelessWidget {
   Widget build(BuildContext context) {
     final coordinator = DI.coordinator;
     final module = coordinator.module;
-    return BlocSignalBuilder<DemoWindowCubit, DemoWindowState>(
-      bloc: DI.demoWindow,
-      builder: (context, window) => ListenableBuilder(
-        listenable: Listenable.merge([
-          module.sections,
-          module.homePath,
-          module.docsPath,
-          module.demoPath,
-        ]),
-        builder: (context, _) => _frame(context, coordinator, window),
-      ),
+    // The demo's window the reader is in decides: whether it is on screen,
+    // whether it is maximized.
+    return ListenableBuilder(
+      listenable: module.windows,
+      builder: (context, _) =>
+          BlocSignalBuilder<DemoWindowCubit, DemoWindowState>(
+            bloc: module.windows.focused.chrome,
+            builder: (context, window) => ListenableBuilder(
+              listenable: Listenable.merge([
+                module.sections,
+                module.homePath,
+                module.docsPath,
+                module.windows.focused.stack,
+              ]),
+              builder: (context, _) => _frame(context, coordinator, window),
+            ),
+          ),
     );
   }
 
@@ -143,7 +160,9 @@ final class SiteShellView extends StatelessWidget {
     // screen — not over the sign-in, which is a page of the site.
     final windowOnScreen =
         section == AppSection.demo &&
-        module.demoPath.stack.any((route) => route is DemoTabsLayout);
+        module.windows.focused.stack.stack.any(
+          (route) => route is DemoTabsLayout,
+        );
     final maximized = window.maximized && windowOnScreen;
     final docsActions =
         section == AppSection.docs && !AppDocsColumns.of(context).showsSidebar;
@@ -181,7 +200,7 @@ final class SiteShellView extends StatelessWidget {
             const SizedBox.shrink()
           else
             AppNavRail(
-              destinations: _destinations,
+              destinations: _destinations(coordinator),
               selectedIndex: selected,
               onDestinationSelected: open,
             ),
@@ -197,7 +216,7 @@ final class SiteShellView extends StatelessWidget {
       ),
       bottomNavigationBar: phone && !windowOnScreen
           ? AppBottomBar(
-              destinations: _destinations,
+              destinations: _destinations(coordinator),
               selectedIndex: selected,
               onDestinationSelected: open,
             )

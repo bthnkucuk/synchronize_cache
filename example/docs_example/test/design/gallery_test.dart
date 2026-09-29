@@ -23,14 +23,17 @@ const _sections = [
   'Docs page',
   'Toasts, sheets, dialogs',
   'Window',
+  'Windows side by side',
+  'Menus',
   'Tabs',
   'Sidebar and bottom bar',
   'Search palette',
   'Hero',
 ];
 
-/// Tall enough that every section of the gallery is built at once.
-Size _tall(Size window) => Size(window.width, 24000);
+/// Tall enough that every section of the gallery is built at once — at 320
+/// wide too, where the previews are narrow and the text runs long.
+Size _tall(Size window) => Size(window.width, 32000);
 
 void main() {
   for (final brightness in Brightness.values) {
@@ -131,8 +134,10 @@ void main() {
       scaffold: false,
     );
     await tester.pumpAndSettle();
-    // Four previews; the fourth is maximized, without the masthead.
-    expect(find.byType(AppWindow), findsNWidgets(4));
+    // Four previews; the fourth is maximized, without the masthead. Then
+    // the row's: three windows, two of three (the third out of sight), and
+    // one of two on a phone.
+    expect(find.byType(AppWindow), findsNWidgets(4 + 3 + 2 + 1));
     expect(find.byType(AppMasthead), findsNWidgets(3));
     await tester.tap(find.byTooltip('Maximize').first);
     await tester.pumpAndSettle();

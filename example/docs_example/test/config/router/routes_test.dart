@@ -1,6 +1,7 @@
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/sticky_query.dart';
+import 'package:docs_example/core/device.dart';
 import 'package:docs_example/features/cases/views/case_preferences_sheet_view.dart';
 import 'package:docs_example/features/cases/views/cases_lab_view.dart';
 import 'package:docs_example/features/demo/views/close_tab_dialog_view.dart';
@@ -66,7 +67,7 @@ void main() {
   group('the manifest', () {
     test('is composed of one fragment per feature, and validates', () {
       final manifest = AppRouteModule.manifest;
-      expect(manifest.routes, hasLength(48));
+      expect(manifest.routes, hasLength(49));
       expect(manifest.layouts, hasLength(6));
       // The composed codec scopes each id by its fragment: the graph goes
       // through JSON and comes back the same.
@@ -321,7 +322,8 @@ void main() {
 
     testWidgets('a refresh with a query string keeps it, and the next page '
         'keeps ?device=', (tester) async {
-      final app = TestApp(bundle: bundle);
+      // A page opened at `?device=B` is device B, as `bootstrap` makes it.
+      final app = TestApp(bundle: bundle, device: const Device('B'));
       await app.pump(
         tester,
         location: '/docs/search?q=cursor&sort=recency&device=B',

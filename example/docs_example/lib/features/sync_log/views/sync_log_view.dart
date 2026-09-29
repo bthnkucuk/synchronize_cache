@@ -9,6 +9,7 @@ import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/core/value_cubit.dart';
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/demo/model/demo_section.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
@@ -62,7 +63,7 @@ enum SyncLogShown { runs, lines }
 final class const SyncLogView({super.key}) extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
-    final session = DI.session.value.session;
+    final session = DeviceScope.of(context).session.value.session;
     if (session == null) return const SizedBox.shrink();
     return BlocSignalProvider<ValueCubit<SyncLogShown>>(
       create: (_) => ValueCubit(SyncLogShown.runs, name: 'SyncLogShown'),

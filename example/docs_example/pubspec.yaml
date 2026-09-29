@@ -52,6 +52,10 @@ dependencies:
   # by /logs, on the app's own search engine — no log screen of talker's.
   talker: ^5.1.20
   super_sliver_list: ^0.4.1
+  # Headless menus — keyboard, focus and positioning after the WAI-ARIA
+  # menu pattern — which the design system draws as its own `AppMenu`:
+  # the demo's devices on the site's "App" item, anchored on a wide screen.
+  base_menu: ^0.1.5
   lucide_icons_flutter: ^3.1.20
   markdown_widget: ^2.3.2+8
   drift: ^2.35.0

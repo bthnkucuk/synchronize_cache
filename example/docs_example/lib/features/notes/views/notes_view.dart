@@ -10,6 +10,7 @@ import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/core/loadable_view.dart';
 import 'package:docs_example/core/message/message_toast.dart';
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/demo/model/demo_section.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/notes/cubit/notes_cubit.dart';
@@ -54,7 +55,7 @@ final class const NotesView({super.key}) extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final session = DI.session.value.session;
+    final session = DeviceScope.of(context).session.value.session;
     if (session == null) return const SizedBox.shrink();
     return BlocSignalProvider<NotesCubit>(
       create: (_) => NotesCubit(session.notes),

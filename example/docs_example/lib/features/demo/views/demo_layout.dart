@@ -3,6 +3,8 @@ import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/rules/force_to_todos_rule.dart';
+import 'package:docs_example/features/demo/demo_windows.dart';
+import 'package:docs_example/features/demo/views/demo_windows_view.dart';
 import 'package:docs_example/features/shell/views/site_shell_view.dart';
 import 'package:flutter/widgets.dart';
 import 'package:zenrouter/zenrouter.dart';
@@ -13,9 +15,12 @@ import 'package:zenrouter/zenrouter.dart';
 // `demo_part` — which the web build downloads the first time a URL of
 // `/app` is opened; they reach it through the demo's host (`DemoHost`).
 
-/// The demo section of the site: its stack — the sign-in, or the demo's
-/// window ([DemoTabsLayout]) with the sheets and dialogs over it — kept in
-/// step with the session by the demo's `DemoView` once the demo has started.
+/// The demo section of the site: every window of the demo on the page,
+/// one device each ([DemoWindowsView]). Its path is the stack of the window
+/// the router drives — the focused one: the sign-in, or the demo's window
+/// ([DemoTabsLayout]) with the sheets and dialogs over it — kept in step
+/// with the device's session by the demo's `DemoView` once the demo has
+/// started.
 final class DemoLayout extends AppRoute with RouteLayout<AppRoute> {
   @override
   Type? get layout => SiteShellLayout;
@@ -24,43 +29,48 @@ final class DemoLayout extends AppRoute with RouteLayout<AppRoute> {
   StackPath<RouteUnique> resolvePath(covariant AppCoordinator coordinator) =>
       coordinator.module.demoPath;
 
-  /// The demo's navigator, and beside it — not around it, so the navigator
-  /// stays where it is when the demo starts — what keeps the screens and
-  /// the session in step. Before the demo starts its stack is empty and
-  /// there is nothing to keep in step.
+  /// Every window's navigator, side by side, each with what keeps its
+  /// screens and its session in step beside it.
   @override
-  Widget build(covariant AppCoordinator coordinator, BuildContext context) {
-    final demo = coordinator.module.demo;
-    return Stack(
-      fit: StackFit.passthrough,
-      children: [
-        buildPath(coordinator),
-        ListenableBuilder(
-          listenable: demo,
-          builder: (context, _) => demo.follower(),
-        ),
-      ],
-    );
-  }
+  Widget build(covariant AppCoordinator coordinator, BuildContext context) =>
+      DemoWindowsView(coordinator: coordinator);
 }
 
-/// The demo's window — the layout route of its tabs: the page of the demo's
-/// stack that draws the app in a window (the demo's `DemoTabsView`), with
-/// the tabs' path (a `TabsPath`) as its content.
+/// A window of the demo — the layout route of its tabs: the page of the
+/// window's stack that draws the app in a window (the demo's
+/// `DemoTabsView`), with the window's tabs (a `TabsPath`) as its content.
 ///
-/// It is the bottom of the demo's stack while somebody is signed in; the
-/// sheets and dialogs of the demo are pushed on the same stack, over it.
+/// It is the bottom of its window's stack while somebody is signed in; the
+/// sheets and dialogs of that window are pushed on the same stack, over it.
+///
+/// It belongs to one window for good: the one it is made for ([window]),
+/// else the one whose stack it lies on, else — made by the router for a
+/// navigation — the window the router drives, the first time it resolves.
+/// A layout that is popped resets its own window's tabs, never another's.
 final class DemoTabsLayout extends AppRoute with RouteLayout<AppRoute> {
+  new({this._window});
+
+  DemoWindow? _window;
+
+  /// The window this is the layout of.
+  DemoWindow windowIn(AppCoordinator coordinator) {
+    final windows = coordinator.module.windows;
+    return _window ??= windows.ofPath(stackPath) ?? windows.target;
+  }
+
   @override
   Type? get layout => DemoLayout;
 
   @override
   StackPath<RouteUnique> resolvePath(covariant AppCoordinator coordinator) =>
-      coordinator.module.demoTabs;
+      windowIn(coordinator).tabs;
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>
-      coordinator.module.demo.window(buildPath(coordinator));
+      coordinator.module.demo.window(
+        windowIn(coordinator),
+        buildPath(coordinator),
+      );
 }
 
 /// `/app`: the demo starts at its first tab — a redirect-only route, whose

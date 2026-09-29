@@ -7,6 +7,8 @@ import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/demo_windows.dart';
+import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
@@ -36,9 +38,9 @@ final class SyncDiscardDialogRoute extends AppRoute
 
   /// Closes the dialog, then throws the stuck changes away: their items go
   /// back to what the server has.
-  Future<void> confirm(AppCoordinator coordinator) async {
-    final sync = DI.session.value.session?.sync.service;
-    await coordinator.pop(true);
+  Future<void> confirm(AppCoordinator coordinator, DemoWindow window) async {
+    final sync = window.session.value.session?.sync.service;
+    await coordinator.module.windows.run(window, () => coordinator.pop(true));
     await sync?.discardStuck();
   }
 
@@ -71,7 +73,8 @@ final class SyncDiscardDialogView extends StatelessWidget {
       ),
       FilledButton(
         style: AppButtonStyles.danger(context),
-        onPressed: () => unawaited(route.confirm(DI.coordinator)),
+        onPressed: () =>
+            unawaited(route.confirm(DI.coordinator, DeviceScope.read(context))),
         child: const Text('Discard'),
       ),
     ],

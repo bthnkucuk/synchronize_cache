@@ -1,0 +1,558 @@
+import 'dart:math' as math;
+
+import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/components/chrome_scroll.dart';
+import 'package:docs_example/design/src/hard_shadow.dart';
+import 'package:docs_example/design/src/tokens.dart';
+import 'package:docs_example/design/src/typography.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+
+/// One window of an [AppWindowRow]: its [id], what the switcher calls it
+/// ([label]), and the window itself ([child], an `AppWindow`).
+@immutable
+class AppWindowRowItem {
+  const new({
+    required this.id,
+    required this.label,
+    required this.child,
+    this.icon = LucideIcons.smartphone,
+  });
+
+  /// Unique in the row; what the row reports when the window is focused.
+  final String id;
+
+  /// What the switcher calls the window: "Device B".
+  final String label;
+  final IconData icon;
+  final Widget child;
+}
+
+/// Several `AppWindow`s side by side on one page — the demo's devices, one
+/// window each, so the sync between them can be watched.
+///
+/// - **How many show** is the row's own width: three from
+///   [AppTokens.expandedBreakpoint], two from [AppTokens.compactBreakpoint],
+///   one below ([capacityFor]). The ones shown are [focusedId] and the most
+///   recently focused others ([recentIds]), in the order of [items]
+///   ([shownIds]); equal widths, [AppTokens.mastheadGap] from one outline
+///   to the next. When not every window shows, an [AppWindowSwitcher] over
+///   the row lists them all.
+/// - **The others stay mounted**, out of sight: not painted, not hit, not
+///   read by a screen reader, their tickers stopped and their layout the
+///   one they had when they were last shown — a window keeps its tabs, its
+///   scroll positions and what was typed in it.
+/// - **One window alone** is laid out exactly as an `AppWindow` on the
+///   page; a [maximizedId] window fills the row alone.
+/// - **Focus follows the reader**: a pointer down anywhere in a window, or
+///   the keyboard moving into it (Tab, Shift+Tab, an arrow key), reports it
+///   through [onFocus] — before the tap it starts does anything. Focus a
+///   window takes by itself — an autofocus, a page its navigator pushes —
+///   reports nothing: a window in the background never takes the reader
+///   away. The focused window stands out: its hard shadow is the deep one,
+///   the others lie lower.
+///
+/// A window in a row takes its margin from the row ([windowMarginOf]): the
+/// row keeps the page around the windows, each window its shadow's room.
+class AppWindowRow extends StatefulWidget {
+  const new({
+    super.key,
+    required this.items,
+    required this.focusedId,
+    this.recentIds = const [],
+    this.maximizedId,
+    this.onFocus,
+    this.onNew,
+    this.newLabel = 'New device',
+    this.newTooltip,
+    this.switcherLabel = 'Devices on this page',
+  });
+
+  final List<AppWindowRowItem> items;
+
+  /// The window the reader is in.
+  final String focusedId;
+
+  /// The windows' ids, the most recently focused first: which others show
+  /// when not every one fits.
+  final List<String> recentIds;
+
+  /// The window that fills the row alone; `null` when none does.
+  final String? maximizedId;
+
+  /// A window was touched, or the keyboard went into it; a device of the
+  /// switcher was picked.
+  final ValueChanged<String>? onFocus;
+
+  /// The switcher's "New device"; `null` hides it (the row is full).
+  final VoidCallback? onNew;
+  final String newLabel;
+  final String? newTooltip;
+
+  /// What a screen reader calls the switcher.
+  final String switcherLabel;
+
+  /// How many windows a row [width] wide shows side by side.
+  static int capacityFor(double width) {
+    if (width >= AppTokens.expandedBreakpoint) return 3;
+    if (width >= AppTokens.compactBreakpoint) return 2;
+    return 1;
+  }
+
+  /// The windows a row shows — [focusedId], then the most recently focused
+  /// others up to [capacity] — in the order of [ids]; [maximizedId] alone
+  /// when there is one.
+  static List<String> shownIds({
+    required List<String> ids,
+    required String focusedId,
+    required List<String> recentIds,
+    required int capacity,
+    String? maximizedId,
+  }) {
+    if (maximizedId != null && ids.contains(maximizedId)) return [maximizedId];
+    final picked = <String>{if (ids.contains(focusedId)) focusedId};
+    for (final id in [...recentIds, ...ids]) {
+      if (picked.length >= capacity) break;
+      if (ids.contains(id)) picked.add(id);
+    }
+    return [
+      for (final id in ids)
+        if (picked.contains(id)) id,
+    ];
+  }
+
+  /// The margin a window inside a row keeps around its frame — the room of
+  /// its hard shadow — or `null` outside a row, or alone in one: then the
+  /// window keeps the page's own margin.
+  static EdgeInsets? windowMarginOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_AppWindowRowScope>()?.margin;
+
+  /// Whether the window around [context] is the row's focused one; true
+  /// outside a row.
+  static bool isFocused(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<_AppWindowRowScope>()
+          ?.focused ??
+      true;
+
+  @override
+  State<AppWindowRow> createState() => _AppWindowRowState();
+}
+
+class _AppWindowRowState extends State<AppWindowRow> {
+  /// Where each window was last shown: a hidden window keeps it, so it is
+  /// not laid out again for a place nobody sees.
+  final Map<String, Rect> _lastShown = {};
+
+  static EdgeInsets _pageMargin(double width) =>
+      switch (AppWindowSize.fromWidth(width)) {
+        AppWindowSize.compact => const EdgeInsets.all(AppTokens.spaceSm),
+        AppWindowSize.medium => const EdgeInsets.all(AppTokens.spaceMd),
+        AppWindowSize.expanded => const EdgeInsets.all(AppTokens.spaceLg),
+      };
+
+  /// The rectangles of the [shown] windows in an area of [size]: one fills
+  /// it; several share it, the page's margin around them and the gap
+  /// between their outlines.
+  static Map<String, Rect> _rects(Size size, List<String> shown) {
+    if (shown.length < 2) {
+      return {for (final id in shown) id: Offset.zero & size};
+    }
+    final margin = _pageMargin(size.width);
+    const shadow = AppTokens.shadowLg;
+    // Each window keeps its shadow's room to the right and below: the row
+    // keeps the rest of the margin, and the gap is what is left of the
+    // masthead's between one outline and the next.
+    final left = margin.left;
+    final top = margin.top;
+    final right = math.max(0.0, margin.right - shadow);
+    final bottom = math.max(0.0, margin.bottom - shadow);
+    const gap = AppTokens.mastheadGap - shadow;
+    final width = math.max(
+      0.0,
+      (size.width - left - right - gap * (shown.length - 1)) / shown.length,
+    );
+    final height = math.max(0.0, size.height - top - bottom);
+    return {
+      for (final (index, id) in shown.indexed)
+        id: Rect.fromLTWH(left + index * (width + gap), top, width, height),
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final ids = [for (final item in widget.items) item.id];
+      final shown = AppWindowRow.shownIds(
+        ids: ids,
+        focusedId: widget.focusedId,
+        recentIds: widget.recentIds,
+        capacity: AppWindowRow.capacityFor(constraints.maxWidth),
+        maximizedId: widget.maximizedId,
+      );
+      final switcher = shown.length < ids.length && widget.maximizedId == null;
+      final windows = Expanded(
+        child: LayoutBuilder(
+          builder: (context, area) {
+            final rects = _rects(area.biggest, shown);
+            _lastShown.addAll(rects);
+            _lastShown.removeWhere((id, _) => !ids.contains(id));
+            final fallback =
+                rects.values.firstOrNull ?? Offset.zero & area.biggest;
+            final several = rects.length > 1;
+            return Stack(
+              children: [
+                for (final item in widget.items)
+                  _placed(
+                    item,
+                    rect: _lastShown[item.id] ?? fallback,
+                    shown: rects.containsKey(item.id),
+                    several: several,
+                  ),
+              ],
+            );
+          },
+        ),
+      );
+      if (!switcher) return Column(children: [windows]);
+      final margin = _pageMargin(constraints.maxWidth);
+      return Column(
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              margin.left,
+              margin.top,
+              margin.right,
+              0,
+            ),
+            child: AppWindowSwitcher(
+              items: [
+                for (final item in widget.items)
+                  AppWindowSwitcherItem(
+                    id: item.id,
+                    label: item.label,
+                    icon: item.icon,
+                  ),
+              ],
+              selectedId: widget.focusedId,
+              shownIds: shown.toSet(),
+              onSelected: (id) => widget.onFocus?.call(id),
+              onNew: widget.onNew,
+              newLabel: widget.newLabel,
+              newTooltip: widget.newTooltip,
+              semanticLabel: widget.switcherLabel,
+            ),
+          ),
+          windows,
+        ],
+      );
+    },
+  );
+
+  Widget _placed(
+    AppWindowRowItem item, {
+    required Rect rect,
+    required bool shown,
+    required bool several,
+  }) {
+    final focused = item.id == widget.focusedId;
+    return Positioned.fromRect(
+      key: ValueKey<String>('app-window-row:${item.id}'),
+      rect: rect,
+      child: Offstage(
+        offstage: !shown,
+        child: TickerMode(
+          enabled: shown,
+          child: ExcludeFocus(
+            excluding: !shown,
+            child: _AppWindowRowScope(
+              margin: several
+                  ? const EdgeInsets.only(
+                      right: AppTokens.shadowLg,
+                      bottom: AppTokens.shadowLg,
+                    )
+                  : null,
+              focused: focused || !several,
+              child: Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onFocusChange: (inside) {
+                  if (inside && !focused && _travelling()) {
+                    widget.onFocus?.call(item.id);
+                  }
+                },
+                child: Listener(
+                  behavior: HitTestBehavior.translucent,
+                  onPointerDown: (_) {
+                    if (!focused) widget.onFocus?.call(item.id);
+                  },
+                  child: item.child,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Whether the keyboard is moving the focus right now — Tab, Shift+Tab or
+/// an arrow key held down — rather than a widget taking it by itself.
+bool _travelling() {
+  final pressed = HardwareKeyboard.instance.logicalKeysPressed;
+  return _travelKeys.any(pressed.contains);
+}
+
+final _travelKeys = [
+  LogicalKeyboardKey.tab,
+  LogicalKeyboardKey.arrowLeft,
+  LogicalKeyboardKey.arrowRight,
+  LogicalKeyboardKey.arrowUp,
+  LogicalKeyboardKey.arrowDown,
+];
+
+class _AppWindowRowScope extends InheritedWidget {
+  const new({
+    required this.margin,
+    required this.focused,
+    required super.child,
+  });
+
+  final EdgeInsets? margin;
+  final bool focused;
+
+  @override
+  bool updateShouldNotify(_AppWindowRowScope oldWidget) =>
+      oldWidget.margin != margin || oldWidget.focused != focused;
+}
+
+/// One device of an [AppWindowSwitcher].
+@immutable
+class AppWindowSwitcherItem {
+  const new({
+    required this.id,
+    required this.label,
+    this.icon = LucideIcons.smartphone,
+  });
+
+  final String id;
+
+  /// "Device B".
+  final String label;
+  final IconData icon;
+}
+
+/// The windows of an [AppWindowRow] that are not all on screen — a phone
+/// shows one, a tablet two — as a strip of devices over the row: the one
+/// the reader is in on the yellow sticker, the others on screen on the
+/// sheet, the ones out of sight on the wash; a tap brings a window on
+/// screen and puts the reader in it. "New device" at the end, which never
+/// scrolls.
+///
+/// Every device is hit [AppTokens.minTarget] tall; to a screen reader it
+/// is a button that says whether it is on screen and selected.
+class AppWindowSwitcher extends StatelessWidget {
+  const new({
+    super.key,
+    required this.items,
+    required this.selectedId,
+    required this.onSelected,
+    this.shownIds = const {},
+    this.onNew,
+    this.newLabel = 'New device',
+    this.newTooltip,
+    this.semanticLabel = 'Devices on this page',
+  });
+
+  final List<AppWindowSwitcherItem> items;
+
+  /// The device the reader is in.
+  final String selectedId;
+
+  /// The devices whose windows are on screen besides the selected one.
+  final Set<String> shownIds;
+  final ValueChanged<String> onSelected;
+
+  /// "New device"; `null` hides it.
+  final VoidCallback? onNew;
+  final String newLabel;
+  final String? newTooltip;
+  final String semanticLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final onNew = this.onNew;
+    return Semantics(
+      container: true,
+      explicitChildNodes: true,
+      label: semanticLabel,
+      child: SizedBox(
+        height: AppTokens.minTarget,
+        child: Row(
+          children: [
+            Expanded(
+              child: ChromeScroll(
+                color: colors.paper,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final (index, item) in items.indexed) ...[
+                      if (index > 0)
+                        const SizedBox(
+                          width: AppTokens.mastheadGap - AppTokens.shadowSm,
+                        ),
+                      _SwitcherDevice(
+                        item: item,
+                        selected: item.id == selectedId,
+                        shown:
+                            item.id == selectedId || shownIds.contains(item.id),
+                        onTap: () => onSelected(item.id),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            if (onNew != null) ...[
+              const SizedBox(width: AppTokens.spaceSm),
+              Tooltip(
+                message: newTooltip ?? newLabel,
+                excludeFromSemantics: true,
+                child: OutlinedButton.icon(
+                  onPressed: onNew,
+                  icon: const Icon(LucideIcons.plus),
+                  label: Text(newLabel),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A device of the switcher: a small raised sheet with the device's icon
+/// and name — the yellow sticker when it is the one the reader is in, the
+/// wash when its window is out of sight.
+class _SwitcherDevice extends StatefulWidget {
+  const new({
+    required this.item,
+    required this.selected,
+    required this.shown,
+    required this.onTap,
+  });
+
+  final AppWindowSwitcherItem item;
+  final bool selected;
+  final bool shown;
+  final VoidCallback onTap;
+
+  @override
+  State<_SwitcherDevice> createState() => _SwitcherDeviceState();
+}
+
+class _SwitcherDeviceState extends State<_SwitcherDevice> {
+  bool _hovered = false;
+  bool _focused = false;
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final selected = widget.selected;
+    final fill = selected
+        ? colors.fill(AppTone.accent)
+        : widget.shown || _hovered
+        ? colors.sheet
+        : colors.wash;
+    final ink = selected
+        ? colors.stickerInk
+        : widget.shown
+        ? colors.ink
+        : colors.inkMuted;
+    final pressed = _pressed && !selected;
+    final where = selected
+        ? 'the one you are in'
+        : widget.shown
+        ? 'on screen'
+        : 'out of sight';
+    return Semantics(
+      container: true,
+      button: true,
+      selected: selected,
+      label: '${widget.item.label}, $where',
+      onTap: widget.onTap,
+      excludeSemantics: true,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          onTap: widget.onTap,
+          onHover: (value) => setState(() => _hovered = value),
+          onFocusChange: (value) => setState(() => _focused = value),
+          onHighlightChanged: (value) => setState(() => _pressed = value),
+          overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+          customBorder: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(AppTokens.radiusSm)),
+          ),
+          child: SizedBox(
+            height: AppTokens.minTarget,
+            child: Center(
+              widthFactor: 1,
+              child: Transform.translate(
+                offset: pressed
+                    ? const Offset(AppTokens.shadowSm, AppTokens.shadowSm)
+                    : Offset.zero,
+                child: Container(
+                  height: AppTokens.mastheadActionHeight - AppTokens.spaceXs,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppTokens.spaceSmPlus,
+                  ),
+                  decoration: AppDecorations.raised(
+                    colors,
+                    fill: fill,
+                    outline: ink,
+                    radius: AppTokens.radiusSm,
+                    depth: pressed ? 0 : AppTokens.shadowSm,
+                  ),
+                  foregroundDecoration: _focused
+                      ? BoxDecoration(
+                          borderRadius: const BorderRadius.all(
+                            Radius.circular(AppTokens.radiusSm),
+                          ),
+                          border: Border.all(
+                            color: colors.focus,
+                            width: AppTokens.focusWidth,
+                          ),
+                        )
+                      : null,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        widget.item.icon,
+                        size: AppTokens.iconSm,
+                        color: ink,
+                      ),
+                      const SizedBox(width: AppTokens.spaceXs),
+                      Text(
+                        widget.item.label,
+                        maxLines: 1,
+                        softWrap: false,
+                        style: AppTypography.of(context).chip
+                            .copyWith(color: ink),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

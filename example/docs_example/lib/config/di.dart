@@ -16,6 +16,7 @@ import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/cubit/demo_drafts.dart';
 import 'package:docs_example/features/demo/cubit/demo_window_cubit.dart';
 import 'package:docs_example/features/demo/demo_host.dart';
+import 'package:docs_example/features/demo/demo_windows.dart';
 import 'package:docs_example/features/docs/cubit/docs_index.dart';
 import 'package:docs_example/features/docs/data/docs_library.dart';
 import 'package:docs_example/features/docs/data/docs_source.dart';
@@ -108,25 +109,27 @@ void registerDependencies({
     ..registerSingleton<DeviceSearch>(search)
     ..registerSingleton<LogStore>(logs)
     ..registerSingleton<DocsIndex>(docsIndex)
-    // The demo's window, and the unsaved edits of its tabs: they outlive
-    // the window's screens and are read by the site's frame and the sheets
-    // over the window.
-    ..registerSingleton<DemoWindowCubit>(DemoWindowCubit())
-    ..registerSingleton<DemoDrafts>(DemoDrafts())
     ..registerSingleton<AppCoordinator>(AppCoordinator());
-  // What follows the coordinator: the site's navigation (the section on
-  // screen, where the demo's window goes back to), the log of navigations,
-  // and the document's title and head.
-  DI.registerSingleton<SiteNavigation>(SiteNavigation(DI.coordinator));
+  // What follows the coordinator: the demo's windows on the page (each with
+  // its chrome and the unsaved edits of its tabs, which outlive its screens
+  // and are read by the site's frame and the sheets over the window), the
+  // site's navigation (the section on screen, where the demo's window goes
+  // back to), the log of navigations, and the document's title and head.
+  DI
+    ..registerSingleton<DemoWindows>(DI.coordinator.module.windows)
+    ..registerSingleton<SiteNavigation>(SiteNavigation(DI.coordinator));
   logNavigations(DI.coordinator);
   DI.registerSingleton<RouteSeoSync>(
     RouteSeoSync(coordinator: DI.coordinator, sink: meta ?? platformMetaSink())
       ..start(),
   );
-  // A refresh or a closed browser tab asks first while a demo tab holds an
-  // edit that is not saved: the drafts live in memory only.
+  // A refresh or a closed browser tab asks first while a tab of any window
+  // holds an edit that is not saved: the drafts live in memory only.
   DI.registerSingleton<LeaveGuard>(
-    LeaveGuard.ofPlatform(unsaved: () => DI.drafts.value.isNotEmpty),
+    LeaveGuard.ofPlatform(
+      unsaved: () =>
+          DI.windows.all.any((window) => window.drafts.value.isNotEmpty),
+    ),
   );
 }
 
@@ -187,8 +190,7 @@ Future<void> closeDependencies() async {
   await DI.docsIndex.close();
   DI.search.dispose();
   await DI.themeMode.close();
-  await DI.demoWindow.close();
-  await DI.drafts.close();
+  await DI.windows.closeAll();
   await DI<DeviceDatabase>().close();
   DI<RouteSeoSync>().dispose();
   await DI.unregister<RouteSeoSync>();
@@ -196,8 +198,7 @@ Future<void> closeDependencies() async {
   await DI.unregister<LeaveGuard>();
   await DI.unregister<SiteNavigation>();
   await DI.unregister<AppCoordinator>();
-  await DI.unregister<DemoDrafts>();
-  await DI.unregister<DemoWindowCubit>();
+  await DI.unregister<DemoWindows>();
   await DI.unregister<DocsIndex>();
   await DI.unregister<LogStore>();
   await DI.unregister<DeviceSearch>();
@@ -220,6 +221,13 @@ extension GetItX on GetIt {
   DeviceSearch get search => get<DeviceSearch>();
   LogStore get logs => get<LogStore>();
   DocsIndex get docsIndex => get<DocsIndex>();
-  DemoWindowCubit get demoWindow => get<DemoWindowCubit>();
-  DemoDrafts get drafts => get<DemoDrafts>();
+
+  /// The demo's windows on the page, one device each.
+  DemoWindows get windows => get<DemoWindows>();
+
+  /// The chrome of the window the reader is in: maximized, the sidebar.
+  DemoWindowCubit get demoWindow => windows.focused.chrome;
+
+  /// The unsaved edits of the tabs of the window the router drives.
+  DemoDrafts get drafts => windows.target.drafts;
 }

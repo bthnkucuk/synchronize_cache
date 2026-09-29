@@ -1,5 +1,4 @@
 import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
-import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
@@ -10,6 +9,7 @@ import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/cases/cubit/cases_cubit.dart';
 import 'package:docs_example/features/cases/data/case_catalogue.dart';
 import 'package:docs_example/features/cases/widgets/case_cards.dart';
+import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/demo/model/demo_section.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/demo/widgets/demo_page_header.dart';
@@ -59,7 +59,7 @@ final class CasesLabRoute extends AppRoute
 final class const CasesLabView({super.key}) extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
-    final session = DI.session.value.session;
+    final session = DeviceScope.of(context).session.value.session;
     if (session == null) return const SizedBox.shrink();
     return BlocSignalProvider<CasesCubit>(
       create: (_) => CasesCubit(

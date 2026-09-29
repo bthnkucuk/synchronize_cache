@@ -9,6 +9,7 @@ import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/core/loadable_view.dart';
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/todos/cubit/todo_cubit.dart';
@@ -65,7 +66,8 @@ final class TodoEditSheetRoute extends AppRoute
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) {
-    final session = DI.session.value.session;
+    final window = DeviceScope.of(context);
+    final session = window.session.value.session;
     if (session == null) return const SizedBox.shrink();
     return BlocSignalProvider<TodoCubit>(
       create: (_) => TodoCubit(session.todos, id: id),
@@ -83,7 +85,7 @@ final class TodoEditSheetRoute extends AppRoute
                   create: (_) => TodoFormCubit(
                     todos: session.todos,
                     todo: todo,
-                    drafts: DI.drafts,
+                    drafts: window.drafts,
                     tabId: TodoDetailRoute(id: id).tabId,
                   ),
                   child: const TodoFormSheet(),

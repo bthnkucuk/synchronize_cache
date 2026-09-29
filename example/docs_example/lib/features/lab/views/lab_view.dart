@@ -10,8 +10,10 @@ import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/core/message/message_toast.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/cases/views/cases_lab_view.dart';
+import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/demo/model/demo_section.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
+import 'package:docs_example/features/demo/views/demo_windows_view.dart';
 import 'package:docs_example/features/lab/cubit/lab_cubit.dart';
 import 'package:docs_example/features/lab/views/search_lab_view.dart';
 import 'package:docs_example/features/lab/views/sync_lab_view.dart';
@@ -62,14 +64,19 @@ final class LabScope extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => BlocSignalProvider<LabCubit>(
-    create: (_) => LabCubit(
-      actions: session.labActions,
-      sync: session.sync.service,
-      network: session.sync.network,
-      todos: session.todos,
-      notes: session.notes,
-      switchUser: () => DI.session.signIn(_anotherUser),
-    ),
+    create: (context) {
+      // The window's own device: the switch is its, wherever the reader is
+      // by the time the slow sync lets it happen.
+      final sessions = DeviceScope.read(context).session;
+      return LabCubit(
+        actions: session.labActions,
+        sync: session.sync.service,
+        network: session.sync.network,
+        todos: session.todos,
+        notes: session.notes,
+        switchUser: () => sessions.signIn(_anotherUser),
+      );
+    },
     child: BlocSignalListener<LabCubit, LabState>(
       listenWhen: (previous, current) =>
           current.message != null && current.message != previous.message,
@@ -92,7 +99,7 @@ final class LabScope extends StatelessWidget {
 final class const LabView({super.key}) extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
-    final session = DI.session.value.session;
+    final session = DeviceScope.of(context).session.value.session;
     if (session == null) return const SizedBox.shrink();
     return LabScope(
       session: session,
@@ -107,6 +114,7 @@ final class const LabView({super.key}) extends StatelessWidget {
                   'chips on each row and the sync panel.',
             ),
             const _Cases(),
+            const _TwoDevices(),
             const _Automated(),
             const AppSectionHeader(
               title: 'Experiments',
@@ -177,6 +185,96 @@ class _Cases extends StatelessWidget {
           const Icon(LucideIcons.chevronRight),
         ],
       ),
+    );
+  }
+}
+
+/// Two devices on one page: another device's window beside this one — its
+/// own databases, its own sync, the same server — to watch a change made
+/// on one arrive on the other. What a second browser tab on `?device=B`
+/// does too, on one page (experiment 18 is the other way round: this
+/// device in two tabs).
+class _TwoDevices extends StatelessWidget {
+  const new();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = AppColors.of(context);
+    final windows = DI.coordinator.module.windows;
+    return ListenableBuilder(
+      listenable: windows,
+      builder: (context, _) {
+        final here = DeviceScope.of(context);
+        final next = windows.nextDevice;
+        final others = [
+          for (final window in windows.all)
+            if (!identical(window, here)) window.device.label,
+        ];
+        return AppCard(
+          key: const ValueKey('two devices'),
+          child: Column(
+            crossAxisAlignment: .stretch,
+            children: [
+              Row(
+                crossAxisAlignment: .start,
+                children: [
+                  const Icon(LucideIcons.monitorSmartphone),
+                  const SizedBox(width: AppTokens.spaceSmPlus),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: .start,
+                      children: [
+                        Text(
+                          'Two devices on this page',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: AppTokens.space2xs),
+                        Text(
+                          'Open another device beside this one and sign in '
+                          'there as ${here.session.value.userId ?? 'you'}: '
+                          'add or tick a todo in one window, and with live '
+                          'updates on it is in the other within a second — '
+                          'its sync panel says from which device, and how '
+                          'long it took. Each window is a device: its own '
+                          'databases, its own sync and connection switch, '
+                          'the same server. (A second browser tab on '
+                          '?device=B is a device too.)',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: colors.inkMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppTokens.spaceSmPlus),
+              LabButtons(
+                children: [
+                  if (next != null)
+                    FilledButton.tonalIcon(
+                      onPressed: () =>
+                          unawaited(DemoWindowsView.openNext(DI.coordinator)),
+                      icon: const Icon(LucideIcons.plus),
+                      label: Text('Open ${next.label} beside this one'),
+                    )
+                  else
+                    Text(
+                      'Three devices are open: close one to open another.',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  if (others.isNotEmpty)
+                    Text(
+                      'Open beside this one: ${others.join(', ')}',
+                      style: AppTypography.of(context).data,
+                    ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

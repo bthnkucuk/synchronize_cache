@@ -3,11 +3,12 @@ import 'dart:async';
 import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
 import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
-import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
+import 'package:docs_example/features/demo/demo_windows.dart';
 import 'package:docs_example/features/demo/views/demo_layout.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/views/sign_in_view.dart';
+import 'package:docs_example/features/todos/views/todos_view.dart';
 import 'package:flutter/widgets.dart';
 
 // The demo's layouts and its index are in the main bundle — the site's
@@ -15,8 +16,8 @@ import 'package:flutter/widgets.dart';
 export 'package:docs_example/features/demo/views/demo_layout.dart'
     show DemoIndexRoute, DemoLayout;
 
-/// Keeps the demo's screens and the session in step — from beside the
-/// demo's navigator, once the demo has started ([DemoLayout]).
+/// Keeps a window's screens and its device's session in step — from beside
+/// the window's navigator, once the demo has started ([DemoLayout]).
 ///
 /// The router's rules decide where a visitor may go; this decides what
 /// happens when the session changes under a visitor who is already there.
@@ -29,54 +30,124 @@ export 'package:docs_example/features/demo/views/demo_layout.dart'
 ///   where they were going, opened the way its URL would be — a tab with
 ///   the window around it, a sheet over the tab it belongs to — in the
 ///   sign-in's place in the history.
-final class DemoView extends StatelessWidget {
-  const new({super.key});
+/// - A window the router has not brought anything yet — opened beside the
+///   focused one by a URL — starts at its first tab, or its sign-in, once
+///   its device knows who was signed in there.
+///
+/// Only the window the reader is in goes through the router — its URL is
+/// the address bar's. Any other window changes in place: nothing pulls the
+/// reader out of the window they are in.
+final class DemoView extends StatefulWidget {
+  const new({super.key, required this.window});
 
-  @override
-  Widget build(BuildContext context) =>
-      BlocSignalListener<SessionCubit, SessionState>(
-        bloc: DI.session,
-        listenWhen: (previous, current) =>
-            !identical(previous.session, current.session) ||
-            previous.opening != current.opening,
-        listener: (context, state) => unawaited(follow(state)),
-        child: const SizedBox.shrink(),
-      );
+  /// The window it keeps in step.
+  final DemoWindow window;
 
-  /// What the demo does when the session becomes [state].
-  static Future<void> follow(SessionState state) async {
+  /// What the demo does in [window] when its session becomes [state].
+  static Future<void> follow(DemoWindow window, SessionState state) async {
+    if (!window.isOpen) return;
     final coordinator = DI.coordinator;
     final module = coordinator.module;
-    // Where the reader was: the sign-in brings them back there.
-    final showing = showingIn(coordinator);
+    final windows = module.windows;
     if (!state.signedIn) {
       // The session that closed takes its tabs and drafts along.
-      module.demoTabs.closeOpened();
-      DI.drafts.clear();
+      window.tabs.closeOpened();
+      window.drafts.clear();
+    }
+    final showing = showingIn(window);
+    // The window the reader is in goes through the router, as the one
+    // window always did: its URL is the address bar's.
+    final routed = identical(windows.focused, window);
+    if (showing == null) {
+      // The router brings the focused window its first route.
+      if (routed || state.opening != null || !window.session.isReady) return;
+      window.stack.replaceAll([
+        if (state.signedIn)
+          DemoTabsLayout(window: window)
+        else
+          SignInRoute(next: SignInRequiredRule.nextOf(TodosTab())),
+      ]);
+      return;
     }
     if (state.signedIn) {
-      if (showing is SignInRoute) {
-        final destination = await showing.destination(coordinator);
-        await coordinator.runNavigationTransaction(() async {
-          module.demoPath.remove(showing);
-          await coordinator.recover(destination);
-        }, historyIntent: .replace);
+      if (showing is! SignInRoute) return;
+      if (!routed) {
+        window.stack.replaceAll([DemoTabsLayout(window: window)]);
+        return;
       }
+      final destination = await showing.destination(coordinator);
+      await windows.run(window, () async {
+        window.stack.remove(showing);
+        await coordinator.recover(destination);
+      }, historyIntent: .replace);
     } else if (state.opening == null && showing is RequiresSignIn) {
       final next = SignInRequiredRule.nextOf(showing);
-      await coordinator.runNavigationTransaction(() async {
-        module.demoPath.reset();
+      if (!routed) {
+        window.stack.replaceAll([SignInRoute(next: next)]);
+        return;
+      }
+      await windows.run(window, () async {
+        window.stack.reset();
         await coordinator.navigate(SignInRoute(next: next));
       }, historyIntent: .replace);
     }
   }
 
-  /// The demo's route on screen: the top of its stack, or the tab the
-  /// window shows.
-  static AppRoute? showingIn(AppCoordinator coordinator) {
-    final top = coordinator.module.demoPath.activeRoute;
-    return top is DemoTabsLayout
-        ? coordinator.module.demoTabs.activeRoute
-        : top;
+  /// The demo's route on screen in [window]: the top of its stack, or the
+  /// tab its window shows.
+  static AppRoute? showingIn(DemoWindow window) {
+    final top = window.stack.activeRoute;
+    return top is DemoTabsLayout ? window.tabs.activeRoute : top;
   }
+
+  @override
+  State<DemoView> createState() => _DemoViewState();
+}
+
+class _DemoViewState extends State<DemoView> {
+  late final DemoWindows _windows = DI.coordinator.module.windows;
+  late final SessionCubit _session = widget.window.session;
+  late bool _focused = _isFocused;
+
+  bool get _isFocused => identical(_windows.focused, widget.window);
+
+  @override
+  void initState() {
+    super.initState();
+    _windows.addListener(_windowsChanged);
+    // Once the device knows who was signed in there: a window opened
+    // beside the focused one starts where its session says.
+    unawaited(_session.ready.then((_) => _follow()));
+  }
+
+  void _follow() {
+    if (!mounted) return;
+    unawaited(DemoView.follow(widget.window, _session.value));
+  }
+
+  /// The reader came into this window: what waited for them — the sign-in
+  /// of a session that closed meanwhile — happens now, through the router.
+  void _windowsChanged() {
+    final focused = _isFocused;
+    if (focused && !_focused) _follow();
+    _focused = focused;
+  }
+
+  @override
+  void dispose() {
+    _windows.removeListener(_windowsChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      BlocSignalListener<SessionCubit, SessionState>(
+        bloc: _session,
+        listenWhen: (previous, current) =>
+            !identical(previous.session, current.session) ||
+            previous.opening != current.opening,
+        listener: (context, state) =>
+            unawaited(DemoView.follow(widget.window, state)),
+        child: const SizedBox.shrink(),
+      );
 }

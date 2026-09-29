@@ -1,5 +1,4 @@
 import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
-import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/module.dart';
@@ -8,6 +7,7 @@ import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/core/loadable.dart';
 import 'package:docs_example/core/loadable_view.dart';
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/lab/data/search_lab_data.dart';
 import 'package:docs_example/features/search/model/search_kind.dart';
@@ -50,7 +50,7 @@ final class SearchItemSheetRoute extends AppRoute
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) {
-    final session = DI.session.value.session;
+    final session = DeviceScope.of(context).session.value.session;
     if (session == null) return const SizedBox.shrink();
     return BlocSignalProvider<LoadCubit<LabItem?>>(
       create: (_) => LoadCubit<LabItem?>(

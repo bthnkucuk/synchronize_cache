@@ -492,7 +492,10 @@ const syncCases = <SyncCase>[
     feature: 'The backend says which kind changed; the app pulls that kind.',
     api: 'SocketWakeListener.channel, WebSocketWakeChannel, SyncTrigger.wake',
     place: CasePlace.syncPanel,
-    steps: 'Open the demo in a second tab with ?device=B; change a todo there.',
+    steps:
+        'Open another device beside this one ("New device" in the window\'s '
+        'title bar, or the demo in a second tab with ?device=B), sign in '
+        'there as the same user, and change a todo there.',
     log: 'A run named "Live update".',
     code: 'lib/features/sync/cubit/live_updates.dart',
   ),

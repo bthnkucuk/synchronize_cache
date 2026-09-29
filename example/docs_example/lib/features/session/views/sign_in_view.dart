@@ -8,7 +8,12 @@ import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/rules/already_signed_in_rule.dart';
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/cubit/demo_window_cubit.dart';
+import 'package:docs_example/features/demo/demo_windows.dart';
+import 'package:docs_example/features/demo/device_scope.dart';
+import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
+import 'package:docs_example/features/demo/views/demo_windows_view.dart';
 import 'package:docs_example/features/home/views/not_found_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/cubit/user_name_field_cubit.dart';
@@ -81,6 +86,13 @@ final class SignInRoute extends AppRoute
 /// the rest of the demo is about. Once somebody is signed in, the demo's
 /// view takes them where they were going.
 ///
+/// While the page shows this one device, it is a page of the site — the
+/// demo's "nobody here yet" — with the device's stamp and "New device",
+/// which opens another device's window beside it. Beside another device's
+/// window it is this device's window with nobody in it: the same
+/// [AppWindow] as the demo's (`DemoWindowFrame`) — the device in its title
+/// bar, "New device", maximize and close — around the question.
+///
 /// Opening a user's data is a transient state ([AppPendingBuilder]): the
 /// user picked is marked at once; a sign-in that lasts the design's delay
 /// shows its progress in place — on the user's card, or in Sign in for a
@@ -88,10 +100,45 @@ final class SignInRoute extends AppRoute
 /// Nothing appears under the button, nothing moves.
 final class const SignInView({super.key}) extends StatelessWidget {
   @override
+  Widget build(BuildContext context) {
+    final window = DeviceScope.of(context);
+    final windows = DI.coordinator.module.windows;
+    return ListenableBuilder(
+      listenable: windows,
+      builder: (context, _) {
+        if (windows.all.length < 2) {
+          return _SignInForm(window: window, windows: windows, alone: true);
+        }
+        return BlocSignalBuilder<DemoWindowCubit, DemoWindowState>(
+          bloc: window.chrome,
+          builder: (context, chrome) => DemoWindowFrame(
+            window: window,
+            chrome: chrome,
+            body: _SignInForm(window: window, windows: windows, alone: false),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// The question itself: the users, a name, and why it did not work — under
+/// the device and "New device" when the page shows this device alone.
+class _SignInForm extends StatelessWidget {
+  const new({required this.window, required this.windows, required this.alone});
+
+  final DemoWindow window;
+  final DemoWindows windows;
+
+  /// Whether the page shows this device alone: no window's title bar says
+  /// which device this is.
+  final bool alone;
+
+  @override
   Widget build(BuildContext context) => BlocSignalProvider<UserNameFieldCubit>(
     create: (_) => UserNameFieldCubit(),
     child: BlocSignalBuilder<SessionCubit, SessionState>(
-      bloc: DI.session,
+      bloc: window.session,
       builder: (context, state) => AppPendingBuilder(
         pending: state.opening != null,
         builder: (context, busy) {
@@ -105,17 +152,19 @@ final class const SignInView({super.key}) extends StatelessWidget {
           final message = state.message;
           final field = context.read<UserNameFieldCubit>();
           final rows = <Widget>[
-            Wrap(
-              alignment: .spaceBetween,
-              crossAxisAlignment: .center,
-              spacing: AppTokens.spaceMd,
-              runSpacing: AppTokens.spaceSm,
-              children: [
-                const AppLogo(),
-                AppStamp(DI.device.label, icon: LucideIcons.smartphone),
-              ],
-            ),
-            const SizedBox(height: AppTokens.spaceLg),
+            if (alone) ...[
+              Wrap(
+                alignment: .spaceBetween,
+                crossAxisAlignment: .center,
+                spacing: AppTokens.spaceMd,
+                runSpacing: AppTokens.spaceSm,
+                children: [
+                  const AppLogo(),
+                  AppStamp(window.device.label, icon: LucideIcons.smartphone),
+                ],
+              ),
+              const SizedBox(height: AppTokens.spaceLg),
+            ],
             Text(
               'Who is using this device?',
               style: theme.textTheme.headlineSmall,
@@ -183,6 +232,34 @@ final class const SignInView({super.key}) extends StatelessWidget {
                 child: Text(message.localized),
               ),
             ],
+            // The demo's "nobody here yet": another device can come in
+            // beside this one — to watch the sync between the two.
+            if (alone && !windows.full) ...[
+              const SizedBox(height: AppTokens.spaceXl),
+              Text(
+                'Or open another device beside this one: its own '
+                'databases, the same server — a change made on one '
+                'arrives on the other.',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: AppTokens.spaceSm),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Tooltip(
+                  message: DemoWindowsView.newTooltip(windows),
+                  excludeFromSemantics: true,
+                  child: OutlinedButton.icon(
+                    onPressed: busy
+                        ? null
+                        : () => unawaited(
+                            DemoWindowsView.openNext(DI.coordinator),
+                          ),
+                    icon: const Icon(LucideIcons.plus),
+                    label: const Text('New device'),
+                  ),
+                ),
+              ),
+            ],
           ];
           return Align(
             alignment: .topCenter,
@@ -206,9 +283,10 @@ final class const SignInView({super.key}) extends StatelessWidget {
   /// the session and shown under the users. Nothing while a user's data
   /// opens: the screen looks busy only once that has lasted the design's
   /// delay, and a second pick meanwhile must not queue another sign-in.
-  static Future<void> _signIn(UserNameFieldCubit field, String name) async {
-    if (DI.session.value.opening != null) return;
+  Future<void> _signIn(UserNameFieldCubit field, String name) async {
+    final sessions = window.session;
+    if (sessions.value.opening != null) return;
     if (!field.check(name)) return;
-    await DI.session.signIn(name);
+    await sessions.signIn(name);
   }
 }

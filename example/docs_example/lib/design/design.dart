@@ -11,8 +11,10 @@
 /// The frame of a screen is not a widget of this file: the router's layout
 /// routes build it — a `Scaffold` with an [AppMasthead], an [AppNavRail] or
 /// an [AppBottomBar], and the section's navigator as the body. The demo is
-/// an app inside the site: its layout route draws it in one [AppWindow],
-/// with an [AppTabStrip], an [AppSidebar] or an [AppWindowBottomBar].
+/// an app inside the site: its layout route draws it in an [AppWindow],
+/// with an [AppTabStrip], an [AppSidebar] or an [AppWindowBottomBar] — one
+/// window per device, side by side in an [AppWindowRow], with an
+/// [AppWindowSwitcher] where they do not all fit.
 ///
 /// The direction is "Hard Copy": ink on paper, flat sticker colors, a solid
 /// offset shadow under everything that can be picked up.
@@ -49,6 +51,16 @@ export 'src/components/empty_state.dart' show AppEmptyState;
 export 'src/components/list_row.dart' show AppListRow;
 export 'src/components/logo.dart' show AppLogo;
 export 'src/components/masthead_action.dart' show AppMastheadAction;
+export 'src/components/menu.dart'
+    show
+        AppMenu,
+        AppMenuController,
+        AppMenuDivider,
+        AppMenuEntry,
+        AppMenuHeading,
+        AppMenuItem,
+        AppMenuPlacement,
+        AppMenuSheetList;
 export 'src/components/pager.dart' show AppPager;
 export 'src/components/palette.dart'
     show
@@ -90,11 +102,22 @@ export 'src/components/status.dart'
 export 'src/components/sync_diagram.dart' show AppSyncDiagram, AppSyncScene;
 export 'src/components/tab_strip.dart' show AppTab, AppTabStrip;
 export 'src/components/window.dart' show AppWindow;
+export 'src/components/window_row.dart'
+    show
+        AppWindowRow,
+        AppWindowRowItem,
+        AppWindowSwitcher,
+        AppWindowSwitcherItem;
 export 'src/dialog.dart' show AppDialog, AppDialogPage;
 export 'src/hard_shadow.dart'
     show AppDecorations, AppHardShadowBorder, AppHardShadowInputBorder;
 export 'src/navigation.dart'
-    show AppBottomBar, AppDestination, AppMasthead, AppNavRail;
+    show
+        AppBottomBar,
+        AppDestination,
+        AppDestinationMenu,
+        AppMasthead,
+        AppNavRail;
 export 'src/over_page.dart' show AppOverPage;
 export 'src/scroll_behavior.dart' show AppScrollBehavior;
 export 'src/sheet.dart'

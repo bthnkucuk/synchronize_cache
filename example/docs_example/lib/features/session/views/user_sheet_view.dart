@@ -8,6 +8,8 @@ import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/demo_windows.dart';
+import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/model/user_names.dart';
@@ -44,11 +46,16 @@ final class UserSheetRoute extends AppRoute
   @override
   Uri toUri() => appLocation(DemoRouteId.user);
 
-  /// Closes the sheet, then signs [user] in: the window is built again for
-  /// them.
-  Future<void> switchTo(AppCoordinator coordinator, String user) async {
-    await coordinator.pop();
-    await DI.session.signIn(user);
+  /// Closes the sheet, then signs [user] in on [window]'s device: the
+  /// window is built again for them.
+  Future<void> switchTo(
+    AppCoordinator coordinator,
+    DemoWindow window,
+    String user,
+  ) async {
+    final sessions = window.session;
+    await coordinator.module.windows.run(window, coordinator.pop);
+    await sessions.signIn(user);
   }
 
   /// "Another user…": the sheet that asks for any name, over this one.
@@ -57,10 +64,12 @@ final class UserSheetRoute extends AppRoute
   Future<void> anotherUser(AppCoordinator coordinator) =>
       coordinator.push(AnotherUserSheetRoute());
 
-  /// Closes the sheet, then signs out: the demo shows its sign-in.
-  Future<void> signOut(AppCoordinator coordinator) async {
-    await coordinator.pop();
-    await DI.session.signOut();
+  /// Closes the sheet, then signs out of [window]'s device: the window
+  /// shows its sign-in.
+  Future<void> signOut(AppCoordinator coordinator, DemoWindow window) async {
+    final sessions = window.session;
+    await coordinator.module.windows.run(window, coordinator.pop);
+    await sessions.signOut();
   }
 
   /// "Forget … on this device": the confirm, over this sheet.
@@ -80,69 +89,72 @@ final class UserSheetView extends StatelessWidget {
   final UserSheetRoute route;
 
   @override
-  Widget build(BuildContext context) =>
-      BlocSignalBuilder<SessionCubit, SessionState>(
-        bloc: DI.session,
-        builder: (context, state) {
-          final userId = state.userId ?? state.opening ?? '';
-          final others = [
-            for (final user in {...state.knownUsers, ...demoUsers})
-              if (user != userId) user,
-          ];
-          final coordinator = DI.coordinator;
-          return AppSheetLayout(
-            title: 'Signed in as $userId',
-            subtitle:
-                'On ${DI.device.label}, every user has a database of their '
-                'own.',
-            body: Column(
-              crossAxisAlignment: .stretch,
-              children: [
+  Widget build(BuildContext context) {
+    final window = DeviceScope.of(context);
+    return BlocSignalBuilder<SessionCubit, SessionState>(
+      bloc: window.session,
+      builder: (context, state) {
+        final userId = state.userId ?? state.opening ?? '';
+        final others = [
+          for (final user in {...state.knownUsers, ...demoUsers})
+            if (user != userId) user,
+        ];
+        final coordinator = DI.coordinator;
+        return AppSheetLayout(
+          title: 'Signed in as $userId',
+          subtitle:
+              'On ${window.device.label}, every user has a database of their '
+              'own.',
+          body: Column(
+            crossAxisAlignment: .stretch,
+            children: [
+              AppListRow(
+                key: const ValueKey('signed-in'),
+                selected: true,
+                leading: const Icon(LucideIcons.userRoundCheck),
+                title: Text(userId),
+                subtitle: const Text('Signed in — the data on screen'),
+              ),
+              for (final user in others)
                 AppListRow(
-                  key: const ValueKey('signed-in'),
-                  selected: true,
-                  leading: const Icon(LucideIcons.userRoundCheck),
-                  title: Text(userId),
-                  subtitle: const Text('Signed in — the data on screen'),
-                ),
-                for (final user in others)
-                  AppListRow(
-                    key: ValueKey(user),
-                    leading: const Icon(LucideIcons.arrowLeftRight),
-                    title: Text('Switch to $user'),
-                    subtitle: Text(
-                      state.knownUsers.contains(user)
-                          ? 'Their data is on this device'
-                          : 'New on this device',
-                    ),
-                    onTap: () => unawaited(route.switchTo(coordinator, user)),
+                  key: ValueKey(user),
+                  leading: const Icon(LucideIcons.arrowLeftRight),
+                  title: Text('Switch to $user'),
+                  subtitle: Text(
+                    state.knownUsers.contains(user)
+                        ? 'Their data is on this device'
+                        : 'New on this device',
                   ),
-                AppListRow(
-                  leading: const Icon(LucideIcons.userRoundPlus),
-                  title: const Text('Another user…'),
-                  subtitle: const Text('Any name: $userNameRule.'),
-                  onTap: () => unawaited(route.anotherUser(coordinator)),
+                  onTap: () =>
+                      unawaited(route.switchTo(coordinator, window, user)),
                 ),
-                AppListRow(
-                  leading: const Icon(LucideIcons.logOut),
-                  title: const Text('Sign out'),
-                  subtitle: const Text(
-                    'Your data stays on this device, unsent changes too.',
-                  ),
-                  onTap: () => unawaited(route.signOut(coordinator)),
+              AppListRow(
+                leading: const Icon(LucideIcons.userRoundPlus),
+                title: const Text('Another user…'),
+                subtitle: const Text('Any name: $userNameRule.'),
+                onTap: () => unawaited(route.anotherUser(coordinator)),
+              ),
+              AppListRow(
+                leading: const Icon(LucideIcons.logOut),
+                title: const Text('Sign out'),
+                subtitle: const Text(
+                  'Your data stays on this device, unsent changes too.',
                 ),
-                AppListRow(
-                  showDivider: false,
-                  leading: const Icon(LucideIcons.userRoundX),
-                  title: Text('Forget $userId on this device'),
-                  subtitle: const Text(
-                    'Deletes your database here — it asks first.',
-                  ),
-                  onTap: () => unawaited(route.forget(coordinator, userId)),
+                onTap: () => unawaited(route.signOut(coordinator, window)),
+              ),
+              AppListRow(
+                showDivider: false,
+                leading: const Icon(LucideIcons.userRoundX),
+                title: Text('Forget $userId on this device'),
+                subtitle: const Text(
+                  'Deletes your database here — it asks first.',
                 ),
-              ],
-            ),
-          );
-        },
-      );
+                onTap: () => unawaited(route.forget(coordinator, userId)),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
 }

@@ -1,5 +1,6 @@
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/components/masthead_action.dart';
+import 'package:docs_example/design/src/components/menu.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/material.dart';
 
@@ -10,11 +11,144 @@ class AppDestination {
     required this.label,
     required this.icon,
     required this.selectedIcon,
+    this.menu,
   });
 
   final String label;
   final Widget icon;
   final Widget selectedIcon;
+
+  /// What a right-click, a long-press or the keyboard's menu key on the
+  /// destination opens — an [AppMenu] next to it, its sheet on a phone —
+  /// or nothing. A tap still selects it.
+  final AppDestinationMenu? menu;
+}
+
+/// The menu of an [AppDestination]: its entries, built when it opens, and
+/// the sheet route that shows them on a phone ([AppMenu.onSheet]).
+@immutable
+class AppDestinationMenu {
+  const new({required this.entries, this.onSheet, this.label});
+
+  final List<AppMenuEntry> Function() entries;
+  final VoidCallback? onSheet;
+
+  /// What the menu is called — to a screen reader, and as the long-press
+  /// hint of the destination: "Devices".
+  final String? label;
+}
+
+/// A destination's icon or label that opens the destination's menu on a
+/// right-click or a long-press. Only the icon says so to a screen reader
+/// ([semantics]): the destination stays one node — its name, its place, a
+/// tap and a long-press.
+class _MenuTrigger extends StatelessWidget {
+  const new({
+    super.key,
+    required this.onOpen,
+    required this.semantics,
+    required this.child,
+  });
+
+  final VoidCallback onOpen;
+  final bool semantics;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    behavior: HitTestBehavior.translucent,
+    excludeFromSemantics: !semantics,
+    onSecondaryTapUp: (_) => onOpen(),
+    onLongPress: onOpen,
+    child: child,
+  );
+}
+
+/// What the rail and the bottom bar share: one [AppMenu] for the menus of
+/// their destinations, opened next to the destination it is the menu of.
+mixin _DestinationMenus<W extends StatefulWidget> on State<W> {
+  List<AppDestination> get destinations;
+
+  final menu = AppMenuController();
+  final Map<int, GlobalKey> _triggers = {};
+  int? _open;
+
+  /// The key of the trigger that locates the destination [index].
+  GlobalKey triggerKey(int index) =>
+      _triggers[index] ??= GlobalKey(debugLabel: 'destination menu $index');
+
+  /// The focus of the destination [index]: its ink well's.
+  FocusNode? focusOf(int index) {
+    final context = _triggers[index]?.currentContext;
+    return context == null ? null : Focus.maybeOf(context);
+  }
+
+  void openMenu(int index, {bool keyboard = false}) {
+    final focus = focusOf(index);
+    final box = _triggers[index]?.currentContext?.findRenderObject();
+    final at =
+        focus?.rect ??
+        (box is RenderBox && box.hasSize
+            ? box.localToGlobal(Offset.zero) & box.size
+            : null);
+    _open = index;
+    menu.open(at: at, focusFirst: keyboard, returnFocus: focus);
+  }
+
+  /// The keyboard's menu key, or Shift+F10, on a destination with a menu.
+  KeyEventResult onKey(FocusNode node, KeyEvent event) {
+    if (!AppMenu.isMenuKey(event)) return KeyEventResult.ignored;
+    for (final (index, destination) in destinations.indexed) {
+      if (destination.menu == null) continue;
+      if (focusOf(index)?.hasPrimaryFocus ?? false) {
+        openMenu(index, keyboard: true);
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
+  }
+
+  /// [child], the destination [index]'s icon or label, as a trigger of its
+  /// menu — [locates] says it is the one the menu opens next to.
+  Widget trigger(
+    int index,
+    Widget child, {
+    bool locates = false,
+    bool semantics = false,
+  }) {
+    if (destinations[index].menu == null) return child;
+    return _MenuTrigger(
+      key: locates ? triggerKey(index) : null,
+      onOpen: () => openMenu(index),
+      semantics: semantics,
+      child: child,
+    );
+  }
+
+  /// [child] — the rail, the bar — with the one menu its destinations
+  /// share.
+  Widget withMenus(Widget child, {required AppMenuPlacement placement}) {
+    if (!destinations.any((destination) => destination.menu != null)) {
+      return child;
+    }
+    AppDestinationMenu? current() =>
+        _open == null ? null : destinations[_open!].menu;
+    return AppMenu(
+      controller: menu,
+      secondary: false,
+      placement: placement,
+      semanticLabel: current()?.label,
+      entries: () => current()?.entries() ?? const [],
+      onSheet: () => current()?.onSheet?.call(),
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        includeSemantics: false,
+        onKeyEvent: onKey,
+        child: child,
+      ),
+    );
+  }
 }
 
 /// The masthead: the app bar on the paper, closed by a 2 px ink rule (the
@@ -89,7 +223,7 @@ class AppMasthead extends StatelessWidget implements PreferredSizeWidget {
 /// Which destination is selected and what a tap does belong to the router.
 /// A [selectedIndex] outside [destinations] — a page that is none of them —
 /// selects nothing.
-class AppNavRail extends StatelessWidget {
+class AppNavRail extends StatefulWidget {
   const new({
     super.key,
     required this.destinations,
@@ -105,7 +239,22 @@ class AppNavRail extends StatelessWidget {
   static const _stickerSize = Size(56, 32);
 
   @override
+  State<AppNavRail> createState() => _AppNavRailState();
+}
+
+/// A destination with a menu ([AppDestination.menu]) opens it next to
+/// itself — a right-click, a long-press, the menu key — as an [AppMenu].
+class _AppNavRailState extends State<AppNavRail>
+    with _DestinationMenus<AppNavRail> {
+  @override
+  List<AppDestination> get destinations => widget.destinations;
+
+  @override
   Widget build(BuildContext context) {
+    final destinations = widget.destinations;
+    final selectedIndex = widget.selectedIndex;
+    final onDestinationSelected = widget.onDestinationSelected;
+    const stickerSize = AppNavRail._stickerSize;
     final theme = NavigationRailTheme.of(context);
     Widget sticker(Widget icon) => Stack(
       alignment: Alignment.center,
@@ -115,10 +264,10 @@ class AppNavRail extends StatelessWidget {
         // the icon's.
         Positioned.fill(
           child: OverflowBox(
-            minWidth: _stickerSize.width,
-            maxWidth: _stickerSize.width,
-            minHeight: _stickerSize.height,
-            maxHeight: _stickerSize.height,
+            minWidth: stickerSize.width,
+            maxWidth: stickerSize.width,
+            minHeight: stickerSize.height,
+            maxHeight: stickerSize.height,
             child: DecoratedBox(
               key: const ValueKey('AppNavRail sticker'),
               decoration: ShapeDecoration(
@@ -131,31 +280,42 @@ class AppNavRail extends StatelessWidget {
         icon,
       ],
     );
-    return Row(
-      mainAxisSize: .min,
-      crossAxisAlignment: .stretch,
-      children: [
-        NavigationRail(
-          selectedIndex: _selectedIn(destinations, selectedIndex),
-          onDestinationSelected: onDestinationSelected,
-          scrollable: true,
-          useIndicator: false,
-          destinations: [
-            for (final destination in destinations)
-              NavigationRailDestination(
-                icon: destination.icon,
-                selectedIcon: sticker(destination.selectedIcon),
-                // Merged into the destination's node, as the label is.
-                label: Semantics(button: true, child: Text(destination.label)),
-              ),
-          ],
-        ),
-        VerticalDivider(
-          width: AppTokens.borderWidth,
-          thickness: AppTokens.borderWidth,
-          color: AppColors.of(context).ink,
-        ),
-      ],
+    return withMenus(
+      placement: AppMenuPlacement.end,
+      Row(
+        mainAxisSize: .min,
+        crossAxisAlignment: .stretch,
+        children: [
+          NavigationRail(
+            selectedIndex: _selectedIn(destinations, selectedIndex),
+            onDestinationSelected: onDestinationSelected,
+            scrollable: true,
+            useIndicator: false,
+            destinations: [
+              for (final (index, destination) in destinations.indexed)
+                NavigationRailDestination(
+                  icon: trigger(index, destination.icon, semantics: true),
+                  selectedIcon: trigger(
+                    index,
+                    sticker(destination.selectedIcon),
+                    semantics: true,
+                  ),
+                  // Merged into the destination's node, as the label is.
+                  label: trigger(
+                    index,
+                    Semantics(button: true, child: Text(destination.label)),
+                    locates: true,
+                  ),
+                ),
+            ],
+          ),
+          VerticalDivider(
+            width: AppTokens.borderWidth,
+            thickness: AppTokens.borderWidth,
+            color: AppColors.of(context).ink,
+          ),
+        ],
+      ),
     );
   }
 }
@@ -164,7 +324,7 @@ class AppNavRail extends StatelessWidget {
 /// selected destination on a yellow sticker.
 ///
 /// A [selectedIndex] outside [destinations] selects nothing.
-class AppBottomBar extends StatelessWidget {
+class AppBottomBar extends StatefulWidget {
   const new({
     super.key,
     required this.destinations,
@@ -177,7 +337,21 @@ class AppBottomBar extends StatelessWidget {
   final ValueChanged<int> onDestinationSelected;
 
   @override
+  State<AppBottomBar> createState() => _AppBottomBarState();
+}
+
+/// A destination with a menu ([AppDestination.menu]) opens it on a
+/// long-press — on a phone, as its sheet ([AppMenu.onSheet]).
+class _AppBottomBarState extends State<AppBottomBar>
+    with _DestinationMenus<AppBottomBar> {
+  @override
+  List<AppDestination> get destinations => widget.destinations;
+
+  @override
   Widget build(BuildContext context) {
+    final destinations = widget.destinations;
+    final selectedIndex = widget.selectedIndex;
+    final onDestinationSelected = widget.onDestinationSelected;
     final colors = AppColors.of(context);
     final selected = _selectedIn(destinations, selectedIndex);
     final none = selected == null;
@@ -185,10 +359,19 @@ class AppBottomBar extends StatelessWidget {
       selectedIndex: selected ?? 0,
       onDestinationSelected: onDestinationSelected,
       destinations: [
-        for (final destination in destinations)
+        for (final (index, destination) in destinations.indexed)
           NavigationDestination(
-            icon: destination.icon,
-            selectedIcon: none ? destination.icon : destination.selectedIcon,
+            icon: trigger(
+              index,
+              destination.icon,
+              locates: true,
+              semantics: true,
+            ),
+            selectedIcon: trigger(
+              index,
+              none ? destination.icon : destination.selectedIcon,
+              semantics: true,
+            ),
             label: destination.label,
           ),
       ],
@@ -211,13 +394,16 @@ class AppBottomBar extends StatelessWidget {
         child: bar,
       );
     }
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        border: Border(
-          top: BorderSide(color: colors.ink, width: AppTokens.borderWidth),
+    return withMenus(
+      placement: AppMenuPlacement.below,
+      DecoratedBox(
+        decoration: BoxDecoration(
+          border: Border(
+            top: BorderSide(color: colors.ink, width: AppTokens.borderWidth),
+          ),
         ),
+        child: bar,
       ),
-      child: bar,
     );
   }
 }

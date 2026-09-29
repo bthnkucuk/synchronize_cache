@@ -32,6 +32,14 @@ final class Device {
     return const Device('A');
   }
 
+  /// The device [raw] names — `?device=b` is device B — or `null` for a
+  /// value that names none (missing, empty, nothing but punctuation).
+  static Device? tryParse(String? raw) {
+    if (raw == null) return null;
+    final id = raw.trim().toUpperCase().replaceAll(RegExp('[^A-Z0-9]'), '');
+    return id.isEmpty ? null : Device(_normalize(id));
+  }
+
   /// A short identifier such as `A` or `B`: letters and digits only, so it
   /// can sit between the underscores of a database name without being
   /// mistaken for part of a user id.

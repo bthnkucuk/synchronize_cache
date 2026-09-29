@@ -7,7 +7,8 @@ import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/design/design.dart';
-import 'package:docs_example/features/demo/cubit/demo_messages.dart';
+import 'package:docs_example/features/demo/demo_windows.dart';
+import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/notes/model/note.dart';
@@ -44,21 +45,23 @@ final class NoteDeleteDialogRoute extends AppRoute
       appLocation(DemoRouteId.noteDelete, pathParameters: {'id': id});
 
   /// Closes the dialog, then deletes the note here and closes its tab.
-  Future<void> confirm(AppCoordinator coordinator) async {
-    final notes = DI.session.value.session?.notes;
-    await coordinator.pop(true);
+  Future<void> confirm(AppCoordinator coordinator, DemoWindow window) async {
+    final notes = window.session.value.session?.notes;
+    await coordinator.module.windows.run(window, () => coordinator.pop(true));
     final note = await notes?.getById(id);
     if (notes == null || note == null) return;
     try {
       await notes.delete(note);
     } on Object catch (error) {
-      DemoMessages.send(ItemFailedMessage('Deleting “${note.title}”', error));
+      window.messages.send(
+        ItemFailedMessage('Deleting “${note.title}”', error),
+      );
       return;
     }
     final tab = NoteDetailRoute(id: id);
-    DI.drafts.discard(tab.tabId);
-    await DemoTabs.closeNow(tab);
-    DemoMessages.send(ItemDeletedMessage(note.title));
+    window.drafts.discard(tab.tabId);
+    await DemoTabs.closeNow(tab, window: window);
+    window.messages.send(ItemDeletedMessage(note.title));
   }
 
   /// Closes the dialog: the note stays.
@@ -77,7 +80,7 @@ final class NoteDeleteDialogView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final notes = DI.session.value.session?.notes;
+    final notes = DeviceScope.of(context).session.value.session?.notes;
     return StreamBuilder<Note?>(
       stream: notes?.watchById(route.id),
       builder: (context, snapshot) {
@@ -95,7 +98,9 @@ final class NoteDeleteDialogView extends StatelessWidget {
             ),
             FilledButton(
               style: AppButtonStyles.danger(context),
-              onPressed: () => unawaited(route.confirm(DI.coordinator)),
+              onPressed: () => unawaited(
+                route.confirm(DI.coordinator, DeviceScope.read(context)),
+              ),
               child: const Text('Delete'),
             ),
           ],

@@ -133,6 +133,16 @@ class _DesignGalleryState extends State<DesignGallery> {
                       _Window(),
                     ),
                     const _Section(
+                      'Windows side by side',
+                      'AppWindowRow, AppWindowSwitcher: a device each',
+                      _WindowRow(),
+                    ),
+                    const _Section(
+                      'Menus',
+                      'AppMenu: next to what it is for — a sheet on a phone',
+                      _Menus(),
+                    ),
+                    const _Section(
                       'Tabs',
                       'AppTabStrip: pinned, closable, unsaved, overflowing',
                       _Tabs(),
@@ -1820,6 +1830,245 @@ class _Window extends StatelessWidget {
       ),
     ],
   );
+}
+
+class _WindowRow extends StatelessWidget {
+  const new();
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Text(
+        'Several windows on one page, a device each — the demo opens one '
+        'per device, so the sync between them can be watched. The row '
+        'decides how many fit side by side; the switcher lists every one '
+        'when some do not. A tap puts you in a window: it is lifted, the '
+        'others lie lower. Try "New device", close, maximize.',
+        style: Theme.of(context).textTheme.bodyMedium,
+      ),
+      const _Viewport(
+        label: 'Desktop · 1440: three windows, 12 px between the outlines',
+        size: Size(1440, 560),
+        child: _WindowRowDemo(devices: ['A', 'B', 'C']),
+      ),
+      const _Viewport(
+        label: 'Tablet · 900: two shown, the third on the switcher',
+        size: Size(900, 560),
+        child: _WindowRowDemo(devices: ['A', 'B', 'C']),
+      ),
+      const _Viewport(
+        label: 'Phone · 390: one window, the switcher over it',
+        size: Size(390, 640),
+        child: _WindowRowDemo(devices: ['A', 'B']),
+      ),
+    ],
+  );
+}
+
+/// A page of windows, one per device: focus, "New device", close and
+/// maximize all work.
+class _WindowRowDemo extends StatefulWidget {
+  const new({required this.devices});
+
+  final List<String> devices;
+
+  @override
+  State<_WindowRowDemo> createState() => _WindowRowDemoState();
+}
+
+class _WindowRowDemoState extends State<_WindowRowDemo> {
+  late final List<String> _open = [...widget.devices];
+  late String _focused = _open.first;
+  late final List<String> _recent = [..._open];
+  String? _maximized;
+
+  void _focus(String id) {
+    if (_maximized != null && _maximized != id) _maximized = null;
+    _focused = id;
+    _recent
+      ..remove(id)
+      ..insert(0, id);
+  }
+
+  void _add() {
+    const ids = ['A', 'B', 'C'];
+    final id = ids.firstWhere((id) => !_open.contains(id));
+    _open
+      ..add(id)
+      ..sort();
+    _recent.add(id);
+    _focus(id);
+  }
+
+  void _close(String id) {
+    final index = _open.indexOf(id);
+    _open.remove(id);
+    _recent.remove(id);
+    if (_maximized == id) _maximized = null;
+    if (_focused == id) _focus(_open[math.min(index, _open.length - 1)]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // At most three, as the demo opens.
+    final full = _open.length >= 3;
+    return ColoredBox(
+      color: AppColors.of(context).paper,
+      child: AppWindowRow(
+        focusedId: _focused,
+        recentIds: _recent,
+        maximizedId: _maximized,
+        onFocus: (id) => setState(() => _focus(id)),
+        onNew: full ? null : () => setState(_add),
+        newTooltip: 'New device',
+        items: [
+          for (final id in _open)
+            AppWindowRowItem(
+              id: id,
+              label: 'Device $id',
+              child: AppWindow(
+                title: 'Todo sync',
+                logo: const AppLogo.mark(size: 24),
+                leading: [AppStamp('Device $id', icon: LucideIcons.smartphone)],
+                maximized: _maximized == id,
+                onMaximizedChanged: (value) =>
+                    setState(() => _maximized = value ? id : null),
+                onClose: _open.length < 2
+                    ? null
+                    : () => setState(() => _close(id)),
+                closeTooltip: 'Close Device $id',
+                onNew: full ? null : () => setState(_add),
+                newTooltip: 'New device',
+                body: const _DemoBody(
+                  tab: AppTab(
+                    id: 'todos',
+                    label: 'Todos',
+                    icon: LucideIcons.listTodo,
+                    pinned: true,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Menus extends StatefulWidget {
+  const new();
+
+  @override
+  State<_Menus> createState() => _MenusState();
+}
+
+class _MenusState extends State<_Menus> {
+  String _last = 'Nothing picked yet';
+  int _open = 1;
+
+  List<AppMenuEntry> _entries() => [
+    const AppMenuHeading('Devices on this page'),
+    for (var i = 0; i < _open; i++)
+      AppMenuItem(
+        label: 'Device ${String.fromCharCode(65 + i)}',
+        icon: LucideIcons.smartphone,
+        selected: i == 0,
+        onSelected: () => setState(
+          () => _last = 'Went to Device ${String.fromCharCode(65 + i)}',
+        ),
+      ),
+    if (_open < 3) ...[
+      const AppMenuDivider(),
+      AppMenuItem(
+        label: 'Open device ${String.fromCharCode(65 + _open)}',
+        icon: LucideIcons.plus,
+        onSelected: () => setState(() {
+          _last = 'Opened Device ${String.fromCharCode(65 + _open)}';
+          _open++;
+        }),
+      ),
+    ],
+    if (_open > 1) ...[
+      const AppMenuDivider(),
+      AppMenuItem(
+        label: 'Close device ${String.fromCharCode(64 + _open)}',
+        icon: LucideIcons.x,
+        destructive: true,
+        onSelected: () => setState(() {
+          _last = 'Closed Device ${String.fromCharCode(64 + _open)}';
+          _open--;
+        }),
+      ),
+    ],
+    const AppMenuItem(label: 'Disabled: nothing to do', icon: LucideIcons.ban),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'A right-click or a long-press on the card, the menu key or '
+          'Shift+F10 on it, or the button opens the menu next to it: ↑ and '
+          '↓ move, Enter picks, Esc closes and gives the focus back. On a '
+          'phone the same entries open as a sheet route — shown below as '
+          'its body.',
+          style: theme.textTheme.bodyMedium,
+        ),
+        const SizedBox(height: AppTokens.spaceMd),
+        Wrap(
+          spacing: AppTokens.spaceMd,
+          runSpacing: AppTokens.spaceMd,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            AppMenu(
+              entries: _entries,
+              placement: AppMenuPlacement.end,
+              semanticLabel: 'Devices',
+              child: AppCard(
+                onTap: () => setState(() => _last = 'A tap: the card itself'),
+                semanticLabel: 'App — its menu on a right-click',
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(LucideIcons.listChecks),
+                    SizedBox(width: AppTokens.spaceSm),
+                    Flexible(child: Text('App — right-click or long-press')),
+                  ],
+                ),
+              ),
+            ),
+            AppMenu(
+              entries: _entries,
+              semanticLabel: 'Devices',
+              builder: (context, toggle) => OutlinedButton.icon(
+                onPressed: toggle,
+                icon: const Icon(LucideIcons.chevronDown),
+                label: const Text('Its button'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppTokens.spaceSm),
+        Text(_last, style: AppTypography.of(context).data),
+        const _Label('On a phone: the sheet route\'s body'),
+        DecoratedBox(
+          decoration: AppDecorations.raised(
+            AppColors.of(context),
+            radius: AppTokens.radiusLg,
+            depth: AppTokens.shadowLg,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(AppTokens.spaceMd),
+            child: AppMenuSheetList(entries: _entries()),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 /// A browser window of [size] — the page at that width — scaled down to
