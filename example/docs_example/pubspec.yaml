@@ -55,7 +55,10 @@ dependencies:
   # Headless menus — keyboard, focus and positioning after the WAI-ARIA
   # menu pattern — which the design system draws as its own `AppMenu`:
   # the demo's devices on the site's "App" item, anchored on a wide screen.
-  base_menu: ^0.1.5
+  # Vendored (vendor/base_menu): the published pubspec declares a `workspace:`
+  # that pub rejects when a workspace member runs `dart test`.
+  base_menu:
+    path: vendor/base_menu
   lucide_icons_flutter: ^3.1.20
   markdown_widget: ^2.3.2+8
   drift: ^2.35.0

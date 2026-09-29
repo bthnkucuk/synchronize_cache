@@ -1,0 +1,33 @@
+# Vendored from pub.dev: base_menu 0.1.5 (MIT, see LICENSE). Unchanged except
+# that the published pubspec's `workspace:` block is removed: pub rejects a
+# dependency that declares workspace members it cannot find (`No workspace
+# packages matching gallery`) whenever a member of this workspace runs `dart
+# test`. Only lib/, LICENSE, README and CHANGELOG are kept.
+name: base_menu
+description: "Composable primitives for building accessible menu systems."
+version: 0.1.5
+homepage: https://base-menu-library.web.app/
+repository: https://github.com/davidhicks980/base_menu/tree/main 
+issue_tracker: https://github.com/davidhicks980/base_menu/issues
+
+topics:
+  - menus
+  - ui
+
+environment:
+  sdk: ^3.11.4
+  flutter: ">=3.44.4"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+    
+
+false_secrets:
+ - /deployments/base_menu/lib/firebase_options.dart
+ - /deployments/floogle_docs/lib/firebase_options.dart
