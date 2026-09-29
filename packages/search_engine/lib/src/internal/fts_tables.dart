@@ -17,14 +17,31 @@ final class FtsTables {
   /// spends less of its writes merging segments that [tidy] merges after
   /// the pass anyway. A first index of 100,000 documents wrote a quarter
   /// faster for it, and the handful more segments in between cost a query
-  /// nothing measurable. The setting is persistent, so setting it again on
-  /// a table that exists is harmless.
+  /// nothing measurable.
+  ///
+  /// A table that is there already is not written to at all: the setting is
+  /// persistent, and it may be another user's table — `reconcile` makes
+  /// sure every user's table exists at every start. Setting it again reads
+  /// the table's structure, so one damaged table of anybody's made every
+  /// `start()` and `clear()` of everybody fail with `fts5: corruption found`
+  /// (QA N1).
   Future<void> create(String table) async {
+    if (await exists(table)) return;
     await _db.customStatement(sqlFor(table));
     await _db.customStatement(
       "INSERT INTO $table($table, rank) VALUES('automerge', 8)",
     );
   }
+
+  /// Whether a table named [table] exists.
+  Future<bool> exists(String table) async =>
+      (await _db
+              .customSelect(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                variables: [Variable.withString(table)],
+              )
+              .get())
+          .isNotEmpty;
 
   /// The `CREATE VIRTUAL TABLE` of one document table: the text, and
   /// nothing else. Where a document came from is in `search_lookup`, whose
@@ -38,20 +55,30 @@ final class FtsTables {
       'title, description, content, '
       "tokenize = 'trigram remove_diacritics 1')";
 
-  /// `DROP TABLE`, with the way out Signal had to ship: a corrupt FTS5 table
-  /// can refuse to be dropped, and an index nobody can delete must not stop
-  /// an app from indexing.
+  /// `DROP TABLE`, with a way out for a table that refuses to be dropped:
+  /// its rows deleted instead, so that what it held is gone all the same.
+  /// When that fails too, the error of the drop is thrown.
+  ///
+  /// (Signal's way out, `'delete-all'`, is for contentless tables: on a
+  /// table like these, which keep their text, FTS5 refuses it with a "SQL
+  /// logic error" — which is all that ever came out of it.)
   Future<void> drop(String table) async {
     try {
       await _db.customStatement('DROP TABLE IF EXISTS $table');
-    } catch (_) {
-      await _db.customStatement(
-        "INSERT INTO $table($table) VALUES('delete-all')",
-      );
+    } catch (error, stackTrace) {
+      try {
+        await _db.customStatement('DELETE FROM $table');
+      } catch (_) {
+        Error.throwWithStackTrace(error, stackTrace);
+      }
     }
   }
 
   /// Drops every table of this package that no registered kind expects.
+  ///
+  /// Best effort, table by table: a table nobody reads any more that cannot
+  /// be dropped — a damaged one, say — is left for the next start, and does
+  /// not stop this one.
   Future<void> dropUnexpected(Set<String> expected) async {
     final rows = await _db
         .customSelect(
@@ -64,7 +91,11 @@ final class FtsTables {
       // Shadow tables (`…_data`, `…_idx`) do not match and are dropped with
       // the table they belong to.
       if (!_tablePattern.hasMatch(name) || expected.contains(name)) continue;
-      await drop(name);
+      try {
+        await drop(name);
+      } catch (_) {
+        // Not read by any search: nothing is lost by trying again later.
+      }
     }
   }
 
@@ -108,16 +139,38 @@ final class FtsTables {
     return row.read<int>('n');
   }
 
-  /// Merges everything of [kinds] into one b-tree. Fast searches afterwards,
-  /// but it blocks writes while it runs — for an app that knows the device
-  /// is idle.
-  Future<void> optimize(Iterable<String> tables) async {
+  /// Merges everything of [tables] into one b-tree. Fast searches
+  /// afterwards, but it blocks writes while it runs — for an app that knows
+  /// the device is idle.
+  ///
+  /// A table SQLite finds damaged is passed over: optimizing it cannot work,
+  /// and it must not keep the others as they are. It is its user's search
+  /// that finds it and has it built again. Returns the tables passed over.
+  Future<List<String>> optimize(Iterable<String> tables) async {
+    final damaged = <String>[];
     for (final table in tables) {
-      await _db.customStatement(
-        "INSERT INTO $table($table, rank) VALUES('optimize', 0)",
-      );
+      try {
+        await _db.customStatement(
+          "INSERT INTO $table($table, rank) VALUES('optimize', 0)",
+        );
+      } catch (error) {
+        if (!isDamage(error)) rethrow;
+        damaged.add(table);
+      }
     }
+    return damaged;
   }
+
+  /// Whether [error] is SQLite saying that what it read is damaged — the
+  /// `SQLITE_CORRUPT` family, FTS5's `corruption found reading blob`
+  /// included.
+  ///
+  /// Told by SQLite's own words for it, which every build uses and which
+  /// survive whatever carried the error here: through an isolate or a web
+  /// worker it comes as the remote error's text, and this package does not
+  /// depend on `sqlite3` to name its exception type.
+  static bool isDamage(Object error) =>
+      '$error'.contains('database disk image is malformed');
 
   /// Asks SQLite whether [tables] are still sound, and returns the kinds
   /// of those that are not.

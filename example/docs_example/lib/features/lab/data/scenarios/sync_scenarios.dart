@@ -473,6 +473,57 @@ final List<Scenario> syncScenarios = [
         'already — brings the new todo.',
     run: wakeDuringResyncCatchesUp,
   ),
+  const Scenario(
+    id: 'P30',
+    title: 'Two engines on one database each send their own kinds',
+    expectation:
+        'The todos\' engine and the readings\' batch engine share the '
+        'database, the readings\' made second, both sending right after a '
+        'write: the todo goes out through its engine and the readings '
+        'through theirs, and the todos\' full resync leaves the reading the '
+        'server refused queued — no PUT /readings from it.',
+    run: enginesSendTheirOwnKinds,
+  ),
+  const Scenario(
+    id: 'P31',
+    title: 'A damaged search index is its user\'s',
+    expectation:
+        'With user A\'s notes index damaged — that one table — user B '
+        'signs in, indexes and searches as usual; A\'s search answers from '
+        'the todos and names the notes, and the next pass builds them again. '
+        'simulateDamage does the same without touching a table.',
+    run: damagedIndexIsItsUsers,
+  ),
+  const Scenario(
+    id: 'P32',
+    title: 'The same edit on both sides settles itself',
+    expectation:
+        'Another device ticks a todo and this one ticks it too, on the '
+        'version before, with its conflicts put before the user: the 409 is '
+        'settled without a question and without a forced PUT, and the row '
+        'is the server\'s. Two different titles are still asked about.',
+    run: sameEditOnBothSidesSettles,
+  ),
+  const Scenario(
+    id: 'P33',
+    title: 'One kind\'s old edits are given up alone',
+    expectation:
+        'With old label edits, old todo edits and a newer label edit queued, '
+        'purgeOlderThan(kinds: {labels}) gives up the old label edits and '
+        'their metadata in one transaction read through (kind, ts), and '
+        'leaves the todos\' and the newer label edit queued.',
+    run: oneKindsOldEditsGiveUpAlone,
+  ),
+  const Scenario(
+    id: 'P34',
+    title: 'A wake names the device that wrote the change',
+    expectation:
+        'This device writes a todo and another device writes one: the live '
+        'feed\'s wake of the first names this device — its own write, no '
+        'pull needed — and the second names the other device. Needs the '
+        'demo\'s backend.',
+    run: wakeNamesItsWriter,
+  ),
   // The review of 2026-09-28's edge cases, and the proofs of 2026-09-27's
   // fixes a browser can run.
   ...edgeScenarios,

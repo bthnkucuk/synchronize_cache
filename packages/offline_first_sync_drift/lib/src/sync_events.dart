@@ -214,6 +214,7 @@ class ConflictResolvedEvent implements SyncEvent {
     required this.conflict,
     required this.resolution,
     this.resultData,
+    this.alreadyOnServer = false,
   });
 
   /// Conflict information.
@@ -225,6 +226,16 @@ class ConflictResolvedEvent implements SyncEvent {
   /// Final data after resolution.
   final Map<String, Object?>? resultData;
 
+  /// Whether the server had what the operation would send already, and the
+  /// conflict settled itself: every field the operation changed (every field
+  /// of its row, when it names none) holds the same value there — only the
+  /// version and the stamps differ (`SyncConfig.stampFields`) — or it is a
+  /// delete of a row deleted there too. The strategy and the resolver were
+  /// not asked, nothing was sent, and the row became the server's
+  /// ([resolution] is [AcceptServer]). Something to tell as "the same on
+  /// both sides" rather than as "the other device's version was kept".
+  final bool alreadyOnServer;
+
   @override
   String toString() =>
       'ConflictResolved(${conflict.kind}/${conflict.entityId}, '
@@ -235,7 +246,7 @@ class ConflictResolvedEvent implements SyncEvent {
         AcceptMerged() => 'AcceptMerged',
         DeferResolution() => 'DeferResolution',
         DiscardOperation() => 'DiscardOperation',
-      }})';
+      }}${alreadyOnServer ? ', already on the server' : ''})';
 }
 
 /// Conflict could not be resolved automatically.

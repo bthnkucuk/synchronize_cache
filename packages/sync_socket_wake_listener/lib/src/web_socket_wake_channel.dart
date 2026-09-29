@@ -53,7 +53,11 @@ typedef WebSocketConnector = WebSocketChannel Function(
 ///     final frame = jsonDecode(message! as String) as Map<String, Object?>;
 ///     final kind = frame['kind'];
 ///     return frame['type'] == 'changed' && kind is String
-///         ? WakeMessage(kind)
+///         ? WakeMessage(
+///             kind,
+///             id: frame['id'] as String?,
+///             device: frame['device'] as String?,
+///           )
 ///         : null;
 ///   },
 /// )

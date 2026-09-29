@@ -326,7 +326,14 @@ final live = SocketWakeListener<AppDatabase>.channel(
       final frame = jsonDecode(message! as String) as Map<String, Object?>;
       final kind = frame['kind'];
       return frame['type'] == 'changed' && kind is String
-          ? WakeMessage(kind)
+          // The record and the device that wrote it, when the server says:
+          // `onWakeEvent` hands them over, to skip the wake of a write of
+          // this device's own (`event.onlyFrom(thisDevice)`).
+          ? WakeMessage(
+              kind,
+              id: frame['id'] as String?,
+              device: frame['device'] as String?,
+            )
           : null;
     },
   ),

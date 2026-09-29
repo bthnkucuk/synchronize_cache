@@ -280,18 +280,17 @@ void main() {
 
     test('sync can filter by kinds', () async {
       final transport = MockTransport();
+      SyncableTable<TestItem> table(String kind) => SyncableTable<TestItem>(
+        kind: kind,
+        table: db.testItems,
+        fromJson: TestItem.fromJson,
+        toJson: (item) => item.toJson(),
+        toInsertable: (item) => item.toInsertable(),
+      );
       final engine = SyncEngine(
         db: db,
         transport: transport,
-        tables: [
-          SyncableTable<TestItem>(
-            kind: 'test_item',
-            table: db.testItems,
-            fromJson: TestItem.fromJson,
-            toJson: (item) => item.toJson(),
-            toInsertable: (item) => item.toInsertable(),
-          ),
-        ],
+        tables: [table('test_item'), table('other_kind')],
       );
       addTearDown(engine.dispose);
 
@@ -299,29 +298,46 @@ void main() {
         CursorKinds.fullResync,
         Cursor(ts: DateTime.now().toUtc(), lastId: ''),
       );
+      await db.enqueue(
+        UpsertOp(
+          opId: 'filtered-out',
+          kind: 'test_item',
+          id: 'item-1',
+          localTimestamp: DateTime.now().toUtc(),
+          payloadJson: const {'id': 'item-1', 'name': 'Test'},
+        ),
+      );
 
+      // ignore: deprecated_member_use_from_same_package
       await engine.sync(kinds: {'other_kind'});
 
-      // Should not pull test_item since we only asked for other_kind
-      expect(transport.pullCallCount, 0);
-      // Should not push test_item either because legacy kinds applies to both.
+      // Pulled other_kind only, and did not push test_item: legacy kinds
+      // applies to both.
+      expect(transport.pullCallCount, 1);
       expect(transport.pushCallCount, 0);
+      expect(await db.takeOutbox(), hasLength(1));
+      // A kind the engine has no table for is a mistake, not a filter that
+      // matches nothing.
+      await expectLater(
+        // ignore: deprecated_member_use_from_same_package
+        engine.sync(kinds: {'not_a_table'}),
+        throwsA(isA<ArgumentError>()),
+      );
     });
 
     test('sync supports independent pushKinds and pullKinds', () async {
       final transport = MockTransport();
+      SyncableTable<TestItem> table(String kind) => SyncableTable<TestItem>(
+        kind: kind,
+        table: db.testItems,
+        fromJson: TestItem.fromJson,
+        toJson: (item) => item.toJson(),
+        toInsertable: (item) => item.toInsertable(),
+      );
       final engine = SyncEngine(
         db: db,
         transport: transport,
-        tables: [
-          SyncableTable<TestItem>(
-            kind: 'test_item',
-            table: db.testItems,
-            fromJson: TestItem.fromJson,
-            toJson: (item) => item.toJson(),
-            toInsertable: (item) => item.toInsertable(),
-          ),
-        ],
+        tables: [table('test_item'), table('other_kind')],
       );
       addTearDown(engine.dispose);
 
@@ -342,8 +358,9 @@ void main() {
 
       await engine.sync(pushKinds: {'test_item'}, pullKinds: {'other_kind'});
 
+      // test_item pushed and not pulled; other_kind pulled.
       expect(transport.pushCallCount, 1);
-      expect(transport.pullCallCount, 0);
+      expect(transport.pullCallCount, 1);
       expect((await db.takeOutbox()).length, 0);
     });
 
@@ -2790,18 +2807,17 @@ void main() {
     test('disjoint kinds: concurrent syncs each do their own pull', () async {
       // Two-table engine.
       final transport = _KindTrackingSlowTransport();
+      SyncableTable<TestItem> table(String kind) => SyncableTable<TestItem>(
+        kind: kind,
+        table: db.testItems,
+        fromJson: TestItem.fromJson,
+        toJson: (item) => item.toJson(),
+        toInsertable: (item) => item.toInsertable(),
+      );
       final engine = SyncEngine(
         db: db,
         transport: transport,
-        tables: [
-          SyncableTable<TestItem>(
-            kind: 'kind_a',
-            table: db.testItems,
-            fromJson: TestItem.fromJson,
-            toJson: (item) => item.toJson(),
-            toInsertable: (item) => item.toInsertable(),
-          ),
-        ],
+        tables: [table('kind_a'), table('kind_b')],
       );
       addTearDown(engine.dispose);
 
@@ -2812,16 +2828,18 @@ void main() {
 
       // kind_a and kind_b are registered; issue parallel pulls for each.
       final f1 = engine.sync(pullKinds: {'kind_a'});
-      // pull for a non-registered kind → transport won't actually get called,
-      // but the future must still complete without error.
-      final f2 = engine.sync(pullKinds: {'unregistered_kind'});
+      final f2 = engine.sync(pullKinds: {'kind_b'});
 
       final results = await Future.wait([f1, f2]);
-      // f1 → kind_a pull → 1 transport call
-      // f2 → unregistered_kind skipped → 0 transport calls for it
-      expect(transport.pullCallCount, 1);
-      // Both calls should succeed.
+      // One pull each: neither joined the other's run.
+      expect(transport.pullCallCount, 2);
+      expect(transport.pulledKinds, unorderedEquals(['kind_a', 'kind_b']));
       expect(results.length, 2);
+      // A kind without a table is not pulled "as nothing": it is a mistake.
+      await expectLater(
+        engine.sync(pullKinds: {'unregistered_kind'}),
+        throwsA(isA<ArgumentError>()),
+      );
     });
 
     test('overlapping kinds: in-flight kind shares, new kind starts fresh', () async {
@@ -3633,10 +3651,10 @@ void main() {
       },
     );
 
-    test('unregistered kind → re-stamp is a no-op', () async {
-      // Defensive: if an op references a kind not in _tables, the engine
-      // should not crash. This lines up with _applyServerRow's same
-      // guard.
+    test('unregistered kind → not this engine\'s to push', () async {
+      // An op of a kind not in _tables is another engine's on the same
+      // database (QA N17): it is left queued, and naming its kind is a
+      // mistake. It used to be pushed with this engine's transport.
       final transport = MockTransport();
       final engine = SyncEngine(
         db: db,
@@ -3660,19 +3678,17 @@ void main() {
         ),
       );
 
-      // We still call sync; PushService's outbox.take filter is by kind,
-      // and the engine syncs for the registered kind. To force the stranger
-      // op into the push path, we call sync without filters — but the
-      // outbox.take in pushAll will return the stranger op too (no
-      // kind-filter case). Note: re-stamp must defensively skip it.
-      // If it panicked, this test would error.
-      await engine.sync(pushKinds: const {'unknown_kind'});
+      await engine.sync();
+      await engine.fullResync();
 
-      // The op was sent through (with its original base, since re-stamp
-      // skipped it).
-      expect(transport.pushedOps, hasLength(1));
-      final dispatched = transport.pushedOps.single as UpsertOp;
-      expect(dispatched.baseUpdatedAt, tBase);
+      expect(transport.pushedOps, isEmpty);
+      final queued = await db.takeOutbox();
+      expect(queued.single.opId, 'stranger-op');
+      expect((queued.single as UpsertOp).baseUpdatedAt, tBase);
+      await expectLater(
+        engine.sync(pushKinds: const {'unknown_kind'}),
+        throwsA(isA<ArgumentError>()),
+      );
     });
   });
 }

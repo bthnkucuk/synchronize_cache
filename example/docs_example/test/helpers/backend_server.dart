@@ -126,14 +126,23 @@ final class BackendServer {
     if (port != null) await _killListeners(port);
   }
 
-  /// Kills every process listening on [port] (`lsof -ti tcp:<port>`) — a
-  /// term first, a kill after a while — and returns once the port is free.
-  /// Without `lsof` on the machine there is nothing more to do.
+  /// Kills every process listening on [port]
+  /// (`lsof -ti tcp:<port> -sTCP:LISTEN`) — a term first, a kill after a
+  /// while — and returns once the port is free. Without `lsof` on the
+  /// machine there is nothing more to do.
   static Future<void> _killListeners(int port) async {
     for (var attempt = 0; attempt < 15; attempt++) {
       final List<int> pids;
       try {
-        final result = await Process.run('lsof', ['-ti', 'tcp:$port']);
+        // Listening only: without `-sTCP:LISTEN` lsof names every process
+        // with a connection to the port too — this test's own, whose
+        // keep-alive connections to the server were still open, so the test
+        // killed itself in `tearDownAll` and left the server running.
+        final result = await Process.run('lsof', [
+          '-ti',
+          'tcp:$port',
+          '-sTCP:LISTEN',
+        ]);
         pids = (result.stdout as String)
             .split(RegExp(r'\s+'))
             .map(int.tryParse)

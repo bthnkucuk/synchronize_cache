@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`onWakeEvent` and `WakeEvent`: what woke a kind, the device that wrote
+  it included.** `WakeMessage(kind, {id, device})` carries the record and the
+  device a wake names; `SocketIoWakeChannel` reads `id` and `device` from the
+  payload, and a `WebSocketWakeChannel`'s parser passes them on (the example
+  backend's `changed` frame names the device now). `SocketWakeListener(
+  onWakeEvent: …)` — both constructors — is called instead of `onWake` with a
+  `WakeEvent`: the kind and the wakes of the burst, with `id` and `device`
+  when all name the same one and `onlyFrom(device)`, so that an app skips
+  the wake of its own write by the device instead of comparing versions (the
+  docs app's F11). A wake a catch-up took in is not handed to a later event.
+  Give `onWake` or `onWakeEvent`; both is an `ArgumentError`.
+  `WakeMessage` equality covers `id` and `device`.
 - **`onRefused` and `retryNow()`: a refused sign-in is renewed, not retried
   as it is** (QA F4, WK-1). A refusal — a `4401`, a `4403`, a refused
   handshake — was retried with backoff with whatever `authProvider` handed
@@ -51,6 +63,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The default `onWake` leaves a kind the engine does not sync alone.** An
+  engine syncs its own kinds only (`SyncEngine.kinds`, the engine's next
+  release), and naming another kind to it is an `ArgumentError`. A wake for
+  such a kind — another engine's on the same database, a feature this app
+  does not have — used to run an empty sync; now it is logged and nothing
+  runs. An `onWake` of your own is called for every kind, as before.
 - **Every sync says what started it** (`SyncTrigger`, from the engine's
   next release): the default `onWake` and the catch-up after a connect pass
   `trigger: SyncTrigger.wake`, and `AppLifecycleSyncHandler` and

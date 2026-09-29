@@ -51,7 +51,7 @@ class AppDatabase extends _$AppDatabase with SyncDatabaseMixin {
 | `ackOutbox` | `Future<void> ackOutbox(Iterable<String> opIds)` | Acknowledge delivery — remove operations from the queue by `opId` |
 | `getCursor` | `Future<Cursor?> getCursor(String kind)` | Get the sync cursor for an entity type |
 | `setCursor` | `Future<void> setCursor(String kind, Cursor cursor)` | Save a sync cursor |
-| `purgeOutboxOlderThan` | `Future<int> purgeOutboxOlderThan(DateTime threshold)` | Delete old operations from the outbox |
+| `purgeOutboxOlderThan` | `Future<int> purgeOutboxOlderThan(DateTime threshold, {Set<String>? kinds})` | Delete old operations from the outbox — of `kinds` when given — with their metadata |
 | `resetAllCursors` | `Future<void> resetAllCursors(Set<String> kinds)` | Reset cursors for the specified entity types |
 | `clearSyncableTables` | `Future<void> clearSyncableTables(List<String> tableNames)` | Clear data from syncable tables |
 
@@ -193,8 +193,8 @@ Indexes (declared on the table, so `m.createAll()` creates them):
 
 | Index | Columns | Used by |
 |---|---|---|
-| `idx_sync_outbox_kind_ts` | `(kind, ts)` | taking the next batch of one kind, in dispatch order |
-| `idx_sync_outbox_ts` | `(ts)` | taking the next batch of any kind (full resync), `purgeOutboxOlderThan` |
+| `idx_sync_outbox_kind_ts` | `(kind, ts)` | taking the next batch of one kind, in dispatch order; `purgeOutboxOlderThan(kinds:)` |
+| `idx_sync_outbox_ts` | `(ts)` | taking the next batch of several kinds or of any (a full resync: the engine's kinds, `kind` kept off the index), `purgeOutboxOlderThan` |
 | `idx_sync_outbox_kind_entity` | `(kind, entity_id)` | finding and re-basing the ops still queued for a pushed entity |
 
 The engine reads the queue once per batch and updates it once per pushed

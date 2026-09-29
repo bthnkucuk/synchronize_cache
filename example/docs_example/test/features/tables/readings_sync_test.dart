@@ -129,18 +129,18 @@ void main() {
     expect(waiting.waiting, hasLength(5));
   });
 
-  test("the session's push-after-write hook stays the session's, and a "
+  test("the session's push-after-write listener keeps hearing, and a "
       'reading does not call it', () async {
     final kinds = <String>[];
     void hook(String kind) => kinds.add(kind);
-    db.onOutboxCommitted = hook;
+    db.addOutboxCommittedListener(hook);
+    addTearDown(() => db.removeOutboxCommittedListener(hook));
     final sync = await readings();
 
     await repository.addReadings(3);
     await sync.send();
     await repository.addLabel('Home');
 
-    expect(identical(db.onOutboxCommitted, hook), isTrue);
     expect(kinds, [FeatureKinds.labels]);
   });
 }

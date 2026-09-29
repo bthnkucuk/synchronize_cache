@@ -175,8 +175,8 @@ SyncEngine<TestDatabase> _engine(TestDatabase db, TransportAdapter transport) =>
           getUpdatedAt: (e) => e.updatedAt,
         ),
       ],
-      // The scheduled full resync pushes without a kind filter; keep it out
-      // of the way unless a test asks for it.
+      // The scheduled full resync pushes every kind of the engine at once;
+      // keep it out of the way unless a test asks for it.
       config: const SyncConfig(fullResyncInterval: Duration(days: 3650)),
     );
 
@@ -303,8 +303,8 @@ void main() {
       recorder = _Recorder();
       db = TestDatabase(NativeDatabase.memory().interceptWith(recorder));
       engine = _engine(db, _AcceptingServer());
-      // The first sync of a database is a full resync, which pushes without
-      // a kind filter. Get it out of the way: `sync()` is per kind from now on.
+      // The first sync of a database is a full resync. Get it out of the
+      // way: `sync()` is per kind from now on.
       await engine.fullResync();
     });
 
@@ -359,7 +359,8 @@ void main() {
     test('taking the next batch of every kind walks (ts)', () async {
       await seed();
 
-      await engine.fullResync();
+      // A push loop of an app's own; the engine names its kinds.
+      await db.takeOutbox(limit: 10, maxTryCountExclusive: 5);
 
       await expectIndexed(
         (s) =>
@@ -367,6 +368,39 @@ void main() {
             s.contains('LIMIT') &&
             !s.contains('kind IN'),
       );
+    });
+
+    test('taking the next batch of several kinds walks (ts), without a '
+        'sort', () async {
+      await seed();
+
+      await db.takeOutbox(
+        limit: 10,
+        kinds: {_kind, 'other_kind'},
+        maxTryCountExclusive: 5,
+      );
+
+      await expectIndexed(
+        (s) =>
+            s.startsWith('SELECT * FROM sync_outbox') &&
+            s.contains('LIMIT') &&
+            s.contains('+kind IN'),
+      );
+    });
+
+    test("a full resync takes its own kinds, and leaves another engine's "
+        'queue alone', () async {
+      await seed();
+
+      await engine.fullResync();
+
+      await expectIndexed(
+        (s) =>
+            s.startsWith('SELECT * FROM sync_outbox') &&
+            s.contains('LIMIT') &&
+            s.contains('kind IN'),
+      );
+      expect([for (final op in await db.takeOutbox()) op.kind], ['other_kind']);
     });
 
     test('finding and re-basing the ops still queued for a pushed entity '
@@ -394,6 +428,19 @@ void main() {
       await db.purgeOutboxOlderThan(DateTime.utc(2026, 5, 1, 0, 0, 3));
 
       await expectIndexed((s) => s.startsWith('DELETE FROM sync_outbox'));
+    });
+
+    test('purging the old ops of some kinds uses (kind, ts)', () async {
+      await seed();
+
+      await db.purgeOutboxOlderThan(
+        DateTime.utc(2026, 5, 1, 0, 0, 3),
+        kinds: {_kind, 'other_kind'},
+      );
+
+      await expectIndexed(
+        (s) => s.startsWith('DELETE FROM sync_outbox') && s.contains('kind IN'),
+      );
     });
 
     // `watchOutboxEntry(kind, id)` — what every item's sync badge follows —

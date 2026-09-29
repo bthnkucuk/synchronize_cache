@@ -35,6 +35,37 @@ What happens after 409:
 
 The server always has the final say — it can reject a force-update. But you don't write merge logic on the backend — just detect the conflict (`409`) and validate the result.
 
+### When There Is Nothing to Decide
+
+Two devices often make the **same** change: both tick a todo, both fix the
+same typo, both delete the row. The second push still meets a `409` — its
+base is the version before the first device's write — but the server already
+holds everything it would send. Such a conflict **settles itself**, before
+the strategy or the resolver is asked:
+
+- an edit settles when every field it changed (`UpsertOp.changedFields`; every
+  field of its row when it names none) holds the same value on the server.
+  The version (`updated_at`), `created_at` and the id never count; the
+  fields in `SyncConfig.stampFields` — `{'device_id'}`, say: who wrote it,
+  not what it says — do not count either for an edit that names no fields;
+- a delete settles when the server's row is a tombstone.
+
+Nothing is sent and nobody is asked, whatever the strategy: the operation is
+acknowledged and the row becomes the server's — with any field the other
+device changed besides, which this edit had nothing to say about. The run
+counts the conflict and its resolution (`SyncStats.conflicts`,
+`conflictsResolved`); `ConflictResolvedEvent` has `resolution: AcceptServer()`
+and `alreadyOnServer: true`, so a log can say "the same on both sides" rather
+than "the other device's version was kept". An edit queued behind it goes out
+on the server's version, as after any resolution.
+
+What still asks: a field this edit changed that holds another value on the
+server (without the version the edit was based on, "both changed it" cannot
+be told from "only this device did"), and an edit of a row the server has
+deleted — whatever its fields say. Before, a `manual` app put the same-change
+conflict before the user with nothing different anywhere (QA N22), and
+`autoPreserve` merged it and forced the identical row onto the server.
+
 ## Choosing a Strategy
 
 ### Decision Tree

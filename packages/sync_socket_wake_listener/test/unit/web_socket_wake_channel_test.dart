@@ -226,6 +226,52 @@ void main() {
     });
   });
 
+  _oneConnectPerHandshake();
+
+  test('over the /ws feed, onWakeEvent names the device each change came '
+      'from: a device skips its own writes by it', () async {
+    final server = await FakeFeedServer.start();
+    addTearDown(server.close);
+    final channel = WebSocketWakeChannel(
+      url: server.url,
+      parse: (message) {
+        final frame = jsonDecode(message! as String) as Map<String, Object?>;
+        final kind = frame['kind'];
+        return frame['type'] == 'changed' && kind is String
+            ? WakeMessage(
+                kind,
+                id: frame['id'] as String?,
+                device: frame['device'] as String?,
+              )
+            : null;
+      },
+    );
+    addTearDown(channel.dispose);
+    final pulled = <String>[];
+    var catchUps = 0;
+    final listener = SocketWakeListener<GeneratedDatabase>.channel(
+      channel: channel,
+      onWakeEvent: (event) async {
+        // This device is "S": its own writes need no pull.
+        if (!event.onlyFrom('S')) pulled.add('${event.kind}:${event.device}');
+      },
+      catchUp: () async => catchUps++,
+      debounce: const Duration(milliseconds: 20),
+    );
+    await listener.start();
+    await server.connectionNumber(1).timeout(_timeout);
+    await _until(() => catchUps == 1);
+
+    server.broadcast({..._changed('todos'), 'device': 'S'});
+    await Future<void>.delayed(_quiet);
+    server.broadcast({..._changed('notes'), 'device': 'B'});
+    await _until(() => pulled.isNotEmpty);
+    await Future<void>.delayed(_quiet);
+
+    expect(pulled, ['notes:B']);
+    await listener.dispose();
+  });
+
   test(
     'SocketWakeListener over the /ws feed: a burst of changed frames ends '
     'in one onWake, and a closed feed is reconnected and caught up',
@@ -260,6 +306,133 @@ void main() {
       await listener.dispose();
     },
   );
+}
+
+/// QA round 3, N4: one live-updates connect wrote two or three "Live
+/// updates connected" rows. Is it the listener? One handshake — greeted
+/// with a `hello`, a `changed` right behind it, the greeting even before
+/// the handshake's future completes — is one `WakeChannelConnected`, one
+/// `connected` status and one catch-up; a reconnect is one more of each.
+void _oneConnectPerHandshake() {
+  group('one handshake is one connect (QA N4)', () {
+    late FakeFeedServer server;
+    final channels = <WebSocketWakeChannel>[];
+
+    setUp(() async => server = await FakeFeedServer.start());
+
+    tearDown(() async {
+      for (final channel in channels) {
+        await channel.dispose();
+      }
+      channels.clear();
+      await server.close();
+    });
+
+    test('a hello and a changed frame at once: one connected, one '
+        'catch-up; a reconnect: one more of each', () async {
+      final channel = WebSocketWakeChannel(url: server.url, parse: _parseFeed);
+      channels.add(channel);
+      final connects = <WakeChannelConnected>[];
+      channel.events.listen((event) {
+        if (event is WakeChannelConnected) connects.add(event);
+      });
+      var catchUps = 0;
+      final woken = <String>[];
+      final listener = SocketWakeListener<GeneratedDatabase>.channel(
+        channel: channel,
+        onWake: (kind) async => woken.add(kind),
+        catchUp: () async => catchUps++,
+        debounce: const Duration(milliseconds: 20),
+        reconnectionDelay: const Duration(milliseconds: 50),
+        reconnectionDelayMax: const Duration(milliseconds: 200),
+        randomizationFactor: 0,
+      );
+      final states = <WakeLinkState>[];
+      listener.status.addListener(
+        () => states.add(listener.status.value.state),
+      );
+      server.connections.listen((client) => client.send(_changed('todos')));
+
+      await listener.start();
+      final first = await server.connectionNumber(1).timeout(_timeout);
+      await _until(() => catchUps == 1);
+      await Future<void>.delayed(_quiet);
+
+      expect(connects, hasLength(1));
+      expect(catchUps, 1, reason: 'the changed frame joined the catch-up');
+      expect(woken, isEmpty);
+      expect(states.where((s) => s == WakeLinkState.connected), hasLength(1));
+
+      await first.close(WebSocketStatus.goingAway);
+      await server.connectionNumber(2).timeout(_timeout);
+      await _until(() => catchUps == 2);
+      await Future<void>.delayed(_quiet);
+
+      expect(connects, hasLength(2));
+      expect(catchUps, 2);
+      expect(states.where((s) => s == WakeLinkState.connected), hasLength(2));
+      await listener.dispose();
+    });
+
+    test('a greeting that arrives before the handshake is ready is still '
+        'one connected', () async {
+      final ready = Completer<void>();
+      final frames = StreamController<Object?>();
+      final channel = WebSocketWakeChannel(
+        url: Uri.parse('ws://feed.test/ws'),
+        parse: _parseFeed,
+        connector: (_, _) => _ScriptedChannel(frames.stream, ready.future),
+      );
+      channels.add(channel);
+      final connects = <WakeChannelConnected>[];
+      channel.events.listen((event) {
+        if (event is WakeChannelConnected) connects.add(event);
+      });
+
+      unawaited(channel.connect());
+      await Future<void>.delayed(Duration.zero);
+      frames.add(jsonEncode({'type': 'hello', 'clients': 1}));
+      await Future<void>.delayed(_quiet);
+      expect(connects, hasLength(1), reason: 'announced by the first frame');
+
+      ready.complete();
+      frames.add(jsonEncode({'type': 'hello', 'clients': 2}));
+      await Future<void>.delayed(_quiet);
+      expect(connects, hasLength(1), reason: 'and not again when ready');
+      await frames.close();
+    });
+  });
+}
+
+/// A connection whose frames and handshake the test scripts.
+final class _ScriptedChannel implements WebSocketChannel {
+  _ScriptedChannel(this.stream, this.ready);
+
+  @override
+  final Stream<dynamic> stream;
+
+  @override
+  final Future<void> ready;
+
+  @override
+  int? get closeCode => null;
+
+  @override
+  String? get closeReason => null;
+
+  @override
+  WebSocketSink get sink => _NullSink();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+final class _NullSink implements WebSocketSink {
+  @override
+  Future<void> close([int? closeCode, String? closeReason]) async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 Future<void> _until(bool Function() condition) async {

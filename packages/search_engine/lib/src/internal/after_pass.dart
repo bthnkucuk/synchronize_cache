@@ -25,8 +25,10 @@ final class AfterPass {
   /// Swaps in every kind whose new table has had its turn: every row of this
   /// user has been tried once, and what is left owes only its content or has
   /// failed — and a row that failed must not keep a whole kind on the old
-  /// generation until it stops failing, which may be never.
-  Future<void> swapRebuiltKinds(String userId) async {
+  /// generation until it stops failing, which may be never. Returns the
+  /// kinds it swapped in.
+  Future<Set<String>> swapRebuiltKinds(String userId) async {
+    final swapped = <String>{};
     for (final binding in bindings.values) {
       final scope = binding.userScope(userId);
       if (!transport.isRebuilding(binding.kind, userId: scope)) continue;
@@ -36,8 +38,10 @@ final class AfterPass {
       );
       if (left == 0) {
         await transport.finishRebuild(binding.kind, userId: scope);
+        swapped.add(binding.kind);
       }
     }
+    return swapped;
   }
 
   /// Puts the tables [userId] searches back into shape when a pass left

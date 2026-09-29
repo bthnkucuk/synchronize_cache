@@ -22,11 +22,14 @@ const unauthorizedCloseCode = 4401;
 ///
 /// ```json
 /// {"type": "hello",   "clients": 2}
-/// {"type": "changed", "kind": "todos", "userId": "alice", "id": "…", "at": "2026-09-19T…Z"}
+/// {"type": "changed", "kind": "todos", "userId": "alice", "id": "…", "at": "2026-09-19T…Z", "device": "B"}
 /// ```
 ///
 /// The app is in its user's room: `hello` counts that user's apps, and a
-/// `changed` frame comes for that user's records only.
+/// `changed` frame comes for that user's records only. `device` is the
+/// device that wrote the change — the `X-Device-Id` of the request that
+/// stored it — and is left out when it did not say; an app skips the frames
+/// of its own writes by it.
 ///
 /// A `changed` frame is a *hint*, not data: it says "this kind moved on, ask
 /// for it". The client answers with its normal pull, which is what makes a

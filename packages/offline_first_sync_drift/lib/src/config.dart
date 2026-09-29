@@ -32,6 +32,7 @@ class SyncConfig {
     this.enqueuePushDebounce = const Duration(milliseconds: 250),
     this.clock,
     this.eventsCarryRows = false,
+    this.stampFields = const {},
   });
 
   /// Page size for pull operations.
@@ -174,6 +175,19 @@ class SyncConfig {
   /// Off by default: the events then hold on to no rows.
   final bool eventsCarryRows;
 
+  /// Fields the app stamps on every write that describe the write rather
+  /// than the record — which device wrote it, say (`device_id`).
+  ///
+  /// A conflict settles itself, without the strategy or the resolver, when
+  /// the server has what the operation would send already: every field it
+  /// changed holds the same value there (QA N22 — two devices made the same
+  /// edit). The version (`updated_at`), `created_at`, the id and the fields
+  /// named here never count as a difference. They matter for an operation
+  /// that names no fields (`UpsertOp.changedFields` null), whose every field
+  /// is compared: a whole row written on two devices differs in the device
+  /// that wrote it at least. See `ConflictResolvedEvent.alreadyOnServer`.
+  final Set<String> stampFields;
+
   /// "Now" by [clock], or by the device when there is none.
   DateTime now() => (clock ?? DateTime.now)();
 
@@ -202,6 +216,7 @@ class SyncConfig {
     Duration? enqueuePushDebounce,
     SyncClock? clock,
     bool? eventsCarryRows,
+    Set<String>? stampFields,
   }) => SyncConfig(
     pageSize: pageSize ?? this.pageSize,
     backoffMin: backoffMin ?? this.backoffMin,
@@ -227,6 +242,7 @@ class SyncConfig {
     enqueuePushDebounce: enqueuePushDebounce ?? this.enqueuePushDebounce,
     clock: clock ?? this.clock,
     eventsCarryRows: eventsCarryRows ?? this.eventsCarryRows,
+    stampFields: stampFields ?? this.stampFields,
   );
 }
 

@@ -388,6 +388,8 @@ final dropped = await engine.outbox.purgeOlderThan(
 );
 ```
 
+With `kinds:` it gives up on those kinds' operations alone (`purgeOlderThan(threshold, kinds: {'labels'})`), through the `(kind, ts)` index.
+
 To get rid of operations that keep failing, use `dropStuckOperations()`, which also puts their rows back the way the server has them.
 
 ### Impact of Outbox Size on Performance

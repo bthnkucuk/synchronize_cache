@@ -30,8 +30,11 @@ import 'package:sync_socket_wake_listener/src/wake_link_status.dart';
 ///   `engine.sync(trigger: SyncTrigger.wake)`): what was sent while the app was not connected is not
 ///   sent again, by socket.io or by a plain WebSocket feed.
 /// - **Wakes.** Collected for [debounce] after the first one, then one
-///   `onWake` per kind (default: push and pull that kind, as a
-///   `SyncTrigger.wake` run). A kind never runs
+///   `onWake` per kind — or `onWakeEvent`, with what woke it: the record and
+///   the device of each wake, when the server says (default: push and pull
+///   that kind, as a
+///   `SyncTrigger.wake` run — nothing for a kind the engine does not sync,
+///   `SyncEngine.kinds`). A kind never runs
 ///   twice at once; wakes that arrive during its run cause one more run
 ///   after it — the engine joins a caller to a run of that kind that is
 ///   already going, and that run may have pulled before the change.
@@ -85,6 +88,7 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
     required Stream<bool> authStateChanges,
     required SyncEngine<DB> engine,
     Future<void> Function(String kind)? onWake,
+    Future<void> Function(WakeEvent event)? onWakeEvent,
     Future<void> Function(String reason)? onRefused,
     // ignore: avoid_unused_constructor_parameters
     @Deprecated(
@@ -111,6 +115,7 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
          engine: engine,
          authStateChanges: authStateChanges,
          onWake: onWake,
+         onWakeEvent: onWakeEvent,
          onRefused: onRefused,
          debounce: debounce,
          reconnectionDelay: reconnectionDelay,
@@ -129,6 +134,12 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
   /// own should pull every kind. [randomizationFactor] spreads the
   /// listener's retry delays, 0 to 1.
   ///
+  /// [onWakeEvent] stands for [onWake] when an app wants to know what woke
+  /// the kind: a [WakeEvent] with the wakes of the burst — the record and
+  /// the device that wrote it, when the server says ([WakeMessage.id],
+  /// [WakeMessage.device]) — so that it can skip the wake of its own write
+  /// by the device ([WakeEvent.onlyFrom]). Give one of the two.
+  ///
   /// [onRefused] is called with the server's words when it refuses the
   /// credentials: renew them there (the app's session, a token refresh). The
   /// listener connects again as soon as it returns — also when it throws,
@@ -140,6 +151,7 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
     this.engine,
     this.authStateChanges,
     Future<void> Function(String kind)? onWake,
+    Future<void> Function(WakeEvent event)? onWakeEvent,
     Future<void> Function()? catchUp,
     this._onRefused,
     this.debounce = const Duration(milliseconds: 300),
@@ -149,6 +161,7 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
     SocketLog? logger,
     SocketErrorHandler? onError,
   }) : _onWake = onWake,
+       _onWakeEvent = onWakeEvent,
        _catchUp = catchUp,
        _log = logger ?? _noopLog,
        _onError = onError ?? _noopError,
@@ -158,10 +171,17 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
          max: reconnectionDelayMax,
          randomizationFactor: randomizationFactor,
        ) {
-    if (engine == null && (onWake == null || catchUp == null)) {
+    if (onWake != null && onWakeEvent != null) {
       throw ArgumentError(
-        'Without an engine both onWake and catchUp are needed: they are what '
-        'a wake and a reconnect run.',
+        'Give onWake or onWakeEvent, not both: they are the same call, with '
+        'the kind or with what woke it.',
+      );
+    }
+    if (engine == null &&
+        ((onWake == null && onWakeEvent == null) || catchUp == null)) {
+      throw ArgumentError(
+        'Without an engine both onWake (or onWakeEvent) and catchUp are '
+        'needed: they are what a wake and a reconnect run.',
       );
     }
     _wakes = WakeCoalescer(
@@ -188,7 +208,11 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
   final Duration debounce;
 
   final Future<void> Function(String kind)? _onWake;
+  final Future<void> Function(WakeEvent event)? _onWakeEvent;
   final Future<void> Function()? _catchUp;
+
+  /// The wakes of each kind since its last run: what its [WakeEvent] says.
+  final Map<String, List<WakeMessage>> _collected = {};
   final Future<void> Function(String reason)? _onRefused;
   final SocketLog _log;
   final SocketErrorHandler _onError;
@@ -374,6 +398,7 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
     _stableTimer = null;
     _backoff.reset();
     _wakes.cancelPending();
+    _collected.clear();
     _setStatus(WakeLinkStatus.off);
   }
 
@@ -396,7 +421,11 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
         // collected like a wake, so a flapping connection catches up once.
         _wakes.wakeAll();
       case WakeReceived(:final message):
-        _log('SocketWakeListener: wake kind=${message.kind}');
+        _log(
+          'SocketWakeListener: wake kind=${message.kind}'
+          '${message.device == null ? '' : ' device=${message.device}'}',
+        );
+        (_collected[message.kind] ??= []).add(message);
         _wakes.wake(message.kind);
       case WakeChannelDisconnected(:final reason, :final retrying):
         _stableTimer?.cancel();
@@ -487,13 +516,31 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
   }
 
   Future<void> _runKind(String kind) async {
+    // Taken when the run starts: what arrives while it runs is the next
+    // run's.
+    final messages = _collected.remove(kind) ?? const <WakeMessage>[];
     if (_engineGone()) return;
     try {
       final onWake = _onWake;
-      if (onWake != null) {
+      final onWakeEvent = _onWakeEvent;
+      if (onWakeEvent != null) {
+        await onWakeEvent(WakeEvent(kind, List.unmodifiable(messages)));
+      } else if (onWake != null) {
         await onWake(kind);
       } else {
-        await engine!.sync(
+        final engine = this.engine!;
+        // A kind the server tells about and the engine does not sync —
+        // another engine's on the same database, a feature this app does not
+        // have: nothing of it to pull here, and naming it to the engine is a
+        // mistake (an ArgumentError) since it syncs only its own kinds.
+        if (!engine.kinds.contains(kind)) {
+          _log(
+            'SocketWakeListener: wake kind=$kind is not a kind of the '
+            'engine; nothing to pull',
+          );
+          return;
+        }
+        await engine.sync(
           pushKinds: {kind},
           pullKinds: {kind},
           trigger: SyncTrigger.wake,
@@ -505,6 +552,8 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
   }
 
   Future<void> _runAll() async {
+    // The catch-up pulls every kind: the wakes it took in are answered.
+    _collected.clear();
     if (_engineGone()) return;
     try {
       final catchUp = _catchUp;

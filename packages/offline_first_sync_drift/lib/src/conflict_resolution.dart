@@ -1,6 +1,7 @@
 import 'dart:collection';
 
 import 'package:collection/collection.dart' show DeepCollectionEquality;
+import 'package:meta/meta.dart';
 import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/internal/deep_equals.dart';
 import 'package:offline_first_sync_drift/src/server_timestamp.dart';
@@ -359,6 +360,12 @@ abstract final class ConflictUtils {
     }
     return MergeInfo(localFields: localFields, serverFields: serverFields);
   }
+
+  /// [_alike], for the engine's own code: whether the values of [key] on
+  /// the two sides are the same.
+  @internal
+  static bool sameValue(String key, Object? local, Object? server) =>
+      _alike(key, local, server);
 
   /// Whether [local] and [server], the values of [key], are the same: equal
   /// JSON, or — for the timestamp system fields — the same moment, however

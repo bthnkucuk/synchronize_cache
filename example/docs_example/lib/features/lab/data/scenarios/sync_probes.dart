@@ -18,6 +18,7 @@ import 'package:docs_example/features/lab/data/scenarios/statement_probe.dart';
 import 'package:docs_example/features/notes/data/note_sync.dart';
 import 'package:docs_example/features/search/data/app_search.dart';
 import 'package:docs_example/features/session/data/auth_client.dart';
+import 'package:docs_example/features/tables/data/feature_sync.dart';
 import 'package:docs_example/features/todos/data/todo_sync.dart';
 import 'package:drift/drift.dart';
 import 'package:http/http.dart' as http;
@@ -2897,6 +2898,659 @@ final class _HeldPulls extends http.BaseClient {
   @override
   void close() {
     if (_inner == null) _client.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// P30
+// ---------------------------------------------------------------------------
+
+/// P30 (QA N17, the labs round's hook): two engines on one database, the
+/// app's arrangement — the session's for the todos, plain requests, and the
+/// readings' own with a batch transport — each with a queue and each set to
+/// send right after a write. The readings' engine is made second, which used
+/// to take the session's push-after-write away. Each engine sends only its
+/// own kinds: the session's full resync leaves the reading the server
+/// refused queued, where it used to send it as `PUT /readings/<id>` (400).
+Future<ScenarioOutcome> enginesSendTheirOwnKinds(ScenarioContext ctx) async {
+  final sessionClient = RecordingClient(maxRequests: 40, inner: ctx.client);
+  final readingsClient = RecordingClient(maxRequests: 40, inner: ctx.client);
+  const eager = SyncConfig(
+    pushOnEnqueue: true,
+    enqueuePushDebounce: Duration(milliseconds: 50),
+  );
+  final session = _engineOn(
+    ctx.db,
+    _transport(ctx, sessionClient),
+    config: eager,
+  );
+  final readings = SyncEngine<AppDatabase>(
+    db: ctx.db,
+    transport: RestTransport(
+      base: Uri.parse(ctx.backendUrl),
+      token: ctx.bearer,
+      client: readingsClient,
+      enableBatch: true,
+      maxRetries: 0,
+      backoffMin: const Duration(milliseconds: 1),
+    ),
+    tables: [readingSyncTable(ctx.db)],
+    config: eager,
+  );
+  final readingIds = <String>[];
+
+  try {
+    // The todo, written after both engines were made.
+    final todo = (await _queueNew(
+      ctx.db,
+      1,
+      title: 'Sent by its engine',
+    )).single;
+    final todoSent = await _until(
+      () => sessionClient.requests.any(
+        (r) => r.method == 'PUT' && r.url.path.endsWith('/$_kind/$todo'),
+      ),
+    );
+
+    // Two readings, one the server refuses.
+    final writer = SyncWriter<AppDatabase>(ctx.db)
+        .forTable(readingSyncTable(ctx.db));
+    final now = DateTime.now().toUtc();
+    for (final value in [21.5, Reading.outOfRange]) {
+      final reading = Reading(
+        id: 'scenario-${_uuid.v4()}',
+        sensor: 'thermometer',
+        value: value,
+        takenAt: now,
+        updatedAt: now,
+      );
+      readingIds.add(reading.id);
+      await writer.insertAndEnqueue(reading, localTimestamp: now);
+    }
+    final batchSent = await _until(
+      () => readingsClient.responses.any((r) => r.url.path.endsWith('/batch')),
+    );
+    await _settled(() => readingsClient.requests.length);
+    final queuedBefore = await _queuedReadings(ctx.db);
+
+    final requestsBefore = sessionClient.requests.length;
+    final resync = await session.fullResyncRun();
+    final ofResync = sessionClient.requests.skip(requestsBefore).toList();
+    final queuedAfter = await _queuedReadings(ctx.db);
+
+    int count(List<http.BaseRequest> requests, String method, String path) => [
+      for (final r in requests)
+        if (r.method == method && r.url.path.contains(path)) r,
+    ].length;
+    final sessionPuts = count(sessionClient.requests, 'PUT', '/$_kind/');
+    final sessionReadings = count(sessionClient.requests, 'PUT', '/readings/');
+    final sessionBatches = count(sessionClient.requests, 'POST', '/batch');
+    final readingsBatches = count(readingsClient.requests, 'POST', '/batch');
+    final readingsTodos = count(readingsClient.requests, 'PUT', '/$_kind/');
+    final resyncReadings = count(ofResync, 'PUT', '/readings/');
+
+    final evidence =
+        'Engines: the session\'s ($_kind), then the readings\' '
+        '(${FeatureKinds.readings}), both sending right after a write. The todo went out by itself through the session\'s engine: '
+        '$todoSent (PUT /$_kind $sessionPuts, through the readings\' engine '
+        '$readingsTodos); the readings through theirs: $batchSent (POST '
+        '/batch $readingsBatches, through the session\'s $sessionBatches), '
+        '${queuedBefore.length} of 2 left queued (refused). The session\'s '
+        'full resync: ${resync.stats.pushed} pushed, '
+        '${resync.stats.errors} error(s), PUT /readings $resyncReadings; '
+        'readings queued ${queuedBefore.length} → ${queuedAfter.length}; '
+        'PUT /readings by the session\'s engine in all: $sessionReadings.';
+
+    if (todoSent &&
+        batchSent &&
+        sessionPuts == 1 &&
+        readingsTodos == 0 &&
+        sessionBatches == 0 &&
+        readingsBatches >= 1 &&
+        sessionReadings == 0 &&
+        resync.stats.errors == 0 &&
+        queuedBefore.length == 1 &&
+        _listEquals(queuedAfter, queuedBefore)) {
+      return ScenarioOutcome.pass(evidence);
+    }
+    return ScenarioOutcome.fail(
+      'An engine sent another engine\'s kind, or lost its push after a '
+      'write to the engine made after it. $evidence',
+    );
+  } finally {
+    session.dispose();
+    readings.dispose();
+    sessionClient.close();
+    readingsClient.close();
+    await (ctx.db.delete(
+      ctx.db.readings,
+    )..where((t) => t.id.isIn(readingIds))).go();
+  }
+}
+
+/// The ids of the readings queued, in the order they are sent.
+Future<List<String>> _queuedReadings(AppDatabase db) async => [
+  for (final entry in await db.getOutboxEntries(
+    kinds: const {FeatureKinds.readings},
+  ))
+    entry.entityId,
+];
+
+// ---------------------------------------------------------------------------
+// P31
+// ---------------------------------------------------------------------------
+
+/// P31 (QA N1): a damaged search index is its user's. On a database of its
+/// own, user A's notes table is damaged for real — its postings emptied
+/// behind SQLite's back, that one table and no other — and user B signs
+/// in: B's start, pass and search work (every start of anybody's used to
+/// fail with `fts5: corruption found` once one table was damaged). A signs
+/// in again: the search answers from the todos and names the notes, and
+/// the next pass builds them again. `simulateDamage` then does the same to
+/// A's notes without touching a table.
+Future<ScenarioOutcome> damagedIndexIsItsUsers(ScenarioContext ctx) async {
+  final db = ctx.openDatabase(_searchProbeDatabase);
+  final search = SearchEngine<AppDatabase>(
+    db: db,
+    config: appSearchConfig.copyWith(
+      // The probe indexes by hand: no pass of the engine's own in between.
+      indexDebounce: const Duration(minutes: 10),
+    ),
+    tables: [db.todos, db.notes],
+  );
+  final a = '${ctx.user}-a';
+  final b = '${ctx.user}-b';
+  final rebuilt = <Set<String>>[];
+  final events = search.events.listen((event) {
+    if (event is RebuildStarted) rebuilt.add(event.kinds);
+  });
+  const query = SearchQuery(text: 'lantern');
+  final at = DateTime.utc(2026, 9, 29);
+
+  Future<void> write(String user) async {
+    await db
+        .into(db.todos)
+        .insert(
+          TodosCompanion.insert(
+            id: 'probe-todo-$user',
+            userId: Value(user),
+            title: 'Buy a lantern',
+            updatedAt: at,
+          ),
+        );
+    await db
+        .into(db.notes)
+        .insert(
+          NotesCompanion.insert(
+            id: 'probe-note-$user',
+            userId: Value(user),
+            title: 'Lantern repair notes',
+            updatedAt: at,
+          ),
+        );
+  }
+
+  Future<int> postings(String table) async =>
+      (await db
+              .customSelect('SELECT COUNT(*) AS n FROM ${table}_data')
+              .getSingle())
+          .read<int>('n');
+
+  String kindsOf(SearchResults results) =>
+      '${results.total} hit(s) from ${results.totalsByKind.keys.toList()}, '
+      'failedKinds ${results.failedKinds.keys.toList()}';
+
+  Future<String?> attempt(Future<void> Function() step) async {
+    try {
+      await step();
+      return null;
+    } on Object catch (error) {
+      return '$error'.split('\n').first;
+    }
+  }
+
+  try {
+    await _clearSearchProbe(db, search, [a, b]);
+    await write(a);
+    await search.start(userId: a);
+    await search.indexNow();
+    final notesOfA = _searchTableOf('notes', a);
+    final tablesBefore = await _searchTables(db);
+    await db.customStatement('DELETE FROM ${notesOfA}_data');
+
+    // B, with A's table damaged.
+    await write(b);
+    final bStart = await attempt(() => search.start(userId: b));
+    IndexStats? bPass;
+    final bPassFailed = await attempt(
+      () async => bPass = await search.indexNow(),
+    );
+    SearchResults? bSearch;
+    final bSearchFailed = await attempt(
+      () async => bSearch = await search.search(query),
+    );
+
+    // A again: named, then built again.
+    final aStart = await attempt(() => search.start(userId: a));
+    final during = await search.search(query);
+    rebuilt.clear();
+    await search.indexNow();
+    await Future<void>.delayed(Duration.zero);
+    final repairedKinds = [...rebuilt];
+    final after = await search.search(query);
+
+    // The same without a damaged table.
+    final notesNow = _searchTableOf('notes', a, generation: 1);
+    final before = await postings(notesNow);
+    search.simulateDamage('notes');
+    final simulated = await search.search(query);
+    final untouched = await postings(notesNow) == before;
+    rebuilt.clear();
+    await search.indexNow();
+    await Future<void>.delayed(Duration.zero);
+    final simulatedRepair = [...rebuilt];
+    final afterSimulation = await search.search(query);
+
+    final evidence =
+        'A\'s notes table ($notesOfA) damaged — its postings emptied, 1 of '
+        '${tablesBefore.length} index table(s). B signed in: start '
+        '${bStart ?? 'ok'}, pass ${bPassFailed ?? '${bPass?.indexed} indexed'}, '
+        'search ${bSearchFailed ?? kindsOf(bSearch!)}. A signed in again: '
+        'start ${aStart ?? 'ok'}; search ${kindsOf(during)}; the next pass '
+        'rebuilt $repairedKinds; then ${kindsOf(after)}. simulateDamage'
+        '(notes): ${kindsOf(simulated)}, the notes table untouched: '
+        '$untouched; the next pass rebuilt $simulatedRepair; then '
+        '${kindsOf(afterSimulation)}.';
+
+    if (bStart == null &&
+        bPassFailed == null &&
+        bSearch != null &&
+        bSearch!.failedKinds.isEmpty &&
+        bSearch!.total == 2 &&
+        aStart == null &&
+        _listEquals(during.failedKinds.keys.toList(), ['notes']) &&
+        during.total == 1 &&
+        repairedKinds.any((kinds) => kinds.contains('notes')) &&
+        after.failedKinds.isEmpty &&
+        after.total == 2 &&
+        _listEquals(simulated.failedKinds.keys.toList(), ['notes']) &&
+        untouched &&
+        simulatedRepair.any((kinds) => kinds.contains('notes')) &&
+        afterSimulation.failedKinds.isEmpty &&
+        afterSimulation.total == 2) {
+      return ScenarioOutcome.pass(evidence);
+    }
+    return ScenarioOutcome.fail(
+      'A damaged index was not its user\'s alone, or was not named and '
+      'built again. $evidence',
+    );
+  } finally {
+    await events.cancel();
+    try {
+      await _clearSearchProbe(db, search, [a, b]);
+    } on Object {
+      // Whatever is left goes at the start of the next run.
+    }
+    search.dispose();
+    await db.close();
+  }
+}
+
+/// The FTS5 table of [kind] for [user], generation [generation] — by the
+/// engine's naming: the user id's bytes in hex.
+String _searchTableOf(String kind, String user, {int generation = 0}) =>
+    'global_search__${kind}__u'
+    '${utf8.encode(user).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}'
+    '__g$generation';
+
+/// The document tables of the search index in [db] — not their shadow
+/// tables (`…_data`, `…_idx`, …).
+Future<List<String>> _searchTables(AppDatabase db) async => [
+  for (final row
+      in await db
+          .customSelect(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name "
+            "GLOB 'global_search__*'",
+          )
+          .get())
+    if (RegExp(r'^global_search__.+__g\d+$').hasMatch(row.read<String>('name')))
+      row.read<String>('name'),
+];
+
+/// Removes what P31 writes: the rows, and every document of [users].
+Future<void> _clearSearchProbe(
+  AppDatabase db,
+  SearchEngine<AppDatabase> search,
+  List<String> users,
+) async {
+  await (db.delete(db.todos)..where((t) => t.id.like('probe-todo-%'))).go();
+  await (db.delete(db.notes)..where((t) => t.id.like('probe-note-%'))).go();
+  for (final user in users) {
+    await search.clear(userId: user);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// P32
+// ---------------------------------------------------------------------------
+
+/// P32 (QA N22, proposal CF-1): a conflict whose two versions are the same
+/// settles itself. Another device ticks a todo, and this device — its
+/// conflicts put before the user, like the app's — ticks it too, on the
+/// version before: the `409` is answered without a question and without a
+/// forced PUT, and the row is the server's. The control: the two devices
+/// give it different titles, and that is asked.
+Future<ScenarioOutcome> sameEditOnBothSidesSettles(ScenarioContext ctx) async {
+  final client = RecordingClient(maxRequests: 40, inner: ctx.client);
+  final dialogs = <Conflict>[];
+  final resolved = <String>[];
+  final engine = _engineOn(
+    ctx.db,
+    _transport(ctx, client),
+    config: SyncConfig(
+      conflictStrategy: ConflictStrategy.manual,
+      conflictResolver: (conflict) async {
+        dialogs.add(conflict);
+        return const DeferResolution();
+      },
+    ),
+  );
+  final subscription = engine.events.listen((event) {
+    if (event is ConflictResolvedEvent) resolved.add('$event');
+  });
+
+  var from = 0;
+  var answeredFrom = 0;
+  int putsOf(String id, {required bool forced}) => [
+    for (final r in client.requests.skip(from))
+      if (r.method == 'PUT' &&
+          r.url.path.endsWith('/$_kind/$id') &&
+          (r.headers['X-Force-Update'] == 'true') == forced)
+        r,
+  ].length;
+
+  try {
+    // The same tick on both sides.
+    final same = await _createAndSync(ctx, engine, title: 'Ticked twice');
+    await _changeOnServer(ctx, same.id, {'completed': true});
+    from = client.requests.length;
+    answeredFrom = client.responses.length;
+    await _writerOn(ctx.db).replaceAndEnqueue(
+      same.copyWith(completed: true, updatedAt: DateTime.now().toUtc()),
+      baseUpdatedAt: same.updatedAt,
+      changedFields: {'completed'},
+    );
+    final settled = await engine.sync(
+      pushKinds: const {_kind},
+      pullKinds: const {},
+    );
+    await _eventsDelivered();
+    final askedSame = dialogs.length;
+    final local = await _todoIn(ctx.db, same.id);
+    final server = await _serverTodo(ctx, same.id);
+    final serverVersion = DateTime.parse(server['updated_at'] as String);
+    final waiting = await engine.getOutboxEntries(ids: {same.id});
+
+    final sameForced = putsOf(same.id, forced: true);
+    final samePuts = putsOf(same.id, forced: false);
+
+    // The control: different titles.
+    final differ = await _createAndSync(ctx, engine, title: 'Named twice');
+    await _changeOnServer(ctx, differ.id, {'title': 'Named there'});
+    await _editLikeTheApp(ctx.db, differ.id, title: 'Named here');
+    await engine.sync(pushKinds: const {_kind}, pullKinds: const {});
+    final askedDiffer = dialogs.length - askedSame;
+
+    final evidence =
+        'Ticked on both sides: ${settled.conflicts} conflict(s), '
+        '${settled.conflictsResolved} settled; dialogs $askedSame; PUT '
+        '$samePuts (answered '
+        '${[for (final r in client.responses.skip(answeredFrom))
+          if (r.url.path.endsWith(same.id)) r.status].join(', ')}), '
+        'forced PUTs $sameForced; ${waiting.length} '
+        'op(s) left; the row: completed ${local?.completed}, its version the '
+        'server\'s: ${local?.updatedAt.isAtSameMomentAs(serverVersion)}; '
+        '${resolved.isEmpty ? 'no ConflictResolved' : resolved.first}. '
+        'Named differently: dialogs $askedDiffer.';
+
+    if (settled.conflicts == 1 &&
+        settled.conflictsResolved == 1 &&
+        askedSame == 0 &&
+        samePuts == 1 &&
+        sameForced == 0 &&
+        waiting.isEmpty &&
+        local != null &&
+        local.completed &&
+        local.updatedAt.isAtSameMomentAs(serverVersion) &&
+        askedDiffer == 1) {
+      return ScenarioOutcome.pass(evidence);
+    }
+    return ScenarioOutcome.fail(
+      'A conflict with nothing to decide was put before the user or forced, '
+      'or a real one was not asked. $evidence',
+    );
+  } finally {
+    await subscription.cancel();
+    engine.dispose();
+    client.close();
+  }
+}
+
+/// Another device changes [fields] of the todo [id] on the server: the row
+/// as the server has it, with those fields, written back without a base.
+Future<void> _changeOnServer(
+  ScenarioContext ctx,
+  String id,
+  Map<String, Object?> fields,
+) async {
+  final row = await _serverTodo(ctx, id);
+  final response = await ctx.put(
+    Uri.parse('${ctx.backendUrl}/$_kind/$id'),
+    headers: {...ctx.authorization, 'Content-Type': 'application/json'},
+    body: jsonEncode({
+      for (final MapEntry(:key, :value) in row.entries)
+        if (key != 'updated_at' && key != '_baseUpdatedAt') key: value,
+      ...fields,
+    }),
+  );
+  if (response.statusCode >= 300) {
+    throw StateError('changing a todo failed: ${response.statusCode}');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// P33
+// ---------------------------------------------------------------------------
+
+/// P33: the edits one kind has waited with too long are given up alone —
+/// `purgeOlderThan(threshold, kinds:)`, the labs round's W9 in one call. Old
+/// label edits and old todo edits are queued, and a newer label edit: the
+/// purge of the labels takes the old label edits and their metadata, in one
+/// transaction of two statements that read the queue through `(kind, ts)`,
+/// and leaves the todos and the newer label edit queued.
+Future<ScenarioOutcome> oneKindsOldEditsGiveUpAlone(ScenarioContext ctx) async {
+  final probe = StatementProbe();
+  final db = ctx.openDatabase(_probeDatabase, interceptor: probe);
+  final old = DateTime.utc(2026, 9, 20);
+  final threshold = DateTime.utc(2026, 9, 25);
+  UpsertOp op(String kind, String id, DateTime at) => UpsertOp(
+    opId: 'probe-$kind-$id',
+    kind: kind,
+    id: id,
+    localTimestamp: at,
+    payloadJson: {'id': id},
+  );
+
+  try {
+    await _wipe(db);
+    // In this order: the queue's time never goes back.
+    for (var i = 0; i < 3; i++) {
+      await db.enqueue(op(FeatureKinds.labels, 'old-$i', old));
+      await db.enqueue(op(_kind, 'old-$i', old));
+    }
+    await db.enqueue(op(FeatureKinds.labels, 'new', DateTime.utc(2026, 9, 29)));
+    await db.recordOutboxFailures({
+      for (final queued in await db.takeOutbox()) queued.opId: 'refused',
+    }, countAttempts: false);
+
+    probe.reset();
+    final purged = await OutboxService(db)
+        .purgeOlderThan(threshold, kinds: const {FeatureKinds.labels});
+    final deletes = [
+      for (final statement in probe.statements)
+        if (statement.sql.startsWith('DELETE')) statement,
+    ];
+    final plans = [
+      for (final statement in deletes)
+        await queryPlanOf(db, statement.sql, statement.args),
+    ];
+    final throughKindTs = plans.every(
+      (plan) =>
+          plan.any((step) => step.contains('idx_sync_outbox_kind_ts')) &&
+          !plan.any((step) => step.contains('TEMP B-TREE')),
+    );
+    final left = [for (final entry in await db.getOutboxEntries()) entry.opId];
+    final meta =
+        (await db
+                .customSelect('SELECT COUNT(*) AS n FROM sync_outbox_meta')
+                .getSingle())
+            .read<int>('n');
+    final labelsLeft = left.where((id) => id.contains('-labels-')).toList();
+    final todosLeft = left.where((id) => id.contains('-$_kind-')).length;
+
+    final evidence =
+        'Queued: 3 old label edits, 3 old todo edits, 1 newer label edit. '
+        'purgeOlderThan(kinds: {labels}) gave up $purged, in '
+        '${probe.transactions} transaction(s) of ${deletes.length} '
+        'statement(s), through (kind, ts): $throughKindTs; left: '
+        '${labelsLeft.join(', ')} and $todosLeft todo edit(s); metadata rows '
+        'left $meta.';
+
+    if (purged == 3 &&
+        probe.transactions == 1 &&
+        deletes.length == 2 &&
+        throughKindTs &&
+        _listEquals(labelsLeft, ['probe-labels-new']) &&
+        todosLeft == 3 &&
+        meta == 4) {
+      return ScenarioOutcome.pass(evidence);
+    }
+    return ScenarioOutcome.fail(
+      'Giving up on one kind\'s old edits took the others with it, left its '
+      'metadata behind, or read the whole queue. $evidence',
+    );
+  } finally {
+    await _wipe(db);
+    await db.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// P34
+// ---------------------------------------------------------------------------
+
+/// P34 (QA F11's root cause): a wake names the device that wrote the change.
+/// The demo's backend puts the `X-Device-Id` of the write into its `changed`
+/// frame, and the listener hands it to `onWakeEvent`: this device ("S")
+/// writes a todo, another ("O") writes one a moment later — the first wake
+/// is this device's own and needs no pull, the second is not. The app used
+/// to tell its own writes by comparing versions. Needs the demo's backend:
+/// the one in memory has no WebSocket feed.
+Future<ScenarioOutcome> wakeNamesItsWriter(ScenarioContext ctx) async {
+  final backend = Uri.parse(ctx.backendUrl);
+  const self = 'probe-S';
+  const other = 'probe-O';
+  final frames = <Map<String, Object?>>[];
+  final events = <WakeEvent>[];
+  var caughtUp = false;
+  final channel = WebSocketWakeChannel(
+    url: backend.replace(
+      scheme: backend.scheme == 'https' ? 'wss' : 'ws',
+      path: '/ws',
+    ),
+    parse: (message) {
+      final frame = jsonDecode(message! as String) as Map<String, Object?>;
+      final kind = frame['kind'];
+      if (frame['type'] != 'changed' || kind is! String) return null;
+      frames.add(frame);
+      return WakeMessage(
+        kind,
+        id: frame['id'] as String?,
+        device: frame['device'] as String?,
+      );
+    },
+    authProvider: () async =>
+        WebSocketAuth(query: {'token': ctx.token}, headers: ctx.authorization),
+  );
+  final listener = SocketWakeListener<GeneratedDatabase>.channel(
+    channel: channel,
+    onWakeEvent: (event) async => events.add(event),
+    catchUp: () async => caughtUp = true,
+    debounce: const Duration(milliseconds: 50),
+  );
+
+  Future<void> write(String id, String device) async {
+    final response = await ctx.put(
+      Uri.parse('${ctx.backendUrl}/$_kind/$id'),
+      headers: {
+        ...ctx.authorization,
+        'Content-Type': 'application/json',
+        'X-Device-Id': device,
+      },
+      body: jsonEncode({
+        'id': id,
+        'title': 'Written on $device',
+        'completed': false,
+        'priority': 3,
+      }),
+    );
+    if (response.statusCode >= 300) {
+      throw StateError('writing a todo failed: ${response.statusCode}');
+    }
+  }
+
+  try {
+    await listener.start();
+    final connected = await _until(
+      () => caughtUp && listener.status.value.state == WakeLinkState.connected,
+      timeout: const Duration(seconds: 10),
+    );
+    final mine = 'scenario-${_uuid.v4()}';
+    final theirs = 'scenario-${_uuid.v4()}';
+    await write(mine, self);
+    await _until(() => events.isNotEmpty);
+    await write(theirs, other);
+    await _until(() => events.length >= 2);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+
+    String told(WakeEvent event) =>
+        '${event.kind} ${event.id == mine
+            ? 'mine'
+            : event.id == theirs
+            ? 'theirs'
+            : event.id} by ${event.device}: '
+        '${event.onlyFrom(self) ? 'own write, no pull' : 'pull'}';
+    final evidence =
+        'Connected: $connected. Frames: '
+        '${[for (final frame in frames) '${frame['kind']}/${frame['id'] == mine ? 'mine' : 'theirs'} device ${frame['device']}'].join(', ')}. '
+        'Wake events: ${events.map(told).join(' | ')}.';
+
+    if (connected &&
+        events.length == 2 &&
+        events[0].id == mine &&
+        events[0].onlyFrom(self) &&
+        events[1].id == theirs &&
+        events[1].device == other &&
+        !events[1].onlyFrom(self)) {
+      return ScenarioOutcome.pass(evidence);
+    }
+    return ScenarioOutcome.fail(
+      'A wake did not name the device that wrote the change, so this '
+      'device\'s own write could not be told from another\'s. $evidence',
+    );
+  } finally {
+    await listener.dispose();
+    await channel.dispose();
   }
 }
 

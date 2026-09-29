@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:rxdart/rxdart.dart';
+import 'package:search_engine/src/exceptions.dart';
 import 'package:search_engine/src/internal/engine_drain.dart';
 import 'package:search_engine/src/internal/engine_services.dart';
 import 'package:search_engine/src/internal/engine_state.dart';
@@ -39,7 +40,38 @@ final class EngineQueries {
     final userId = _state.requireUser('search()');
     return _services.transport
         .search(query, userId: userId, kinds: _kindsFor(query))
-        .then(_noticeDamage);
+        .then((results) => _noticeDamage(_simulated(results, userId)));
+  }
+
+  /// `SearchEngine.simulateDamage`.
+  void simulateDamage(String kind) {
+    final userId = _state.requireUser('simulateDamage()');
+    _state.simulatedDamage.add((userId, _registered(kind)));
+  }
+
+  /// [results] with the kinds `simulateDamage` made look damaged for
+  /// [userId] left out and named, as a search leaves out and names a kind
+  /// whose table SQLite finds damaged.
+  SearchResults _simulated(SearchResults results, String userId) {
+    if (results.tooShort || _state.simulatedDamage.isEmpty) return results;
+    final damaged = {
+      for (final kind in _kindsFor(results.query))
+        if (_state.simulatedDamage.contains((userId, kind))) kind,
+    };
+    if (damaged.isEmpty) return results;
+    return SearchResults(
+      query: results.query,
+      groups: [
+        for (final group in results.groups)
+          if (!damaged.contains(group.kind)) group,
+      ],
+      took: results.took,
+      usedFallback: results.usedFallback,
+      failedKinds: {
+        ...results.failedKinds,
+        for (final kind in damaged) kind: SimulatedIndexDamage(kind, userId),
+      },
+    );
   }
 
   /// `SearchEngine.watch`.
@@ -79,7 +111,7 @@ final class EngineQueries {
     final config = _services.config;
     Future<SearchResults> run() => _services.transport
         .search(query, userId: userId, kinds: kinds)
-        .then(_noticeDamage);
+        .then((results) => _noticeDamage(_simulated(results, userId)));
     if (isTooShort(query.text, config.minQueryLength)) {
       return Stream.fromFuture(run());
     }
