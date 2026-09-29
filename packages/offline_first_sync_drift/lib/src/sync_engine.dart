@@ -8,6 +8,7 @@ import 'package:offline_first_sync_drift/src/conflict_resolution.dart';
 import 'package:offline_first_sync_drift/src/exceptions.dart';
 import 'package:offline_first_sync_drift/src/internal/enqueue_push_scheduler.dart';
 import 'package:offline_first_sync_drift/src/internal/event_emitter.dart';
+import 'package:offline_first_sync_drift/src/internal/own_kinds.dart';
 import 'package:offline_first_sync_drift/src/op.dart';
 import 'package:offline_first_sync_drift/src/outbox_entry.dart';
 import 'package:offline_first_sync_drift/src/services/conflict_service.dart';
@@ -116,6 +117,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
     db: _syncDb,
     config: _config,
     push: _pushAfterEnqueue,
+    kinds: kinds,
   );
 
   SyncDatabaseMixin get _syncDb => _db as SyncDatabaseMixin;
@@ -163,6 +165,27 @@ class SyncEngine<DB extends GeneratedDatabase>({
   /// Stream of sync events for monitoring progress and errors.
   Stream<SyncEvent> get events => _events.stream;
 
+  /// The kinds this engine syncs: those of its tables.
+  ///
+  /// They are all it pushes. Another engine on the same database — one with
+  /// a transport of its own for a kind, say — queues its operations in the
+  /// same outbox, and a push of this engine used to take them too: a full
+  /// resync of the session's engine sent the readings of a batch engine as
+  /// plain `PUT /readings/<id>` (QA N17). A push, a full resync, the push
+  /// after a write ([SyncConfig.pushOnEnqueue]), [resumeConflicts] and the
+  /// stuck operations ([getStuckOperations], [retryStuckOperations],
+  /// [dropStuckOperations]) default to these kinds, and naming a kind
+  /// outside them is an [ArgumentError]. The outbox views
+  /// ([getOutboxEntries], [watchOutboxEntries], [watchPendingPushCount],
+  /// [getUnresolvedConflicts]) read the database's outbox — every engine's,
+  /// unless their `kinds` narrow it.
+  late final Set<String> kinds = Set.unmodifiable(_tables.keys);
+
+  /// [requested] when every kind in it is one of [kinds], and [kinds] when
+  /// it is `null`; an [ArgumentError] naming the parameter [name] otherwise.
+  Set<String> _ownKinds(Set<String>? requested, String name) =>
+      ownKindsOf(_tables, requested, name);
+
   /// Service for managing outbox operations.
   OutboxService get outbox => _outboxService;
 
@@ -178,15 +201,20 @@ class SyncEngine<DB extends GeneratedDatabase>({
   /// times (failures that are not its fault, such as no connection, do not
   /// count), so their number is bounded by what failed, not by the size of
   /// the outbox. With [limit], the oldest [limit] of them.
+  ///
+  /// Only this engine's kinds ([SyncEngine.kinds]): another engine's stuck
+  /// operations are that engine's to show, retry or drop.
   Future<List<Op>> getStuckOperations({Set<String>? kinds, int? limit}) =>
       _stuckOperations.getStuck(kinds: kinds, limit: limit);
 
-  /// Gives every stuck operation — of [kinds] when given — a new retry
-  /// budget, so that the next sync sends it again.
+  /// Gives every stuck operation — of [kinds] when given, of this engine's
+  /// kinds otherwise — a new retry budget, so that the next sync sends it
+  /// again.
   Future<void> retryStuckOperations({Set<String>? kinds}) =>
       _stuckOperations.retry(kinds: kinds);
 
-  /// Drops every stuck operation — of [kinds] when given — from the outbox.
+  /// Drops every stuck operation — of [kinds] when given, of this engine's
+  /// kinds otherwise — from the outbox.
   ///
   /// A dropped operation was never applied by the server, but its effect is
   /// still in the local row: the edit that was given up, a row that was
@@ -425,6 +453,9 @@ class SyncEngine<DB extends GeneratedDatabase>({
   ///
   /// [pushKinds] — if specified, push only these entity kinds.
   /// [pullKinds] — if specified, pull only these entity kinds.
+  /// Either way only the engine's own kinds ([SyncEngine.kinds]) — naming
+  /// another is an [ArgumentError], and without them the queued operations
+  /// of another engine on the database are left to that engine.
   ///
   /// [kinds] is a legacy alias that applies the same filter to push and pull.
   /// Use [pushKinds]/[pullKinds] for explicit behavior.
@@ -444,6 +475,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
         'Do not combine legacy "kinds" with "pushKinds"/"pullKinds".',
       );
     }
+    _checkOwnKinds(kinds: kinds, pushKinds: pushKinds, pullKinds: pullKinds);
 
     final targetPushKinds = pushKinds ?? kinds;
     final targetPullKinds = pullKinds ?? kinds;
@@ -467,6 +499,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
         'Do not combine legacy "kinds" with "pushKinds"/"pullKinds".',
       );
     }
+    _checkOwnKinds(kinds: kinds, pushKinds: pushKinds, pullKinds: pullKinds);
     final targetPushKinds = pushKinds ?? kinds;
     final targetPullKinds = pullKinds ?? kinds;
     return _runSync(
@@ -474,6 +507,17 @@ class SyncEngine<DB extends GeneratedDatabase>({
       pullKinds: targetPullKinds,
       trigger: trigger,
     );
+  }
+
+  /// The kinds a caller named are this engine's: see [kinds].
+  void _checkOwnKinds({
+    required Set<String>? kinds,
+    required Set<String>? pushKinds,
+    required Set<String>? pullKinds,
+  }) {
+    if (kinds != null) _ownKinds(kinds, 'kinds');
+    if (pushKinds != null) _ownKinds(pushKinds, 'pushKinds');
+    if (pullKinds != null) _ownKinds(pullKinds, 'pullKinds');
   }
 
   /// Core dispatch: full-resync gate → per-kind incremental.
@@ -763,6 +807,9 @@ class SyncEngine<DB extends GeneratedDatabase>({
         kindsPulled: kindsPulled,
         stuckOpsCount: await _outboxService.countStuck(
           minTryCount: _config.maxOutboxTryCount,
+          // The engine's kinds, not only the run's: another engine's stuck
+          // operations are not this one's to count.
+          kinds: this.kinds,
         ),
         firstError: firstError,
       );
@@ -902,10 +949,15 @@ class SyncEngine<DB extends GeneratedDatabase>({
   /// The push sends everything queued of those kinds, not only the
   /// conflicting operations. Without a connection the conflicts stay as
   /// they were.
+  ///
+  /// Only the conflicts of this engine's kinds ([SyncEngine.kinds]): another
+  /// engine's are that engine's to resume, with its transport and its
+  /// strategy.
   Future<SyncRunResult> resumeConflicts({Set<String>? kinds}) async {
     _checkNotDisposed();
+    final own = _ownKinds(kinds, 'kinds');
     final pending = {
-      for (final conflict in await getUnresolvedConflicts(kinds: kinds))
+      for (final conflict in await getUnresolvedConflicts(kinds: own))
         conflict.kind,
     };
     if (pending.isEmpty) return SyncRunResult.merge(const []);
@@ -1040,7 +1092,9 @@ class SyncEngine<DB extends GeneratedDatabase>({
 
         _resyncRun = run;
         _events.emit(FullResyncStarted(reason));
-        await run.push(null);
+        // This engine's kinds only: another engine's operations in the same
+        // outbox are that engine's to send, with its transport (QA N17).
+        await run.push(allKinds);
 
         // A full resync can be hundreds of requests. Every page it stores
         // moves that kind's cursor, so an interrupted one has not lost
@@ -1172,8 +1226,8 @@ class _Run {
     errors: pushStats.errors,
   );
 
-  /// Pushes the queued operations of [kinds]; `null` means every kind.
-  Future<void> push(Set<String>? kinds) async {
+  /// Pushes the queued operations of [kinds].
+  Future<void> push(Set<String> kinds) async {
     _events.emit(const SyncStarted(SyncPhase.push));
     pushStats = await _pushService.pushAll(kinds: kinds, runId: runId);
     pushed = true;

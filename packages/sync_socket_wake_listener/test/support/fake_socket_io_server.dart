@@ -31,11 +31,17 @@ final class FakeSocketIoClient {
   /// Completes when the client or the server closed the connection.
   Future<void> get done => _socket.done;
 
-  /// Emits `sync:wake` for [kind], asking for an ack when [ackId] is given.
-  void wake(String kind, {int? ackId, String event = 'sync:wake'}) {
+  /// Emits `sync:wake` for [kind], asking for an ack when [ackId] is given;
+  /// [extra] goes into the payload beside the kind.
+  void wake(
+    String kind, {
+    int? ackId,
+    String event = 'sync:wake',
+    Map<String, Object?> extra = const {},
+  }) {
     final args = jsonEncode([
       event,
-      {'kind': kind},
+      {'kind': kind, ...extra},
     ]);
     _send('42${ackId ?? ''}$args');
   }

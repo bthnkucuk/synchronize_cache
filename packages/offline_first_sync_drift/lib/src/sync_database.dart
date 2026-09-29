@@ -16,8 +16,8 @@ import 'package:offline_first_sync_drift/src/tables/sync_data_classes.dart';
 
 /// Callback invoked after a successful, durable outbox enqueue for [kind].
 ///
-/// Used by [SyncEngine] to wire the optional `pushOnEnqueue` debounce. The
-/// callback is fired by [SyncEntityWriter] only after the enclosing local
+/// Used by `SyncEngine` to wire the optional `pushOnEnqueue` debounce. The
+/// callback is fired by `SyncEntityWriter` only after the enclosing local
 /// write/transaction (if any) has committed, so it is safe to schedule
 /// follow-up work that assumes the outbox row is durable.
 typedef OnOutboxCommittedCallback = void Function(String kind);
@@ -42,18 +42,78 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
   TableInfo<Table, SyncOutboxMetaData>? _outboxMetaTable;
   TableInfo<Table, SyncCursorData>? _cursorsTable;
 
-  /// Optional hook invoked by [SyncEntityWriter] after a successful outbox
-  /// enqueue (post-commit). Set by [SyncEngine] when `pushOnEnqueue` is
-  /// enabled; otherwise null. Internal writer paths invoke it via
-  /// [notifyOutboxCommitted]; do not call it from raw `db.enqueue(...)`.
-  OnOutboxCommittedCallback? onOutboxCommitted;
+  /// Who hears of a durable enqueue: [addOutboxCommittedListener].
+  final List<OnOutboxCommittedCallback> _outboxCommittedListeners = [];
 
-  /// Internal: invoked by [SyncEntityWriter] after a durable enqueue. Safe to
-  /// call when no hook is registered.
+  /// What the deprecated [onOutboxCommitted] holds.
+  OnOutboxCommittedCallback? _outboxCommittedHook;
+
+  /// Calls [listener] with the kind of every operation a `SyncEntityWriter`
+  /// queues, once the write that queued it has committed — see
+  /// [OnOutboxCommittedCallback].
+  ///
+  /// Every `SyncEngine` made over this database adds one (its
+  /// `SyncConfig.pushOnEnqueue` push, which follows its own kinds only) and
+  /// removes it when it is disposed, so two engines on one database — the
+  /// session's and one with a transport of its own for a kind, say — each
+  /// push after their own writes. There used to be one hook,
+  /// [onOutboxCommitted], and the engine made last took it over: the first
+  /// one stopped pushing after a write, silently.
+  ///
+  /// Listeners are called in the order they were added; one added twice is
+  /// called twice.
+  void addOutboxCommittedListener(OnOutboxCommittedCallback listener) =>
+      _outboxCommittedListeners.add(listener);
+
+  /// Stops calling [listener] — the one added last, when it was added more
+  /// than once. Nothing happens for a listener that was never added.
+  void removeOutboxCommittedListener(OnOutboxCommittedCallback listener) {
+    final index = _outboxCommittedListeners.lastIndexOf(listener);
+    if (index >= 0) _outboxCommittedListeners.removeAt(index);
+  }
+
+  /// A single hook called after a durable enqueue, besides the listeners of
+  /// [addOutboxCommittedListener] and after them.
+  ///
+  /// Kept for code that set it by hand. `SyncEngine` no longer uses it — it
+  /// adds a listener of its own — so setting it replaces nothing but what
+  /// was set here before, and an engine made afterwards no longer takes it
+  /// over.
+  @Deprecated(
+    'Use addOutboxCommittedListener / removeOutboxCommittedListener: several '
+    'engines and listeners can share one database.',
+  )
+  OnOutboxCommittedCallback? get onOutboxCommitted => _outboxCommittedHook;
+
+  @Deprecated(
+    'Use addOutboxCommittedListener / removeOutboxCommittedListener: several '
+    'engines and listeners can share one database.',
+  )
+  set onOutboxCommitted(OnOutboxCommittedCallback? callback) =>
+      _outboxCommittedHook = callback;
+
+  /// Internal: invoked by `SyncEntityWriter` after a durable enqueue; calls
+  /// every listener, then [onOutboxCommitted]. Safe to call when nobody
+  /// listens.
+  ///
+  /// A listener that throws does not keep the others from hearing of the
+  /// enqueue: every one is called, and the first error is thrown afterwards
+  /// — to the caller of the write, which committed.
   void notifyOutboxCommitted(String kind) {
-    final cb = onOutboxCommitted;
-    if (cb == null) return;
-    cb(kind);
+    (Object, StackTrace)? failed;
+    for (final listener in [
+      ..._outboxCommittedListeners,
+      ?_outboxCommittedHook,
+    ]) {
+      try {
+        listener(kind);
+      } on Object catch (error, stackTrace) {
+        failed ??= (error, stackTrace);
+      }
+    }
+    if (failed case (final error, final stackTrace)) {
+      Error.throwWithStackTrace(error, stackTrace);
+    }
   }
 
   /// Get outbox table.
@@ -427,7 +487,17 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     if (hasKindsFilter) {
       final kindList = kinds.toList()..sort();
       final placeholders = List.filled(kindList.length, '?').join(', ');
-      whereParts.add('${TableColumns.kind} IN ($placeholders)');
+      // One kind is found through `(kind, ts)`, already in order. Several
+      // are not: SQLite would look each of them up there and then sort every
+      // operation of those kinds to hand out the first page — on every page
+      // of a push. The unary `+` keeps `kind` from being taken from an index,
+      // so they are read along `(ts)` in order instead, and the page ends
+      // the walk: what a push of every kind did before the engine named its
+      // own (a full resync).
+      final column = kindList.length == 1
+          ? TableColumns.kind
+          : '+${TableColumns.kind}';
+      whereParts.add('$column IN ($placeholders)');
       variables.addAll(kindList.map(Variable.withString));
     }
 
@@ -1248,15 +1318,33 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
   ///
   /// The metadata of the deleted operations goes with them; it used to stay
   /// behind in `sync_outbox_meta`.
-  Future<int> purgeOutboxOlderThan(DateTime threshold) async {
+  ///
+  /// With [kinds], only the operations of those kinds go — one kind's edits
+  /// given up while the others wait, which took a `getOutboxEntries(kinds:)`
+  /// and an [ackOutbox] of what it found; an empty set purges nothing.
+  /// Without, every kind's — another engine's on this database too.
+  Future<int> purgeOutboxOlderThan(
+    DateTime threshold, {
+    Set<String>? kinds,
+  }) async {
+    if (kinds != null && kinds.isEmpty) return 0;
     final th = threshold.toUtc().millisecondsSinceEpoch;
+    final kindList = kinds?.toList()?..sort();
+    final where =
+        '${TableColumns.ts} <= ?'
+        '${kindList == null ? '' : ' AND ${TableColumns.kind} IN '
+                  '(${List.filled(kindList.length, '?').join(', ')})'}';
+    final variables = [
+      Variable.withInt(th),
+      ...?kindList?.map(Variable.withString),
+    ];
     return transaction(() async {
       try {
         await customUpdate(
           'DELETE FROM ${TableNames.syncOutboxMeta} '
           'WHERE ${TableColumns.opId} IN (SELECT ${TableColumns.opId} '
-          'FROM ${TableNames.syncOutbox} WHERE ${TableColumns.ts} <= ?)',
-          variables: [Variable.withInt(th)],
+          'FROM ${TableNames.syncOutbox} WHERE $where)',
+          variables: variables,
           updates: {_outboxMeta},
           updateKind: UpdateKind.delete,
         );
@@ -1264,8 +1352,8 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
         // Metadata is optional.
       }
       return customUpdate(
-        'DELETE FROM ${TableNames.syncOutbox} WHERE ${TableColumns.ts} <= ?',
-        variables: [Variable.withInt(th)],
+        'DELETE FROM ${TableNames.syncOutbox} WHERE $where',
+        variables: variables,
         updates: {_outbox},
         updateKind: UpdateKind.delete,
       );

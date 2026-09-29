@@ -174,8 +174,10 @@ await engine.sync(pullKinds: {'todos', 'projects'});
 await engine.sync(pullKinds: const {});
 ```
 
-`null` means every kind, an empty set none. The deprecated `kinds` applies the
-same filter to both phases.
+`null` means every kind of the engine (`engine.kinds`, the kinds of its
+tables), an empty set none. Naming a kind the engine has no table for is an
+`ArgumentError` — see [Several Engines on One Database](#several-engines-on-one-database).
+The deprecated `kinds` applies the same filter to both phases.
 
 **`trigger`** says what started the run: `manual` (the default), `auto`
 (the timer of `startAuto`), `enqueue` (the debounced push after a write,
@@ -344,6 +346,48 @@ says when the next one is. A run that gets through drops the retry; so does a
 failure a retry does not fix — the server turned an operation down (it counts
 against its retry budget, see below), or a conflict waits for a decision.
 
+The push after a write follows the engine's own kinds: the engine listens to
+what `SyncWriter` queues (`SyncDatabaseMixin.addOutboxCommittedListener`) and
+schedules a push only for a kind it has a table for. `db.onOutboxCommitted`,
+the single hook it used before, is deprecated: every engine made over a
+database took it over, and the engine made first stopped pushing after a
+write, silently.
+
+### Several Engines on One Database
+
+An engine sends **its own kinds**: those of its tables, `engine.kinds`. A
+second engine on the same database — one kind with a transport of its own,
+such as a batch transport for many small rows — queues its operations in the
+same outbox, and each engine leaves the other's alone:
+
+- `sync()` and `syncRun()` push and pull the engine's kinds; `pushKinds`,
+  `pullKinds` and the deprecated `kinds` may only name them — another kind is
+  an `ArgumentError`, not a filter that matches nothing.
+- A full resync pushes the engine's kinds. It used to push every operation in
+  the outbox: the docs app's session engine sent the readings of its batch
+  engine as plain `PUT /readings/<id>`, which the server refused (QA N17).
+- The push after a write (`pushOnEnqueue`) and the retries it schedules are
+  the engine's kinds only; each engine listens to the database on its own and
+  stops when it is disposed, so making the second engine takes nothing from
+  the first.
+- `resumeConflicts()`, `getStuckOperations()`, `retryStuckOperations()` and
+  `dropStuckOperations()` act on the engine's kinds — dropping another
+  engine's stuck operations used to acknowledge them without restoring their
+  rows, since this engine has no table for them — and so do
+  `PushService.pushAll` and the run's `stuckOpsCount`.
+- The views of the outbox — `getOutboxEntries`, `watchOutboxEntries`,
+  `watchPendingPushCount`, `getUnresolvedConflicts` — read the database's
+  outbox: every engine's operations, unless `kinds` narrows them.
+  `SyncCoordinator(pushOnOutboxChanges: true)` follows the engine's kinds.
+
+What the engines share is the database's bookkeeping of a **full resync**:
+the time of the last one and the mark of one under way are rows of
+`sync_cursors`, not of an engine. A second engine that pulls would run into
+the first one's gate — and its full resync of one kind would stand for the
+whole database. Give it work that only pushes (`sync(pullKinds: const {})`)
+and leave the pulls, and the resyncs, to one engine; or keep the kinds in
+separate databases (see [Troubleshooting §10](./troubleshooting.md)).
+
 ---
 
 ## Full Resync
@@ -362,6 +406,10 @@ operations and the first error — instead of the stats alone.
 > **Important:** `fullResync()` does **not accept** a `kinds` parameter — it always resynchronizes **all** registered tables. For selective sync, use `sync(pushKinds: {'todos'}, pullKinds: {'todos'})`.
 
 ### The `clearData` Parameter
+
+The push that starts it sends the engine's own kinds — another engine's
+operations on the same database stay queued for it (see
+[Several Engines on One Database](#several-engines-on-one-database)).
 
 - **`false` (default)** — Cursors are reset, but local data remains. Pull applies data on top of existing data via `insertOrReplace`. This is the safe mode that does not lose data.
 
@@ -382,7 +430,7 @@ fullResync()
   │
   ├─ FullResyncStarted(reason: manual | scheduled)
   │
-  ├─ PUSH: send all operations from outbox
+  ├─ PUSH: send the operations of the engine's kinds from the outbox
   │   (to avoid losing local changes)
   │
   ├─ one transaction: cursorService.resetAll(allKinds),
@@ -594,13 +642,13 @@ await engine.outbox.ack(ops.map((op) => op.opId));
 
 If an empty list is passed, the method returns immediately without accessing the DB.
 
-### `purgeOlderThan(DateTime threshold)` — Purge Old Operations
+### `purgeOlderThan(DateTime threshold, {Set<String>? kinds})` — Purge Old Operations
 
 ```dart
-Future<int> purgeOlderThan(DateTime threshold)
+Future<int> purgeOlderThan(DateTime threshold, {Set<String>? kinds})
 ```
 
-Deletes all operations from the outbox with `ts <= threshold`, sent or not. Returns the number of deleted rows.
+Deletes all operations from the outbox with `ts <= threshold`, sent or not — of `kinds` when given, of every kind otherwise (every engine's on the database: `engine.outbox` is the database's outbox). Their metadata goes with them. Returns the number of deleted rows.
 
 The outbox holds only what has not reached the server yet, so this gives up on those edits: the local rows keep them and look synced, with nothing left to say otherwise. It is not routine cleanup — a queue that has been growing for a week holds a week of changes. To get rid of operations that keep failing, use `dropStuckOperations()`, which puts the rows back the way the server has them.
 
@@ -610,6 +658,12 @@ final deleted = await engine.outbox.purgeOlderThan(
   DateTime.now().subtract(Duration(days: 30)),
 );
 print('Dropped $deleted unsent operations');
+
+// Give up on one kind's old edits; the others keep waiting
+await engine.outbox.purgeOlderThan(
+  DateTime.now().subtract(Duration(minutes: 1)),
+  kinds: {'labels'},
+);
 ```
 
 ### `hasOperations()` — Check for Pending Operations

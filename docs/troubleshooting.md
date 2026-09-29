@@ -235,14 +235,16 @@ final todoEngine = SyncEngine(db: todoDb, transport: todoTransport, tables: [tod
 final chatEngine = SyncEngine(db: chatDb, transport: chatTransport, tables: [msgTable]);
 ```
 
-For a single DB with different servers — use one SyncEngine with a custom `TransportAdapter` that routes requests by `kind`.
+For a single DB with different servers — use one SyncEngine with a custom `TransportAdapter` that routes requests by `kind`, or one engine per group of kinds, each with its transport: an engine sends only the kinds of its tables, and each pushes after its own writes. The full-resync bookkeeping is the database's, so let one of them pull — see [Several Engines on One Database](./sync-engine.md#several-engines-on-one-database).
 
 ---
 
 ## 11. Two Engines on One Database (Web Tabs, Isolates)
 
-§10 is about separate databases. One database with **two engines** is what
-you get, often without meaning to, when:
+§10 is about separate databases. One database with **two engines for the
+same kinds** is what you get, often without meaning to, when (engines for
+different kinds are another matter: each sends only its own — see
+[Several Engines on One Database](./sync-engine.md#several-engines-on-one-database)):
 
 - **the app is open in two browser tabs.** With drift's shared-worker storage
   both tabs use the same database, but each tab builds its own `SyncEngine`

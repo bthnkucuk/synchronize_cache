@@ -55,12 +55,15 @@ final class EngineMaintenance {
   Future<void> optimize({Set<String>? kinds}) =>
       _services.transport.optimize(kinds ?? _requireKinds());
 
-  /// `SearchEngine.verify`.
+  /// `SearchEngine.verify`: SQLite's check, and the kinds `simulateDamage`
+  /// made look damaged — whose simulation ends here.
   Future<Set<String>> verify({Set<String>? kinds}) async {
-    final broken = await _services.transport.verify(
-      kinds ?? _requireKinds(),
-      userId: _state.requireUser('verify()'),
-    );
+    final wanted = kinds ?? _requireKinds();
+    final userId = _state.requireUser('verify()');
+    final broken = {
+      ...await _services.transport.verify(wanted, userId: userId),
+      ..._state.takeSimulatedDamage(userId, wanted),
+    };
     if (broken.isNotEmpty) await rebuild(kinds: broken);
     return broken;
   }

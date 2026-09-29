@@ -137,16 +137,22 @@ void main() {
     group('purgeOlderThan', () {
       test('returns deleted row count from db', () async {
         final threshold = DateTime.utc(2024, 6, 1);
-        when(() => db.purgeOutboxOlderThan(any())).thenAnswer((_) async => 7);
+        when(() => db.purgeOutboxOlderThan(any(), kinds: any(named: 'kinds')))
+            .thenAnswer((_) async => 7);
 
         final n = await service.purgeOlderThan(threshold);
+        final m = await service.purgeOlderThan(threshold, kinds: {'a'});
 
         expect(n, 7);
+        expect(m, 7);
         verify(() => db.purgeOutboxOlderThan(threshold)).called(1);
+        verify(() => db.purgeOutboxOlderThan(threshold, kinds: {'a'}))
+            .called(1);
       });
 
       test('wraps db error in DatabaseException', () async {
-        when(() => db.purgeOutboxOlderThan(any())).thenThrow(Exception('x'));
+        when(() => db.purgeOutboxOlderThan(any(), kinds: any(named: 'kinds')))
+            .thenThrow(Exception('x'));
 
         expect(
           () => service.purgeOlderThan(DateTime.utc(2024)),

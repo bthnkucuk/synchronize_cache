@@ -7,7 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- **An engine acts on its own kinds only, and naming another is an
+  `ArgumentError`.** `sync()` / `syncRun()` with a `pushKinds`, `pullKinds`
+  or legacy `kinds` that names a kind the engine has no table for used to run
+  it — a pull of nothing, and a push that took that kind's operations and
+  sent them with this engine's transport; now it throws. So do
+  `PushService.pushAll(kinds:)`, `resumeConflicts(kinds:)` and
+  `getStuckOperations` / `retryStuckOperations` / `dropStuckOperations(kinds:)`
+  for such a kind. Without `kinds` they act on the engine's own kinds
+  (`SyncEngine.kinds`) instead of on everything queued; see "Fixed" for why.
+  An app that syncs one engine per database sees no difference.
+
 ### Added
+
+- `SyncEngine.kinds`: the kinds of the engine's tables — what it syncs, and
+  all it pushes.
+- `OutboxService.purgeOlderThan(threshold, kinds:)` and
+  `SyncDatabaseMixin.purgeOutboxOlderThan(threshold, kinds:)`: one kind's old
+  operations given up alone (with their metadata), in one statement pair,
+  through `(kind, ts)`. It took `getOutboxEntries(kinds:)` and an `ackOutbox`
+  of what came back (the docs app's W9). Without `kinds`, every kind, as
+  before.
+- `SyncConfig.stampFields`, `ConflictResolvedEvent.alreadyOnServer` and
+  `ConflictResolutionResult.alreadyOnServer`: see "Fixed" — a conflict with
+  nothing to decide settles itself.
+- `SyncDatabaseMixin.addOutboxCommittedListener` /
+  `removeOutboxCommittedListener`: every listener hears of every operation
+  a `SyncWriter` queues, after the commit, in the order they were added; one
+  that throws does not keep the others from hearing (its error reaches the
+  writer afterwards). Every engine adds one for `SyncConfig.pushOnEnqueue`
+  and removes it on `dispose()`.
 
 - **`SyncErrorEvent.runId` and `SyncErrorEvent.kind`.** A run that fails
   ends with a `SyncErrorEvent` instead of a `SyncCompleted`, and it had no
@@ -239,6 +270,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A conflict with nothing to decide settles itself** (QA N22). Two
+  windows of the docs app set a todo "done: no"; the second push met a `409`
+  and the conflict dialog asked, with nothing different anywhere. Now, before
+  the strategy or the resolver is asked: an edit every field of which it
+  changed (`changedFields`; every field of its row when it names none, apart
+  from `SyncConfig.stampFields`) holds the same value on the server, and a
+  delete of a row that is a tombstone there, are acknowledged with nothing
+  sent, and the row becomes the server's — with what the other device
+  changed besides. `ConflictResolvedEvent(resolution: AcceptServer(),
+  alreadyOnServer: true)`; the run counts the conflict as resolved. The
+  version, `created_at` and the id never count as a difference. A field the
+  edit changed that differs on the server, and an edit of a row deleted
+  there, are asked about as before. `autoPreserve` no longer merges such a
+  conflict and forces the identical row; `clientWins` no longer forces a
+  second delete of a tombstone.
+- **Two engines on one database each send their own operations** (QA N17,
+  the labs round). The outbox is the database's, and an engine took what it
+  found there: the full resync of the docs app's session engine pushed every
+  queued operation, so the readings its batch engine had queued went out as
+  plain `PUT /readings/<id>` (400 ×2) inside "Sync — full resync". The full
+  resync, `sync()`, the push after a write and its retries,
+  `resumeConflicts()`, the stuck operations and `PushService.pushAll` now
+  work on the engine's kinds; the run's `stuckOpsCount` counts them. A full
+  resync of several kinds still reads the outbox along `(ts)` without a
+  sort (`kind` is kept off the index for more than one kind).
+- **The engine made second no longer takes the first one's push after a
+  write.** `SyncDatabaseMixin.onOutboxCommitted` was one hook, and every
+  engine set it: made over the same database, the second engine silently
+  replaced the first one's `pushOnEnqueue` — and scheduled pushes for its
+  kinds as well. Each engine now listens on its own
+  (`addOutboxCommittedListener`), follows its own kinds, and removes only
+  its listener on `dispose()`. `SyncCoordinator(pushOnOutboxChanges: true)`
+  watches the pending count of its engine's kinds.
 - **A request that meets a full resync is no longer dropped** (QA WK-3). A
   `sync()` during a full resync — a wake from the server, the push
   `pushOnEnqueue` debounces after a write — joined the resync and got its
@@ -366,6 +430,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   vanished from the merged list whenever the server list held one. A null id
   identifies nothing: the item is now compared by value, like an item without
   an id.
+
+### Deprecated
+
+- `SyncDatabaseMixin.onOutboxCommitted`: use `addOutboxCommittedListener` /
+  `removeOutboxCommittedListener`. The field is kept as a single hook of its
+  own, called after the listeners; no engine sets it any more, so an engine
+  made afterwards no longer replaces it.
 
 ### Changed
 

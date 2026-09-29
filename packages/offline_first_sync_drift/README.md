@@ -142,6 +142,11 @@ await engine.sync(
 );
 ```
 
+An engine syncs the kinds of its tables (`engine.kinds`) and nothing else:
+its pushes, its full resync and its push after a write leave the operations
+another engine queued in the same database to that engine, and a filter that
+names a kind it has no table for is an `ArgumentError`.
+
 Edits of one row that no push has taken yet are one operation: toggling
 something twice is one request, not two (`SyncWriter(coalesce: false)` keeps
 one per write). `writeAndEnqueueOp` takes an `Op` you built yourself, with
@@ -184,6 +189,11 @@ final engine = SyncEngine(
   ),
 );
 ```
+
+A conflict with nothing to decide settles itself, whatever the strategy:
+when every field the operation changed already holds the same value on the
+server (both devices made the same edit), or both deleted the row, nothing
+is sent and nobody is asked (`ConflictResolvedEvent.alreadyOnServer`).
 
 A `Conflict` says whether it is a delete (`isDelete`) and whether the
 server's row is a tombstone (`isServerDeleted`). A conflict that waits for a

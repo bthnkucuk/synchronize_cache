@@ -5,21 +5,95 @@ import 'package:meta/meta.dart';
 /// A wake is a hint, never data: the listener answers it with a normal pull,
 /// so paging, tombstones and conflicts keep going through the one code path
 /// that knows about them.
+///
+/// What else the server said about the change travels with it, for an app
+/// that looks ([WakeEvent], `SocketWakeListener(onWakeEvent:)`): the record
+/// ([id]) and the device that wrote it ([device]) — how an app knows the
+/// wake of its own write.
 @immutable
 final class WakeMessage {
-  const WakeMessage(this.kind);
+  const WakeMessage(this.kind, {this.id, this.device});
 
   /// The kind to pull, as the engine's tables name it (`todos`).
   final String kind;
 
-  @override
-  bool operator ==(Object other) => other is WakeMessage && other.kind == kind;
+  /// The record that changed, when the server said.
+  final String? id;
+
+  /// The device that wrote the change, when the server said — the example
+  /// backend names the `X-Device-Id` of the request that stored it.
+  final String? device;
 
   @override
-  int get hashCode => kind.hashCode;
+  bool operator ==(Object other) =>
+      other is WakeMessage &&
+      other.kind == kind &&
+      other.id == id &&
+      other.device == device;
 
   @override
-  String toString() => 'WakeMessage($kind)';
+  int get hashCode => Object.hash(kind, id, device);
+
+  @override
+  String toString() => [
+    'WakeMessage($kind',
+    if (id != null) ', id: $id',
+    if (device != null) ', device: $device',
+    ')',
+  ].join();
+}
+
+/// What a run of one kind was woken by: the wakes of [kind] that arrived
+/// since its last run, collected for the listener's debounce — what
+/// `SocketWakeListener(onWakeEvent:)` is handed.
+///
+/// An app skips the wake of its own write by it: when every wake names
+/// this device as the writer ([onlyFrom]), nothing changed elsewhere.
+@immutable
+final class WakeEvent {
+  const WakeEvent(this.kind, [this.messages = const []]);
+
+  /// The kind to pull.
+  final String kind;
+
+  /// The wakes, in the order they arrived — several for a burst, none for a
+  /// wake from elsewhere (`SocketWakeListener.wake`).
+  final List<WakeMessage> messages;
+
+  /// The record that changed, when every wake names the same one.
+  String? get id => _same((message) => message.id);
+
+  /// The device that wrote the change, when every wake names the same one.
+  String? get device => _same((message) => message.device);
+
+  /// Whether every wake names [device] as the writer — the wake of this
+  /// device's own write, and nothing else. False without wakes: a wake that
+  /// says nothing may be anybody's.
+  bool onlyFrom(String device) =>
+      messages.isNotEmpty &&
+      messages.every((message) => message.device == device);
+
+  String? _same(String? Function(WakeMessage message) field) {
+    if (messages.isEmpty) return null;
+    final first = field(messages.first);
+    return messages.every((message) => field(message) == first) ? first : null;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is WakeEvent &&
+      other.kind == kind &&
+      other.messages.length == messages.length &&
+      [
+        for (var i = 0; i < messages.length; i++)
+          other.messages[i] == messages[i],
+      ].every((same) => same);
+
+  @override
+  int get hashCode => Object.hash(kind, Object.hashAll(messages));
+
+  @override
+  String toString() => 'WakeEvent($kind, ${messages.length} wake(s))';
 }
 
 /// Turns one message from the server into a wake: `null` for a message that

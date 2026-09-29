@@ -64,14 +64,18 @@ class ChangeHub {
   ///
   /// Wired to `SyncRepository.onChanged`, so it covers every write the
   /// server applies: client pushes, deletes and the `/simulate/*` endpoints.
-  /// The sender gets the frame back as well — the app cannot tell whose
-  /// write it was, so it debounces and pulls; a pull of its own change is
-  /// harmless. The frame still names the user, for an app that checks.
+  /// The sender gets the frame back as well. The frame names the user, for
+  /// an app that checks, and — when the write said which device it came
+  /// from ([device]: the stored version's `device_id`, which the request's
+  /// `X-Device-Id` sets) — the device: an app skips the frames of its own
+  /// writes by that, instead of comparing versions to guess (QA F11). A
+  /// frame without a device is one nobody said the device of.
   void recordChanged({
     required String kind,
     required String id,
     required String userId,
     required DateTime at,
+    String? device,
   }) {
     _send(
       userId,
@@ -81,6 +85,7 @@ class ChangeHub {
         'userId': userId,
         'id': id,
         'at': at.toUtc().toIso8601String(),
+        'device': ?device,
       }),
     );
   }

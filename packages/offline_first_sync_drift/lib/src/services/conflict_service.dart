@@ -20,7 +20,13 @@ final class ConflictResolutionResult {
     this.resultData,
     this.serverData,
     this.resolution,
+    this.alreadyOnServer = false,
   });
+
+  /// Whether the conflict settled itself because the server had what the
+  /// operation would send already — see
+  /// [ConflictResolvedEvent.alreadyOnServer].
+  final bool alreadyOnServer;
 
   /// Whether the conflict was resolved.
   final bool resolved;
@@ -89,6 +95,14 @@ class ConflictService<DB extends GeneratedDatabase> {
 
     _events.emit(ConflictDetectedEvent(conflict: conflict, strategy: strategy));
 
+    // Nothing to decide when the server has what this operation would send:
+    // two devices made the same edit (QA N22 — two windows set a todo "done:
+    // no", and the dialog asked with nothing changed anywhere), or deleted
+    // the same row. Whatever the strategy, the outcome is the server's row.
+    if (_alreadyOnServer(op, conflict)) {
+      return _settleAlreadyOnServer(op, conflict);
+    }
+
     // A delete carries no local data, so there is nothing to merge: the only
     // choices are to delete anyway or to keep what the other side wrote. The
     // merging strategies exist to lose nothing, so the edit survives and the
@@ -101,6 +115,73 @@ class ConflictService<DB extends GeneratedDatabase> {
         : await _determineResolution(conflict, strategy, tableConfig);
 
     return _applyResolution(op, conflict, resolution, runId: runId);
+  }
+
+  /// The fields of a row that are the sync's own rather than the record's:
+  /// which row it is and which version — [SyncConfig.stampFields] adds the
+  /// app's own stamps (the device that wrote it, say).
+  static const _versionFields = {
+    ...SyncFields.idFields,
+    SyncFields.updatedAt,
+    SyncFields.updatedAtSnake,
+    SyncFields.createdAt,
+    SyncFields.createdAtSnake,
+  };
+
+  /// Whether the server has what [op] would send already: a delete of a row
+  /// that is a tombstone there, or an upsert of a row that is not, every
+  /// field of which it changed — every field of its row, when it names none
+  /// — holding the same value there, the version and the stamps apart.
+  ///
+  /// A field the server changed and the operation did not is no reason to
+  /// ask: the operation has nothing to say about it, and the server's value
+  /// is what a pull would bring. What cannot be told apart is a field both
+  /// changed to different values — without the version the operation was
+  /// based on, "the server changed it" and "only this device did" look the
+  /// same — so any field the operation changed that differs is a conflict,
+  /// as before.
+  bool _alreadyOnServer(Op op, Conflict conflict) {
+    if (op is DeleteOp) return conflict.isServerDeleted;
+    // Edited here, deleted there: a question whatever the fields say.
+    if (conflict.isServerDeleted) return false;
+    final local = conflict.localData;
+    final server = conflict.serverData;
+    for (final field in conflict.changedFields ?? local.keys) {
+      if (_versionFields.contains(field) ||
+          _config.stampFields.contains(field)) {
+        continue;
+      }
+      if (!ConflictUtils.sameValue(field, local[field], server[field])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Settles a conflict [_alreadyOnServer] found nothing to decide in: the
+  /// row becomes the server's — unless newer operations of it are queued,
+  /// which carry the server's row from now on (the push re-bases them) —
+  /// and nothing is sent.
+  Future<ConflictResolutionResult> _settleAlreadyOnServer(
+    Op op,
+    Conflict conflict,
+  ) async {
+    await _writeServerRow(op, conflict.serverData);
+    _events.emit(
+      ConflictResolvedEvent(
+        conflict: conflict,
+        resolution: const AcceptServer(),
+        resultData: conflict.serverData,
+        alreadyOnServer: true,
+      ),
+    );
+    return ConflictResolutionResult(
+      resolved: true,
+      resultData: conflict.serverData,
+      serverData: conflict.serverData,
+      resolution: const AcceptServer(),
+      alreadyOnServer: true,
+    );
   }
 
   bool _merges(ConflictStrategy strategy) =>

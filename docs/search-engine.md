@@ -246,6 +246,50 @@ Other users' documents live in tables of their own and are not touched; an
 interrupted rebuild of theirs is abandoned at the next `start()`, their live
 table answering on.
 
+### Damage, and wiping a database
+
+A damaged index table is **its user's problem, and nobody else's.** The
+tables are one per kind and user, and a user's `start()`, `clear()`, passes
+and searches touch their own tables and the shared ones only: `start()` makes
+sure every user's table exists but writes into none that is there already,
+and `optimize()` passes over a table SQLite finds damaged. (They used to
+write a setting into every user's table at every `start()` and `clear()`, so
+one damaged table stopped everybody — QA N1: a Search lab scenario emptied
+the shadow tables of *every* user's notes index with a `LIKE`, and every
+scenario after it failed with `fts5: corruption found reading blob 10`.) The
+damaged table waits for its user: their first search names the kind, and the
+pass it wakes builds it again. `verify()` checks the signed-in user's tables
+(FTS5's `integrity-check`) and rebuilds what fails it; `rebuild({kinds})`
+builds a kind again beside a damaged table without asking.
+
+`simulateDamage(kind)` makes the signed-in user's index of a kind **behave**
+as damaged — left out of searches and named in `failedKinds` (with a
+`SimulatedIndexDamage`), reported once, found damaged by the next pass or by
+`verify()` and built again, which ends it — without touching a table. It is
+there for labs and tests that show what an app does with a damaged kind:
+damage made for real by deleting a shadow table's rows is easy to aim at the
+wrong table.
+
+**Wiping a database that holds the index.** The documents live in FTS5 tables
+(`global_search__<kind>__<user>__g<n>`) and FTS5 keeps each one's index in
+shadow tables beside it (`…_data`, `…_idx`, `…_content`, `…_docsize`,
+`…_config`). What a wipe may do:
+
+- **The app's own rows:** delete them as you like. The triggers queue every
+  delete, and the next pass takes the documents out (inside
+  `withoutIndexing` a wipe of 50,000 rows is one pass afterwards).
+- **One user's index:** `clear(userId:)` — their tables are dropped with
+  their shadow tables, their queue rows and state go; `clear(userId: '')`
+  for the shared documents. It works on an engine that was never started.
+- **The whole index:** `resetSearchSchema(m)` in a migration, or delete the
+  database file. The next `start()` builds everything again from the rows.
+- **Never** delete the rows of a shadow table, or of one of the engine's own
+  tables (`search_lookup`, `search_index`, `search_queue`, `search_state`)
+  without the others: emptied behind SQLite's back a shadow table *is* a
+  damaged index (`database disk image is malformed` from then on), and a
+  document table whose `search_lookup` rows are gone still matches documents
+  that no hit can be built for — the totals count them, the pages do not.
+
 `clear(userId:)` removes one user's documents, queue rows and state (a sign-out
 that wipes the account, or the hand-off from an anonymous user to a real one).
 The documents go as tables, so it costs the same for a million as for ten.
@@ -326,11 +370,12 @@ for (final group in results.groups) {
 - **A damaged kind is left out, not fatal.** When SQLite finds the index
   table of a kind damaged (`database disk image is malformed`), a search
   answers with the other kinds and names the damaged one in
-  `SearchResults.failedKinds`, with the error. The engine reports it once per
-  sign-in, as `IndexingErrorEvent(…, kind:)`, and wakes a pass, which checks
-  the kind as `verify()` does and builds it again beside the damaged table;
-  until the swap, searches keep leaving it out. Any other error still fails
-  the search.
+  `SearchResults.failedKinds`, with the error. The engine reports it once,
+  as `IndexingErrorEvent(…, kind:)`, and wakes a pass, which checks the kind
+  as `verify()` does and builds it again beside the damaged table; until the
+  swap, searches keep leaving it out. Once swapped in the kind is sound, and
+  a later damage is reported and repaired again. Any other error still fails
+  the search. See [Damage, and wiping a database](#damage-and-wiping-a-database).
 - **A search is never caught by a rebuild.** Each kind resolves which
   generation is live and reads it inside one transaction, and the swap is a
   transaction too, so a search runs entirely before it or entirely after it —

@@ -79,6 +79,38 @@ void main() {
       }
     });
 
+    // QA round 3 (F11's root cause): the app could not tell its own write
+    // from another device's, and compared versions to find out.
+    test('the frame names the device that wrote the change, when one '
+        'said', () {
+      final frames = connect();
+
+      hub
+        ..recordChanged(
+          kind: 'todos',
+          id: 'todo-1',
+          userId: 'alice',
+          at: DateTime.utc(2026, 9, 29),
+          device: 'B',
+        )
+        ..recordChanged(
+          kind: 'todos',
+          id: 'todo-2',
+          userId: 'alice',
+          at: DateTime.utc(2026, 9, 29),
+        );
+
+      expect(decode(frames[0]), {
+        'type': 'changed',
+        'kind': 'todos',
+        'userId': 'alice',
+        'id': 'todo-1',
+        'at': '2026-09-29T00:00:00.000Z',
+        'device': 'B',
+      });
+      expect(decode(frames[1]).containsKey('device'), isFalse);
+    });
+
     test('the timestamp is always UTC with a Z', () {
       final frames = connect();
 
@@ -205,6 +237,47 @@ void main() {
       expect(bobs.map((f) => (decode(f)['userId'], decode(f)['id'])), [
         ('bob', 'todo-b'),
       ]);
+    });
+
+    test("the frame's device is the one the stored version names: the "
+        "writer's, or for a tombstone the deleter's", () {
+      final frames = <String>[];
+      hub.add('alice', frames.add);
+      TodoRepository(onChanged: hub.recordChanged)
+        ..create(
+          Todo(
+            id: 'todo-1',
+            userId: 'alice',
+            title: 'Created on A',
+            updatedAt: DateTime.utc(2026),
+            deviceId: 'A',
+          ),
+        )
+        ..update(
+          'todo-1',
+          Todo(
+            id: 'todo-1',
+            userId: 'alice',
+            title: 'Edited on B',
+            updatedAt: DateTime.utc(2026, 2),
+            deviceId: 'B',
+          ),
+          forceUpdate: true,
+        )
+        ..delete('todo-1', userId: 'alice', forceDelete: true, deviceId: 'C')
+        ..create(
+          Todo(
+            id: 'todo-2',
+            userId: 'alice',
+            title: 'Nobody said',
+            updatedAt: DateTime.utc(2026),
+          ),
+        );
+
+      expect(
+        [for (final frame in frames) decode(frame)['device']],
+        ['A', 'B', 'C', null],
+      );
     });
 
     test('a write that changed nothing is not announced', () {

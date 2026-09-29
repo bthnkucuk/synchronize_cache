@@ -91,6 +91,20 @@ void main() {
       expect(client.uri.path, '/realtime.io/');
     });
 
+    test('the record and the device a wake names reach its message', () async {
+      final channel = open();
+      unawaited(channel.connect());
+      final client = await server.acceptedNumber(1).timeout(_timeout);
+
+      final woken = next<WakeReceived>(channel);
+      client.wake('todos', extra: {'id': 't1', 'device': 'B'});
+
+      expect(
+        (await woken).message,
+        const WakeMessage('todos', id: 't1', device: 'B'),
+      );
+    });
+
     test('a wake sent with an ack arrives and is acknowledged', () async {
       final channel = open();
       unawaited(channel.connect());

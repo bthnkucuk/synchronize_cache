@@ -84,6 +84,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SearchResults.failedKinds` and `IndexingErrorEvent.kind`: the kinds a
   search could not read because SQLite found their index damaged, each
   with its error. See "Fixed".
+- `SearchEngine.simulateDamage(kind)` and `SimulatedIndexDamage`: the
+  signed-in user's index of a kind behaves as damaged — left out of searches
+  and named in `failedKinds`, reported once, found damaged by the next pass
+  or `verify()` and built again, which ends it — without touching a table.
+  For labs and tests that show what an app does with a damaged kind; the
+  docs app's Search lab damaged it for real by emptying FTS5's shadow
+  tables, and its `LIKE` caught every user's (QA N1).
 
 ### Changed
 
@@ -207,6 +214,24 @@ queued rows (native SQLite, medians, both variants in the same test):
 
 ### Fixed
 
+- **One user's damaged index no longer stops everybody** (QA N1). `start()`
+  and `clear()` made sure every user's table existed by writing FTS5's
+  `automerge` setting into each, which reads the table's structure: one
+  damaged table of anybody's made every `start()` and `clear()` of every
+  user fail with `fts5: corruption found reading blob 10` — its own user's
+  too, so the damage could not even be found by a search and repaired.
+  A table that exists is no longer written to (the setting is persistent);
+  `optimize()` passes over a damaged table instead of failing on it; and
+  a table nobody expects any more that cannot be dropped is left for the
+  next start instead of failing this one. The fallback of a drop that
+  fails deletes the table's rows — `'delete-all'`, used until now, is only
+  for contentless tables and always failed on these with "SQL logic
+  error".
+- **A kind damaged again after its repair is repaired again.** The engine
+  remembered for the whole sign-in that a kind had been found damaged, to
+  report it once; a second damage after the repair was neither reported nor
+  repaired until the next `start()`. A kind that is swapped in rebuilt is
+  forgotten.
 - **`stop()` completes on a fake clock.** It awaited the cancel of drift's
   `tableUpdates` subscription, whose future completes in the root zone — a
   zone a fake-async test never runs — so `stop()`, `start()` for another

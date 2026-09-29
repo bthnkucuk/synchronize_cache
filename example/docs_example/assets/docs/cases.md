@@ -276,8 +276,10 @@ to change.
 - **Feature:** the edits that waited unsent too long are dropped from the outbox — the rows keep
   them, the server never gets them. Not routine cleanup: a queue that grew for a week holds a week of
   changes; a change the server keeps refusing is `dropStuckOperations`' (W7).
-- **API:** `OutboxService.purgeOlderThan` (`SyncDatabaseMixin.purgeOutboxOlderThan`) — for every
-  kind; the demo gives up on one kind's alone (`getOutboxEntries` + `ackOutbox`).
+- **API:** `OutboxService.purgeOlderThan(threshold, kinds: {'labels'})`
+  (`SyncDatabaseMixin.purgeOutboxOlderThan`) — one kind's edits alone, every kind's without
+  `kinds`; the demo names each edit in its dialog (`getOutboxEntries(kinds:)`) before it gives
+  them up.
 - **Table / flow:** `labels` (`name`, `colour`, `note`).
 - **Run it:** `/app/tables?table=labels`: an edit that waited a minute, then **Give up on edits older
   than a minute…** — a dialog (`/app/tables/purge`) names each edit that goes; scenario W9.
@@ -672,3 +674,8 @@ and its test goes red once the finding is fixed (P7, P12 and P19 were findings u
 - P27 — a token that expires between two pages of a pull costs one renewal and the refused page again, not the pull.
 - P28 — live updates refused for an expired sign-in (4401) renew it through `onRefused` and reconnect at once (the real backend only).
 - P29 — a wake during a full resync joins it (no pull beside its pages) and pulls its kind once more after it when the resync had pulled that kind already.
+- P30 — two engines on one database (the todos', the readings' batch engine made second) each send their own kinds, right after a write too: the todos' full resync leaves the refused reading queued, no `PUT /readings`.
+- P31 — a damaged search index is its user's: with user A's notes table damaged, user B starts, indexes and searches as usual; A's search names the notes and the next pass builds them again; `simulateDamage` does the same without touching a table.
+- P32 — the same edit on both sides settles itself: a todo ticked on another device and here, on the version before, is a 409 settled without a question and without a forced PUT, the row the server's; different titles are still asked about.
+- P33 — one kind's old edits are given up alone: `purgeOlderThan(kinds: {labels})` takes the old label edits and their metadata in one transaction through `(kind, ts)`, and leaves the todos' and the newer label edit queued.
+- P34 — a wake names the device that wrote the change: this device's write comes back as its own (`WakeEvent.onlyFrom`, no pull), another device's names that device (the real backend only).

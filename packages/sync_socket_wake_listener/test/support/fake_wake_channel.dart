@@ -35,8 +35,10 @@ final class FakeWakeChannel implements WakeChannel {
   /// The server accepted the connection.
   void accept() => _events.add(const WakeChannelConnected());
 
-  /// The server woke [kind].
-  void wake(String kind) => _events.add(WakeReceived(WakeMessage(kind)));
+  /// The server woke [kind] — about the record [id], written by [device],
+  /// when it says.
+  void wake(String kind, {String? id, String? device}) =>
+      _events.add(WakeReceived(WakeMessage(kind, id: id, device: device)));
 
   /// The connection ended. Unless [retrying], the channel is closed now and
   /// only the listener can open it again.

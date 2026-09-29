@@ -6,6 +6,7 @@ import 'package:rxdart/rxdart.dart';
 import 'package:search_engine/src/config.dart';
 import 'package:search_engine/src/internal/fts_index.dart';
 import 'package:search_engine/src/internal/fts_query.dart';
+import 'package:search_engine/src/internal/fts_tables.dart';
 import 'package:search_engine/src/internal/query_folding.dart';
 import 'package:search_engine/src/internal/segments.dart';
 import 'package:search_engine/src/internal/sql_statement.dart';
@@ -209,7 +210,7 @@ final class DriftFtsSearchTransport implements SearchTransport {
         // with it: the kind is left out and named, and the engine repairs
         // it. Anything else — a database that is gone, a statement that is
         // wrong — fails the search, as it always did.
-        if (!_isDamage(error)) rethrow;
+        if (!FtsTables.isDamage(error)) rethrow;
         failedKinds[kind] = error;
         continue;
       }
@@ -343,15 +344,4 @@ final class DriftFtsSearchTransport implements SearchTransport {
 
   Future<List<QueryRow>> _rows(Statement statement) =>
       _db.customSelect(statement.sql, variables: statement.variables).get();
-
-  /// Whether [error] is SQLite saying that what it read is damaged — the
-  /// `SQLITE_CORRUPT` family, FTS5's `corruption found reading blob`
-  /// included.
-  ///
-  /// Told by SQLite's own words for it, which every build uses and which
-  /// survive whatever carried the error here: through an isolate or a web
-  /// worker it comes as the remote error's text, and this package does not
-  /// depend on `sqlite3` to name its exception type.
-  static bool _isDamage(Object error) =>
-      '$error'.contains('database disk image is malformed');
 }

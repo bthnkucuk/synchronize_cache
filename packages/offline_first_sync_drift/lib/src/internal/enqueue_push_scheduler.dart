@@ -6,19 +6,25 @@ import 'package:offline_first_sync_drift/src/sync_database.dart';
 /// Debounced per-kind pushes after local writes
 /// ([SyncConfig.pushOnEnqueue]).
 ///
-/// Installs itself as the database's post-commit outbox hook, so every
-/// successful enqueue made through `SyncEntityWriter` schedules a push of
-/// that kind. Rapid successive writes of one kind reset its timer (they
-/// coalesce); different kinds debounce independently.
+/// Listens to the database's post-commit outbox notifications
+/// ([SyncDatabaseMixin.addOutboxCommittedListener]), so every successful
+/// enqueue made through `SyncEntityWriter` of one of [_kinds] — the engine's
+/// own — schedules a push of that kind. Another engine's kinds on the same
+/// database are that engine's to push. Rapid successive writes of one kind
+/// reset its timer (they coalesce); different kinds debounce independently.
 final class EnqueuePushScheduler {
   EnqueuePushScheduler({
     required this._db,
     required this._config,
     required this._push,
-  });
+    required Set<String> kinds,
+  }) : _kinds = Set.unmodifiable(kinds);
 
   final SyncDatabaseMixin _db;
   final SyncConfig _config;
+
+  /// The kinds a write of which schedules a push: the engine's tables'.
+  final Set<String> _kinds;
 
   /// Starts a push of one kind; fire-and-forget.
   final void Function(String kind) _push;
@@ -44,16 +50,16 @@ final class EnqueuePushScheduler {
   /// whatever zone an enqueue happens to run in.
   final Zone _zone = Zone.current;
 
-  /// Stable closure registered as the hook, so that [dispose] can tell
-  /// whether the database still points at this scheduler.
+  /// Stable closure registered as the listener, so that [dispose] removes
+  /// exactly this scheduler's.
   late final OnOutboxCommittedCallback _hook = _schedule;
 
-  /// Installs the hook. With pushes turned off ([enabled]) it does nothing,
-  /// but it stays installed, so that turning them on needs nothing else.
-  void attach() => _db.onOutboxCommitted = _hook;
+  /// Starts listening. With pushes turned off ([enabled]) it does nothing,
+  /// but it stays listening, so that turning them on needs nothing else.
+  void attach() => _db.addOutboxCommittedListener(_hook);
 
   void _schedule(String kind) {
-    if (!_enabled || _disposed) return;
+    if (!_enabled || _disposed || !_kinds.contains(kind)) return;
     _timers[kind]?.cancel();
     // The hook fires inside whatever zone the enqueue ran in — the caller's
     // own drift transaction, when the writer's transaction was nested in it
@@ -70,14 +76,13 @@ final class EnqueuePushScheduler {
     });
   }
 
-  /// Cancels every pending push and detaches the hook, so that a database
-  /// which outlives the engine does not keep a reference to it.
+  /// Cancels every pending push and stops listening, so that a database
+  /// which outlives the engine does not keep a reference to it. The other
+  /// listeners of the database — another engine's — are left as they are.
   void dispose() {
     _disposed = true;
     _cancelTimers();
-    if (identical(_db.onOutboxCommitted, _hook)) {
-      _db.onOutboxCommitted = null;
-    }
+    _db.removeOutboxCommittedListener(_hook);
   }
 
   void _cancelTimers() {
