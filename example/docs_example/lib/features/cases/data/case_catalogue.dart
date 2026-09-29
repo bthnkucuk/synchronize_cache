@@ -8,6 +8,15 @@ enum CaseFamily {
     'What a local write queues, and how it goes',
   ),
   pulling('Pulling', 'Pages, cursors, tombstones, full resyncs'),
+  relations(
+    'Relations',
+    'A parent and its children: a foreign key, a key of two columns, a '
+        'delete that cascades, tombstones',
+  ),
+  transport(
+    'Transport',
+    'Batches, push concurrency, and the server\'s Retry-After',
+  ),
   live('Live updates', 'The wake listener over the backend\'s /ws'),
   failures('Failures', 'What fails, what waits, what costs an attempt'),
   users('Users', 'A database per user on each device'),
@@ -42,6 +51,10 @@ enum CasePlace {
 
   /// The sync panel (the status pill).
   syncPanel,
+
+  /// The Tables page: a table's section, by its kind, and the page's
+  /// scenarios.
+  tables,
 
   /// Nowhere: the case says why.
   nowhere,
@@ -392,6 +405,24 @@ const syncCases = <SyncCase>[
     log: '"forced onto the server (X-Force-Update, key …:force:…)".',
     code: 'lib/features/sync_log/data/sync_wire.dart',
   ),
+  SyncCase(
+    id: 'W9',
+    family: CaseFamily.outbox,
+    title: 'giving up on edits never sent',
+    feature:
+        'The edits that waited unsent too long are dropped from the outbox: '
+        'the rows keep them, the server never gets them.',
+    api:
+        'OutboxService.purgeOlderThan (every kind); one kind\'s: '
+        'getOutboxEntries + ackOutbox',
+    place: CasePlace.tables,
+    at: 'labels',
+    steps:
+        'Tables, Writing: an edit that waited a minute, then Give up on edits '
+        'older than a minute… — the dialog names each; scenario W9.',
+    log: 'Nothing is sent; Ask the server shows the older value it keeps.',
+    code: 'lib/features/tables/data/feature_repository.dart',
+  ),
   // --- Pulling
   SyncCase(
     id: 'P1',
@@ -483,6 +514,166 @@ const syncCases = <SyncCase>[
         'todo", switch on, press Get changes — not Send now.',
     log: '"This device still had a change of it queued…".',
     code: 'lib/features/sync_log/data/sync_wire.dart',
+  ),
+  // --- Relations
+  SyncCase(
+    id: 'R1',
+    family: CaseFamily.relations,
+    title: 'a pulled update keeps the children',
+    feature:
+        'A row pulled over the one that is there is an upsert of it, never '
+        'a delete and an insert: with foreign keys on, the delete would take '
+        'the row\'s children along.',
+    api:
+        'the pull\'s insertAllOnConflictUpdate; PRAGMA foreign_keys; '
+        'REFERENCES … ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED',
+    place: CasePlace.tables,
+    at: 'checklists',
+    steps:
+        'Tables, Relations: Add a checklist, Send now, Rename elsewhere, Get '
+        'changes — the three items stay. Scenario R1 measures the rowid, and '
+        'what INSERT OR REPLACE would have done.',
+    log:
+        'A Get changes run: the checklist received, "changed by the Lab\'s '
+        'other device"; nothing of its items.',
+    code: 'lib/database/tables/features.dart',
+  ),
+  SyncCase(
+    id: 'R2',
+    family: CaseFamily.relations,
+    title: 'a key of two columns',
+    feature:
+        'A table keyed on two columns — checklist_items on (checklist_id, '
+        'position) — carries the id the server keys it on in its id column, '
+        'and the engine finds a row by that column.',
+    api: 'SyncableTable.entityIdColumn',
+    place: CasePlace.tables,
+    at: 'checklists',
+    steps:
+        'Tables, Relations: tick an item here, tick another elsewhere, Send '
+        'now and Get changes; scenario R2.',
+    log: 'The item\'s page names it checklist_items/<checklist>:<position>.',
+    code: 'lib/features/tables/data/feature_sync.dart',
+  ),
+  SyncCase(
+    id: 'R3',
+    family: CaseFamily.relations,
+    title: 'a delete that takes the children along',
+    feature:
+        'Deleting a checklist tombstones its items on the server; one pull '
+        'brings every tombstone, and a restore writes them back over their '
+        'tombstones.',
+    api:
+        'tombstones (deleted_at, includeDeleted); the backend\'s cascade '
+        '(tombstoneChecklistItems)',
+    place: CasePlace.tables,
+    at: 'checklists',
+    steps:
+        'Tables, Relations: Delete elsewhere, Get changes — the checklist and '
+        'its items are tombstones; Restore, Send now; scenario R3.',
+    log:
+        'A pull with deletions: "Deleted by the Lab\'s other device", the '
+        'checklist and each item.',
+    code: 'example/todo_advanced/backend/lib/api/features_api.dart',
+  ),
+  SyncCase(
+    id: 'R4',
+    family: CaseFamily.relations,
+    title: 'a first pull after many deletions',
+    feature:
+        'A device that pulls a kind for the first time lists the live rows '
+        'alone: the tombstones of rows it never had are hidden (and, from '
+        'package round B, not stored at all).',
+    api:
+        'tombstones (deleted_at, includeDeleted); the lists\' deleted_at '
+        'filter',
+    place: CasePlace.tables,
+    at: 'checklists',
+    steps:
+        'Tables, the page\'s scenarios: R4 — another device writes 100 '
+        'checklists and deletes 90; a device of its own pulls them for the '
+        'first time.',
+    log:
+        '"R4 PASS — … received 100 rows: 10 live, 90 tombstone(s) …; a list '
+        'shows 10."',
+    code:
+        'example/docs_example/lib/features/lab/data/scenarios/'
+        'table_scenarios.dart',
+  ),
+  SyncCase(
+    id: 'R5',
+    family: CaseFamily.relations,
+    title: 'a tombstone the server purged',
+    feature:
+        'A delete whose tombstone the server forgot before this device '
+        'pulled never arrives: the row stays here, live, until a full resync '
+        'that clears the tables.',
+    api:
+        'SyncService.fullResync(clearData: true); the backend\'s '
+        '/simulate/purge_tombstones',
+    place: CasePlace.tables,
+    at: 'checklists',
+    steps:
+        'Tables, Relations: Delete elsewhere, The server forgets its '
+        'tombstones, Get changes — the checklist stays; Full resync, every '
+        'table cleared first — it goes. Scenario R5.',
+    log:
+        'The Get changes run receives nothing; the full resync\'s run reads '
+        'every kind again.',
+    code: 'example/todo_advanced/backend/lib/services/simulation_service.dart',
+  ),
+  // --- Transport
+  SyncCase(
+    id: 'T1',
+    family: CaseFamily.transport,
+    title: 'batch push',
+    feature:
+        'The queued operations go out as POST /batch requests; the server '
+        'answers each operation on its own, so a refused one is refused '
+        'alone.',
+    api: 'RestTransport(enableBatch: true, batchSize:), POST /batch',
+    place: CasePlace.tables,
+    at: 'readings',
+    steps:
+        'Tables, Transport: Add 20, two out of range; Send the readings — one '
+        'request; the two refused rows say so. Scenario T1.',
+    log:
+        'The readings have an engine of their own (a transport is per '
+        'engine): the section\'s "The last send" counts the requests.',
+    code: 'lib/features/tables/data/readings_sync.dart',
+  ),
+  SyncCase(
+    id: 'T2',
+    family: CaseFamily.transport,
+    title: 'push concurrency',
+    feature:
+        'Batch requests — or single ones — go out a few at a time: never more '
+        'than pushConcurrency in flight.',
+    api: 'RestTransport(pushConcurrency:)',
+    place: CasePlace.tables,
+    at: 'readings',
+    steps: 'Tables, Transport: scenario T2 — sixty readings, batches of ten.',
+    log: '"at most 2 at a time" in the last send.',
+    code: 'lib/features/tables/data/readings_sync.dart',
+  ),
+  SyncCase(
+    id: 'T3',
+    family: CaseFamily.transport,
+    title: 'Retry-After',
+    feature:
+        'A 429 or a 503 that says how long to wait is sent again after that '
+        'long — clamped to backoffMin…backoffMax — not after the transport\'s '
+        'own backoff.',
+    api:
+        'RestTransport (Retry-After in seconds or as an HTTP date), '
+        '/simulate/throttle',
+    place: CasePlace.tables,
+    at: 'readings',
+    steps:
+        'Tables, Transport: Answer the next send 429, Send the readings — '
+        'their chips say "Retrying at …"; scenario T3.',
+    log: '"1 answered 429, waited 2.00 s" in the last send.',
+    code: 'lib/features/tables/data/readings_sync.dart',
   ),
   // --- Live updates
   SyncCase(
@@ -588,7 +779,7 @@ const syncCases = <SyncCase>[
         'and one user\'s queued changes wait for them.',
     api: 'one SyncEngine per user database',
     place: CasePlace.usersLab,
-    steps: 'Users lab, U1–U5.',
+    steps: 'Users lab, U1–U12, SD-2 and SD-3.',
     log: 'Each user\'s log is their own.',
     code: 'lib/features/session/data/session.dart',
   ),
@@ -651,15 +842,11 @@ const syncCases = <SyncCase>[
     family: CaseFamily.missing,
     title: 'what has no case yet',
     feature:
-        'Batch push and push concurrency (the backend has no /batch), '
-        'Retry-After (the backend never sends it), socket.io (no socket.io '
-        'server), the lifecycle and network handlers, composite keys and '
-        'foreign-key children (a schema of their own), purgeOlderThan '
-        '(destructive), failedKinds and short queries.',
+        'socket.io (no socket.io server), the lifecycle and network handlers '
+        '(the demo drives its engine through its own service), 412 / 428.',
     api:
-        'enableBatch, pushConcurrency, AppLifecycleSyncHandler, '
-        'NetworkSyncHandler, entityIdColumn, purgeOlderThan, failedKinds, '
-        'minQueryLength',
+        'SocketWakeListener, AppLifecycleSyncHandler, NetworkSyncHandler, '
+        'sendIfMatch',
     place: CasePlace.nowhere,
     steps: '—',
     log: '—',

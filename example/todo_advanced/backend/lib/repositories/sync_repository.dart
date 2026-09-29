@@ -281,6 +281,19 @@ class SyncRepository<T extends SyncRecord> {
     return _processedIdempotencyKeys.contains(_scopedKey(userId, key));
   }
 
+  /// Forgets [userId]'s tombstones — what a server does that keeps them
+  /// only so long — and returns how many. A device whose cursor is behind
+  /// them never learns of those deletes: only a full resync that clears its
+  /// tables does. For `POST /simulate/purge_tombstones`.
+  int purgeTombstones({required String userId}) {
+    final gone = [
+      for (final record in _records.values)
+        if (record.userId == userId && record.deletedAt != null) record.id,
+    ];
+    gone.forEach(_records.remove);
+    return gone.length;
+  }
+
   /// Removes every record of [userId], tombstones included, and the
   /// idempotency keys of their requests, and returns what was removed.
   /// Nobody else's records are touched. For `POST /reset`.

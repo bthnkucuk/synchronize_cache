@@ -15,10 +15,11 @@ final class const AuthenticatedUser(
 
 /// Whether a request to [uri] needs a valid `Authorization: Bearer <token>`.
 ///
-/// The sync API and the attachments carry users' data. `/auth/login`,
-/// `/health`, `/ws`, `/reset` and the `/simulate/*` hooks do not: the hooks
-/// and the reset act for the user whose token they carry, or for the one
-/// their body names — see [actsForCaller].
+/// The sync API — every kind, and `/batch` — and the attachments carry
+/// users' data. `/auth/login`, `/health`, `/ws`, `/reset` and the
+/// `/simulate/*` hooks do not: the hooks and the reset act for the user
+/// whose token they carry, or for the one their body names — see
+/// [actsForCaller].
 bool requiresSignIn(Uri uri) => switch (uri.pathSegments) {
   [
     'todos' ||
@@ -27,6 +28,11 @@ bool requiresSignIn(Uri uri) => switch (uri.pathSegments) {
         'preferences' ||
         'progress' ||
         'counters' ||
+        'labels' ||
+        'checklists' ||
+        'checklist_items' ||
+        'readings' ||
+        'batch' ||
         'attachments',
     ...,
   ] =>

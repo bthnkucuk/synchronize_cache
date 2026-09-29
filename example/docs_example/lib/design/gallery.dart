@@ -91,6 +91,11 @@ class _DesignGalleryState extends State<DesignGallery> {
                       'Rows on the page, rules between',
                       _Lists(),
                     ),
+                    const _Section(
+                      'Tables',
+                      'AppTableSection, AppTableRow, AppTableNote',
+                      _Tables(),
+                    ),
                     const _Section('Callouts and choices', null, _Callouts()),
                     const _Section(
                       'Pager',
@@ -902,6 +907,173 @@ List<SearchSegment> _segments(String text, String match) {
     SearchSegment(text.substring(at, at + match.length), isMatch: true),
     SearchSegment(text.substring(at + match.length)),
   ];
+}
+
+/// A table of a database, row by row — the demo's Tables page: a head
+/// with the table's badges and features, rows with their chips and device
+/// stamps, what the server holds (a peek) and what the last sync did; a
+/// child row under its parent, a tombstone, and a table with no rows.
+class _Tables extends StatelessWidget {
+  const new();
+
+  @override
+  Widget build(BuildContext context) {
+    void noop() {}
+    Widget button(String label, IconData icon) => OutlinedButton.icon(
+      style: AppButtonStyles.compact(context),
+      onPressed: noop,
+      icon: Icon(icon),
+      label: Text(label),
+    );
+    final ask = TextButton.icon(
+      style: AppButtonStyles.compact(context),
+      onPressed: noop,
+      icon: const Icon(LucideIcons.serverCog),
+      label: const Text('Ask the server'),
+    );
+    return Column(
+      crossAxisAlignment: .stretch,
+      children: [
+        AppTableSection(
+          name: 'tags',
+          count: 3,
+          badges: const [
+            AppStamp(
+              'serverWins',
+              tone: AppTone.conflict,
+              icon: LucideIcons.gitMerge,
+            ),
+          ],
+          sentence:
+              'The server keeps its version: a rename made here loses to one '
+              'made elsewhere.',
+          actions: [button('Set up the tables', LucideIcons.wandSparkles)],
+          rows: [
+            AppTableRow(
+              title: 'home',
+              status: const AppStatusChip(
+                kind: AppStatusKind.synced,
+                label: 'Synced',
+                dense: true,
+              ),
+              meta: const [
+                Text('updated 14:02:07'),
+                AppStamp('this device', icon: LucideIcons.smartphone),
+              ],
+              actions: [button('Rename here', LucideIcons.pencil), ask],
+            ),
+            AppTableRow(
+              title: 'office',
+              status: const AppStatusChip(
+                kind: AppStatusKind.queued,
+                label: 'Changes not sent yet',
+                dense: true,
+              ),
+              meta: const [
+                Text('updated 14:03:10'),
+                AppStamp('this device', icon: LucideIcons.smartphone),
+              ],
+              notes: const [
+                AppTableNote(
+                  label: 'The server, at 14:03:12',
+                  tone: AppTone.caution,
+                  child: Text(
+                    '“team” · updated 14:03:01 · LAB\n'
+                    'Not what this device has: name.',
+                  ),
+                ),
+              ],
+              actions: [button('Rename here', LucideIcons.pencil), ask],
+            ),
+            AppTableRow(
+              title: 'team',
+              status: const AppStatusChip(
+                kind: AppStatusKind.synced,
+                label: 'Synced',
+                dense: true,
+              ),
+              meta: const [
+                Text('updated 14:03:01'),
+                AppStamp(
+                  'LAB',
+                  icon: LucideIcons.smartphone,
+                  tone: AppTone.info,
+                ),
+              ],
+              notes: [
+                AppTableNote(
+                  label: 'Send now · 14:03:20',
+                  tone: AppTone.conflict,
+                  action: TextButton.icon(
+                    style: AppButtonStyles.compact(context),
+                    onPressed: noop,
+                    icon: const Icon(LucideIcons.history),
+                    label: const Text('See the run'),
+                  ),
+                  child: const Text(
+                    "Conflict — the Lab's other device's version kept\n"
+                    "name: the server's “team” kept; yours “office” dropped",
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        const SizedBox(height: AppTokens.spaceLg),
+        const AppTableSection(
+          name: 'checklists',
+          count: 1,
+          badges: [
+            AppStamp('foreign key', tone: AppTone.accent),
+            AppStamp('tombstones', tone: AppTone.accent),
+          ],
+          features: [
+            (
+              'Children kept · R1',
+              'A pulled update of a parent is an upsert: its items stay.',
+            ),
+            (
+              'A delete that cascades · R3',
+              "A checklist's delete tombstones its items on the server.",
+            ),
+          ],
+          rows: [
+            AppTableRow(
+              title: 'Packing',
+              deleted: true,
+              leading: Icon(LucideIcons.listChecks, size: AppTokens.iconSm),
+              status: AppStatusChip(
+                kind: AppStatusKind.synced,
+                label: 'Synced',
+                dense: true,
+              ),
+              meta: [Text('updated 14:05:40'), AppStamp('Tombstone')],
+            ),
+            AppTableRow(
+              title: 'Passport',
+              depth: 1,
+              deleted: true,
+              leading: Icon(LucideIcons.square, size: AppTokens.iconSm),
+              status: AppStatusChip(
+                kind: AppStatusKind.synced,
+                label: 'Synced',
+                dense: true,
+              ),
+              meta: [Text('updated 14:05:40')],
+            ),
+          ],
+        ),
+        const SizedBox(height: AppTokens.spaceLg),
+        const AppTableSection(
+          name: 'readings',
+          count: 0,
+          badges: [AppStamp('batch push', tone: AppTone.accent)],
+          rows: [],
+          empty: 'No readings on this device yet: add twenty.',
+        ),
+      ],
+    );
+  }
 }
 
 class _Lists extends StatefulWidget {

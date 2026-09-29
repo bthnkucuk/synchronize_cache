@@ -251,6 +251,10 @@ String strategyOfKind(String kind) => switch (kind) {
   'preferences' => 'clientWins',
   'progress' => 'lastWriteWins',
   'counters' => 'merge',
+  'labels' ||
+  'checklists' ||
+  'checklist_items' => 'the field-by-field merge (autoPreserve)',
+  'readings' => 'clientWins',
   _ => 'its strategy',
 };
 
@@ -262,6 +266,10 @@ String nounOfKind(String kind) => switch (kind) {
   'preferences' => 'preferences',
   'progress' => 'reading position',
   'counters' => 'tally',
+  'labels' => 'label',
+  'checklists' => 'checklist',
+  'checklist_items' => 'checklist item',
+  'readings' => 'reading',
   _ => 'record',
 };
 

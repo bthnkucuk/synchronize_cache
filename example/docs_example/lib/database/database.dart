@@ -2,6 +2,7 @@ import 'package:docs_example/database/database.drift.dart';
 import 'package:docs_example/database/database.steps.dart';
 import 'package:docs_example/database/tables/app_settings.dart';
 import 'package:docs_example/database/tables/cases.dart';
+import 'package:docs_example/database/tables/features.dart';
 import 'package:docs_example/database/tables/notes.dart';
 import 'package:docs_example/database/tables/search_lab.dart';
 import 'package:docs_example/database/tables/sync_log.dart';
@@ -14,12 +15,14 @@ import 'package:search_engine/search_engine.dart';
 
 export 'package:docs_example/database/tables/app_settings.drift.dart';
 export 'package:docs_example/database/tables/cases.drift.dart';
+export 'package:docs_example/database/tables/features.drift.dart';
 export 'package:docs_example/database/tables/notes.drift.dart';
 export 'package:docs_example/database/tables/search_lab.drift.dart';
 export 'package:docs_example/database/tables/sync_log.drift.dart';
 export 'package:docs_example/database/tables/todos.drift.dart';
 export 'package:docs_example/features/cases/model/case_records.dart';
 export 'package:docs_example/features/notes/model/note.dart';
+export 'package:docs_example/features/tables/model/feature_records.dart';
 export 'package:docs_example/features/todos/model/todo.dart';
 
 /// The database of one user on one device: `docs_example_<device>_<user>`.
@@ -32,10 +35,12 @@ export 'package:docs_example/features/todos/model/todo.dart';
 ///
 /// The app's own tables: the two synced kinds of the demo ([Todos],
 /// [Notes]), the four small synced kinds of the conflict-strategy cases
-/// ([Tags], [Preferences], [Progress], [Counters]), the user's sync
-/// preferences on this device ([AppSettings]), the sync log's runs
-/// ([SyncLogRuns]), and the Search lab's local-only kinds ([Articles] with
-/// their [ArticleSections], [Quotes], [Messages]).
+/// ([Tags], [Preferences], [Progress], [Counters]), the tables of the
+/// features that had no table of their own ([Labels], [Checklists] with
+/// their [ChecklistItems], [Readings]), the user's sync preferences on this
+/// device ([AppSettings]), the sync log's runs ([SyncLogRuns]), and the
+/// Search lab's local-only kinds ([Articles] with their
+/// [ArticleSections], [Quotes], [Messages]).
 @DriftDatabase(
   include: {
     'package:offline_first_sync_drift/src/sync_tables.drift',
@@ -54,6 +59,10 @@ export 'package:docs_example/features/todos/model/todo.dart';
     Preferences,
     Progress,
     Counters,
+    Labels,
+    Checklists,
+    ChecklistItems,
+    Readings,
   ],
 )
 class AppDatabase extends $AppDatabase
@@ -82,7 +91,9 @@ class AppDatabase extends $AppDatabase
   /// 1: phase 1 of the demo — the settings, the outbox and the search
   /// engine's tables. 2: the demo's kinds. 3: the device stamp on todos and
   /// notes (`device_id`), the sync log's runs (`sync_log`), and the four
-  /// kinds of the conflict-strategy cases.
+  /// kinds of the conflict-strategy cases. 4: the tables of the features
+  /// that had no table of their own — labels, checklists and their items,
+  /// readings.
   ///
   /// Every version is dumped in `drift_schemas/app_database/`, the steps
   /// between them are generated into `database.steps.dart`, and
@@ -95,7 +106,7 @@ class AppDatabase extends $AppDatabase
   ///
   /// and write its `fromNToN+1` below and its test.
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -129,6 +140,18 @@ class AppDatabase extends $AppDatabase
         await m.createTable(schema.progress);
         await m.createTable(schema.counters);
       },
+      // The tables of the features that had no table of their own: the
+      // Tables page's Writing, Relations and Transport groups.
+      from3To4: (m, schema) async {
+        await m.createTable(schema.labels);
+        await m.createTable(schema.checklists);
+        await m.createTable(schema.checklistItems);
+        await m.createTable(schema.readings);
+      },
     ),
+    // `checklist_items` references its checklist with a foreign key, which
+    // SQLite only enforces — and only cascades — when this is on. No other
+    // table has one.
+    beforeOpen: (details) => customStatement('PRAGMA foreign_keys = ON'),
   );
 }

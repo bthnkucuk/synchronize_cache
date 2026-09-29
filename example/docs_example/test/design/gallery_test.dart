@@ -14,6 +14,7 @@ const _sections = [
   'Chips, sync states, stamps',
   'Cards',
   'Lists',
+  'Tables',
   'Callouts and choices',
   'Pager',
   'Scenario results',
@@ -30,7 +31,7 @@ const _sections = [
 ];
 
 /// Tall enough that every section of the gallery is built at once.
-Size _tall(Size window) => Size(window.width, 24000);
+Size _tall(Size window) => Size(window.width, 32000);
 
 void main() {
   for (final brightness in Brightness.values) {

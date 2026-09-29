@@ -79,6 +79,10 @@ export 'package:docs_example/features/sync_log/views/sync_log_view.dart'
     show SyncLogTab;
 export 'package:docs_example/features/sync_log/views/sync_run_sheet_view.dart'
     show SyncRunSheetRoute;
+export 'package:docs_example/features/tables/views/tables_purge_dialog_view.dart'
+    show TablesPurgeDialogRoute;
+export 'package:docs_example/features/tables/views/tables_view.dart'
+    show TablesTab;
 export 'package:docs_example/features/todos/views/todo_conflict_dialog_view.dart'
     show TodoConflictDialogRoute;
 export 'package:docs_example/features/todos/views/todo_delete_dialog_view.dart'

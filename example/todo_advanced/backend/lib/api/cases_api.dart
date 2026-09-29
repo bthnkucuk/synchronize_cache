@@ -45,11 +45,38 @@ CaseRecord parseCaseRecord(
 
 /// The checks a case kind's record must pass — only what its clients could
 /// not store otherwise: a name or a title (1 to [maxTitleLength]), a page
-/// that is a count, a tally whose slots are counts.
+/// that is a count, a tally whose slots are counts; a checklist item's
+/// place in its checklist, a reading's number.
 void validateCaseRecord(String kind, Map<String, dynamic> fields) {
   switch (kind) {
-    case 'tags' || 'counters':
+    case 'tags' || 'counters' || 'labels':
       _text(fields, 'name');
+    case 'checklists':
+      _text(fields, 'title');
+    case 'checklist_items':
+      _text(fields, 'title');
+      final checklist = fields['checklist_id'];
+      final position = fields['position'];
+      if (checklist is! String || checklist.isEmpty) {
+        throw const InvalidRecord('checklist_id is required');
+      }
+      if (position is! int || position < 1) {
+        throw const InvalidRecord('position must be a whole number, 1 or more');
+      }
+    case 'readings':
+      final sensor = fields['sensor'];
+      final value = fields['value'];
+      if (sensor is! String || sensor.isEmpty) {
+        throw const InvalidRecord('sensor is required');
+      }
+      if (value is! num || !value.isFinite) {
+        throw const InvalidRecord('value must be a number');
+      }
+      if (value < minReading || value > maxReading) {
+        throw const InvalidRecord(
+          'value must be between $minReading and $maxReading',
+        );
+      }
     case 'progress':
       _text(fields, 'title');
       final page = fields['page'];
@@ -72,6 +99,11 @@ void validateCaseRecord(String kind, Map<String, dynamic> fields) {
     }
   }
 }
+
+/// The values a reading may have: a thermometer's degrees, a hygrometer's
+/// per cent — anything outside is a broken sensor, refused.
+const minReading = -100;
+const maxReading = 100;
 
 void _text(Map<String, dynamic> fields, String name) {
   final value = fields[name];

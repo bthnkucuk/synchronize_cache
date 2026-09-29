@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:docs_example/database/database.dart';
 import 'package:docs_example/features/sync_log/data/sync_wire.dart';
+import 'package:docs_example/features/tables/data/feature_sync.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 
 /// The kinds of the conflict-strategy cases: one per strategy the demo's
@@ -17,21 +18,25 @@ abstract final class CaseKinds {
 }
 
 /// How the cases' kinds are synced — the same shape as `todoSyncTable`, one
-/// [SyncableTable] per kind.
+/// [SyncableTable] per kind — and, after them, the kinds of the tables of
+/// the features that had no table of their own ([featureSyncTables]): the
+/// session's engine syncs all of them beside the todos and the notes.
 List<SyncableTable<dynamic>> caseSyncTables(AppDatabase db) => [
   tagSyncTable(db),
   preferenceSyncTable(db),
   progressSyncTable(db),
   counterSyncTable(db),
+  ...featureSyncTables(db),
 ];
 
-/// What the sync log reads of the cases' rows while a page is pulled over
-/// them.
+/// What the sync log reads of the cases' rows — and of the feature
+/// tables' — while a page is pulled over them.
 Map<String, RowReader> caseRowReaders(AppDatabase db) => {
   CaseKinds.tags: rowReaderOf(db, tagSyncTable(db)),
   CaseKinds.preferences: rowReaderOf(db, preferenceSyncTable(db)),
   CaseKinds.progress: rowReaderOf(db, progressSyncTable(db)),
   CaseKinds.counters: rowReaderOf(db, counterSyncTable(db)),
+  ...featureRowReaders(db),
 };
 
 SyncableTable<Tag> tagSyncTable(AppDatabase db) => SyncableTable<Tag>(
@@ -79,8 +84,10 @@ SyncableTable<Counter> counterSyncTable(AppDatabase db) =>
 
 /// How each case's kind settles a conflict — the point of the cases, one
 /// strategy per table (`TableConflictConfig`), beside the todos' dialog and
-/// the notes' merge that `SyncService` configures itself.
+/// the notes' merge that `SyncService` configures itself — and how the
+/// feature tables' kinds do ([featureConflictConfigs]).
 final caseConflictConfigs = <String, TableConflictConfig>{
+  ...featureConflictConfigs,
   // Case "serverWins": the server's version replaces this device's edit,
   // every field of it; the queued operation is dropped.
   CaseKinds.tags: const TableConflictConfig(

@@ -84,6 +84,8 @@ void main() {
     DemoRouteId.casesLab: '/app/lab/cases',
     DemoRouteId.casePreferences: '/app/lab/cases/preferences',
     DemoRouteId.syncLog: '/app/sync-log',
+    DemoRouteId.tables: '/app/tables?table=tags',
+    DemoRouteId.tablesPurge: '/app/tables/purge',
     DemoRouteId.syncRun: '/app/sync-log/0192f0c4-7b1e-7cc3-9a52-1c2d3e4f5a6b',
     LogsRouteId.logs: '/logs?q=cursor&levels=error',
     LogsRouteId.entry: '/logs/0192f0c4-7b1e-7cc3-9a52-1c2d3e4f5a6b',

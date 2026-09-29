@@ -6,8 +6,9 @@
 /// sync run must not eat the one armed for a download.
 enum DelayTarget {
   /// Everything except the attachment downloads: `/todos`, `/notes`, the
-  /// cases' kinds and `/health`. The default, so the scenarios written
-  /// before attachments existed behave exactly as they did.
+  /// cases' and the feature tables' kinds, `/batch` and `/health`. The
+  /// default, so the scenarios written before attachments existed behave
+  /// exactly as they did.
   api,
 
   /// Only `GET /attachments/{id}`.
@@ -25,6 +26,11 @@ enum DelayTarget {
         'preferences' ||
         'progress' ||
         'counters' ||
+        'labels' ||
+        'checklists' ||
+        'checklist_items' ||
+        'readings' ||
+        'batch' ||
         'health' => api,
         'attachments' => attachments,
         _ => null,

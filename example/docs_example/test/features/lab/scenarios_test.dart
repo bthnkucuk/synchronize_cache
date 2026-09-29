@@ -6,6 +6,7 @@ import 'package:docs_example/features/lab/data/scenarios/edge_scenarios.dart';
 import 'package:docs_example/features/lab/data/scenarios/scenario.dart';
 import 'package:docs_example/features/lab/data/scenarios/search_scenarios.dart';
 import 'package:docs_example/features/lab/data/scenarios/sync_scenarios.dart';
+import 'package:docs_example/features/lab/data/scenarios/table_scenarios.dart';
 import 'package:docs_example/features/lab/data/scenarios/user_lab.dart';
 import 'package:docs_example/features/lab/data/scenarios/user_scenarios.dart';
 import 'package:docs_example/features/session/data/auth_client.dart';
@@ -13,6 +14,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/fake_backend.dart';
+import '../../helpers/fake_feed_channel.dart';
 import '../../helpers/probe_findings.dart';
 import '../../helpers/scenario_database.dart';
 import '../../helpers/test_database.dart';
@@ -172,6 +174,82 @@ void main() {
     );
   });
 
+  /// The labs round's search scenarios — SR-1 to SR-3 and S9 to S12 — run
+  /// the way the Search lab runs them, against the backend in memory. SR-2
+  /// switches users on a scenario device of its own, its databases in a
+  /// temporary directory.
+  group('the search scenarios of the labs round', () {
+    late Directory files;
+
+    setUpAll(TestWidgetsFlutterBinding.ensureInitialized);
+    setUp(() => files = Directory.systemTemp.createTempSync('search_lab'));
+    tearDown(() => files.deleteSync(recursive: true));
+
+    File file(String name) => File('${files.path}/$name.sqlite');
+
+    UserLab lab(
+      ScenarioContext ctx, {
+      String device = UserLab.deviceId,
+      bool liveUpdates = false,
+    }) => UserLab.open(
+      ctx,
+      openDatabase: (name) => AppDatabase(NativeDatabase(file(name))),
+      deviceDatabase: DeviceDatabase(NativeDatabase.memory()),
+      deleteDatabase: (name) async {
+        if (file(name).existsSync()) file(name).deleteSync();
+      },
+      device: device,
+    );
+
+    for (final id in ['SR-1', 'SR-2', 'SR-3', 'S9', 'S10', 'S11', 'S12']) {
+      test('$id passes', () async {
+        final backend = FakeBackend()..delaysForReal = true;
+        final db = createTestDatabase();
+        addTearDown(db.close);
+        final runner = ScenarioRunner(
+          db: db,
+          backendUrl: '$backendUrl',
+          wipe: wipeSearchScenarioDatabase,
+          client: backend.client,
+        );
+        addTearDown(runner.close);
+        final scenario = searchScenariosWith(openLab: lab)
+            .singleWhere((s) => s.id == id);
+
+        final outcome = await runner.run(scenario);
+
+        printOnFailure('$id: ${outcome.details}');
+        expect(outcome.passed, isTrue, reason: outcome.details);
+      });
+    }
+  });
+
+  /// The Tables page's scenarios — the relations of the checklists (R1–R3)
+  /// and the transport of the readings (T1–T3) — run the way the page runs
+  /// them, against the backend in memory. T3 waits the two seconds the
+  /// server's Retry-After asks for.
+  group('the table scenarios', () {
+    for (final scenario in tableScenarios) {
+      test('${scenario.id} passes: ${scenario.title}', () async {
+        final backend = FakeBackend()..delaysForReal = true;
+        final db = createTestDatabase();
+        addTearDown(db.close);
+        final runner = ScenarioRunner(
+          db: db,
+          backendUrl: '$backendUrl',
+          wipe: wipeTableScenarioDatabase,
+          client: backend.client,
+        );
+        addTearDown(runner.close);
+
+        final outcome = await runner.run(scenario);
+
+        printOnFailure('${scenario.id}: ${outcome.details}');
+        expect(outcome.passed, isTrue, reason: outcome.details);
+      });
+    }
+  });
+
   /// The user scenarios U1–U5, through the app's own session switch,
   /// against the backend in memory — with the databases in a temporary
   /// directory: a switch closes a user's database and switching back opens
@@ -179,6 +257,10 @@ void main() {
   group('the user scenarios', () {
     late FakeBackend backend;
     late Directory files;
+
+    // The live feed's listener follows the app's lifecycle, through the
+    // binding (U9 opens sessions with live updates on).
+    setUpAll(TestWidgetsFlutterBinding.ensureInitialized);
 
     setUp(() {
       // An armed delay is waited for, as the demo's backend does.
@@ -190,13 +272,21 @@ void main() {
 
     File file(String name) => File('${files.path}/$name.sqlite');
 
-    UserLab lab(ScenarioContext ctx) => UserLab.open(
+    UserLab lab(
+      ScenarioContext ctx, {
+      String device = UserLab.deviceId,
+      bool liveUpdates = false,
+    }) => UserLab.open(
       ctx,
       openDatabase: (name) => AppDatabase(NativeDatabase(file(name))),
       deviceDatabase: DeviceDatabase(NativeDatabase.memory()),
       deleteDatabase: (name) async {
         if (file(name).existsSync()) file(name).deleteSync();
       },
+      device: device,
+      liveUpdates: liveUpdates,
+      // The backend in memory has no /ws: a socket that stays open.
+      connectLiveFeed: (_) => FakeFeedChannel(),
     );
 
     for (final scenario in userScenarios(openLab: lab)) {

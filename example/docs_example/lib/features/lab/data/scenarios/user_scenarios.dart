@@ -1,8 +1,13 @@
+import 'dart:convert';
+
+import 'package:docs_example/database/database.dart';
+import 'package:docs_example/features/demo/cubit/demo_drafts.dart';
 import 'package:docs_example/features/lab/data/scenarios/scenario.dart';
 import 'package:docs_example/features/lab/data/scenarios/user_lab.dart';
 import 'package:docs_example/features/session/data/session.dart';
+import 'package:docs_example/features/todos/cubit/todo_form_cubit.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
-    show TransportException;
+    show SyncStats, TransportException;
 import 'package:offline_first_sync_drift_rest/offline_first_sync_drift_rest.dart';
 import 'package:search_engine/search_engine.dart';
 import 'package:uuid/uuid.dart';
@@ -15,10 +20,9 @@ const _uuid = Uuid();
 ///
 /// Each run gets a [UserLab] from [openLab] — on the platform's storage by
 /// default, like the app's databases; a test passes one on a directory of
-/// its own.
-List<Scenario> userScenarios({
-  UserLab Function(ScenarioContext ctx) openLab = UserLab.open,
-}) => [
+/// its own. A scenario of two devices opens a second one (`SCENARIO2`), a
+/// scenario of live updates one whose sessions follow `/ws`.
+List<Scenario> userScenarios({UserLabOpener openLab = openUserLab}) => [
   Scenario(
     id: 'U1',
     title: 'Another user\'s rows are neither visible nor searchable',
@@ -79,7 +83,106 @@ List<Scenario> userScenarios({
         'is on the server, as hers.',
     run: (ctx) => _switchDuringASlowRun(openLab(ctx)),
   ),
+  // QA round 2, Part 2 "Sessions and devices" (SD-2, SD-3), and the labs
+  // round's (U7–U12).
+  Scenario(
+    id: 'SD-2',
+    title: 'Forgetting a user with changes never sent',
+    expectation:
+        'Before the forget, what was never sent is counted — a new todo and '
+        'an edit: what the forget dialog has to name. After it the server '
+        'is unchanged — the sent todo as it was sent, the new one unknown — '
+        'and the database is gone: opened again, it holds nothing.',
+    run: (ctx) => _forgetWithUnsentChanges(openLab(ctx)),
+  ),
+  Scenario(
+    id: 'SD-3',
+    title: 'Signing out while a slow push fails',
+    expectation:
+        'A push that takes 1.5 s and is refused 503 twice is under way when '
+        'alice is signed out for bob: the switch waits for it, and no '
+        'request for her change is made after it — none under bob\'s token, '
+        'and no retry of her closed engine. Back as alice, the change is '
+        'still queued and her sync sends it.',
+    run: (ctx) => _signOutDuringASlowPush(openLab(ctx)),
+  ),
+  Scenario(
+    id: 'U7',
+    title: 'A token that expires while an edit is open',
+    expectation:
+        'With a todo\'s edit form open and a new title typed, the server '
+        'forgets the token: the next sync meets 401 and renews it once, the '
+        'form keeps its draft through it, and the saved edit goes out with '
+        'the new token.',
+    run: (ctx) => _tokenExpiresWhileEditing(openLab(ctx)),
+  ),
+  Scenario(
+    id: 'U8',
+    title: 'One user on two devices changes the same records',
+    expectation:
+        'alice renames a tag and counts on both devices. The first device '
+        'to send wins the tag (serverWins: the second\'s rename is dropped) '
+        'and the tally merges both counts (merge); after a pull both '
+        'devices hold the same tag and the same tally.',
+    run: (ctx) => _sameUserOnTwoDevices(ctx, openLab),
+  ),
+  Scenario(
+    id: 'U9',
+    title: 'Switching A → B → A leaves nothing of the closed sessions running',
+    expectation:
+        'With live updates on, three switches open three sockets and close '
+        'two: only the session on screen listens. No request carries the '
+        'token of a session after it closed — no pull, no wake — in the '
+        'second after the last switch.',
+    run: (ctx) => _rapidSwitching(ctx, openLab),
+  ),
+  Scenario(
+    id: 'U10',
+    title: 'A user forgotten while their sync runs',
+    expectation:
+        'Forgetting alice while her slow push is under way waits for the '
+        'run, which ends — her change on the server — and nothing is sent '
+        'with her token afterwards; her database is gone.',
+    run: (ctx) => _forgetDuringASync(openLab(ctx)),
+  ),
+  Scenario(
+    id: 'U11',
+    title: 'A renewal on one device leaves the other device\'s token alone',
+    expectation:
+        'alice is signed in on two devices. The server forgets the first '
+        'device\'s token: its sync meets 401 and renews; the second '
+        'device\'s sync goes through with its own token, never 401.',
+    run: (ctx) => _renewalIsPerDevice(ctx, openLab),
+  ),
+  Scenario(
+    id: 'U12',
+    title: 'Forgotten on one device, kept on the other and on the server',
+    expectation:
+        'Forgetting alice on one device deletes her database there only: '
+        'the other device still lists her todos, the server still has '
+        'them, and signing in again brings them back with one pull.',
+    run: (ctx) => _forgetIsPerDevice(ctx, openLab),
+  ),
 ];
+
+/// Opens a scenario device: [UserLab.open] on the platform's storage, or a
+/// test's own. [device] names a second device of the run; with
+/// [liveUpdates] its sessions follow the backend's `/ws`.
+typedef UserLabOpener = UserLab Function(
+  ScenarioContext ctx, {
+  String device,
+  bool liveUpdates,
+});
+
+/// [UserLab.open], as the lab opens it.
+UserLab openUserLab(
+  ScenarioContext ctx, {
+  String device = UserLab.deviceId,
+  bool liveUpdates = false,
+}) => UserLab.open(ctx, device: device, liveUpdates: liveUpdates);
+
+/// The second device of a scenario of two.
+const _secondDevice = '${UserLab.deviceId}2';
 
 /// A word nothing else contains, so a search for it finds exactly the rows
 /// that were written with it.
@@ -445,5 +548,577 @@ Future<ScenarioOutcome> _switchDuringASlowRun(UserLab lab) async {
           );
   } finally {
     await lab.close();
+  }
+}
+
+/// How long a scenario waits for what a closed session may have left
+/// running — a scheduled retry, a wake, a reconnect — to show itself.
+const _afterglow = Duration(seconds: 1);
+
+/// What [db] holds that was never sent, in words: `1 new todo, 1 edited
+/// todo` — what a dialog that forgets its user has to name.
+Future<({int total, String words})> _unsent(AppDatabase db) async {
+  final entries = await db.getOutboxEntries();
+  final counts = <String, int>{};
+  for (final entry in entries) {
+    final what = switch (entry) {
+      _ when entry.isDelete => 'deleted',
+      _ when entry.baseUpdatedAt == null => 'new',
+      _ => 'edited',
+    };
+    final noun = entry.kind.endsWith('s')
+        ? entry.kind.substring(0, entry.kind.length - 1)
+        : entry.kind;
+    counts['$what $noun'] = (counts['$what $noun'] ?? 0) + 1;
+  }
+  return (
+    total: entries.length,
+    words: counts.isEmpty
+        ? 'nothing'
+        : [for (final MapEntry(:key, :value) in counts.entries) '$value $key']
+              .join(', '),
+  );
+}
+
+/// What [lab]'s database of [userId] holds after they are gone: rows and
+/// queued changes of the todos — opened again, counted, and dropped again.
+Future<({int todos, int queued})> _leftOf(UserLab lab, String userId) async {
+  final db = lab.openDatabaseOf(userId);
+  try {
+    return (
+      todos: (await db.select(db.todos).get()).length,
+      queued: (await db.getOutboxEntries()).length,
+    );
+  } finally {
+    await db.close();
+    await lab.dropDatabase(userId);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// SD-2
+// ---------------------------------------------------------------------------
+
+Future<ScenarioOutcome> _forgetWithUnsentChanges(UserLab lab) async {
+  try {
+    final alice = lab.newUser('alice');
+    final session = await lab.switchTo(alice);
+    await session.sync.service.sync();
+    final sent = await session.todos.create(title: 'Sent before');
+    await session.sync.service.sync();
+
+    // Offline: a new todo and an edit of the sent one, never sent.
+    session.sync.network.online = false;
+    final unsent = await session.todos.create(title: 'Never sent');
+    await session.todos.update(sent, title: 'Edited, never sent');
+    final named = await _unsent(session.db);
+    session.sync.network.online = true;
+
+    await lab.sessions.forget(alice);
+    final sentThere = await lab.getAs(alice, '/todos/${sent.id}');
+    final unsentThere = await lab.getAs(alice, '/todos/${unsent.id}');
+    final sentTitle = sentThere.statusCode == 200
+        ? (jsonDecode(sentThere.body) as Map)['title']
+        : null;
+    final left = await _leftOf(lab, alice);
+
+    final evidence =
+        'Before the forget: ${named.total} change(s) never sent — '
+        '${named.words}: what the dialog has to name. After it the server '
+        'answers ${sentThere.statusCode} for the sent todo (“$sentTitle”) '
+        'and ${unsentThere.statusCode} for the new one; her database, '
+        'opened again, holds ${left.todos} todo(s) and ${left.queued} '
+        'queued change(s).';
+    return named.total == 2 &&
+            named.words == '1 new todo, 1 edited todo' &&
+            sentThere.statusCode == 200 &&
+            sentTitle == 'Sent before' &&
+            unsentThere.statusCode == 404 &&
+            left.todos == 0 &&
+            left.queued == 0
+        ? ScenarioOutcome.pass(evidence)
+        : ScenarioOutcome.fail(
+            'The forget sent what was never sent, or left the database '
+            'behind. $evidence',
+          );
+  } finally {
+    await lab.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// SD-3
+// ---------------------------------------------------------------------------
+
+Future<ScenarioOutcome> _signOutDuringASlowPush(UserLab lab) async {
+  try {
+    final alice = lab.newUser('alice');
+    final bob = lab.newUser('bob');
+    var session = await lab.switchTo(alice);
+    await session.sync.service.sync();
+    final todo = await session.todos.create(title: 'Slow to send');
+    final path = '/todos/${todo.id}';
+
+    // Her next request takes 1.5 s, and both attempts of the push are
+    // refused 503: a slow server that gives up.
+    await lab.simulate('delay', {
+      'milliseconds': 1500,
+      'requests': 1,
+      'user': alice,
+    });
+    await lab.simulate('fail_writes', {
+      'status': 503,
+      'requests': 2,
+      'id': todo.id,
+      'user': alice,
+    });
+    final run = session.sync.service.sendNow().then<Object?>(
+      (stats) => stats,
+      onError: (Object error) => error,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+
+    final watch = Stopwatch()..start();
+    session = await lab.switchTo(bob);
+    watch.stop();
+    final bobToken = session.credentials.token ?? '';
+    await run;
+    final mark = lab.client.requests.length;
+    await Future<void>.delayed(_afterglow * 2);
+    final afterSwitch = [
+      for (final request in lab.client.requests.skip(mark))
+        if (request.url.path == path) request,
+    ];
+    final underBob = [
+      for (final request in lab.client.requests)
+        if (request.url.path == path &&
+            UserLab.userOf(request, {bobToken: bob}) == bob)
+          request,
+    ];
+
+    session = await lab.switchTo(alice);
+    final queued = (await session.db.getOutboxEntries()).length;
+    final tokenBack = session.credentials.token ?? '';
+    final before = lab.client.responses.length;
+    final stats = await session.sync.service.sync();
+    final put = [
+      for (final (i, response) in lab.client.responses.skip(before).indexed)
+        if (response.method == 'PUT' && response.url.path == path)
+          (status: response.status, index: before + i),
+    ];
+    final onServer = (await lab.getAs(alice, path)).statusCode;
+    final putToken = put.isEmpty
+        ? null
+        : UserLab.userOf(
+            lab.client.requests.lastWhere(
+              (r) => r.method == 'PUT' && r.url.path == path,
+            ),
+            {tokenBack: alice},
+          );
+
+    final evidence =
+        'Her push was slow (1.5 s) and refused 503 twice; the switch to bob '
+        'waited ${watch.elapsedMilliseconds} ms for it. In the '
+        '${(_afterglow * 2).inSeconds} s after it: ${afterSwitch.length} '
+        'request(s) for her todo, ${underBob.length} of them ever under '
+        'bob\'s token. Back as alice: $queued queued; her sync pushed '
+        '${stats.pushed} (${[for (final p in put) 'PUT ${p.status}'].join(', ')} '
+        '${putToken == alice ? 'under her token' : 'under another token'}); '
+        'the server answers her $onServer.';
+    return afterSwitch.isEmpty &&
+            underBob.isEmpty &&
+            queued == 1 &&
+            stats.pushed == 1 &&
+            put.isNotEmpty &&
+            put.last.status == 200 &&
+            putToken == alice &&
+            onServer == 200
+        ? ScenarioOutcome.pass(evidence)
+        : ScenarioOutcome.fail(
+            'Her change went out under another user, went on after she was '
+            'gone, or was lost. $evidence',
+          );
+  } finally {
+    await lab.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// U7
+// ---------------------------------------------------------------------------
+
+Future<ScenarioOutcome> _tokenExpiresWhileEditing(UserLab lab) async {
+  final drafts = DemoDrafts();
+  TodoFormCubit? form;
+  try {
+    final alice = lab.newUser('alice');
+    final session = await lab.switchTo(alice);
+    final todo = await session.todos.create(title: 'Book the ferry');
+    await session.sync.service.sync();
+
+    // The edit form is open, and a new title typed: a draft.
+    const typed = 'Book the ferry for Friday';
+    final tab = '/app/todos/${todo.id}';
+    form = TodoFormCubit(
+      todos: session.todos,
+      todo: todo,
+      drafts: drafts,
+      tabId: tab,
+    );
+    form.title.text = typed;
+
+    // The server forgets the token meanwhile.
+    final expired = session.credentials.token!;
+    await lab.auth.logout(expired);
+    final mark = lab.client.responses.length;
+    await session.sync.service.getChanges();
+    final answers = [
+      for (final response in lab.client.responses.skip(mark))
+        if (response.method == 'GET') response.status,
+    ];
+    final signIns = [
+      for (final response in lab.client.responses.skip(mark))
+        if (response.url.path == '/auth/login') response,
+    ].length;
+    final renewed = session.credentials.token != expired;
+    final kept = form.value.values.title == typed && drafts.of(tab) != null;
+
+    final saved = await form.save();
+    final stats = await session.sync.service.sendNow();
+    final onServer = await lab.getAs(alice, '/todos/${todo.id}');
+    final title = onServer.statusCode == 200
+        ? (jsonDecode(onServer.body) as Map)['title']
+        : null;
+
+    final evidence =
+        'The form held “$typed”. With the token forgotten, the pull of every '
+        'kind answered ${answers.where((s) => s == 401).length} × 401 and '
+        '${answers.where((s) => s == 200).length} × 200, with $signIns '
+        'sign-in(s) between; renewed: $renewed. '
+        'The form still held its draft: $kept. Saved: $saved; sent: '
+        '${stats.pushed}; the server has “$title”.';
+    return answers.contains(401) &&
+            answers.contains(200) &&
+            signIns == 1 &&
+            renewed &&
+            kept &&
+            saved &&
+            stats.pushed == 1 &&
+            title == typed
+        ? ScenarioOutcome.pass(evidence)
+        : ScenarioOutcome.fail(
+            'The renewal cost the draft, or the edit did not go out. '
+            '$evidence',
+          );
+  } finally {
+    await form?.close();
+    await drafts.close();
+    await lab.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// U8
+// ---------------------------------------------------------------------------
+
+Future<ScenarioOutcome> _sameUserOnTwoDevices(
+  ScenarioContext ctx,
+  UserLabOpener openLab,
+) async {
+  final one = openLab(ctx);
+  final two = openLab(ctx, device: _secondDevice);
+  try {
+    final alice = one.newUser('alice');
+    two.knows(alice);
+    final a = await one.switchTo(alice);
+    await a.sync.service.sync();
+    final tagId = a.cases.tagId('work');
+    await a.cases.addTag('work', id: tagId);
+    await a.cases.ensureCounter();
+    await a.sync.service.sync();
+    final b = await two.switchTo(alice);
+    await b.sync.service.sync();
+
+    Future<Tag> tagOf(Session session) => (session.db.select(
+      session.db.tags,
+    )..where((t) => t.id.equals(tagId))).getSingle();
+    Future<Counter> tallyOf(Session session) => (session.db.select(
+      session.db.counters,
+    )..where((c) => c.id.equals(a.cases.tallyId))).getSingle();
+
+    await a.cases.renameTag(await tagOf(a), 'office');
+    await a.cases.increment();
+    await b.cases.renameTag(await tagOf(b), 'desk');
+    await b.cases.increment();
+
+    final first = await a.sync.service.sync();
+    final second = await b.sync.service.sync();
+    await a.sync.service.sync();
+
+    final (tagA, tagB) = (await tagOf(a), await tagOf(b));
+    final (tallyA, tallyB) = (await tallyOf(a), await tallyOf(b));
+    String slots(Counter c) => [
+      for (final MapEntry(:key, :value)
+          in (c.counts.entries.toList()
+            ..sort((x, y) => x.key.compareTo(y.key))))
+        '$key $value',
+    ].join(' · ');
+
+    final evidence =
+        'The first device sent first (${first.pushed} pushed, '
+        '${first.conflicts} conflicts); the second met ${second.conflicts} '
+        'conflict(s) and settled ${second.conflictsResolved}. tags '
+        '(serverWins): “${tagA.name}” on the first, “${tagB.name}” on the '
+        'second. counters (merge): ${slots(tallyA)} on the first, '
+        '${slots(tallyB)} on the second.';
+    return first.conflicts == 0 &&
+            second.conflicts == 2 &&
+            second.conflictsResolved == 2 &&
+            tagA.name == 'office' &&
+            tagB.name == 'office' &&
+            slots(tallyA) == '${UserLab.deviceId} 1 · $_secondDevice 1' &&
+            slots(tallyB) == slots(tallyA)
+        ? ScenarioOutcome.pass(evidence)
+        : ScenarioOutcome.fail(
+            'The two devices do not agree, or a strategy did not settle its '
+            'table\'s conflict. $evidence',
+          );
+  } finally {
+    await two.close();
+    await one.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// U9
+// ---------------------------------------------------------------------------
+
+Future<ScenarioOutcome> _rapidSwitching(
+  ScenarioContext ctx,
+  UserLabOpener openLab,
+) async {
+  final lab = openLab(ctx, liveUpdates: true);
+  try {
+    final alice = lab.newUser('alice');
+    final bob = lab.newUser('bob');
+    final requests = lab.client.requests;
+
+    final watch = Stopwatch()..start();
+    final first = await lab.switchTo(alice);
+    final firstToken = first.credentials.token ?? '';
+    final second = await lab.switchTo(bob);
+    final firstClosedAt = requests.length;
+    final bobToken = second.credentials.token ?? '';
+    final third = await lab.switchTo(alice);
+    final bobClosedAt = requests.length;
+    watch.stop();
+    await Future<void>.delayed(_afterglow);
+
+    int leaked(String token, int closedAt) => [
+      for (final request in requests.skip(closedAt))
+        if (UserLab.userOf(request, {token: 'closed'}) != null) request,
+    ].length;
+    final leakedFirst = leaked(firstToken, firstClosedAt);
+    final leakedBob = leaked(bobToken, bobClosedAt);
+    final pulls = [
+      for (final request in requests.skip(bobClosedAt))
+        if (request.method == 'GET') request,
+    ];
+    final current = third.credentials.token ?? '';
+    final pullsOfCurrent = [
+      for (final request in pulls)
+        if (UserLab.userOf(request, {current: alice}) == alice) request,
+    ];
+
+    final evidence =
+        'Three switches in ${watch.elapsedMilliseconds} ms. Sockets: '
+        '${lab.sockets.opened} opened, ${lab.sockets.closed} closed, '
+        '${lab.sockets.stillOpen} open — the session on screen\'s. After '
+        'each session closed, requests with its token: alice\'s first '
+        '$leakedFirst, bob\'s $leakedBob. Pulls since the last switch: '
+        '${pulls.length}, ${pullsOfCurrent.length} of them alice\'s current '
+        'session\'s.';
+    return lab.sockets.opened == 3 &&
+            lab.sockets.stillOpen == 1 &&
+            leakedFirst == 0 &&
+            leakedBob == 0 &&
+            pulls.length == pullsOfCurrent.length
+        ? ScenarioOutcome.pass(evidence)
+        : ScenarioOutcome.fail(
+            'A closed session kept a socket open or kept sending. $evidence',
+          );
+  } finally {
+    await lab.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// U10
+// ---------------------------------------------------------------------------
+
+Future<ScenarioOutcome> _forgetDuringASync(UserLab lab) async {
+  try {
+    final alice = lab.newUser('alice');
+    final session = await lab.switchTo(alice);
+    await session.sync.service.sync();
+    final todo = await session.todos.create(title: 'Sent while forgotten');
+    final token = session.credentials.token ?? '';
+    await lab.simulate('delay', {
+      'milliseconds': 1500,
+      'requests': 1,
+      'user': alice,
+    });
+    final run = session.sync.service.sendNow().then<Object?>(
+      (stats) => stats,
+      onError: (Object error) => error,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+
+    final watch = Stopwatch()..start();
+    await lab.sessions.forget(alice);
+    watch.stop();
+    final ended = await run;
+    final mark = lab.client.requests.length;
+    await Future<void>.delayed(_afterglow);
+    final after = [
+      for (final request in lab.client.requests.skip(mark))
+        if (UserLab.userOf(request, {token: alice}) != null) request,
+    ];
+    final onServer = (await lab.getAs(alice, '/todos/${todo.id}')).statusCode;
+    final left = await _leftOf(lab, alice);
+
+    final evidence =
+        'The forget waited ${watch.elapsedMilliseconds} ms for her run, '
+        'which ended: ${ended is SyncStats ? '${ended.pushed} pushed' : '$ended'}; '
+        'the server answers her todo with $onServer. After it: '
+        '${after.length} request(s) under her token; her database, opened '
+        'again, holds ${left.todos} todo(s) and ${left.queued} queued.';
+    return ended is SyncStats &&
+            ended.pushed == 1 &&
+            onServer == 200 &&
+            after.isEmpty &&
+            left.todos == 0 &&
+            left.queued == 0
+        ? ScenarioOutcome.pass(evidence)
+        : ScenarioOutcome.fail(
+            'The run was cut, or something was written or sent after the '
+            'forget. $evidence',
+          );
+  } finally {
+    await lab.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// U11
+// ---------------------------------------------------------------------------
+
+Future<ScenarioOutcome> _renewalIsPerDevice(
+  ScenarioContext ctx,
+  UserLabOpener openLab,
+) async {
+  final one = openLab(ctx);
+  final two = openLab(ctx, device: _secondDevice);
+  try {
+    final alice = one.newUser('alice');
+    two.knows(alice);
+    final a = await one.switchTo(alice);
+    final b = await two.switchTo(alice);
+    await a.sync.service.sync();
+    await b.sync.service.sync();
+    final (tokenA, tokenB) = (a.credentials.token!, b.credentials.token!);
+
+    await one.auth.logout(tokenA);
+    final markA = one.client.responses.length;
+    await a.sync.service.sync();
+    final markB = two.client.responses.length;
+    await b.sync.service.sync();
+    final answersA = [
+      for (final response in one.client.responses.skip(markA)) response.status,
+    ];
+    final answersB = [
+      for (final response in two.client.responses.skip(markB)) response.status,
+    ];
+
+    final evidence =
+        'The server forgot the first device\'s token: its sync answered '
+        '${answersA.where((s) => s == 401).length} × 401 and renewed '
+        '(${a.credentials.token != tokenA ? 'a new token' : 'the same token'}). '
+        'The second device\'s sync: ${answersB.where((s) => s == 401).length} '
+        '× 401 of ${answersB.length} requests, its token '
+        '${b.credentials.token == tokenB ? 'unchanged' : 'changed'}.';
+    return answersA.contains(401) &&
+            a.credentials.token != tokenA &&
+            answersB.isNotEmpty &&
+            !answersB.contains(401) &&
+            b.credentials.token == tokenB
+        ? ScenarioOutcome.pass(evidence)
+        : ScenarioOutcome.fail(
+            'One device\'s sign-in touched the other\'s. $evidence',
+          );
+  } finally {
+    await two.close();
+    await one.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// U12
+// ---------------------------------------------------------------------------
+
+Future<ScenarioOutcome> _forgetIsPerDevice(
+  ScenarioContext ctx,
+  UserLabOpener openLab,
+) async {
+  final one = openLab(ctx);
+  final two = openLab(ctx, device: _secondDevice);
+  try {
+    final alice = one.newUser('alice');
+    two.knows(alice);
+    final a = await one.switchTo(alice);
+    await a.sync.service.sync();
+    final written = [
+      (await a.todos.create(title: 'Kept on the other device')).id,
+      (await a.todos.create(title: 'Kept on the server')).id,
+    ];
+    await a.sync.service.sync();
+    final b = await two.switchTo(alice);
+    await b.sync.service.sync();
+
+    await one.sessions.forget(alice);
+    final left = await _leftOf(one, alice);
+    final onTwo = [
+      for (final todo in await b.todos.getAll())
+        if (written.contains(todo.id)) todo.id,
+    ];
+    final onServer = [
+      for (final id in written)
+        if ((await one.getAs(alice, '/todos/$id')).statusCode == 200) id,
+    ];
+    final again = await one.switchTo(alice);
+    final pulled = await again.sync.service.sync();
+    final back = [
+      for (final todo in await again.todos.getAll())
+        if (written.contains(todo.id)) todo.id,
+    ];
+
+    final evidence =
+        'Forgotten on ${one.device.id}: its database opened again holds '
+        '${left.todos} todo(s). ${two.device.id} still lists ${onTwo.length} '
+        'of the 2; the server answers 200 for ${onServer.length}. Signed in '
+        'again on ${one.device.id}: one sync pulled ${pulled.pulled} row(s), '
+        '${back.length} of her 2 todos back.';
+    return left.todos == 0 &&
+            onTwo.length == 2 &&
+            onServer.length == 2 &&
+            back.length == 2
+        ? ScenarioOutcome.pass(evidence)
+        : ScenarioOutcome.fail(
+            'Forgetting on one device reached another, or the server. '
+            '$evidence',
+          );
+  } finally {
+    await two.close();
+    await one.close();
   }
 }

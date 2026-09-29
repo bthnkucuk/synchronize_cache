@@ -91,9 +91,10 @@ Middleware _delayMiddleware() {
   };
 }
 
-/// Answers writes with the failure armed via `POST /simulate/fail_writes`,
-/// or with the bare `409` armed via `POST /simulate/bare_conflict` — both
-/// the caller's own.
+/// Answers writes with the `429` armed via `POST /simulate/throttle`, the
+/// failure armed via `POST /simulate/fail_writes`, or the bare `409` armed
+/// via `POST /simulate/bare_conflict` — all the caller's own. A
+/// `POST /batch` answers its operations one by one itself (`batch`).
 Middleware _writeSimulationMiddleware() {
   const writes = {HttpMethod.put, HttpMethod.post, HttpMethod.delete};
   return (handler) {
@@ -104,6 +105,18 @@ Middleware _writeSimulationMiddleware() {
         // A write to a sync kind got past the sign-in check: its user is
         // known.
         final user = context.read<AuthenticatedUser>().id;
+        // Armed via `POST /simulate/throttle`: slow down, for this long.
+        final wait = _simulationService.takeThrottle(
+          user: user,
+          kinds: {?_kindOf(request)},
+        );
+        if (wait != null) {
+          return Response.json(
+            statusCode: 429,
+            headers: {'Retry-After': '$wait'},
+            body: {'error': 'Too many requests: try again in $wait s'},
+          );
+        }
         // `fail_writes` can name a single record; the id is the second path
         // segment (`PUT /todos/{id}`), which is what the sync client uses
         // for every upsert and delete.
@@ -164,7 +177,9 @@ const _corsHeaders = {
       // The device a request comes from, which the server keeps as the
       // record's `device_id` (`deviceOf`).
       'X-Device-Id',
-  'Access-Control-Expose-Headers': 'X-Next-Page-Token',
+  // A browser hands a cross-origin response's headers to the page only
+  // when they are listed here: the transport reads `Retry-After`.
+  'Access-Control-Expose-Headers': 'X-Next-Page-Token, Retry-After',
 };
 
 Middleware _requestLogger() {

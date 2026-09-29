@@ -106,6 +106,11 @@ enum DemoRouteId implements RouteId {
   /// preferences of its clientWins case, a sheet over it.
   casesLab,
   casePreferences,
+
+  /// Every synced table, row by row: a tab opened from the sync log, and
+  /// the confirm that gives up on old label edits, a dialog over it.
+  tables,
+  tablesPurge,
 }
 
 /// `/logs`, a line of it as a sheet (`/logs/:id`), the confirm that
@@ -314,6 +319,8 @@ final class AppRouteModule extends RouteModule<AppRoute>
         (DemoRouteId.searchLab, '/app/lab/search', DemoRouteId.tabs),
         (DemoRouteId.usersLab, '/app/lab/users', DemoRouteId.tabs),
         (DemoRouteId.casesLab, '/app/lab/cases', DemoRouteId.tabs),
+        (DemoRouteId.tables, '/app/tables', DemoRouteId.tabs),
+        (DemoRouteId.tablesPurge, '/app/tables/purge', DemoRouteId.layout),
         (DemoRouteId.todoNew, '/app/todos/new', DemoRouteId.layout),
         (DemoRouteId.todoEdit, '/app/todos/:id/edit', DemoRouteId.layout),
         (
@@ -539,6 +546,16 @@ final class AppRouteModule extends RouteModule<AppRoute>
         (_) => demo_part.CasePreferencesSheetRoute(),
       ),
       _inDemo(DemoRouteId.syncLog, (_) => demo_part.SyncLogTab()),
+      _inDemo(
+        DemoRouteId.tables,
+        (match) => demo_part.TablesTab(
+          queries: StickyQuery.strip(match.uri.queryParameters),
+        ),
+      ),
+      _inDemo(
+        DemoRouteId.tablesPurge,
+        (_) => demo_part.TablesPurgeDialogRoute(),
+      ),
       _inDemo(
         DemoRouteId.syncRun,
         (match) => demo_part.SyncRunSheetRoute(

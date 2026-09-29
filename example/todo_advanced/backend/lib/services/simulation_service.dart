@@ -469,7 +469,11 @@ class SimulationService {
   }) {
     final records = _cases[kind];
     if (records == null) return null;
-    final named = kind == 'progress' ? 'title' : 'name';
+    final named = switch (kind) {
+      'progress' || 'checklists' || 'checklist_items' => 'title',
+      'readings' => 'sensor',
+      _ => 'name',
+    };
     final written = <CaseRecord>[];
     for (var i = 1; i <= count; i++) {
       final record = CaseRecord(
@@ -479,6 +483,9 @@ class SimulationService {
           ...fields,
           named: '${fields[named] ?? prefix} $i',
           if (kind == 'counters') 'counts': fields['counts'] ?? const {},
+          // A checklist's items are numbered in it; a reading is a number.
+          if (kind == 'checklist_items') 'position': i,
+          if (kind == 'readings') 'value': fields['value'] ?? i,
         },
         updatedAt: serverNow(),
         deviceId: device ?? serverDevice,
@@ -526,6 +533,55 @@ class SimulationService {
     }
     return null;
   }
+
+  /// Forgets [user]'s tombstones of [kind] — of every kind when `null` —
+  /// the way a server that keeps deletes only for a while does; how many,
+  /// by kind, for the kinds that had any. `null` for a kind this server
+  /// does not have.
+  Map<String, int>? purgeTombstones({required String user, String? kind}) {
+    final repositories = <String, SyncRepository<SyncRecord>>{
+      'todos': _todos,
+      'notes': _notes,
+      for (final name in caseKinds) name: _cases[name]!,
+    };
+    if (kind != null && !repositories.containsKey(kind)) return null;
+    return {
+      for (final MapEntry(key: name, value: records) in repositories.entries)
+        if (kind == null || kind == name)
+          if (records.purgeTombstones(userId: user) case final count
+              when count > 0)
+            name: count,
+    };
+  }
+
+  /// Makes [user]'s next [count] write requests — to [kind] only, when it
+  /// is given, a `POST /batch` that carries an operation of it included —
+  /// answer `429 Too Many Requests` with `Retry-After: [retryAfter]`
+  /// seconds, without applying them: a server that asks the client to slow
+  /// down and says for how long. `count: 0` disarms it.
+  void throttleNextWrites({
+    required String user,
+    required int retryAfter,
+    int count = 1,
+    String? kind,
+  }) {
+    _of(user)
+      ..throttledWrites = count
+      ..throttleSeconds = retryAfter
+      ..throttledKind = kind;
+  }
+
+  /// The `Retry-After` in seconds that [user]'s current write of [kinds]
+  /// must be refused with, or `null`. A throttle armed for another kind is
+  /// left alone.
+  int? takeThrottle({required String user, required Set<String> kinds}) {
+    final armed = _armed[user];
+    if (armed == null || armed.throttledWrites <= 0) return null;
+    final only = armed.throttledKind;
+    if (only != null && !kinds.contains(only)) return null;
+    armed.throttledWrites--;
+    return armed.throttleSeconds;
+  }
 }
 
 /// What one user has armed. A slot whose count is 0 is not armed.
@@ -555,6 +611,10 @@ final class _Armed {
   int failingLists = 0;
   int listsBeforeFailing = 0;
   int listFailureStatus = 503;
+
+  int throttledWrites = 0;
+  int throttleSeconds = 2;
+  String? throttledKind;
 
   /// The armed slots, each under the name of its hook and in the shape of
   /// the body that arms it — so what was posted is what comes back, minus
@@ -592,6 +652,12 @@ final class _Armed {
       'fail_attachments': {
         'requests': failingAttachments,
         'status': attachmentFailureStatus,
+      },
+    if (throttledWrites > 0)
+      'throttle': {
+        'requests': throttledWrites,
+        'retryAfter': throttleSeconds,
+        'kind': ?throttledKind,
       },
   };
 }
