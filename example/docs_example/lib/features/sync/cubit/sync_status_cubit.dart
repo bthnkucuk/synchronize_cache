@@ -117,6 +117,8 @@ final class SyncStatusCubit extends CubitSignal<SyncStatus> {
       _running = state.isSyncing;
       _waiting = state.activity == SyncActivity.waiting;
       _follower = state.follower;
+      _pushOnChange = state.pushOnChange;
+      _autoSync = state.autoSync.enabled;
       _deriveAndEmit();
     });
     _deriveAndEmit();
@@ -147,6 +149,12 @@ final class SyncStatusCubit extends CubitSignal<SyncStatus> {
 
   /// Whether another tab of this device runs the sync (SD-1).
   bool _follower = false;
+
+  /// What tries a failed send again: the engine by itself, with "send
+  /// right after every change" on; the next automatic sync; or nothing —
+  /// the reader's Send now.
+  bool _pushOnChange = false;
+  bool _autoSync = false;
   SyncErrorInfo? _failure;
   int _queued = 0;
 
@@ -206,11 +214,13 @@ final class SyncStatusCubit extends CubitSignal<SyncStatus> {
         'The last sync failed: ${describeFailure(failure).words}',
       ),
       // The last send found no connection: offline, whatever the socket
-      // says — it may still look open, or be switched off.
+      // says — it may still look open, or be switched off — until a send
+      // gets through. What sends it again is said as it is (QA round 3's
+      // N15: "tried again by itself" with nothing that would).
       _ when _sendFailure != null => (
         SyncHealth.offline,
         '${describeFailure(_sendFailure!).words} — the last send did not '
-            'get through; it is tried again by itself',
+            'get through; ${_retryWords()}',
       ),
       _ when _follower => (
         SyncHealth.online,
@@ -246,6 +256,13 @@ final class SyncStatusCubit extends CubitSignal<SyncStatus> {
     };
     emit(SyncStatus(health: health, queued: _queued, detail: detail));
   }
+
+  /// What sends a change that found no connection again.
+  String _retryWords() => _pushOnChange
+      ? 'the engine tries it again by itself'
+      : _autoSync
+      ? 'it is tried again at the next automatic sync'
+      : 'it stays queued until you press Send now';
 
   /// Syncs now — a tap on the status — and says how it went.
   Future<void> syncNow() async {

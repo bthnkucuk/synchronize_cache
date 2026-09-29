@@ -320,6 +320,46 @@ void main() {
     await app.close(tester);
   });
 
+  // QA round 3 left experiment 15 unrun: it signed in the first demo user
+  // that was not the reader — alice, whose data is not the reader's to
+  // touch. It signs the reader in again: the session closes under the slow
+  // sync and opens anew, the same user.
+  testWidgets('15 — "Sync slowly and sign in again": the session closes '
+      'while the slow sync runs and opens again for the same user; no other '
+      'user signs in', (tester) async {
+    final app = TestApp(bundle: bundle, signedIn: 'qa-b');
+    await app.pump(tester, location: '/app/lab');
+    final before = app.session.value.session!;
+    const title = 'Sign in again while a slow sync runs';
+    await show(tester, app, title);
+
+    await tap(
+      tester,
+      app,
+      inCard(title, find.text('Sync slowly and sign in again')),
+    );
+    await app.settle(tester);
+    await tester.pump(const Duration(seconds: 1));
+
+    final after = app.session.value.session;
+    expect(after, isNotNull);
+    expect(after!.userId, 'qa-b');
+    expect(identical(after, before), isFalse, reason: 'a new session');
+    expect(app.backend.tokens.values.toSet(), {'qa-b'});
+    // The todo made before the switch reached the server, as qa-b's.
+    expect(
+      app.backend.records.values.where(
+        (record) =>
+            record['user_id'] == 'qa-b' &&
+            '${record['title']}'.startsWith('On its way'),
+      ),
+      hasLength(1),
+    );
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
   testWidgets('a phone at 320 wide shows the lab without an overflow', (
     tester,
   ) async {

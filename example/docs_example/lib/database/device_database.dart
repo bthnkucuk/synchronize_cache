@@ -1,11 +1,10 @@
+import 'package:docs_example/database/connection.dart';
 import 'package:docs_example/database/device_database.drift.dart';
 import 'package:docs_example/database/tables/app_settings.dart';
 import 'package:docs_example/database/tables/docs.dart';
 import 'package:docs_example/database/tables/logs.dart';
 import 'package:docs_example/database/tables/logs.drift.dart';
-import 'package:docs_example/database/web_options.dart';
 import 'package:drift/drift.dart';
-import 'package:drift_flutter/drift_flutter.dart';
 import 'package:search_engine/search_engine.dart';
 
 export 'package:docs_example/database/tables/app_settings.drift.dart';
@@ -30,7 +29,7 @@ class DeviceDatabase extends $DeviceDatabase with SearchDatabaseMixin {
 
   /// Opens the device's database, `Device.settingsDatabaseName`.
   static DeviceDatabase open({required String name}) =>
-      DeviceDatabase(driftDatabase(name: name, web: webDatabaseOptions));
+      DeviceDatabase(openDatabaseConnection(name));
 
   /// 2 added the log ([Logs]).
   @override

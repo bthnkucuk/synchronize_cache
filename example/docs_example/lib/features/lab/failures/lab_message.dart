@@ -47,3 +47,11 @@ final class LabFailedMessage extends LabMessage {
         code: 'lab-failed',
       );
 }
+
+/// A button of the lab did part of what it says: the server took some of it
+/// and refused the rest — "18 of 20 readings sent — 2 refused", not "did
+/// not work" (QA round 3's N11). [detail] says what it took.
+final class LabPartlyMessage extends LabMessage {
+  new(super.localized, {required super.detail})
+    : super(importance: MessageImportance.warning, code: 'lab-partly');
+}

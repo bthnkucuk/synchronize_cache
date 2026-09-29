@@ -129,6 +129,13 @@ enum DemoRouteId implements RouteId {
   /// The "Look inside" sections — the lab, the sync log — as a sheet: one
   /// entry of a phone's bottom bar.
   lookInside,
+
+  /// "Reset the scratch database of the … scenarios?" — a dialog over the
+  /// page of each list of scenarios.
+  syncLabReset,
+  searchLabReset,
+  usersLabReset,
+  tablesReset,
 }
 
 /// `/logs`, a line of it as a sheet (`/logs/:id`), the confirm that
@@ -372,6 +379,14 @@ final class AppRouteModule extends RouteModule<AppRoute>
         (DemoRouteId.newItem, '/app/new', DemoRouteId.layout),
         (DemoRouteId.deviceClose, '/app/devices/:id/close', DemoRouteId.layout),
         (DemoRouteId.lookInside, '/app/inside', DemoRouteId.layout),
+        (DemoRouteId.syncLabReset, '/app/lab/sync/reset', DemoRouteId.layout),
+        (
+          DemoRouteId.searchLabReset,
+          '/app/lab/search/reset',
+          DemoRouteId.layout,
+        ),
+        (DemoRouteId.usersLabReset, '/app/lab/users/reset', DemoRouteId.layout),
+        (DemoRouteId.tablesReset, '/app/tables/reset', DemoRouteId.layout),
       ])
         RouteManifestRoute<RouteId>(id: id, path: path, parentId: parent),
     ],
@@ -587,6 +602,13 @@ final class AppRouteModule extends RouteModule<AppRoute>
         DemoRouteId.tablesPurge,
         (_) => demo_part.TablesPurgeDialogRoute(),
       ),
+      for (final (id, list) in [
+        (DemoRouteId.syncLabReset, 'sync'),
+        (DemoRouteId.searchLabReset, 'search'),
+        (DemoRouteId.usersLabReset, 'users'),
+        (DemoRouteId.tablesReset, 'tables'),
+      ])
+        _inDemo(id, (_) => demo_part.ScenarioResetDialogRoute.named(list)),
       _inDemo(
         DemoRouteId.syncRun,
         (match) => demo_part.SyncRunSheetRoute(

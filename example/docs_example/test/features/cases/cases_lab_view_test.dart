@@ -109,6 +109,9 @@ void main() {
     final op = run.operations.single;
     expect(op.strategy, ConflictStrategy.serverWins);
     expect(op.outcome, SyncOpOutcome.resolved);
+    // QA round 3's N5: the record was headed with the name this device
+    // sent and the conflict dropped ("office"); it names what was kept.
+    expect(op.title, 'team');
 
     await press(tester, app, inCase('C3', find.text('Open the last run')));
     expect(find.byType(SyncRunSheetView), findsOneWidget);
@@ -116,6 +119,43 @@ void main() {
       find.text("Conflict — the Lab's other device's version kept"),
       findsOneWidget,
     );
+    expect(
+      find.descendant(
+        of: find.byType(SyncRunSheetView),
+        matching: find.text('office'),
+      ),
+      findsNothing,
+      reason: 'the dropped name heads nothing',
+    );
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  testWidgets("lastWriteWins: the other device turns 25 pages from the "
+      "server's page — this device's unsent pages are not there (QA round "
+      "3's N2: it turned them from this device's, 'here: 10 server: 35')", (
+    tester,
+  ) async {
+    final app = await open(tester);
+    final session = app.session.value.session!;
+    await press(tester, app, inCases(find.text('Set up the cases')));
+    final book = 'progress/${session.cases.bookId}';
+    expect(app.backend.records[book]?['page'], 0);
+
+    await press(tester, app, inCase('C5', find.text('Read 10 pages here')));
+    await press(
+      tester,
+      app,
+      inCase('C5', find.text('Another device turns 25 pages')),
+    );
+    expect(app.backend.records[book]?['page'], 25);
+    await press(
+      tester,
+      app,
+      inCase('C5', find.text('Another device turns 25 pages')),
+    );
+    expect(app.backend.records[book]?['page'], 50, reason: 'as QA round 2 saw');
 
     await TestApp.letToastsGo(tester);
     await app.close(tester);

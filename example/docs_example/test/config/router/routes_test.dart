@@ -21,6 +21,7 @@ import 'package:docs_example/features/home/views/landing_view.dart';
 import 'package:docs_example/features/home/views/not_found_view.dart';
 import 'package:docs_example/features/lab/views/lab_new_item_sheet_view.dart';
 import 'package:docs_example/features/lab/views/lab_view.dart';
+import 'package:docs_example/features/lab/views/scenario_reset_dialog_view.dart';
 import 'package:docs_example/features/lab/views/search_lab_view.dart';
 import 'package:docs_example/features/lab/views/sync_lab_view.dart';
 import 'package:docs_example/features/lab/views/users_lab_view.dart';
@@ -72,7 +73,7 @@ void main() {
   group('the manifest', () {
     test('is composed of one fragment per feature, and validates', () {
       final manifest = AppRouteModule.manifest;
-      expect(manifest.routes, hasLength(54));
+      expect(manifest.routes, hasLength(58));
       expect(manifest.layouts, hasLength(6));
       // The composed codec scopes each id by its fragment: the graph goes
       // through JSON and comes back the same.
@@ -227,6 +228,26 @@ void main() {
       '/app/sync-log': isA<SyncLogTab>(),
       '/app/tables': isA<TablesTab>(),
       '/app/tables/purge': isA<TablesPurgeDialogRoute>(),
+      '/app/lab/sync/reset': isA<ScenarioResetDialogRoute>().having(
+        (r) => r.list,
+        'list',
+        ScenarioList.sync,
+      ),
+      '/app/lab/search/reset': isA<ScenarioResetDialogRoute>().having(
+        (r) => r.list,
+        'list',
+        ScenarioList.search,
+      ),
+      '/app/lab/users/reset': isA<ScenarioResetDialogRoute>().having(
+        (r) => r.list,
+        'list',
+        ScenarioList.users,
+      ),
+      '/app/tables/reset': isA<ScenarioResetDialogRoute>().having(
+        (r) => r.list,
+        'list',
+        ScenarioList.tables,
+      ),
       '/app/tables?table=readings&run=T1,R1': isA<TablesTab>()
           .having((r) => TablesTab.tableOf(r.queries), 'table', 'readings')
           .having((r) => r.run, 'run', 'T1,R1'),

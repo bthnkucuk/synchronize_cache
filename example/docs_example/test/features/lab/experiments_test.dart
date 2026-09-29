@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/lab/cubit/lab_cubit.dart';
+import 'package:docs_example/features/lab/failures/lab_message.dart';
 import 'package:docs_example/features/notes/model/note.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/sync/views/item_sync_sheet_view.dart';
@@ -153,24 +154,26 @@ void main() {
     });
   }
 
-  // QA 2026-09-28 F4: the server forgot the sign-in (a restart). The
-  // sync's requests sign in again after a 401; the live feed's half is
-  // `live_updates_test` ("a refused sign-in (4401)").
-  testWidgets('02 — "Expire the sign-in": the server forgets the token; the '
-      'next send is refused once, signs in again and goes', (tester) async {
+  // QA 2026-09-28 F4, made visible by QA round 3's N12: "Refuse the live
+  // feed" arms the backend's refusal of the feed's next handshake (4401)
+  // and drops the feed; the REST side is untouched — the same token sends.
+  // The feed's half, end to end: `test/features/sync/refuse_feed_test.dart`.
+  testWidgets('02 — "Refuse the live feed": the server refuses the feed\'s '
+      'next handshake, and nothing else: the next send goes with the same '
+      'token', (tester) async {
     final (app, session, lab) = await open(tester);
     final todo = await synced(tester, app, session, 'Pay rent');
     final before = {...app.backend.tokens.keys};
-    expect(before, hasLength(1));
 
-    await drive(tester, app, lab.expireSignIn());
-    expect(app.backend.tokens.keys.toSet().intersection(before), isEmpty);
+    await drive(tester, app, lab.refuseFeed());
+    expect(armed(app, 'refuse_feed'), {'handshakes': 1});
+    expect(lab.value.message?.localized, contains('refuses the live feed'));
 
     await edit(tester, app, session, todo.id, title: 'Pay rent today');
     await sendNow(tester, app, session);
     expect(app.backend.records['todos/${todo.id}']!['title'], 'Pay rent today');
     expect(chipped(tester, 'Pay rent today', 'Synced'), isTrue);
-    expect(app.backend.tokens, hasLength(1), reason: 'signed in again');
+    expect(app.backend.tokens.keys.toSet(), before, reason: 'no new sign-in');
 
     await close(tester, app, lab);
   });
@@ -238,6 +241,28 @@ void main() {
       session.sync.log.value.map((line) => line.message),
       contains(contains('merged automatically')),
     );
+
+    await close(tester, app, lab);
+  });
+
+  // QA round 3's N27: a device that kept its rows from before the server
+  // started again (a restarted dev backend forgets everything) holds a
+  // first todo that looks synced and that the server does not have. The
+  // other device's edit met `404 {"error":"Todo not found"}`, and the toast
+  // was the raw "Bad state: /simulate/prioritize failed: 404 …".
+  testWidgets('05 — a first todo the server does not have says so, and what '
+      'to do — not a raw 404', (tester) async {
+    final (app, session, lab) = await open(tester);
+    final todo = await synced(tester, app, session, 'Kept from before');
+    // The server started again, and forgot it.
+    app.backend.records.remove('todos/${todo.id}');
+
+    await drive(tester, app, lab.editFirstTodoElsewhere());
+    final message = lab.value.message;
+    expect(message, isA<LabNeedsMessage>());
+    expect(message!.localized, 'The server does not have “Kept from before”');
+    expect(message.toString(), isNot(contains('Bad state')));
+    expect((message as LabNeedsMessage).detail, contains('Send now'));
 
     await close(tester, app, lab);
   });

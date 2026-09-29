@@ -123,7 +123,7 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
     required this.kinds,
     required this._onChanged,
     required this._log,
-    Future<void> Function(String kind)? onCatchUp,
+    Future<void> Function(Set<String> kinds)? onCatchUp,
     this.userId,
     this.device,
     Future<String?> Function()? token,
@@ -132,7 +132,10 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
     this.debounce = const Duration(milliseconds: 300),
     this.heldAfter = const Duration(seconds: 5),
   }) : _connect = connect ?? openLiveFeedSocket,
-       _onCatchUp = onCatchUp ?? _onChanged,
+       _onCatchUp =
+           onCatchUp ??
+           ((kinds) =>
+               Future.wait([for (final kind in kinds) _onChanged(kind)])),
        super(
          initialState: const LiveUpdatesStatus(),
          options: const SignalOptions(name: 'LiveUpdates'),
@@ -226,9 +229,10 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
 
   final Future<void> Function(String kind) _onChanged;
 
-  /// The pull of a kind after (re)connecting — [_onChanged] unless told
-  /// otherwise: the sync names it apart ("Live updates connected").
-  final Future<void> Function(String kind) _onCatchUp;
+  /// The pull of every kind after (re)connecting, in one call — each kind
+  /// pulled with [_onChanged] unless told otherwise: the sync names it apart
+  /// ("Live updates connected").
+  final Future<void> Function(Set<String> kinds) _onCatchUp;
   final SyncLog _log;
   final WebSocketChannel Function(Uri url) _connect;
 
@@ -267,6 +271,14 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
   /// `changed` frame it causes wakes nothing: the server sends it to the
   /// writer too (QA 2026-09-28 F11: every push cost a pull of its own row
   /// and a "Live update — 1 received" run told as a change "elsewhere").
+  ///
+  /// SEAM(package round C): the backend's `changed` frame now names the
+  /// device that wrote (`"device": "A"`), and [_readChange] drops the frames
+  /// of this device by it; the listener also offers `onWakeEvent`
+  /// (`WakeEvent(kind, id, device)`, `onlyFrom(device)`). Once the dev
+  /// backend runs that version, this version bookkeeping — this method,
+  /// `_ownWrites`, `_isOwn`, its 30 s and 10 s windows, and
+  /// `SessionSync.tellFeed` — can go.
   void noteOwnWrite(String kind, String id, {DateTime? version}) {
     final now = DateTime.now();
     _ownWrites
@@ -443,26 +455,39 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
     }
   }
 
-  /// After a (re)connect: a pull of every kind, each in its kind's turn.
+  /// After a (re)connect: one pull of every kind, once each kind's pull
+  /// under way is done — one call, so the sync log tells one run, "Live
+  /// updates connected", and says it once (QA round 3's N4: a call per kind,
+  /// each started when its kind was free, a few milliseconds apart, made two
+  /// or three identical runs and nine lines; the listener catches up once
+  /// per connect — package round C pinned it).
   ///
-  /// Not waited for: the listener holds every wake while a catch-up runs,
-  /// and a kind whose pull waits for the user would hold the others' live
-  /// updates with it. A wake that comes meanwhile is pulled after its
-  /// kind's catch-up, so nothing is pulled before a change and then missed.
+  /// Not waited for: the listener holds every wake while a catch-up runs.
+  /// A wake that comes meanwhile is pulled after the catch-up — every
+  /// kind's next pull waits for it — so nothing is pulled before a change
+  /// and then missed. A pull does not wait for the user (only a push asks),
+  /// so one kind cannot hold the others for long.
   Future<void> _catchUp() async {
+    final kinds = {...this.kinds};
+    final under = [
+      for (final kind in kinds)
+        (_pulls[kind] ?? Future.value()).then<void>(
+          (_) {},
+          onError: (Object _) {},
+        ),
+    ];
+    final catchUp = Future.wait(under).then((_) async {
+      try {
+        await _onCatchUp(kinds);
+      } on Object catch (error) {
+        _log.add(
+          'Catching up after a reconnect failed: $error',
+          level: SyncLogLevel.warning,
+        );
+      }
+    });
     for (final kind in kinds) {
-      unawaited(
-        _oneAtATime(kind, () async {
-          try {
-            await _onCatchUp(kind);
-          } on Object catch (error) {
-            _log.add(
-              'Catching up after a reconnect failed: $error',
-              level: SyncLogLevel.warning,
-            );
-          }
-        }),
-      );
+      _pulls[kind] = catchUp;
     }
   }
 

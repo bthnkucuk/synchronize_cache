@@ -12,6 +12,7 @@ final class LastSyncSummary {
     required this.stats,
     required this.stuckOps,
     this.firstError,
+    this.forced = 0,
   });
 
   /// `Sync`, `Send now`, `Get changes`, `Full resync`, `Live update`.
@@ -26,9 +27,19 @@ final class LastSyncSummary {
   /// finish and still have skipped a row.
   final FailureReason? firstError;
 
+  /// The resolutions this run forced onto the server, which the server took
+  /// — this device's version, or a merge: sent, though the engine counts
+  /// them as resolved rather than pushed ([SyncStats.pushed]).
+  final int forced;
+
+  /// What was sent: the plain pushes and the forced ones (QA round 2's F16,
+  /// round 3's N16 — the sync log said "1 sent" of a forced merge, the
+  /// panel, the toast and the log's line "0 sent").
+  int get sent => stats.pushed + forced;
+
   /// `2 sent, 1 received, 0 conflicts, 1 error`.
   String get counts =>
-      '${stats.pushed} sent, ${stats.pulled} received, '
+      '$sent sent, ${stats.pulled} received, '
       '${counted(stats.conflicts, 'conflict')}, '
       '${counted(stats.errors, 'error')}';
 
@@ -45,6 +56,7 @@ final class LastSyncSummary {
           other.what == what &&
           other.at == at &&
           other.stats.pushed == stats.pushed &&
+          other.forced == forced &&
           other.stats.pulled == stats.pulled &&
           other.stats.conflicts == stats.conflicts &&
           other.stats.conflictsResolved == stats.conflictsResolved &&
@@ -57,6 +69,7 @@ final class LastSyncSummary {
     what,
     at,
     stats.pushed,
+    forced,
     stats.pulled,
     stats.conflicts,
     stats.errors,

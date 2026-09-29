@@ -33,6 +33,13 @@ abstract interface class SyncLeadership {
   /// What the tabs that follow asked this one to run, while it leads.
   Stream<String> get asked;
 
+  /// Tells the tabs that follow [news], while this one leads — how its sync
+  /// stands, for their panels (`LeadNews`).
+  void tell(String news);
+
+  /// What the lead tab told, while this one follows.
+  Stream<String> get told;
+
   /// Lets go of the lead, and of the channel.
   Future<void> close();
 }
@@ -47,6 +54,12 @@ final class SoleSyncLeadership implements SyncLeadership {
 
   @override
   Stream<String> get asked => const Stream.empty();
+
+  @override
+  void tell(String news) {}
+
+  @override
+  Stream<String> get told => const Stream.empty();
 
   @override
   Future<void> close() async {}

@@ -471,6 +471,7 @@ class _Labels extends StatelessWidget {
             ],
             editHere: 'New colour here',
             editElsewhere: 'Note elsewhere',
+            givenUp: state.gaveUp(label.id, label.updatedAt),
           ),
       ],
       actions: [

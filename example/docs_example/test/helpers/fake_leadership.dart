@@ -38,6 +38,7 @@ final class FakeLeadership implements SyncLeadership {
   final FakeLeadershipGroup _group;
   final ValueNotifier<bool> _leads;
   final _asked = StreamController<String>.broadcast();
+  final _told = StreamController<String>.broadcast();
 
   /// What this tab asked the lead tab for.
   final asks = <String>[];
@@ -56,10 +57,24 @@ final class FakeLeadership implements SyncLeadership {
   Stream<String> get asked => _asked.stream;
 
   @override
+  void tell(String news) {
+    if (!_leads.value) return;
+    for (final member in _group._members) {
+      if (!identical(member, this) && !member._told.isClosed) {
+        member._told.add(news);
+      }
+    }
+  }
+
+  @override
+  Stream<String> get told => _told.stream;
+
+  @override
   Future<void> close() async {
     if (_asked.isClosed) return;
     _leads.value = false;
     _group._left(this);
     await _asked.close();
+    await _told.close();
   }
 }

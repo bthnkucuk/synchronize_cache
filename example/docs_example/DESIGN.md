@@ -515,10 +515,16 @@ item is an ordinary `AppWindow`.
   a button: "Device B, out of sight".
 - **Maximized**, a window fills the row alone (and the site's masthead and
   rail step aside, as for one window); going to another window puts it back.
+  Maximizing a window puts the reader in it — also when the click comes
+  through the accessibility tree, which taps the button alone — and every
+  tooltip goes: what it was about has moved.
 - **"New device"** is a window button on every window's title bar — and under
   the sign-in while the page shows one device — until the page has three; then
   it is not drawn. A window's close with others on the page closes that
-  window; the last window's close goes back to the site.
+  window; the last window's close goes back to the site. The window that
+  slides into the closed one's place is not under a still pointer: the spot
+  under it takes no hover, tooltip or click until the pointer moves (4 px) or
+  presses elsewhere — a double click on a × closes one window.
 - **The site's "App" item** has the devices as its menu (`AppMenu`, below):
   the windows on the page (the one the reader is in checked; a pick goes
   there), "Open device B/C" for the free ids, "Close device X" with two or
@@ -645,7 +651,11 @@ Every component is in `DesignGallery`; states are listed as they appear.
   (the face moves 4 px onto its shadow, at once), focused (3 px focus-blue
   outline), disabled (wash fill, faded ink, no shadow). Height 44, hit area
   48. `IconButton`: 44 square, flat ink, always with a `tooltip`;
-  `IconButton.filled` is an ink square, `filledTonal` a yellow one.
+  `IconButton.filled` is an ink square, `filledTonal` a yellow one. A tooltip
+  goes when the page moves under it: every navigation (a sheet, a dialog, a
+  tab, a window) dismisses them all (`dismissTooltipsOnNavigation`) — with
+  the accessibility tree on the browser takes the pointer, and the leave that
+  hides a hovered tooltip never comes.
   `AppButtonStyles.compact` for dense rows (a code block's header).
 - **Cards** (`AppCard`) — a sheet with an outline and a 4 px shadow. States:
   plain; interactive (`onTap`: sinks onto its shadow while pressed, focus
@@ -887,7 +897,7 @@ Every component is in `DesignGallery`; states are listed as they appear.
 | Conflict | A sheet route, `dismissible: false`, `AppSheetLayout`: the fields side by side with an `AppStamp('Changed', tone: AppTone.caution)` on each that differs; the merge editor as pairs of `AppChoiceCard` (LOCAL / SERVER) per field; actions "Use server" (`OutlinedButton`), "Apply merge" or "Use local" (`FilledButton`). A deleted-here conflict asks one question with "Keep their version" / "Delete anyway" (`AppButtonStyles.danger`). |
 | Sync panel, item sheet | Sheet routes with `AppSheetLayout`: switches as `SwitchListTile`, intervals as `ChoiceChip`s, reasons as `AppCallout`, queued operations as flat `AppCard`s with times in `data` style. |
 | Lab experiments | `AppCard` per experiment (armed: `tone: AppTone.accent` and an "Armed" stamp); "Do this" / "You should see" / "What must not happen" as icon lines, the last in the negative text color. |
-| Scenario runners | A summary line, a "Run all" `FilledButton`, then `AppResultRow`s. |
+| Scenario runners | A summary line, a "Run all" `FilledButton` and a "Reset the scratch database…" `OutlinedButton` (off while a scenario runs; a dialog route over the page, `/app/lab/<list>/reset`, `/app/tables/reset`), then `AppResultRow`s. |
 | Search | The search `TextField`, kinds as `ChoiceChip`s, sort as a `SegmentedButton`, channels as `FilterChip`s, the result line in `data` style, hits as `AppListRow` with `AppSearchMark`, groups under dense `AppSectionHeader`s with their counts. |
 | Sign-in | `AppLogo`, a `headlineSmall` question, the users as `AppChoiceCard`s ("data on this device" as the value), "Another name" `TextField`, "Sign in" `FilledButton`; a failure as a negative `AppCallout`. |
 | Tables | `/app/tables`, an item tab of the "Look inside" part (its section the Sync log). The groups (Conflicts, Relations, Transport, Writing) as `AppSectionHeader`s with a subtitle; a table each as an `AppTableSection` (badges: its strategy or its features; features: a line each with the case id); its rows as `AppTableRow`s with the item's `AppStatusChip` (the session's chips; the readings their own: "Waiting to be sent", "Retrying at 14:02:07", "Refused 1 of 5"), the device as a stamp ("THIS DEVICE", or the device's id in sky); a change here and a change elsewhere ("Rename here" / "Rename elsewhere", "+1 here" / "+2 elsewhere") and "Ask the server" as compact buttons under each row; the peek and the last run's story as `AppTableNote`s ("See the run" opens the run's sheet at that record). `?table=` opens the page at that table. |
@@ -912,7 +922,15 @@ Every component is in `DesignGallery`; states are listed as they appear.
   there. Once it closes it gives the focus back to what opened it
   (`AppFocusReturn`), so the keys — ⌘K, Alt+W — work at once, with no click
   first; and a page whose focus is lost altogether (the browser's focus left
-  it) still answers the site's keys (`LostFocusKeys` in the app).
+  it) still answers the site's keys (`LostFocusKeys` in the app). **With the
+  accessibility tree on** a click focuses the element under the pointer, and
+  when that element goes — covered by the route it opened, or closed with
+  one — the view loses the focus and Flutter parks it where no key is heard:
+  while the page keeps the browser's focus (`AppPageFocus`, the web's
+  `document.hasFocus()`), the route on top takes it back, and a route that
+  closed gives it back to its opener, also when the browser says so a turn
+  later. The contract is tested both ways (`test/app/focus_contract_test.dart`
+  with a model of the browser, `test/helpers/web_a11y.dart`).
 - **Targets**: 44 px minimum for everything tappable (`AppTokens.minTarget`;
   Material's padded tap target makes buttons 48). Small visuals like chips keep
   their size and take a 44 px hit area.

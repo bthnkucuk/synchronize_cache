@@ -407,7 +407,19 @@ class DemoWindowFrame extends StatelessWidget {
                   ],
                 ],
                 maximized: chrome.maximized,
-                onMaximizedChanged: window.chrome.setMaximized,
+                // Maximizing a window puts the reader in it: the row fills
+                // with the window the reader is in. A pointer's press did
+                // that before the button's tap; a click through the
+                // accessibility tree taps the button alone, and the window
+                // stayed in the row, maximized in name only (QA round 3's
+                // N24).
+                onMaximizedChanged: (maximized) {
+                  // Everything moves: a tooltip that shows is about a place
+                  // that is gone (QA round 3's N25).
+                  Tooltip.dismissAllToolTips();
+                  window.chrome.setMaximized(maximized);
+                  if (maximized) unawaited(windows.focus(window));
+                },
                 onClose: () => unawaited(DemoTabs.closeDevice(window)),
                 closeTooltip: alone
                     ? 'Back to the site'

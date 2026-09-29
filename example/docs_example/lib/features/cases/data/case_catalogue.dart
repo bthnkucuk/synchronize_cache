@@ -412,6 +412,9 @@ const syncCases = <SyncCase>[
     feature:
         'The edits that waited unsent too long are dropped from the outbox: '
         'the rows keep them, the server never gets them.',
+    // SEAM(package round C): `purgeOlderThan` takes `kinds:` now — the api
+    // line becomes 'OutboxService.purgeOlderThan(threshold, kinds: {labels})'
+    // once `FeatureRepository.purgeLabelEdits` uses it.
     api:
         'OutboxService.purgeOlderThan (every kind); one kind\'s: '
         'getOutboxEntries + ackOutbox',
@@ -420,7 +423,10 @@ const syncCases = <SyncCase>[
     steps:
         'Tables, Writing: an edit that waited a minute, then Give up on edits '
         'older than a minute… — the dialog names each; scenario W9.',
-    log: 'Nothing is sent; Ask the server shows the older value it keeps.',
+    log:
+        'Nothing is sent; the row\'s chip says "Given up here" and Ask the '
+        'server shows the older value it keeps — until the server\'s next '
+        'version arrives.',
     code: 'lib/features/tables/data/feature_repository.dart',
   ),
   // --- Pulling

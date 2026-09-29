@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:bloc_signals/bloc_signals.dart';
 import 'package:docs_example/database/database.dart';
 import 'package:docs_example/features/lab/data/scenarios/scenario.dart';
+import 'package:docs_example/features/lab/data/scenarios/scenario_scratch.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:signals_core/signals_core.dart' show SignalOptions;
@@ -61,16 +62,19 @@ final class ScenariosState {
 /// of its own ([ScenarioRunner]): the signed-in user's todos are never
 /// touched — not on this device, and not on the server, from where a pull
 /// would bring whatever a scenario wrote into the demo. The scratch
-/// database is opened with the cubit and closed with it, after the run
-/// under way.
+/// database is the session's ([ScenarioScratch]), which the dialog that
+/// resets it uses too: a run takes it through [_exclusive], so a reset
+/// waits for the scenario under way. A cubit given its own [_db] — a
+/// test's — closes it, after the run under way.
 final class ScenariosCubit extends CubitSignal<ScenariosState> {
   new({
     required this.scenarios,
     required this._runner,
-    required this._db,
+    this._db,
     this.name = 'scenarios',
     this._queries,
     this._onRunTaken,
+    this._exclusive,
     void Function(String line)? log,
   }) : _log = log ?? _keepQuiet,
        super(
@@ -84,12 +88,12 @@ final class ScenariosCubit extends CubitSignal<ScenariosState> {
   static void _keepQuiet(String line) {}
 
   /// The runner for [scenarios] against [session]'s backend, on the
-  /// scratch database [scratch] — `docs_example_scenarios_<scratch>` —
-  /// opened the way [session]'s are: the platform's, or a test's in memory.
-  /// One per list, so two runner pages open at once never share a file.
-  /// [wipe] empties it before every run. [queries] is the page's URL, for
-  /// `?run=`; [onRunTaken] takes `run` out of it once the run has started;
-  /// [log] takes the outcomes.
+  /// session's scratch database [scratch] — `docs_example_scenarios_<scratch>`
+  /// ([ScenarioScratch]), opened the way [session]'s are: the platform's, or
+  /// a test's in memory. One per list, so two runner pages open at once
+  /// never share a file. [wipe] empties it before every run. [queries] is
+  /// the page's URL, for `?run=`; [onRunTaken] takes `run` out of it once
+  /// the run has started; [log] takes the outcomes.
   factory of(
     Session session, {
     required String scratch,
@@ -100,29 +104,31 @@ final class ScenariosCubit extends CubitSignal<ScenariosState> {
     void Function(String line)? log,
   }) {
     final environment = session.environment;
-    final db = environment.openDatabase('${scratchDatabase}_$scratch');
+    final list = session.scratch.of(scratch);
     return ScenariosCubit(
       scenarios: scenarios,
       runner: ScenarioRunner(
-        db: db,
+        db: list.db,
         backendUrl: environment.backendUrl.toString(),
         wipe: wipe,
         client: environment.client,
       ),
-      db: db,
       name: scratch,
       queries: queries,
       onRunTaken: onRunTaken,
+      exclusive: list.exclusive,
       log: log,
     );
   }
 
-  /// What the scratch databases the scenarios run on are called.
-  static const scratchDatabase = 'docs_example_scenarios';
-
   final List<Scenario> scenarios;
   final ScenarioRunner _runner;
-  final AppDatabase _db;
+
+  /// The scratch database, when the cubit was given one of its own to close.
+  final AppDatabase? _db;
+
+  /// How a run takes the scratch database; `null`: it just runs.
+  final ScratchExclusive? _exclusive;
 
   /// What the list is called in the log: its scratch database's suffix —
   /// `sync`, `search`, `users`.
@@ -183,7 +189,10 @@ final class ScenariosCubit extends CubitSignal<ScenariosState> {
       ),
     );
     // Whom it runs as is decided inside the run; say it once it is known.
-    final outcome = _runner.run(scenario);
+    final exclusive = _exclusive;
+    final outcome = exclusive == null
+        ? _runner.run(scenario)
+        : exclusive(() => _runner.run(scenario));
     await Future<void>.delayed(Duration.zero);
     if (!isClosed && _runner.user != value.ranAs) {
       emit(
@@ -234,6 +243,6 @@ final class ScenariosCubit extends CubitSignal<ScenariosState> {
     await super.close();
     await _current;
     _runner.close();
-    await _db.close();
+    await _db?.close();
   }
 }

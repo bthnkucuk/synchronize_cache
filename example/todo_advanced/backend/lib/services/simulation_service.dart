@@ -68,6 +68,29 @@ class SimulationService {
   /// Disarms everything [user] armed. Part of `POST /reset`.
   void resetUser(String user) => _armed.remove(user);
 
+  /// Makes [user]'s next [count] `/ws` handshakes be refused as a token the
+  /// server does not know is refused — closed at once with `4401` — while
+  /// the token stays good for everything else: the REST API answers as
+  /// always.
+  ///
+  /// What a server does to a live feed whose sign-in it forgot, without
+  /// any request of the sync in between to notice it first and sign in
+  /// again (QA round 3's N12: the Lab's own state request, a REST call,
+  /// renewed the token before the feed could be refused). The client has to
+  /// read the close code, sign in again and reconnect at once. `count: 0`
+  /// disarms it.
+  void refuseNextFeeds({required String user, int count = 1}) =>
+      _of(user).refusedFeeds = count;
+
+  /// Whether [user]'s current `/ws` handshake must be refused, using up
+  /// one slot.
+  bool takeFeedRefusal({required String user}) {
+    final armed = _armed[user];
+    if (armed == null || armed.refusedFeeds <= 0) return false;
+    armed.refusedFeeds--;
+    return true;
+  }
+
   /// Makes [user]'s next [count] requests to [target] respond only after
   /// [delay].
   ///
@@ -629,6 +652,8 @@ final class _Armed {
   int throttleSeconds = 2;
   String? throttledKind;
 
+  int refusedFeeds = 0;
+
   /// The armed slots, each under the name of its hook and in the shape of
   /// the body that arms it — so what was posted is what comes back, minus
   /// what was used up.
@@ -673,5 +698,6 @@ final class _Armed {
         'retryAfter': throttleSeconds,
         'kind': ?throttledKind,
       },
+    if (refusedFeeds > 0) 'refuse_feed': {'handshakes': refusedFeeds},
   };
 }

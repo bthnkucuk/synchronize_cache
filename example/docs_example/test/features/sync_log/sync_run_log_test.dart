@@ -439,6 +439,11 @@ void main() {
       expect(op.forced, isTrue);
       expect(run.counts.sent, 1);
       expect(runCounts(run), startsWith('1 sent'));
+      // QA round 3's N16: and so say the panel's "Last:", the toast and the
+      // log's line of the same run — they said "0 sent".
+      final last = harness.sync.value.lastSync!;
+      expect(last.headline, startsWith('Send now — 1 sent,'));
+      expect(harness.lines, contains(startsWith('Send now — 1 sent,')));
     });
   });
 

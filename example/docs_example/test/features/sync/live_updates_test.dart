@@ -257,10 +257,15 @@ void main() {
   // App review 2026-09-28 #9: the feed pulled the kinds one after the
   // other, so a pull of the todos that waited — for a conflict's answer —
   // held the notes' live updates too.
-  test('a burst of frames becomes one pull per kind, and a kind\'s pull '
-      'that waits holds up that kind only', () async {
+  // QA round 3's N4: the catch-up after connecting is one call of every
+  // kind — one run in the sync log — so a kind it waits for holds it, and
+  // the wakes that come meanwhile wait for it; after it, a kind's pull that
+  // waits holds up that kind only.
+  test('a burst of frames becomes one pull per kind; the catch-up is one '
+      'call of every kind, which the wakes that come meanwhile wait for; '
+      'after it, a kind\'s pull that waits holds up that kind only', () async {
     final order = <String>[];
-    final todos = Completer<void>();
+    var todos = Completer<void>();
     await live.close();
     live = build(
       onChanged: (kind) async {
@@ -271,7 +276,7 @@ void main() {
     );
     await live.setEnabled(enabled: true);
     channel.emit(jsonEncode({'type': 'hello', 'clients': 1}));
-    // The catch-up: the notes go, the todos wait.
+    // The catch-up: every kind at once, the todos held.
     await Future<void>.delayed(const Duration(milliseconds: 40));
     expect(
       order,
@@ -288,18 +293,31 @@ void main() {
       jsonEncode({'type': 'changed', 'kind': 'notes', 'id': 'note-1'}),
     );
     await Future<void>.delayed(const Duration(milliseconds: 40));
-    // The notes are pulled again at once; the todos wait their turn.
+    expect(order, isEmpty, reason: 'the wakes wait for the catch-up');
+
+    todos.complete();
+    todos = Completer<void>();
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    // The catch-up ends, then each kind's burst is one pull: the todos'
+    // held again, the notes' done.
+    expect(order, [
+      'todos done',
+      'todos started',
+      'notes started',
+      'notes done',
+    ]);
+    order.clear();
+
+    // The todos' pull still waits: a notes change is pulled at once.
+    channel.emit(
+      jsonEncode({'type': 'changed', 'kind': 'notes', 'id': 'note-2'}),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 40));
     expect(order, ['notes started', 'notes done']);
 
     todos.complete();
     await Future<void>.delayed(const Duration(milliseconds: 20));
-    expect(order, [
-      'notes started',
-      'notes done',
-      'todos done',
-      'todos started',
-      'todos done',
-    ]);
+    expect(order, ['notes started', 'notes done', 'todos done']);
   });
 
   group('signed in as one user', () {

@@ -17,6 +17,7 @@ import 'package:docs_example/features/design/views/design_view.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
 import 'package:docs_example/features/lab/views/lab_new_item_sheet_view.dart';
 import 'package:docs_example/features/lab/views/lab_view.dart';
+import 'package:docs_example/features/lab/views/scenario_reset_dialog_view.dart';
 import 'package:docs_example/features/lab/views/search_lab_view.dart';
 import 'package:docs_example/features/lab/views/sync_lab_view.dart';
 import 'package:docs_example/features/lab/views/users_lab_view.dart';
@@ -277,6 +278,26 @@ final demoPartRoutes = <RouteId, PartRoute>{
   DemoRouteId.tablesPurge: (
     url: '/app/tables/purge',
     route: TablesPurgeDialogRoute(),
+    signedIn: true,
+  ),
+  DemoRouteId.syncLabReset: (
+    url: '/app/lab/sync/reset',
+    route: ScenarioResetDialogRoute(list: ScenarioList.sync),
+    signedIn: true,
+  ),
+  DemoRouteId.searchLabReset: (
+    url: '/app/lab/search/reset',
+    route: ScenarioResetDialogRoute(list: ScenarioList.search),
+    signedIn: true,
+  ),
+  DemoRouteId.usersLabReset: (
+    url: '/app/lab/users/reset',
+    route: ScenarioResetDialogRoute(list: ScenarioList.users),
+    signedIn: true,
+  ),
+  DemoRouteId.tablesReset: (
+    url: '/app/tables/reset',
+    route: ScenarioResetDialogRoute(list: ScenarioList.tables),
     signedIn: true,
   ),
   DemoRouteId.newItem: (

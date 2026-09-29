@@ -6,6 +6,7 @@ import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -60,6 +61,14 @@ class AppWindowRowItem {
 ///
 /// A window in a row takes its margin from the row ([windowMarginOf]): the
 /// row keeps the page around the windows, each window its shadow's room.
+///
+/// **A window that goes leaves nothing under a still pointer.** When a
+/// window closes, the others move — the next one's × can land where the
+/// closed one's was, right under the mouse. Until the pointer moves (a few
+/// pixels), the spot it stands on is nobody's: no hover, so no tooltip over
+/// the window that slid in, and no click, so the second click of a double
+/// click does not close it too (QA round 3, N23). Anywhere else the row
+/// answers as ever — a tap elsewhere, a touch, the keyboard.
 class AppWindowRow extends StatefulWidget {
   const new({
     super.key,
@@ -97,6 +106,9 @@ class AppWindowRow extends StatefulWidget {
 
   /// What a screen reader calls the switcher.
   final String switcherLabel;
+
+  /// How far the pointer moves before its spot is the row's again.
+  static const _moveSlop = 4.0;
 
   /// How many windows a row [width] wide shows side by side.
   static int capacityFor(double width) {
@@ -149,6 +161,31 @@ class _AppWindowRowState extends State<AppWindowRow> {
   /// Where each window was last shown: a hidden window keeps it, so it is
   /// not laid out again for a place nobody sees.
   final Map<String, Rect> _lastShown = {};
+
+  /// Where a mouse was last seen over the row.
+  Offset? _pointer;
+
+  /// Where the pointer stood when a window went, while it has not moved
+  /// since: what slid under it is not the pointer's yet.
+  Offset? _stillAt;
+
+  @override
+  void didUpdateWidget(AppWindowRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final gone = oldWidget.items.any(
+      (old) => widget.items.every((item) => item.id != old.id),
+    );
+    if (gone && _pointer != null) _stillAt = _pointer;
+  }
+
+  void _moved(PointerEvent event) {
+    _pointer = event.position;
+    final still = _stillAt;
+    if (still != null &&
+        (event.position - still).distance > AppWindowRow._moveSlop) {
+      setState(() => _stillAt = null);
+    }
+  }
 
   static EdgeInsets _pageMargin(double width) =>
       switch (AppWindowSize.fromWidth(width)) {
@@ -206,16 +243,27 @@ class _AppWindowRowState extends State<AppWindowRow> {
             final fallback =
                 rects.values.firstOrNull ?? Offset.zero & area.biggest;
             final several = rects.length > 1;
-            return Stack(
-              children: [
-                for (final item in widget.items)
-                  _placed(
-                    item,
-                    rect: _lastShown[item.id] ?? fallback,
-                    shown: rects.containsKey(item.id),
-                    several: several,
-                  ),
-              ],
+            return Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerHover: _moved,
+              onPointerMove: _moved,
+              // A press elsewhere — a touch has no hover — ends it too.
+              onPointerDown: _moved,
+              child: _StillPointerGuard(
+                at: _stillAt,
+                slop: AppWindowRow._moveSlop,
+                child: Stack(
+                  children: [
+                    for (final item in widget.items)
+                      _placed(
+                        item,
+                        rect: _lastShown[item.id] ?? fallback,
+                        shown: rects.containsKey(item.id),
+                        several: several,
+                      ),
+                  ],
+                ),
+              ),
             );
           },
         ),
@@ -309,6 +357,46 @@ class _AppWindowRowState extends State<AppWindowRow> {
         ),
       ),
     );
+  }
+}
+
+/// Makes the spot [at] — a global position — nobody's: nothing under it is
+/// hit, neither by the pointer's hover nor by a click; everywhere else the
+/// child is hit as ever. `null`: nothing is set aside.
+class _StillPointerGuard extends SingleChildRenderObjectWidget {
+  const new({required this.at, required this.slop, super.child});
+
+  final Offset? at;
+  final double slop;
+
+  @override
+  _RenderStillPointerGuard createRenderObject(BuildContext context) =>
+      _RenderStillPointerGuard(at, slop);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderStillPointerGuard renderObject,
+  ) {
+    renderObject
+      ..at = at
+      ..slop = slop;
+  }
+}
+
+class _RenderStillPointerGuard extends RenderProxyBox {
+  new(this.at, this.slop);
+
+  Offset? at;
+  double slop;
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    final at = this.at;
+    if (at != null && (localToGlobal(position) - at).distance <= slop) {
+      return false;
+    }
+    return super.hitTest(result, position: position);
   }
 }
 

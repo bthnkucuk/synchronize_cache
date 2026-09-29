@@ -570,6 +570,236 @@ void main() {
     await app.close(tester);
   });
 
+  // QA round 3's N6: a row's note was the last run that touched it, also a
+  // run that only read it again ("Already as the server has it").
+  testWidgets('N6: a row\'s note is the last run that changed it — a later '
+      'run that read it again as it was does not take its place', (
+    tester,
+  ) async {
+    final app = await open(tester);
+    final session = app.session.value.session!;
+    const work = 'tag-alice-work';
+    await press(tester, app, find.text('Set up the conflict tables'));
+    await press(tester, app, inRow('tags', work, find.text('Rename here')));
+    await press(
+      tester,
+      app,
+      inRow('tags', work, find.text('Rename elsewhere')),
+    );
+    await press(tester, app, find.byTooltip('Send now'));
+    final kept = inRow(
+      'tags',
+      work,
+      find.textContaining("name: the server's “team” kept"),
+    );
+    expect(kept, findsOneWidget);
+
+    // Every row read again, as it is: nothing changed.
+    await TestApp.drive(tester, session.sync.service.fullResync());
+    await app.settleSync(tester);
+
+    expect(kept, findsOneWidget, reason: 'the conflict is still its story');
+    expect(
+      inRow('tags', work, find.textContaining('Already as the server has it')),
+      findsNothing,
+    );
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  // QA round 3's N7: after a conflict the row read "team", and the peek
+  // above its note still said what the server had held before ("home").
+  testWidgets('N7: a peek at the server goes when its row changes', (
+    tester,
+  ) async {
+    final app = await open(tester);
+    const home = 'tag-alice-home';
+    await press(tester, app, find.text('Set up the conflict tables'));
+    await press(tester, app, inRow('tags', home, find.text('Rename here')));
+    await press(tester, app, inRow('tags', home, find.text('Ask the server')));
+    final peek = inRow('tags', home, find.textContaining('“home”'));
+    expect(peek, findsOneWidget);
+
+    await press(
+      tester,
+      app,
+      inRow('tags', home, find.text('Rename elsewhere')),
+    );
+    await press(tester, app, find.byTooltip('Send now'));
+
+    // serverWins: the row is now the other device's name.
+    expect(inRow('tags', home, find.text('team')), findsOneWidget);
+    expect(peek, findsNothing, reason: 'the server no longer holds "home"');
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  // QA round 3's N9: after W9 gave an edit up the chip said "Synced — the
+  // same version" while the peek said the server differs.
+  testWidgets('N9: a label edit given up says so on its row — not "Synced" — '
+      'until the server\'s next version arrives', (tester) async {
+    final app = await open(tester, query: '?table=labels');
+    final session = app.session.value.session!;
+    await press(tester, app, find.text('Add a label'));
+    await press(tester, app, inSection('labels', find.text('Send now')));
+    // Read once: the next pull brings only what is newer.
+    await press(tester, app, find.byTooltip('Get changes'));
+    final label = await TestApp.drive(
+      tester,
+      session.db.select(session.db.labels).getSingle(),
+    );
+    await TestApp.drive(
+      tester,
+      FeatureRepository(
+        session.db,
+        userId: 'alice',
+        deviceId: 'A',
+        clock: () => DateTime.now().subtract(const Duration(minutes: 2)),
+      ).editLabel(label, colour: 'lime'),
+    );
+    await app.settle(tester);
+    await press(
+      tester,
+      app,
+      find.text('Give up on edits older than a minute…'),
+    );
+    await press(tester, app, find.text('Give them up'));
+
+    expect(inRow('labels', label.id, find.text('Synced')), findsNothing);
+    expect(
+      inRow('labels', label.id, find.text('Given up here')),
+      findsOneWidget,
+    );
+    await press(
+      tester,
+      app,
+      inRow('labels', label.id, find.text('Ask the server')),
+    );
+    expect(
+      inRow('labels', label.id, find.textContaining('Not what this device')),
+      findsOneWidget,
+    );
+    // A pull that brings nothing newer changes nothing.
+    await press(tester, app, find.byTooltip('Get changes'));
+    expect(
+      inRow('labels', label.id, find.text('Given up here')),
+      findsOneWidget,
+    );
+
+    // The server's next version: the row is the server's again.
+    await press(
+      tester,
+      app,
+      inRow('labels', label.id, find.text('Note elsewhere')),
+    );
+    await press(tester, app, find.byTooltip('Get changes'));
+    expect(inRow('labels', label.id, find.text('Given up here')), findsNothing);
+    expect(inRow('labels', label.id, find.text('Synced')), findsOneWidget);
+    expect(
+      inRow('labels', label.id, find.text('colour ${label.colour}')),
+      findsOneWidget,
+    );
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  // QA round 3's N10 (proposal TB-1): an item pulled on its own — a tick
+  // from another device — stayed drawn as it was until a reload.
+  testWidgets('N10: a checklist item pulled on its own is drawn as it '
+      'arrived', (tester) async {
+    final app = await open(tester, query: '?table=checklists');
+    final session = app.session.value.session!;
+    await press(tester, app, find.text('Add a checklist'));
+    await press(tester, app, inSection('checklists', find.text('Send now')));
+    final item = (await TestApp.drive(
+      tester,
+      session.db.select(session.db.checklistItems).get(),
+    )).firstWhere((item) => item.title == 'Passport');
+    expect(
+      inRow('checklist_items', item.id, find.text('Tick here')),
+      findsOneWidget,
+    );
+
+    await press(
+      tester,
+      app,
+      inRow('checklist_items', item.id, find.text('Tick elsewhere')),
+    );
+    await press(tester, app, inSection('checklists', find.text('Get changes')));
+
+    expect(
+      inRow('checklist_items', item.id, find.text('Untick here')),
+      findsOneWidget,
+      reason: 'drawn ticked, as it arrived',
+    );
+    expect(inRow('checklist_items', item.id, find.text('LAB')), findsOneWidget);
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  // QA round 3's N8: "an edit sends only the fields it changed" — the
+  // request carries the whole row.
+  testWidgets('N8: the labels and the edit sheet say what an edit sends: '
+      'the whole row, with the fields it changed', (tester) async {
+    final app = await open(tester, query: '?table=labels');
+    expect(
+      inSection('labels', find.textContaining('sends only the fields')),
+      findsNothing,
+    );
+    expect(
+      inSection('labels', find.textContaining('carries the whole row')),
+      findsOneWidget,
+    );
+    expect(
+      [
+        for (final table in shownTables) table.sentence,
+        for (final group in TableGroup.values) group.subtitle,
+      ].where((text) => text.contains('sends only')),
+      isEmpty,
+    );
+
+    // The todo's edit sheet said "Only the fields you change are sent."
+    final todo = await TestApp.drive(
+      tester,
+      app.session.value.session!.todos.create(title: 'Whole'),
+    );
+    await TestApp.drive(
+      tester,
+      app.coordinator.routerDelegate.setNewRoutePath(
+        Uri.parse('/app/todos/${todo.id}/edit'),
+      ),
+    );
+    await app.settle(tester);
+    expect(find.text('Edit todo'), findsOneWidget);
+    expect(find.textContaining('Only the fields'), findsNothing);
+    expect(find.textContaining('sent whole'), findsOneWidget);
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  // QA round 3's N11: "Sending the readings did not work — HTTP error 400"
+  // for a send that delivered 18 of 20.
+  testWidgets('N11: a send of the readings that the server partly refused '
+      'says how many went and how many were refused — not "did not work"', (
+    tester,
+  ) async {
+    final app = await open(tester, query: '?table=readings');
+    await press(tester, app, find.text('Add 20, two out of range'));
+
+    await sendReadings(tester, app);
+
+    expect(find.textContaining('did not work'), findsNothing);
+    expect(find.text('18 of 20 readings sent — 2 refused'), findsOneWidget);
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
   testWidgets('opened with ?table=, the page shows that table first', (
     tester,
   ) async {

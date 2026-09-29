@@ -10,6 +10,7 @@ import 'package:docs_example/core/logging/log_store_observer.dart';
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/core/seo/meta_sink.dart';
 import 'package:docs_example/core/seo/platform_meta_sink.dart';
+import 'package:docs_example/core/tooltips_follow_navigation.dart';
 import 'package:docs_example/database/device_database.dart';
 import 'package:docs_example/database/device_search.dart';
 import 'package:docs_example/design/design.dart';
@@ -119,6 +120,7 @@ void registerDependencies({
     ..registerSingleton<DemoWindows>(DI.coordinator.module.windows)
     ..registerSingleton<SiteNavigation>(SiteNavigation(DI.coordinator));
   logNavigations(DI.coordinator);
+  dismissTooltipsOnNavigation(DI.coordinator);
   DI.registerSingleton<RouteSeoSync>(
     RouteSeoSync(coordinator: DI.coordinator, sink: meta ?? platformMetaSink())
       ..start(),

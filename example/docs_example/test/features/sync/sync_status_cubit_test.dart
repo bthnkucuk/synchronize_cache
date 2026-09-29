@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:bloc_signals/bloc_signals.dart';
 import 'package:docs_example/features/sync/cubit/sync_service.dart';
 import 'package:docs_example/features/sync/cubit/sync_status_cubit.dart';
+import 'package:docs_example/features/sync/model/auto_sync.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
@@ -259,6 +260,48 @@ void main() {
       );
       world(online: true, live: false, queue: 'N');
       expect(status.value.health, SyncHealth.online);
+    });
+
+    // QA round 3's N15: "it is tried again by itself" with automatic sync
+    // and "send right after every change" both off — nothing retried, and
+    // the pill stayed Offline until Send now.
+    test('Offline after a send found no connection says what tries again: '
+        'the engine with "send right after" on, else the next automatic '
+        'sync, else nothing — Send now; and a send that gets through ends '
+        'it', () async {
+      final service = _Service();
+      final withService = SyncStatusCubit(
+        events: events.stream,
+        link: link,
+        queued: const Stream.empty(),
+        sync: () async => const SyncStats(),
+        service: service,
+      );
+      addTearDown(withService.close);
+      addTearDown(service.close);
+      String detail() => withService.value.detail;
+
+      world(online: false, live: false, queue: 'N');
+      expect(withService.value.health, SyncHealth.offline);
+      expect(detail(), isNot(contains('by itself')));
+      expect(detail(), contains('until you press Send now'));
+
+      service.say(
+        const SyncServiceState(
+          autoSync: AutoSyncSettings(
+            enabled: true,
+            interval: Duration(seconds: 30),
+          ),
+        ),
+      );
+      expect(detail(), contains('at the next automatic sync'));
+      expect(detail(), isNot(contains('until you press Send now')));
+
+      service.say(const SyncServiceState(pushOnChange: true));
+      expect(detail(), contains('tries it again by itself'));
+
+      world(online: true, live: false, queue: 'N');
+      expect(withService.value.health, SyncHealth.online);
     });
 
     // QA 2026-09-28 F4: refused, the live feed signs in again; the pill
