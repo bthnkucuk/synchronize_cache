@@ -2647,6 +2647,17 @@ void main() {
 
       final events = <SyncEvent>[];
       engine.events.listen(events.add);
+      // The row the tombstone deletes: one this device has. (The tombstone
+      // of a row it never had is not stored: pull_tombstones_test.dart.)
+      await db
+          .into(db.testItems)
+          .insert(
+            TestItem(
+              id: 'deleted-1',
+              name: 'Deleted Item',
+              updatedAt: deletedItemTime.subtract(const Duration(hours: 1)),
+            ).toInsertable(),
+          );
 
       await engine.sync();
 
@@ -2654,6 +2665,7 @@ void main() {
       expect(cacheUpdateEvents, isNotEmpty);
       expect(cacheUpdateEvents.first.deletes, 1);
       expect(cacheUpdateEvents.first.upserts, 1);
+      expect(cacheUpdateEvents.first.unknownDeletes, 0);
     });
   });
 

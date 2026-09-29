@@ -373,6 +373,106 @@ final List<Scenario> syncScenarios = [
         'page.',
     run: tiedRowsAllArrive,
   ),
+  const Scenario(
+    id: 'P20',
+    title: 'Discarding a stuck edit hands the row to the edit behind it',
+    expectation:
+        'A title edit the server refuses (422) until it is stuck, then a '
+        'priority edit of the same todo; Discard stuck: the priority edit '
+        "goes out as a plain PUT on the server's version — 200, no conflict "
+        'with this device itself — without the discarded title, which the row '
+        'loses too.',
+    run: discardHandsTheRowOver,
+  ),
+  const Scenario(
+    id: 'P21',
+    title: 'An edit behind a failed send is based on the server',
+    expectation:
+        'A send fails (503); the edit made after it is an operation of its '
+        "own, based on the server's version — the failed one's base — not on "
+        "this device's own write time; once the server is back both go out, "
+        'two PUTs, no conflict.',
+    run: editBehindAFailedSendIsBasedOnTheServer,
+  ),
+  const Scenario(
+    id: 'P22',
+    title: "A new device does not store others' old deletions",
+    expectation:
+        '$probeNewDeviceRows todos written on another device, '
+        '$probeNewDeviceDeleted of them deleted there; a new device\'s first '
+        'pull receives all $probeNewDeviceRows, stores the '
+        '${probeNewDeviceRows - probeNewDeviceDeleted} that are there, and '
+        'neither stores nor counts as deletions the tombstones of rows it '
+        'never had.',
+    run: newDeviceSkipsForeignTombstones,
+  ),
+  const Scenario(
+    id: 'P23',
+    title: 'A failed run is named by its error',
+    expectation:
+        'A pull answered 503 fails its run: the run ends with a '
+        'SyncErrorEvent carrying the runId of its SyncRunStarted and its '
+        'kind, and no SyncCompleted — a log can close the run it opened.',
+    run: failedRunIsNamed,
+  ),
+  const Scenario(
+    id: 'P24',
+    title: 'The events carry what a log shows',
+    expectation:
+        'With eventsCarryRows, a pushed todo\'s event carries its row and '
+        "the server's answer, a pulled page's event its rows; a conflict the "
+        'merge strategy settles is announced by a DataMergedEvent naming the '
+        'title as this device\'s and the priority as the server\'s.',
+    run: eventsCarryWhatALogShows,
+  ),
+  const Scenario(
+    id: 'P25',
+    title: 'The outbox an app watches is read through its indexes',
+    expectation:
+        'With $probeQueuedOps operations queued, one row\'s entries (an '
+        "item's sync badge) are found through (kind, entity_id) — not by "
+        'walking every operation of its kind — and one kind\'s through '
+        '(kind, ts) without a sort (EXPLAIN QUERY PLAN).',
+    run: watchedOutboxIsIndexed,
+  ),
+  const Scenario(
+    id: 'P26',
+    title: "A server's Retry-After is waited for",
+    expectation:
+        'A PUT answered 503 with Retry-After: $probeRetryAfterSeconds is sent '
+        'again no sooner than $probeRetryAfterSeconds s later — not after the '
+        "engine's own backoff — and the wait costs the operation no attempt.",
+    run: retryAfterIsHonoured,
+  ),
+  const Scenario(
+    id: 'P27',
+    title: 'A token that expires mid-pull costs one renewal, not the pull',
+    expectation:
+        '$probeExpiryRows rows pulled $probeExpiryPageSize a page, page 2 '
+        'answered 401: one renewal, page 2 asked for again with the new '
+        'token, then page 3 — not page 1 again — and every row stored once.',
+    run: expiryMidPullResumes,
+  ),
+  const Scenario(
+    id: 'P28',
+    title: 'Live updates refused for an expired sign-in renew it',
+    expectation:
+        'The live feed (/ws) refuses a token the server has forgotten '
+        '(4401): the listener asks onRefused to sign in again and connects '
+        'at once with the new token — one refusal, one renewal, connected. '
+        'The demo backend only (the one in memory has no feed).',
+    run: refusedFeedRenewsItsSignIn,
+  ),
+  const Scenario(
+    id: 'P29',
+    title: 'A wake during a full resync joins it and catches up',
+    expectation:
+        'While a full resync holds on notes, another device writes a todo '
+        'and its wake asks for todos: no pull beside the resync, and once '
+        'it is over one more pull of todos — the resync had pulled them '
+        'already — brings the new todo.',
+    run: wakeDuringResyncCatchesUp,
+  ),
   // The review of 2026-09-28's edge cases, and the proofs of 2026-09-27's
   // fixes a browser can run.
   ...edgeScenarios,

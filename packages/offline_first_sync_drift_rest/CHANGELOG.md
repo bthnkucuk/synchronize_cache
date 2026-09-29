@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A `Retry-After` longer than `backoffMax` is not cut short** (QA RT-2).
+  The transport cut the server's wait to `backoffMax` and sent the request
+  again before the server allowed it. A wait up to `backoffMax` is still
+  waited for inside the call; a longer one fails the request at once — a
+  `PushError` / thrown `TransportException` with the new `retryAfter` — and
+  the engine's retry comes back no sooner (`offline_first_sync_drift`,
+  `SyncConfig.pushOnEnqueue`). Every `TransportException` built from a `429`
+  or `5xx` response now carries the wait it asked for, the retries used up
+  or not: a push, a delete, a batch, a pull, a fetch.
+
 - **`412 Precondition Failed` and `428 Precondition Required` are
   conflicts, like a `409`** (K2-17): with the server's record they are a
   `PushConflict`, without it an error of the operation. A push, a delete and
@@ -54,6 +64,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- (Tested, no change) **A `401` on page 2 of a pull** (QA RT-3) costs one
+  renewal and page 2 asked for again with the new token — not page 1, and
+  not a failed kind: the retry is of the one request that was refused, from
+  the cursor the pull had reached. `test/e2e/unauthorized_retry_e2e_test.dart`
+  pins it (a token that expires between pages of an engine's pull).
 - A `2xx` body that is not a record — `{"ok": true}`, a `{"data": …}`
   envelope, `{}`, a batch `data` that is not an object — is a success without
   a version, like a `204`. It was handed to the engine as the server's row:

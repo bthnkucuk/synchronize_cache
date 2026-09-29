@@ -400,13 +400,46 @@ void main() {
       final result = await service.resolve(_upsert(), _conflict());
 
       expect(result.resolved, isTrue);
-      // No data, no transport call.
+      // No data of its own, no transport call.
       expect(result.resultData, equals(null));
       verifyNever(() => transport.forcePush(any()));
-      // No row written.
+      // The dropped operation's effect goes with it: the row becomes the
+      // server's version, which later operations of the row are based on.
       final rows = await db.select(db.testItems).get();
-      expect(rows, isEmpty);
+      expect(rows.single.name, 'Server');
+      expect(result.serverData, _conflict().serverData);
     });
+
+    test(
+      'DiscardOperation leaves a row with a later operation queued alone',
+      () async {
+        await db.enqueue(
+          UpsertOp(
+            opId: 'op-later',
+            kind: 'test_item',
+            id: 'item-1',
+            localTimestamp: DateTime.utc(2024, 6, 1, 13),
+            payloadJson: const {
+              'id': 'item-1',
+              'updated_at': '2024-06-01T13:00:00.000Z',
+              'name': 'Later',
+            },
+            baseUpdatedAt: DateTime.utc(2024, 6, 1),
+          ),
+        );
+        final service = buildService(
+          config: SyncConfig(
+            conflictStrategy: ConflictStrategy.manual,
+            conflictResolver: (c) async => const DiscardOperation(),
+          ),
+        );
+
+        final result = await service.resolve(_upsert(), _conflict());
+
+        expect(result.resolved, isTrue);
+        expect(await db.select(db.testItems).get(), isEmpty);
+      },
+    );
 
     test('resolver returning DeferResolution leaves unresolved', () async {
       final service = buildService(
@@ -458,5 +491,178 @@ void main() {
         expect(captured.whereType<DataMergedEvent>(), hasLength(1));
       },
     );
+  });
+
+  // A merge is announced whatever made it: the `merge` strategy, a
+  // resolver's `AcceptMerged`, or `autoPreserve` — which used to be the only
+  // one (the docs app's sync log derived the others from
+  // `ConflictResolvedEvent.resultData`).
+  group('DataMergedEvent', () {
+    Future<List<DataMergedEvent>> mergesOf(
+      ConflictService<TestDatabase> service,
+      Op op,
+    ) async {
+      final captured = <SyncEvent>[];
+      final sub = events.stream.listen(captured.add);
+      when(() => transport.forcePush(any()))
+          .thenAnswer((_) async => const PushSuccess());
+      await service.resolve(op, _conflict());
+      await Future<void>.delayed(Duration.zero);
+      await sub.cancel();
+      return captured.whereType<DataMergedEvent>().toList();
+    }
+
+    final local = _upsert(
+      payload: {
+        'id': 'item-1',
+        'updated_at': '2024-06-01T12:00:00.000Z',
+        'name': 'Local',
+        'note': 'mine',
+      },
+      changedFields: {'note'},
+    );
+
+    test('for the merge strategy, naming the fields each side gave', () async {
+      final merges = await mergesOf(
+        buildService(
+          config: SyncConfig(
+            conflictStrategy: ConflictStrategy.merge,
+            mergeFunction: (local, server) => {
+              ...server,
+              'note': local['note'],
+            },
+          ),
+        ),
+        local,
+      );
+
+      expect(merges, hasLength(1));
+      final merge = merges.single;
+      expect(merge.kind, 'test_item');
+      expect(merge.entityId, 'item-1');
+      expect(merge.localFields, {'note'});
+      expect(merge.serverFields, {'name', 'updated_at'});
+      expect(merge.mergedData['note'], 'mine');
+      expect(merge.mergedData['name'], 'Server');
+    });
+
+    test('for a resolver\'s AcceptMerged, with its MergeInfo when it gives '
+        'one', () async {
+      final computed = await mergesOf(
+        buildService(
+          config: SyncConfig(
+            conflictStrategy: ConflictStrategy.manual,
+            conflictResolver: (c) async =>
+                AcceptMerged({...c.serverData, 'note': 'mine'}),
+          ),
+        ),
+        local,
+      );
+      expect(computed.single.localFields, {'note'});
+
+      final given = await mergesOf(
+        buildService(
+          config: SyncConfig(
+            conflictStrategy: ConflictStrategy.manual,
+            conflictResolver: (c) async => AcceptMerged(
+              {...c.serverData, 'note': 'mine'},
+              mergeInfo: const MergeInfo(
+                localFields: {'note'},
+                serverFields: {'name'},
+              ),
+            ),
+          ),
+        ),
+        local,
+      );
+      expect(given.single.localFields, {'note'});
+      expect(given.single.serverFields, {'name'});
+    });
+
+    test('once for autoPreserve', () async {
+      final merges = await mergesOf(
+        buildService(
+          config: const SyncConfig(
+            conflictStrategy: ConflictStrategy.autoPreserve,
+          ),
+        ),
+        local,
+      );
+      expect(merges, hasLength(1));
+      expect(merges.single.localFields, contains('note'));
+    });
+
+    test('not for a delete, which nothing is merged into', () async {
+      final merges = await mergesOf(
+        buildService(
+          config: SyncConfig(
+            conflictStrategy: ConflictStrategy.manual,
+            conflictResolver: (c) async => AcceptMerged({...c.serverData}),
+          ),
+        ),
+        _delete(),
+      );
+      expect(merges, isEmpty);
+    });
+  });
+
+  // `TableConflictConfig.timestampField` names a field of the record that
+  // decides lastWriteWins, instead of the operation's time and the server's
+  // version. Declared and documented "reserved" for a long time, it was
+  // never read.
+  group('lastWriteWins by a field of the record', () {
+    ConflictService<TestDatabase> lww(String? field) => buildService(
+      tableConfigs: {
+        'test_item': TableConflictConfig(
+          strategy: ConflictStrategy.lastWriteWins,
+          timestampField: field,
+        ),
+      },
+    );
+
+    // Queued late (13:00), but the record says it was edited at 09:00; the
+    // server's version is from 10:00 and says it was edited at 09:30.
+    final op = _upsert(
+      localTimestamp: DateTime.utc(2024, 6, 2, 13),
+      payload: {
+        'id': 'item-1',
+        'updated_at': '2024-06-01T12:00:00.000Z',
+        'name': 'Local',
+        'edited_at': '2024-06-02T09:00:00.000Z',
+      },
+    );
+    final conflict = _conflict(
+      serverData: {
+        'id': 'item-1',
+        'updated_at': '2024-06-02T10:00:00.000Z',
+        'name': 'Server',
+        'edited_at': '2024-06-02T09:30:00.000Z',
+      },
+      serverTimestamp: DateTime.utc(2024, 6, 2, 10),
+    );
+
+    test('without one the operation\'s time and the server\'s version '
+        'decide', () async {
+      when(() => transport.forcePush(any()))
+          .thenAnswer((_) async => const PushSuccess());
+      final result = await lww(null).resolve(op, conflict);
+      expect(result.resolution, isA<AcceptClient>());
+    });
+
+    test('with one, its two values decide', () async {
+      final result = await lww('edited_at').resolve(op, conflict);
+      expect(result.resolution, isA<AcceptServer>());
+    });
+
+    test('a side without a readable value falls back to the times', () async {
+      when(() => transport.forcePush(any()))
+          .thenAnswer((_) async => const PushSuccess());
+      final result = await lww('reviewed_at').resolve(op, conflict);
+      expect(result.resolution, isA<AcceptClient>());
+    });
+
+    test('it is null unless set', () {
+      expect(const TableConflictConfig().timestampField, equals(null));
+    });
   });
 }

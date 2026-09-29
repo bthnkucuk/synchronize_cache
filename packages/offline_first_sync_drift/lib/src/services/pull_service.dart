@@ -7,8 +7,10 @@ import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/cursor.dart';
 import 'package:offline_first_sync_drift/src/exceptions.dart';
 import 'package:offline_first_sync_drift/src/internal/event_emitter.dart';
+import 'package:offline_first_sync_drift/src/internal/sql_limits.dart';
 import 'package:offline_first_sync_drift/src/server_timestamp.dart';
 import 'package:offline_first_sync_drift/src/services/cursor_service.dart';
+import 'package:offline_first_sync_drift/src/sync_database.dart';
 import 'package:offline_first_sync_drift/src/sync_events.dart';
 import 'package:offline_first_sync_drift/src/syncable_table.dart';
 import 'package:offline_first_sync_drift/src/transport_adapter.dart';
@@ -36,12 +38,12 @@ final class PullService<DB extends GeneratedDatabase> {
   /// never returns rows.
   static const _maxConsecutiveEmptyPages = 32;
 
-  /// Pull changes for specified kinds.
-  Future<int> pullKinds(Set<String> kinds) async {
+  /// Pull changes for specified kinds. [runId]: see [pullKind].
+  Future<int> pullKinds(Set<String> kinds, {int? runId}) async {
     var total = 0;
     for (final kind in kinds) {
       if (_tables.containsKey(kind)) {
-        total += await pullKind(kind);
+        total += await pullKind(kind, runId: runId);
       }
     }
     return total;
@@ -51,15 +53,16 @@ final class PullService<DB extends GeneratedDatabase> {
     String kind,
     Map<String, Object?>? json,
     Object error,
-    StackTrace stackTrace,
-  ) {
+    StackTrace stackTrace, {
+    int? runId,
+  }) {
     final id = json == null
         ? null
         : json[SyncFields.id] ??
               json[SyncFields.idUpper] ??
               json[SyncFields.uuid];
     _events.emit(
-      SyncErrorEvent(
+      SyncErrorEvent.of(
         SyncPhase.pull,
         ParseException(
           'Skipped a pulled "$kind" row${id == null ? '' : ' (id $id)'} that '
@@ -67,9 +70,60 @@ final class PullService<DB extends GeneratedDatabase> {
           error,
           stackTrace,
         ),
-        stackTrace,
+        stackTrace: stackTrace,
+        runId: runId,
+        kind: kind,
       ),
     );
+  }
+
+  /// The entity id of a pulled row as the outbox keys it
+  /// ([SyncableTable.idOf]), or null when the table cannot tell — such a
+  /// row is stored as it always was.
+  static String? _idOf(SyncableTable<dynamic> table, Object? entity) {
+    try {
+      return table.idOf(entity);
+    } on Object {
+      return null;
+    }
+  }
+
+  /// The ids among [ids] of [kind] with operations queued here.
+  Future<Set<String>> _queuedIds(String kind, Iterable<String> ids) async {
+    final db = _db;
+    if (db is! SyncDatabaseMixin) return const {};
+    return db.queuedEntityIds(kind, ids);
+  }
+
+  /// The ids among [ids] that have a local row in [table]'s table; null when
+  /// the table cannot pick rows out by their entity id
+  /// ([SyncableTable.entityIdColumn]) — every row is then stored as it
+  /// always was.
+  Future<Set<String>?> _presentIds(
+    SyncableTable<dynamic> table,
+    List<String> ids,
+  ) async {
+    final idColumn = table.entityIdColumn;
+    if (idColumn == null) return null;
+    if (ids.isEmpty) return const {};
+    final present = <String>{};
+    final name = table.table.actualTableName;
+    for (var from = 0; from < ids.length; from += maxSqlVariables) {
+      final chunk = ids.skip(from).take(maxSqlVariables).toList();
+      final rows = await _db
+          .customSelect(
+            'SELECT "${idColumn.name}" AS id FROM "$name" '
+            'WHERE "${idColumn.name}" IN '
+            '(${List.filled(chunk.length, '?').join(', ')})',
+            variables: [for (final id in chunk) Variable.withString(id)],
+            readsFrom: {table.table},
+          )
+          .get();
+      for (final row in rows) {
+        present.add('${row.data['id']}');
+      }
+    }
+    return present;
   }
 
   /// Where a pulled row is in `(updated_at, id)` order, or `null` when it
@@ -107,8 +161,9 @@ final class PullService<DB extends GeneratedDatabase> {
     return (parseServerTimestamp(ts), id.toString());
   }
 
-  /// Pull changes for a kind.
-  Future<int> pullKind(String kind) async {
+  /// Pull changes for a kind. [runId] is the run this pull is part of, for
+  /// the [SyncErrorEvent]s it reports ([SyncErrorEvent.runId]).
+  Future<int> pullKind(String kind, {int? runId}) async {
     final tableConfig = _tables[kind];
     if (tableConfig == null) return 0;
 
@@ -158,6 +213,9 @@ final class PullService<DB extends GeneratedDatabase> {
         // It is skipped and reported; everything around it arrives.
         final rows = <Insertable<dynamic>>[];
         final tombstones = <bool>[];
+        // The entity id of each row, as the outbox keys it; null when the
+        // table cannot say.
+        final ids = <String?>[];
         // The JSON each row was read from, so that a row the database
         // refuses is reported with its id.
         final jsons = <Map<String, Object?>?>[];
@@ -166,6 +224,7 @@ final class PullService<DB extends GeneratedDatabase> {
         (DateTime, String)? position;
         for (var i = 0; i < page.items.length; i++) {
           Map<String, Object?>? json;
+          final Object? entity;
           final Insertable<dynamic> row;
           try {
             // By index, inside the `try`: a transport may hand over a lazily
@@ -173,17 +232,18 @@ final class PullService<DB extends GeneratedDatabase> {
             // an element that is not a JSON object.
             json = page.items[i];
             position = _positionOf(json) ?? position;
-            row = tableConfig.getInsertable(tableConfig.fromJson(json));
+            entity = tableConfig.fromJson(json);
+            row = tableConfig.getInsertable(entity);
           } on Object catch (e, st) {
             if (!_config.skipInvalidPulledRows) rethrow;
-            _reportSkippedRow(kind, json, e, st);
+            _reportSkippedRow(kind, json, e, st, runId: runId);
             continue;
           }
           final deletedAt =
               json[SyncFields.deletedAt] ?? json[SyncFields.deletedAtSnake];
-          deletedAt != null ? deletes++ : upserts++;
           rows.add(row);
           tombstones.add(deletedAt != null);
+          ids.add(_idOf(tableConfig, entity));
           jsons.add(json);
         }
 
@@ -201,7 +261,42 @@ final class PullService<DB extends GeneratedDatabase> {
         // storage: a pull of N pages cost 2N of them, and the cursor could be
         // committed apart from the rows it stands for.
         final skipped = <(Map<String, Object?>?, Object, StackTrace)>[];
+        var waiting = 0;
+        var unknownDeletes = 0;
         await _db.transaction(() async {
+          // A row with operations queued here shows this device's version:
+          // the pulled one is not written over it. Its operations still carry
+          // the version they were based on, so their push meets this one as
+          // the conflict it is; the write-back of the last of them makes the
+          // row the server's. Read in the page's transaction, so an edit
+          // queued meanwhile is either seen here or made after the page.
+          final queued = await _queuedIds(kind, ids.nonNulls);
+          // A tombstone of a row this device does not have deletes nothing
+          // here: it is not stored, nor counted as a deletion. A new
+          // device's first pull used to store every row ever deleted on the
+          // server, and report them as deletions ("1337 received (122
+          // deletions)").
+          final present = await _presentIds(tableConfig, [
+            for (var i = 0; i < rows.length; i++)
+              if (tombstones[i] && !queued.contains(ids[i])) ?ids[i],
+          ]);
+          final stored = <int>[];
+          for (var i = 0; i < rows.length; i++) {
+            final id = ids[i];
+            if (queued.contains(id)) {
+              waiting++;
+            } else if (tombstones[i] &&
+                id != null &&
+                present != null &&
+                !present.contains(id)) {
+              unknownDeletes++;
+            } else {
+              stored.add(i);
+            }
+          }
+          for (final i in stored) {
+            tombstones[i] ? deletes++ : upserts++;
+          }
           // An upsert, never `INSERT OR REPLACE`: REPLACE deletes the row and
           // writes a new one, and with `PRAGMA foreign_keys = ON` that delete
           // cascades — every pulled update of a parent row took its local
@@ -209,15 +304,16 @@ final class PullService<DB extends GeneratedDatabase> {
           // way.
           try {
             await _db.batch(
-              (batch) =>
-                  batch.insertAllOnConflictUpdate(tableConfig.table, rows),
+              (batch) => batch.insertAllOnConflictUpdate(tableConfig.table, [
+                for (final i in stored) rows[i],
+              ]),
             );
           } on Object {
             if (!_config.skipInvalidPulledRows) rethrow;
             // The database refused one of them (a constraint, most likely).
             // Store them one by one to find out which, and keep the rest:
             // an upsert of a row the batch did write is a no-op.
-            for (var i = 0; i < rows.length; i++) {
+            for (final i in stored) {
               try {
                 await _db
                     .into(tableConfig.table)
@@ -239,10 +335,16 @@ final class PullService<DB extends GeneratedDatabase> {
         // Said once the page is committed: a listener that reads the table
         // then finds what was reported.
         for (final (json, error, stackTrace) in skipped) {
-          _reportSkippedRow(kind, json, error, stackTrace);
+          _reportSkippedRow(kind, json, error, stackTrace, runId: runId);
         }
         _events.emit(
-          CacheUpdateEvent(kind, upserts: upserts, deletes: deletes),
+          CacheUpdateEvent(
+            kind,
+            upserts: upserts,
+            deletes: deletes,
+            waiting: waiting,
+            unknownDeletes: unknownDeletes,
+          ),
         );
 
         var moved = false;
@@ -260,6 +362,9 @@ final class PullService<DB extends GeneratedDatabase> {
               kind: kind,
               pageSize: page.items.length,
               totalDone: done,
+              // The rows that could be read: the page itself may be a lazily
+              // cast list that throws for an element that is not an object.
+              rows: _config.eventsCarryRows ? [...jsons.nonNulls] : null,
             ),
           )
           ..emit(SyncProgress(SyncPhase.pull, done, done));

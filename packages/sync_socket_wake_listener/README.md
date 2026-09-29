@@ -48,7 +48,8 @@ What the server does:
 
 - Checks the handshake's `auth` — whatever `authProvider` returned — in its
   connection middleware, and refuses with `next(new Error('…'))`. The listener
-  reports `unauthorized` and retries with backoff, asking `authProvider` again.
+  reports `unauthorized`, renews through `onRefused` when it has one, and asks
+  `authProvider` again.
 - Puts the socket in a room per user (`uid:{user_id}`) and, **after** a write is
   committed, emits `sync:wake` with `{"kind": "<kind>"}` to that room. An
   acknowledgement may be requested; the listener sends it on arrival.
@@ -99,7 +100,7 @@ What the server does:
   asked again before every connection, so a renewed token is the one the
   next handshake carries. Refuse by answering the upgrade with HTTP 401 or
   403, or by closing with 1008 (policy violation), 4401 or 4403:
-  `unauthorized`, retried with backoff. Any other close is retried with
+  `unauthorized` — renewed through `onRefused`, or retried with backoff. Any other close is retried with
   backoff and followed by a catch-up.
 - **Sends a user only their own changes** — a room per user, as with
   socket.io. A feed that sends every write to every client tells each user
@@ -150,7 +151,8 @@ a browser keeps its connection alive by itself.
 | **Connects** | while started, signed in and on screen. `inactive` is on screen — a Control Center glance, the app switcher or a system dialog cost nothing. `hidden`, `paused` and `detached` close the connection; showing the app opens it again. A sign-in event opens a fresh connection even while one is up, so the handshake carries the new user's credentials. |
 | **Catches up** | after every connect and reconnect: `catchUp`, by default `engine.sync(trigger: SyncTrigger.wake)`. A connection that flaps catches up once. |
 | **Wakes** | are collected for `debounce` (300 ms) after the first one, then `onWake` runs once per kind — by default `engine.sync(pushKinds: {kind}, pullKinds: {kind}, trigger: SyncTrigger.wake)`. A kind never runs twice at once; wakes that arrive during its run cause exactly one more run after it. The engine joins a caller to a run of the same kind that is already going, and that run may have pulled before the change. |
-| **Reconnects** | A dropped transport that socket.io retries is left to socket.io and its backoff. A kick, a refusal, an auth provider that throws and a closed WebSocket are retried by the listener: `reconnectionDelay`, doubling up to `reconnectionDelayMax`, with jitter; back to the start once a connection has held for `reconnectionDelayMax`. Nothing is retried while the app is not on screen. |
+| **Reconnects** | A dropped transport that socket.io retries is left to socket.io and its backoff. A kick, an auth provider that throws and a closed WebSocket are retried by the listener: `reconnectionDelay`, doubling up to `reconnectionDelayMax`, with jitter; back to the start once a connection has held for `reconnectionDelayMax`. Nothing is retried while the app is not on screen. `retryNow()` connects at once instead of waiting for the retry that is due. |
+| **Refused credentials** | A refusal (`4401`, `4403`, `1008`, a refused handshake) is an expired or revoked sign-in: asked again with the same token, the server answers the same. With `onRefused` the listener calls it — renew the credentials there — and connects again as soon as it returns, asking `authProvider` anew; a refusal that follows a renewal without a connection that held (for `reconnectionDelayMax`) in between waits for the backoff before it renews again — also when the server finishes the handshake and then closes with 4401. Without `onRefused` a refusal is retried with backoff, which helps when something else renews the token `authProvider` reads. |
 | **Tells the app** | `status` — a `ValueListenable<WakeLinkStatus>`: `off`, `connecting`, `connected`, `reconnecting` or `unauthorized`, with the reason and the time to the next retry. `logger` gets a line per event; `onError` gets what the listener survived, a refusal as a `WakeRefusedException`. |
 | **Stops** | by itself when it finds its engine disposed. |
 

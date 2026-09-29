@@ -252,4 +252,59 @@ void main() {
     await write('a');
     await until(() => times.any((t) => t != null));
   });
+
+  // RT-2: a server that says when to come back (`Retry-After` on a 429 or a
+  // 503) is not asked again before that — its time counts, not the engine's
+  // own backoff, which would come back sooner.
+  group('a Retry-After the server sent', () {
+    TransportException refused(Duration after) => TransportException(
+      'HTTP error 503',
+      statusCode: 503,
+      retryAfter: after,
+    );
+
+    test(
+      'holds the next attempt back when it is longer than the backoff',
+      () async {
+        final e = engine();
+        transport.failures.add(refused(const Duration(milliseconds: 400)));
+
+        await write('a');
+        await until(
+          () async => (await e.getOutboxEntries()).any(
+            (entry) => entry.nextAttemptAt != null,
+          ),
+        );
+        final entry = (await e.getOutboxEntries()).single;
+        await until(() async => (await db.takeOutbox()).isEmpty);
+
+        expect(transport.pushedAt, hasLength(2));
+        final waited = transport.pushedAt[1].difference(transport.pushedAt[0]);
+        expect(
+          waited,
+          greaterThanOrEqualTo(const Duration(milliseconds: 400)),
+          reason: 'the own backoff is 40 ms',
+        );
+        expect(entry.tryCount, 0, reason: 'not the operation\'s fault');
+        expect(entry.lastError, contains('503'));
+      },
+    );
+
+    test('is known to the app as the failure\'s retryAfter', () {
+      final info = SyncErrorInfo.fromError(refused(const Duration(seconds: 2)));
+      expect(info.retryAfter, const Duration(seconds: 2));
+      expect(info.isEnvironmental, isTrue);
+    });
+
+    test('a shorter one leaves the backoff as it is', () async {
+      engine(backoffMin: const Duration(milliseconds: 60));
+      transport.failures.add(refused(const Duration(milliseconds: 1)));
+
+      await write('a');
+      await until(() async => (await db.takeOutbox()).isEmpty);
+
+      final waited = transport.pushedAt[1].difference(transport.pushedAt[0]);
+      expect(waited, greaterThanOrEqualTo(const Duration(milliseconds: 60)));
+    });
+  });
 }

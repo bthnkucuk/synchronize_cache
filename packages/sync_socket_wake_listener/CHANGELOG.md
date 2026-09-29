@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`onRefused` and `retryNow()`: a refused sign-in is renewed, not retried
+  as it is** (QA F4, WK-1). A refusal — a `4401`, a `4403`, a refused
+  handshake — was retried with backoff with whatever `authProvider` handed
+  out, which for an expired token was the same token: the docs app's live
+  updates were refused every 15–30 s for 11 minutes, and nothing on screen
+  said why. `SocketWakeListener(onRefused: …)` (both constructors) is called
+  with the server's words on a refusal — renew the credentials there — and
+  the listener connects again as soon as it returns (also when it throws,
+  which is reported to `onError`), asking `authProvider` anew. A refusal that
+  follows a renewal without a connection that held (for
+  `reconnectionDelayMax`) in between waits for the backoff before it renews
+  again, so a server that keeps refusing costs one renewal per backoff, not a
+  loop — also one that finishes the handshake and then closes with 4401, as
+  the example backend does. The status is `unauthorized` meanwhile.
+  Without `onRefused` nothing changes: retried with backoff.
+  `SocketWakeListener.retryNow()` connects at once instead of waiting for
+  the retry that is due — after the app renewed the token by other means, or
+  when the network is back; it does nothing while connected, connecting,
+  renewing, or not wanted.
+
 - **`WakeChannel`: the wire, apart from the policy.** `SocketWakeListener`
   keeps deciding when to connect, collecting wakes, retrying, following the
   app lifecycle, catching up and telling the app; a channel only connects,

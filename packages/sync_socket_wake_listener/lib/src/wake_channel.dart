@@ -63,9 +63,10 @@ final class WakeChannelDisconnected extends WakeChannelEvent {
   /// until the listener connects again, which it does with its backoff.
   final bool retrying;
 
-  /// Whether the server refused the credentials. The listener retries anyway
-  /// — the auth provider is asked again on every attempt, so a refreshed
-  /// token gets through — and says so in its status.
+  /// Whether the server refused the credentials. The listener asks its
+  /// `onRefused` to renew them and connects again, or retries with backoff
+  /// without one — the auth provider is asked again on every attempt, so a
+  /// refreshed token gets through — and says so in its status.
   final bool refused;
 }
 
@@ -84,7 +85,8 @@ final class WakeChannelError extends WakeChannelEvent {
 /// The server refused the credentials of a wake channel.
 ///
 /// Reported to the listener's `onError` for every refusal, besides the
-/// `unauthorized` status; the listener keeps retrying with backoff.
+/// `unauthorized` status; the listener renews through its `onRefused`, or
+/// keeps retrying with backoff without one.
 final class WakeRefusedException implements Exception {
   const WakeRefusedException(this.reason);
 

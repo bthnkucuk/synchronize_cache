@@ -5,6 +5,7 @@ import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:offline_first_sync_drift_rest/offline_first_sync_drift_rest.dart';
 import 'package:test/test.dart';
 
+import 'helpers/test_database.dart';
 import 'helpers/test_server.dart';
 
 void main() {
@@ -149,4 +150,74 @@ void main() {
       isA<TransportException>(),
     );
   });
+
+  // RT-3: a token that expires between two pages of a pull. The page that
+  // was answered 401 is asked for again with the renewed token — from where
+  // the pull was, not from its first page — and the kind's sync goes on.
+  test(
+    'a 401 on page 2 of a pull: renewed, and the pull goes on from page 2',
+    () async {
+      server.requiredAuthorization = 'Bearer before';
+      for (var i = 0; i < 25; i++) {
+        server.seed('test_entity', {
+          'id': 'row-${i.toString().padLeft(2, '0')}',
+          'name': 'row $i',
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      final renewals = <String>[];
+      var current = 'Bearer before';
+      final transport = RestTransport(
+        base: server.baseUrl,
+        token: () async => current,
+        refreshToken: () async {
+          renewals.add('renewed');
+          return current = 'Bearer after';
+        },
+        backoffMin: const Duration(milliseconds: 1),
+        backoffMax: const Duration(milliseconds: 2),
+        maxRetries: 1,
+      );
+      addTearDown(transport.close);
+      final db = TestDatabase();
+      addTearDown(db.close);
+      final engine = SyncEngine(
+        db: db,
+        transport: transport,
+        tables: [
+          SyncableTable<TestEntity>(
+            kind: 'test_entity',
+            table: db.testEntities,
+            fromJson: TestEntity.fromJson,
+            toJson: (item) => item.toJson(),
+            toInsertable: (item) => item.toInsertable(),
+          ),
+        ],
+        config: const SyncConfig(pageSize: 10),
+      );
+      addTearDown(engine.dispose);
+      // Page 1 goes through with the old token; from then on it is refused.
+      server
+        ..recordedRequests.clear()
+        ..expireAuthorizationAfter(1, to: 'Bearer after');
+
+      final stats = await engine.sync();
+
+      final lists = [
+        for (final request in server.recordedRequests)
+          if (request.method == 'GET' && request.path == '/test_entity')
+            request,
+      ];
+      expect(renewals, hasLength(1));
+      expect(server.unauthorizedCount, 1);
+      expect(lists, hasLength(4), reason: 'pages 1, 2 (401), 2, 3');
+      expect(lists[1].headers.value('Authorization'), 'Bearer before');
+      expect(lists[2].headers.value('Authorization'), 'Bearer after');
+      expect(lists[1].query, isNot(lists[0].query));
+      expect(lists[2].query, lists[1].query, reason: 'page 2 again, not 1');
+      expect(stats.pulled, 25);
+      final rows = await db.select(db.testEntities).get();
+      expect(rows.map((row) => row.id).toSet(), hasLength(25));
+    },
+  );
 }

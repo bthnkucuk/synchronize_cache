@@ -789,17 +789,24 @@ void main() {
 
       transport = createTransport(client);
 
-      final stopwatch = Stopwatch()..start();
-      await transport.pull(
-        kind: 'test_entity',
-        updatedSince: DateTime(2024, 1, 1).toUtc(),
-        pageSize: 100,
+      // A second is longer than this transport waits (backoffMax 100 ms): it
+      // is not asked again before then — the pull fails at once, carrying
+      // the wait. It used to be cut to backoffMax, and sent again too soon.
+      await expectLater(
+        transport.pull(
+          kind: 'test_entity',
+          updatedSince: DateTime(2024, 1, 1).toUtc(),
+          pageSize: 100,
+        ),
+        throwsA(
+          isA<TransportException>().having(
+            (e) => e.retryAfter,
+            'retryAfter',
+            const Duration(seconds: 1),
+          ),
+        ),
       );
-      stopwatch.stop();
-
-      expect(attempts, 2);
-      // Should wait at least backoffMin (10ms) due to clamping
-      expect(stopwatch.elapsedMilliseconds, greaterThanOrEqualTo(10));
+      expect(attempts, 1);
     });
 
     test('gives up after max retries', () async {

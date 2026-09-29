@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:drift/drift.dart';
 import 'package:offline_first_sync_drift/src/config.dart';
+import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/conflict_resolution.dart';
 import 'package:offline_first_sync_drift/src/exceptions.dart';
 import 'package:offline_first_sync_drift/src/internal/enqueue_push_scheduler.dart';
@@ -202,14 +203,23 @@ class SyncEngine<DB extends GeneratedDatabase>({
   /// failed is not asked about again by the same call; call this again once
   /// the server can be reached.
   ///
-  /// Three cases leave the row as it is: newer operations of the same row
-  /// are still queued (the row is theirs, also when they were enqueued while
-  /// the server was being asked), the server's version is one this app cannot
-  /// read (reported as a [ParseException]), or the server has no such row
-  /// and its table offers no column to find the row by — neither a
+  /// Newer operations of the same row that are still queued — also ones
+  /// enqueued while the server was being asked — take over from the dropped
+  /// ones instead: they are based on what the dropped ones were based on,
+  /// they carry the server's row with their own `changedFields` laid over it
+  /// (so the dropped edit does not travel with them), and the local row
+  /// becomes the server's with their fields, when every one of them is an
+  /// upsert that names its fields. They used to be left as they were, and
+  /// the next send met a `409` from this device itself; the dropped edit
+  /// went out with them.
+  ///
+  /// Two cases leave the row as it is: the server's version is one this app
+  /// cannot read (reported as a [ParseException]), or the server has no such
+  /// row and its table offers no column to find the row by — neither a
   /// single-column primary key nor one named `id`
   /// ([SyncableTable.entityIdColumn]), reported as a [DatabaseException] that
-  /// names the table. The last two drop the operations as asked.
+  /// names the table. Both drop the operations as asked. A row the server
+  /// does not have keeps its newer operations as they are.
   Future<void> dropStuckOperations({Set<String>? kinds}) =>
       _stuckOperations.drop(kinds: kinds);
 
@@ -247,6 +257,10 @@ class SyncEngine<DB extends GeneratedDatabase>({
   /// When a full-resync is in progress all concurrent [sync] and [fullResync]
   /// callers share this Future and receive the same result.
   Future<SyncRunResult>? _fullResyncFuture;
+
+  /// The run of the full resync under way once its steps have begun: how far
+  /// it has got, for [_joinResync].
+  _Run? _resyncRun;
 
   /// Whether [dispose] has been called: nothing can be started on this
   /// engine any more, and a handler that wakes up with one — an app that
@@ -309,11 +323,15 @@ class SyncEngine<DB extends GeneratedDatabase>({
   /// conflict waits for a decision). Only while [pushOnEnqueue] is on: an
   /// app that sends on every write expects a failed send to go out again
   /// without another write.
-  void _scheduleRetries(Set<String> kinds, Set<String> retryKinds) {
+  void _scheduleRetries(
+    Set<String> kinds,
+    Set<String> retryKinds, {
+    Map<String, Duration> notBefore = const {},
+  }) {
     if (_disposed || !_enqueuePush.enabled) return;
     for (final kind in kinds) {
       if (retryKinds.contains(kind)) {
-        _scheduleRetry(kind);
+        _scheduleRetry(kind, notBefore: notBefore[kind]);
       } else {
         _dropRetries([kind]);
       }
@@ -322,12 +340,18 @@ class SyncEngine<DB extends GeneratedDatabase>({
 
   /// A retry of [kind] after the next backoff: [SyncConfig.backoffMin],
   /// multiplied by [SyncConfig.backoffMultiplier] for every retry of it that
-  /// failed in a row, up to [SyncConfig.backoffMax].
-  void _scheduleRetry(String kind) {
+  /// failed in a row, up to [SyncConfig.backoffMax] — or after [notBefore],
+  /// when the server asked for longer (`Retry-After`,
+  /// [TransportException.retryAfter]). The engine used to come back after
+  /// its own backoff, before the server allowed it.
+  void _scheduleRetry(String kind, {Duration? notBefore}) {
     final previous = _retries[kind];
     previous?.timer.cancel();
     final attempts = (previous?.attempts ?? 0) + 1;
-    final delay = _retryDelay(attempts);
+    final backoff = _retryDelay(attempts);
+    final delay = notBefore != null && notBefore > backoff
+        ? notBefore
+        : backoff;
     late final _Retry retry;
     retry = _Retry(
       attempts: attempts,
@@ -369,6 +393,21 @@ class SyncEngine<DB extends GeneratedDatabase>({
       dropped = true;
     }
     if (dropped && !_retryChanges.isClosed) _retryChanges.add(null);
+  }
+
+  /// The longest wait the server asked for in [error] or what it was caused
+  /// by ([TransportException.retryAfter]).
+  static Duration? _retryAfterOf(Object error) {
+    Duration? longest;
+    Object? current = error;
+    for (var depth = 0; current != null && depth < 8; depth++) {
+      final after = SyncErrorInfo.fromError(current).retryAfter;
+      if (after != null && (longest == null || after > longest)) {
+        longest = after;
+      }
+      current = current is SyncException ? current.cause : null;
+    }
+    return longest;
   }
 
   /// Whether [error], or what it was caused by, says nothing about the
@@ -447,7 +486,9 @@ class SyncEngine<DB extends GeneratedDatabase>({
     await _ensureOutboxIndexes();
 
     // 1. If a full resync is already in flight, share it.
-    if (_fullResyncFuture != null) return _fullResyncFuture!;
+    if (_fullResyncFuture case final resync?) {
+      return _joinResync(resync, pushKinds, pullKinds, trigger);
+    }
 
     // 2. If a full resync is due, trigger one (fullResync() manages its own
     //    single-flight _fullResyncFuture lock). One that was interrupted is
@@ -481,7 +522,9 @@ class SyncEngine<DB extends GeneratedDatabase>({
     // A full resync may have started while the cursors were read. From here
     // to the registration of the per-kind runs nothing is awaited, so a full
     // resync that starts later finds them and waits.
-    if (_fullResyncFuture != null) return _fullResyncFuture!;
+    if (_fullResyncFuture case final resync?) {
+      return _joinResync(resync, pushKinds, pullKinds, trigger);
+    }
 
     // 3. Per-kind incremental sync.
     final allKinds = (pushKinds ?? const <String>{}).union(
@@ -508,6 +551,40 @@ class SyncEngine<DB extends GeneratedDatabase>({
 
     final results = await Future.wait(futures);
     return SyncRunResult.merge(results);
+  }
+
+  /// A request that meets a full resync under way joins it — one run, no
+  /// pull beside the resync's pages (QA WK-3). The resync pushes everything
+  /// queued and pulls every kind; what it has done already when the request
+  /// arrives, though, it does not do again for it: a write queued after its
+  /// push, a wake for a kind whose pull it has begun (the change may have
+  /// been made after the page that would have carried it). The request then
+  /// waits for the resync and runs that part: the push of its kinds, the
+  /// pull of those kinds. It used to be joined and dropped — the write
+  /// waited for the next sync, and the change a wake announced for the next
+  /// change of its kind.
+  Future<SyncRunResult> _joinResync(
+    Future<SyncRunResult> resync,
+    Set<String>? pushKinds,
+    Set<String>? pullKinds,
+    SyncTrigger trigger,
+  ) {
+    final run = _resyncRun;
+    if (run == null) return resync;
+    final all = _tables.keys.toSet();
+    final latePush = run.pushed
+        ? (pushKinds ?? all).intersection(all)
+        : const <String>{};
+    final latePull = (pullKinds ?? all).intersection(run.pullStarted);
+    if (latePush.isEmpty && latePull.isEmpty) return resync;
+    return resync.then((first) async {
+      final rest = await _runSync(
+        pushKinds: latePush,
+        pullKinds: latePull,
+        trigger: trigger,
+      );
+      return SyncRunResult.merge([first, rest]);
+    });
   }
 
   /// The run of [kind] a request gets: the one under way, when it does
@@ -604,8 +681,11 @@ class SyncEngine<DB extends GeneratedDatabase>({
     failure,
     required Future<void> Function(_Run run) steps,
   }) async {
-    final run = _Run(_pushService, _pullService, _events);
+    final run = _Run(_pushService, _pullService, _events, runId);
     final kinds = kindsPushed.union(kindsPulled);
+    // What the run's failure names: its kind, when it has one; for a full
+    // resync the kind it was pulling when it failed.
+    String? failedKind() => kinds.length == 1 ? kinds.single : run.pulling;
     _events.emit(
       SyncRunStarted(
         runId: runId,
@@ -618,13 +698,23 @@ class SyncEngine<DB extends GeneratedDatabase>({
 
     SyncErrorInfo? firstError;
     // The kinds whose push failed for want of a connection or a server:
-    // with pushOnEnqueue on, they are tried again by themselves.
+    // with pushOnEnqueue on, they are tried again by themselves — not before
+    // the time the server asked for, when it did.
     final retryKinds = <String>{};
+    final notBefore = <String, Duration>{};
+    void holdBack(String kind, Duration? after) {
+      final held = notBefore[kind];
+      if (after != null && (held == null || after > held)) {
+        notBefore[kind] = after;
+      }
+    }
+
     final sub = events.listen((event) {
       if (event is OperationFailedEvent &&
           event.errorInfo.isEnvironmental &&
           kindsPushed.contains(event.kind)) {
         retryKinds.add(event.kind);
+        holdBack(event.kind, event.errorInfo.retryAfter);
       }
       if (firstError != null) return;
       if (event is SyncErrorEvent) {
@@ -636,9 +726,14 @@ class SyncEngine<DB extends GeneratedDatabase>({
 
     void scheduleRetries(Object? error) {
       if (error != null && run.phase == SyncPhase.push) {
-        if (_isEnvironmental(error)) retryKinds.addAll(kindsPushed);
+        if (_isEnvironmental(error)) {
+          retryKinds.addAll(kindsPushed);
+          for (final kind in kindsPushed) {
+            holdBack(kind, _retryAfterOf(error));
+          }
+        }
       }
-      _scheduleRetries(kindsPushed, retryKinds);
+      _scheduleRetries(kindsPushed, retryKinds, notBefore: notBefore);
     }
 
     try {
@@ -674,12 +769,28 @@ class SyncEngine<DB extends GeneratedDatabase>({
       scheduleRetries(null);
       return result;
     } on SyncException catch (e, st) {
-      _events.emit(SyncErrorEvent(run.phase, e, st));
+      _events.emit(
+        SyncErrorEvent.of(
+          run.phase,
+          e,
+          stackTrace: st,
+          runId: runId,
+          kind: failedKind(),
+        ),
+      );
       scheduleRetries(e);
       rethrow;
     } catch (e, st) {
       final exception = failure(e, st);
-      _events.emit(SyncErrorEvent(run.phase, exception, st));
+      _events.emit(
+        SyncErrorEvent.of(
+          run.phase,
+          exception,
+          stackTrace: st,
+          runId: runId,
+          kind: failedKind(),
+        ),
+      );
       scheduleRetries(e);
       throw exception;
     } finally {
@@ -888,6 +999,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
     return created.whenComplete(() {
       if (identical(_fullResyncFuture, created)) {
         _fullResyncFuture = null;
+        _resyncRun = null;
       }
     });
   }
@@ -926,6 +1038,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
           ]);
         }
 
+        _resyncRun = run;
         _events.emit(FullResyncStarted(reason));
         await run.push(null);
 
@@ -945,12 +1058,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
           await _db.transaction(() async {
             await _cursorService.resetAll(allKinds);
 
-            if (clearData) {
-              final tableNames = _tables.values
-                  .map((t) => t.table.actualTableName)
-                  .toList();
-              await _syncDb.clearSyncableTables(tableNames);
-            }
+            if (clearData) await _clearSyncedRows();
             await _cursorService.setFullResyncInProgress(
               inProgress: true,
               at: _config.now(),
@@ -967,6 +1075,32 @@ class SyncEngine<DB extends GeneratedDatabase>({
         });
       },
     );
+  }
+
+  /// The clean slate of `fullResync(clearData: true)`: the synced rows of
+  /// every table go — except the rows with operations queued here. Those are
+  /// this device's, not the server's to give back: the pull leaves a row
+  /// with changes waiting alone, so removed here it would be gone from the
+  /// screen until its operations are through, and for as long as they are
+  /// stuck. A table whose rows cannot be picked out by their entity id
+  /// ([SyncableTable.entityIdColumn]) is cleared whole, as before.
+  Future<void> _clearSyncedRows() async {
+    for (final table in _tables.values) {
+      final name = table.table.actualTableName;
+      final idColumn = table.entityIdColumn;
+      if (idColumn == null) {
+        await _syncDb.clearSyncableTables([name]);
+        continue;
+      }
+      await _db.customUpdate(
+        'DELETE FROM "$name" WHERE "${idColumn.name}" NOT IN '
+        '(SELECT ${TableColumns.entityId} FROM ${TableNames.syncOutbox} '
+        'WHERE ${TableColumns.kind} = ?)',
+        variables: [Variable.withString(table.kind)],
+        updates: {table.table},
+        updateKind: UpdateKind.delete,
+      );
+    }
   }
 
   /// What [SyncConfig.pushOnEnqueue] does after a local write.
@@ -1009,15 +1143,26 @@ final class const _Retry({
 /// far — what [SyncEngine._reportedRun] needs to report it, also when it
 /// fails half way.
 class _Run {
-  _Run(this._pushService, this._pullService, this._events);
+  _Run(this._pushService, this._pullService, this._events, this.runId);
 
   final PushService _pushService;
   final PullService<GeneratedDatabase> _pullService;
   final StreamController<SyncEvent> _events;
 
+  /// The run's id, for the events its steps report.
+  final int runId;
+
   var phase = SyncPhase.push;
   var pushStats = const PushStats();
   var pulled = 0;
+
+  /// The kind being pulled, while one is.
+  String? pulling;
+
+  /// Whether the push is over, and the kinds whose pull has begun: what a
+  /// request that joins this run no longer gets from it.
+  var pushed = false;
+  final pullStarted = <String>{};
 
   SyncStats get stats => SyncStats(
     pushed: pushStats.pushed,
@@ -1030,13 +1175,19 @@ class _Run {
   /// Pushes the queued operations of [kinds]; `null` means every kind.
   Future<void> push(Set<String>? kinds) async {
     _events.emit(const SyncStarted(SyncPhase.push));
-    pushStats = await _pushService.pushAll(kinds: kinds);
+    pushStats = await _pushService.pushAll(kinds: kinds, runId: runId);
+    pushed = true;
   }
 
   Future<void> pull(Set<String> kinds) async {
     phase = SyncPhase.pull;
     _events.emit(const SyncStarted(SyncPhase.pull));
-    pulled = await _pullService.pullKinds(kinds);
+    for (final kind in kinds) {
+      pulling = kind;
+      pullStarted.add(kind);
+      pulled += await _pullService.pullKind(kind, runId: runId);
+    }
+    pulling = null;
   }
 }
 

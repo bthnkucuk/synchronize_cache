@@ -69,7 +69,9 @@ final class PushService {
   /// Push operations from outbox.
   ///
   /// If [kinds] is provided, only operations for those kinds are processed.
-  Future<PushStats> pushAll({Set<String>? kinds}) async {
+  /// [runId] is the run this push is part of, for the [SyncErrorEvent]s it
+  /// reports ([SyncErrorEvent.runId]).
+  Future<PushStats> pushAll({Set<String>? kinds, int? runId}) async {
     final counters = _PushCounters();
 
     try {
@@ -112,10 +114,9 @@ final class PushService {
         final answered = <String>{};
         final doneOpIds = <String>{};
         final conflictOps = <Op, PushConflict>{};
-        // Canonical rows the server returned, to mirror into the local tables.
-        final serverRows = <(String, Map<String, Object?>)>[];
-        // The same rows per (kind, entity id), for the ops still queued
-        // behind the pushed one: they carry the row as it was before.
+        // Canonical rows the server returned, per (kind, entity id): mirrored
+        // into the local tables, and carried by the ops still queued behind
+        // the pushed one, which hold the row as it was before.
         final serverRowsByEntity = <(String, String), Map<String, Object?>>{};
         // Versions the server reported in this pass, per (kind, entity id).
         final serverVersions = <(String, String), DateTime>{};
@@ -139,6 +140,7 @@ final class PushService {
           // queued write of a device that was merely offline for a while.
           final environmental = SyncErrorInfo.fromError(error).isEnvironmental;
           (environmental ? postponed : failed)[op.opId] = error.toString();
+          final rows = _config.eventsCarryRows;
           opEvents.add(
             OperationFailedEvent(
               opId: op.opId,
@@ -146,6 +148,9 @@ final class PushService {
               entityId: op.id,
               error: error,
               willRetry: environmental || !_config.skipConflictingOps,
+              payload: rows ? _payloadOf(op) : null,
+              changedFields: rows ? _changedFieldsOf(op) : null,
+              baseUpdatedAt: rows ? _baseOf(op) : null,
             ),
           );
         }
@@ -167,19 +172,23 @@ final class PushService {
               // the body is empty (HTTP 204), so serverData is null and
               // there is nothing to write back.
               if (serverData != null) {
-                serverRows.add((op.kind, serverData));
                 serverRowsByEntity[(op.kind, op.id)] = serverData;
                 _noteServerVersion(serverVersions, op, serverData);
               }
               doneOpIds.add(op.opId);
               counters.pushed++;
               batchSuccessCount++;
+              final rows = _config.eventsCarryRows;
               opEvents.add(
                 OperationPushedEvent(
                   opId: op.opId,
                   kind: op.kind,
                   entityId: op.id,
                   operationType: op is UpsertOp ? OpType.upsert : OpType.delete,
+                  payload: rows ? _payloadOf(op) : null,
+                  changedFields: rows ? _changedFieldsOf(op) : null,
+                  baseUpdatedAt: rows ? _baseOf(op) : null,
+                  serverData: rows ? serverData : null,
                 ),
               );
 
@@ -229,10 +238,21 @@ final class PushService {
         // land together or not at all, and table watchers fire once.
         if (doneOpIds.isNotEmpty || failed.isNotEmpty || postponed.isNotEmpty) {
           await _db.transaction(() async {
-            for (final (kind, row) in serverRows) {
+            await _outbox.ack(doneOpIds);
+            // A row with operations still queued — an edit made while this
+            // one was on its way, a delete queued behind an upsert, an op
+            // stuck behind it — shows this device's version: the server's
+            // answer is carried by those operations (the re-base below), and
+            // the write-back of the last of them puts it into the row. It
+            // used to be written here, over the newer edit — or over the
+            // soft-deleted row, whose DELETE then wrote nothing back: a row
+            // deleted here came back, "synced", until a pull.
+            final waiting = await _outbox.queued(serverRowsByEntity.keys);
+            for (final MapEntry(key: (kind, id), value: row)
+                in serverRowsByEntity.entries) {
+              if (waiting.contains((kind, id))) continue;
               await _applyServerRow(kind, row);
             }
-            await _outbox.ack(doneOpIds);
             if (failed.isNotEmpty) {
               await _outbox.recordFailures(failed, triedAt: _config.now());
             }
@@ -279,6 +299,8 @@ final class PushService {
           final settledConflictOpIds = <String>{};
           final resolvedVersions = <(String, String), DateTime>{};
           final resolvedRows = <(String, String), Map<String, Object?>>{};
+          // The server's row, for an op given up on (skipConflictingOps).
+          Map<String, Object?>? restore;
 
           // Written down before the resolver is asked: that may be a dialog
           // the app is closed over, and the conflict must still be known
@@ -293,7 +315,7 @@ final class PushService {
 
           final ConflictResolutionResult result;
           try {
-            result = await _conflictService.resolve(op, conflict);
+            result = await _conflictService.resolve(op, conflict, runId: runId);
           } on Object catch (e) {
             // A failure of this op like any other: counted (unless it says
             // nothing about the op), stuck once the budget is used up, and
@@ -330,15 +352,10 @@ final class PushService {
           } else if (_config.skipConflictingOps) {
             // Giving up on the op must not leave its effect in the local row,
             // where nothing would mark it as unsent any more: the row becomes
-            // what the server reported.
-            try {
-              await _applyServerRow(op.kind, conflict.serverData);
-            } on Object catch (e, st) {
-              // What the server sent is not a complete record. The op is
-              // skipped as configured; the row stays as it is until a pull
-              // brings that record.
-              _events.emit(SyncErrorEvent(SyncPhase.push, e, st));
-            }
+            // what the server reported — written with the acknowledgement
+            // below, unless newer operations of the row are queued: those
+            // own it until they are through.
+            restore = conflict.serverData;
             settledConflictOpIds.add(op.opId);
           } else {
             hadUnresolvedConflicts = true;
@@ -355,8 +372,21 @@ final class PushService {
           }
 
           if (settledConflictOpIds.isNotEmpty) {
+            (Object, StackTrace)? unrestored;
+            final serverRow = restore;
             await _db.transaction(() async {
               await _outbox.ack(settledConflictOpIds);
+              if (serverRow != null &&
+                  (await _outbox.queued([(op.kind, op.id)])).isEmpty) {
+                try {
+                  await _applyServerRow(op.kind, serverRow);
+                } on Object catch (e, st) {
+                  // What the server sent is not a complete record. The op is
+                  // skipped as configured; the row stays as it is until a
+                  // pull brings that record.
+                  unrestored = (e, st);
+                }
+              }
               // A queued edit of the same row pushed as it was would put the
               // row back the way it was before the resolution.
               await _outbox.rebaseAll(
@@ -364,6 +394,17 @@ final class PushService {
                 serverRows: resolvedRows,
               );
             });
+            if (unrestored case (final error, final stackTrace)) {
+              _events.emit(
+                SyncErrorEvent.of(
+                  SyncPhase.push,
+                  error,
+                  stackTrace: stackTrace,
+                  runId: runId,
+                  kind: op.kind,
+                ),
+              );
+            }
           }
         }
 
@@ -402,6 +443,21 @@ final class PushService {
         if (seen.add((op.kind, op.id))) op,
     ];
   }
+
+  static Map<String, Object?>? _payloadOf(Op op) => switch (op) {
+    UpsertOp(:final payloadJson) => payloadJson,
+    DeleteOp() => null,
+  };
+
+  static Set<String>? _changedFieldsOf(Op op) => switch (op) {
+    UpsertOp(:final changedFields) => changedFields,
+    DeleteOp() => null,
+  };
+
+  static DateTime? _baseOf(Op op) => switch (op) {
+    UpsertOp(:final baseUpdatedAt) => baseUpdatedAt,
+    DeleteOp(:final baseUpdatedAt) => baseUpdatedAt,
+  };
 
   /// Records the version carried by a canonical row the server returned.
   void _noteServerVersion(

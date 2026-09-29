@@ -289,7 +289,7 @@ class RestTransport implements TransportAdapter {
       final next = body['nextPageToken'] as String?;
       return PullPage(items: items, nextPageToken: next);
     }
-    throw TransportException.httpError(res.statusCode, res.body);
+    throw _httpError(res);
   }
 
   /// Pushes operations to the server.
@@ -479,7 +479,7 @@ class RestTransport implements TransportAdapter {
         return BatchPushResult(results: results);
       }
 
-      throw TransportException.httpError(res.statusCode, res.body);
+      throw _httpError(res);
     } on SyncException {
       rethrow;
     } catch (e, st) {
@@ -541,12 +541,34 @@ class RestTransport implements TransportAdapter {
     required PushResult Function() success,
     required PushResult Function() conflict,
     required String? errorBody,
+    Duration? retryAfter,
   }) => switch (status) {
     >= 200 && < 300 => success(),
     404 => const PushNotFound(),
     409 || 412 || 428 => conflict(),
-    _ => PushError(TransportException.httpError(status, errorBody)),
+    _ => PushError(
+      TransportException(
+        'HTTP error $status',
+        statusCode: status,
+        responseBody: errorBody,
+        retryAfter: retryAfter,
+      ),
+    ),
   };
+
+  /// The error of an unsuccessful [res], with the wait it asked for when it
+  /// is a `429` or a `5xx` that says (`Retry-After`).
+  TransportException _httpError(http.Response res) => TransportException(
+    'HTTP error ${res.statusCode}',
+    statusCode: res.statusCode,
+    responseBody: res.body,
+    retryAfter: _waitAskedBy(res),
+  );
+
+  /// What a `429` or `5xx` [res] asks to wait ([_retryAfter]); null for any
+  /// other status.
+  Duration? _waitAskedBy(http.Response res) =>
+      _isRetryable(res.statusCode) ? _retryAfter(res) : null;
 
   /// The `If-Match` of a write based on [base], when [sendIfMatch] is on.
   String? _ifMatch(DateTime? base, {required bool force}) =>
@@ -661,6 +683,7 @@ class RestTransport implements TransportAdapter {
       success: () => const PushSuccess(),
       conflict: () => _parseConflict(res),
       errorBody: res.body,
+      retryAfter: _waitAskedBy(res),
     );
   }
 
@@ -682,6 +705,7 @@ class RestTransport implements TransportAdapter {
     },
     conflict: () => _parseConflict(res),
     errorBody: res.body,
+    retryAfter: _waitAskedBy(res),
   );
 
   /// Turns a conflict response (`409`, `412`, `428`) into a [PushConflict],
@@ -816,7 +840,7 @@ class RestTransport implements TransportAdapter {
         return const FetchNotFound();
       }
 
-      return FetchError(TransportException.httpError(res.statusCode, res.body));
+      return FetchError(_httpError(res));
     } on FormatException catch (e, st) {
       return FetchError(TransportException.parseError('', e, st), st);
     } on SyncException catch (e, st) {
@@ -859,8 +883,18 @@ class RestTransport implements TransportAdapter {
           return res;
         }
         if (_isRetryable(res.statusCode)) {
-          if (attempt > maxRetries) return res;
-          await Future<void>.delayed(_retryAfter(res) ?? delay);
+          final asked = _retryAfter(res);
+          // A server that asks for longer than this transport waits between
+          // attempts is not asked again inside this call: the request fails
+          // now, carrying the wait (`TransportException.retryAfter`), and the
+          // engine comes back when the server allows. The wait used to be cut
+          // to backoffMax, and the retry went out before it was allowed.
+          if (attempt > maxRetries || (asked != null && asked > backoffMax)) {
+            return res;
+          }
+          await Future<void>.delayed(
+            asked == null ? delay : _clamp(asked, backoffMin, backoffMax),
+          );
           delay = _nextBackoff(delay);
           continue;
         }
@@ -927,9 +961,9 @@ class RestTransport implements TransportAdapter {
     }
   }
 
-  /// How long [res] asks to wait before the next attempt, clamped to
-  /// [backoffMin]..[backoffMax]: its `Retry-After` in seconds or as an
-  /// HTTP-date (RFC 9110 §10.2.3). Null when it says neither.
+  /// How long [res] asks to wait before the next attempt: its `Retry-After`
+  /// in seconds or as an HTTP-date (RFC 9110 §10.2.3), never less than zero.
+  /// Null when it says neither.
   ///
   /// A date is measured from the response's own `Date` when it has one, so
   /// that a device clock that is off does not shorten or stretch the wait.
@@ -937,15 +971,16 @@ class RestTransport implements TransportAdapter {
     final value = res.headers['retry-after'];
     if (value == null) return null;
 
-    final seconds = int.tryParse(value);
+    final seconds = int.tryParse(value.trim());
     if (seconds != null) {
-      return _clamp(Duration(seconds: seconds), backoffMin, backoffMax);
+      return seconds < 0 ? Duration.zero : Duration(seconds: seconds);
     }
 
     final until = _httpDate(value);
     if (until == null) return null;
     final now = _httpDate(res.headers['date'] ?? '') ?? DateTime.now().toUtc();
-    return _clamp(until.difference(now), backoffMin, backoffMax);
+    final wait = until.difference(now);
+    return wait.isNegative ? Duration.zero : wait;
   }
 
   Duration _clamp(Duration value, Duration min, Duration max) {

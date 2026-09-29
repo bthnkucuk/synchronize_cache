@@ -57,6 +57,7 @@ void main() {
     Stream<bool>? authStateChanges,
     Future<void> Function(String kind)? onWake,
     Future<void> Function()? catchUp,
+    Future<void> Function(String reason)? onRefused,
     bool engineDefaults = false,
   }) => SocketWakeListener<GeneratedDatabase>.channel(
     channel: channel,
@@ -64,6 +65,7 @@ void main() {
     authStateChanges: authStateChanges,
     onWake: engineDefaults ? null : onWake ?? (kind) async => woken.add(kind),
     catchUp: engineDefaults ? null : catchUp ?? () async => catchUps++,
+    onRefused: onRefused,
     reconnectionDelay: const Duration(seconds: 1),
     reconnectionDelayMax: const Duration(seconds: 8),
     randomizationFactor: 0,
@@ -397,6 +399,185 @@ void main() {
         expect(errors, hasLength(5));
         expect(errors.first, isA<WakeRefusedException>());
         unawaited(l.dispose());
+      });
+    });
+
+    // WK-1 (QA F4): a refused handshake (4401 — an expired sign-in) is no
+    // network blip. Retried with the same stale token it was refused for
+    // 11 minutes, every 15–30 s, and nothing renewed the token.
+    group('a refusal with onRefused', () {
+      test('asks onRefused, and connects again as soon as it returns — with '
+          'what the auth provider hands out then', () {
+        fakeAsync((async) {
+          final renewals = <String>[];
+          final l = listener(
+            onRefused: (reason) async {
+              renewals.add(reason);
+              await Future<void>.delayed(const Duration(milliseconds: 100));
+            },
+          );
+          connect(async, l);
+
+          channel.drop('4401 Sign in first', refused: true);
+          async.flushMicrotasks();
+          expect(renewals, ['4401 Sign in first']);
+          expect(
+            l.status.value,
+            const WakeLinkStatus(
+              WakeLinkState.unauthorized,
+              reason: '4401 Sign in first',
+            ),
+          );
+          expect(errors.single, isA<WakeRefusedException>());
+
+          async.elapse(const Duration(milliseconds: 99));
+          expect(channel.connects, 1, reason: 'not before the renewal');
+          async.elapse(const Duration(milliseconds: 1));
+          expect(channel.connects, 2, reason: 'at once after it');
+
+          channel.accept();
+          async.elapse(_window);
+          expect(l.status.value.state, WakeLinkState.connected);
+          expect(catchUps, 2);
+          unawaited(l.dispose());
+        });
+      });
+
+      test('a refusal right after a renewal waits for the backoff before it '
+          'renews again: a server that keeps refusing is not hammered', () {
+        fakeAsync((async) {
+          var renewals = 0;
+          final l = listener(onRefused: (_) async => renewals++);
+          unawaited(l.start());
+          async.flushMicrotasks();
+
+          channel.drop('4401', refused: true);
+          async.flushMicrotasks();
+          expect(renewals, 1);
+          expect(channel.connects, 2);
+
+          channel.drop('4401', refused: true);
+          async.flushMicrotasks();
+          expect(renewals, 1);
+          expect(l.status.value.retryIn, const Duration(seconds: 1));
+          async.elapse(const Duration(seconds: 1));
+          expect(renewals, 2);
+          expect(channel.connects, 3);
+
+          // A connection that holds starts the count again.
+          channel.accept();
+          async.elapse(const Duration(seconds: 8));
+          channel.drop('4401', refused: true);
+          async.flushMicrotasks();
+          expect(renewals, 3, reason: 'the first refusal since one held');
+          unawaited(l.dispose());
+        });
+      });
+
+      test('a feed that accepts the handshake and then refuses (a 4401 '
+          'close) is renewed once at once, then after the backoff', () {
+        fakeAsync((async) {
+          var renewals = 0;
+          final l = listener(onRefused: (_) async => renewals++);
+          unawaited(l.start());
+          async.flushMicrotasks();
+
+          for (var i = 0; i < 3; i++) {
+            channel.accept();
+            async.flushMicrotasks();
+            channel.drop('4401', refused: true);
+            async.flushMicrotasks();
+          }
+          expect(renewals, 1, reason: 'not once per accepted handshake');
+          expect(l.status.value.retryIn, const Duration(seconds: 1));
+          unawaited(l.dispose());
+        });
+      });
+
+      test('a renewal that fails is reported, and the listener connects '
+          'again all the same', () {
+        fakeAsync((async) {
+          final l = listener(
+            onRefused: (_) async => throw StateError('sign-in refused'),
+          );
+          unawaited(l.start());
+          async.flushMicrotasks();
+
+          channel.drop('4401', refused: true);
+          async.flushMicrotasks();
+
+          expect(errors.whereType<StateError>(), hasLength(1));
+          expect(channel.connects, 2);
+          unawaited(l.dispose());
+        });
+      });
+
+      test('a renewal that ends after a sign-out connects nothing', () {
+        fakeAsync((async) {
+          final auth = StreamController<bool>.broadcast(sync: true);
+          final gate = Completer<void>();
+          final l = listener(
+            authStateChanges: auth.stream,
+            onRefused: (_) => gate.future,
+          );
+          unawaited(l.start());
+          auth.add(true);
+          async.flushMicrotasks();
+          channel.drop('4401', refused: true);
+          async.flushMicrotasks();
+          final connects = channel.connects;
+
+          auth.add(false);
+          async.flushMicrotasks();
+          gate.complete();
+          async.flushMicrotasks();
+
+          expect(channel.connects, connects);
+          expect(l.status.value, WakeLinkStatus.off);
+          unawaited(l.dispose());
+          unawaited(auth.close());
+        });
+      });
+    });
+
+    group('retryNow', () {
+      test('connects at once instead of waiting for the retry that is due', () {
+        fakeAsync((async) {
+          final l = listener();
+          unawaited(l.start());
+          async.flushMicrotasks();
+          channel.drop('4401', refused: true);
+          async.flushMicrotasks();
+          expect(l.status.value.retryIn, const Duration(seconds: 1));
+
+          l.retryNow();
+          async.flushMicrotasks();
+
+          expect(channel.connects, 2);
+          async.elapse(const Duration(seconds: 2));
+          expect(channel.connects, 2, reason: 'the retry that was due is off');
+          unawaited(l.dispose());
+        });
+      });
+
+      test('does nothing while connected, or while not wanted', () {
+        fakeAsync((async) {
+          final l = listener()..retryNow();
+          async.flushMicrotasks();
+          expect(channel.connects, 0, reason: 'not started');
+
+          connect(async, l);
+          l.retryNow();
+          async.flushMicrotasks();
+          expect(channel.connects, 1, reason: 'connected');
+
+          l.didChangeAppLifecycleState(AppLifecycleState.paused);
+          async.flushMicrotasks();
+          l.retryNow();
+          async.flushMicrotasks();
+          expect(channel.connects, 1, reason: 'in the background');
+          unawaited(l.dispose());
+        });
       });
     });
 

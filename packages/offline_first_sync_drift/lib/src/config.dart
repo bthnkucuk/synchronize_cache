@@ -31,6 +31,7 @@ class SyncConfig {
     this.pushOnEnqueue = false,
     this.enqueuePushDebounce = const Duration(milliseconds: 250),
     this.clock,
+    this.eventsCarryRows = false,
   });
 
   /// Page size for pull operations.
@@ -165,6 +166,14 @@ class SyncConfig {
   /// queues the same way.
   final SyncClock? clock;
 
+  /// Whether the push and pull events carry the rows they are about:
+  /// `OperationPushedEvent` and `OperationFailedEvent` the payload, the
+  /// changed fields and the base of the operation (and the server's answer),
+  /// `PullPageProcessedEvent` the page's rows. For a log or a debugging view
+  /// that shows what went over the wire without tapping the transport.
+  /// Off by default: the events then hold on to no rows.
+  final bool eventsCarryRows;
+
   /// "Now" by [clock], or by the device when there is none.
   DateTime now() => (clock ?? DateTime.now)();
 
@@ -192,6 +201,7 @@ class SyncConfig {
     bool? pushOnEnqueue,
     Duration? enqueuePushDebounce,
     SyncClock? clock,
+    bool? eventsCarryRows,
   }) => SyncConfig(
     pageSize: pageSize ?? this.pageSize,
     backoffMin: backoffMin ?? this.backoffMin,
@@ -216,6 +226,7 @@ class SyncConfig {
     pushOnEnqueue: pushOnEnqueue ?? this.pushOnEnqueue,
     enqueuePushDebounce: enqueuePushDebounce ?? this.enqueuePushDebounce,
     clock: clock ?? this.clock,
+    eventsCarryRows: eventsCarryRows ?? this.eventsCarryRows,
   );
 }
 
@@ -226,7 +237,7 @@ class TableConflictConfig {
     this.strategy,
     this.resolver,
     this.mergeFunction,
-    this.timestampField = 'updatedAt',
+    this.timestampField,
   });
 
   /// Strategy for this table. If null, uses global strategy.
@@ -238,6 +249,19 @@ class TableConflictConfig {
   /// Merge function for this table.
   final MergeFunction? mergeFunction;
 
-  /// Timestamp field name for lastWriteWins strategy.
-  final String timestampField;
+  /// A field of the record that decides [ConflictStrategy.lastWriteWins]
+  /// for this table — for a record that carries its own "edited at", which
+  /// the server stores as it is sent: the side whose record holds the later
+  /// value wins. `Conflict.localData[timestampField]` is compared with
+  /// `Conflict.serverData[timestampField]`, each read like a server
+  /// timestamp (`parseServerTimestamp`; a `DateTime` as it is).
+  ///
+  /// When either side has no readable value, or when this is null (the
+  /// default), the times decide: `Conflict.localTimestamp`, when the
+  /// operation was queued, against `Conflict.serverTimestamp`, the server's
+  /// version. It used to default to `'updatedAt'` and was never read — a
+  /// record's `updatedAt` is not an edit time on every app (many keep the
+  /// version they edited there), so reading it by default would have
+  /// changed the verdicts of apps that never asked for it.
+  final String? timestampField;
 }

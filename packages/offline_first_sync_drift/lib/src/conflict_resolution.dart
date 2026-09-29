@@ -334,6 +334,32 @@ abstract final class ConflictUtils {
     );
   }
 
+  /// Which fields of [merged], a merge of [local] and [server], came from
+  /// which side: [MergeInfo.localFields] holds the fields whose merged value
+  /// is the local one and not the server's, [MergeInfo.serverFields] those
+  /// whose merged value is the server's and not the local one. A field both
+  /// sides hold alike, or one set to a value of neither side, is in
+  /// neither. Values compare as [preservingMerge] compares them — as JSON,
+  /// and the timestamp system fields as moments.
+  ///
+  /// What a [DataMergedEvent] says of a merge that came without a
+  /// [MergeInfo]: the `merge` strategy's, a resolver's `AcceptMerged`.
+  static MergeInfo mergeInfoOf(
+    Map<String, Object?> local,
+    Map<String, Object?> server,
+    Map<String, Object?> merged,
+  ) {
+    final localFields = <String>{};
+    final serverFields = <String>{};
+    for (final MapEntry(:key, :value) in merged.entries) {
+      final isLocal = _alike(key, value, local[key]);
+      final isServer = _alike(key, value, server[key]);
+      if (isLocal && !isServer) localFields.add(key);
+      if (isServer && !isLocal) serverFields.add(key);
+    }
+    return MergeInfo(localFields: localFields, serverFields: serverFields);
+  }
+
   /// Whether [local] and [server], the values of [key], are the same: equal
   /// JSON, or — for the timestamp system fields — the same moment, however
   /// either side wrote it (`…12:00:00Z` and `…12:00:00.000Z`). A missing

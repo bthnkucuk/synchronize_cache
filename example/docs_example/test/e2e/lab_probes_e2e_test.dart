@@ -31,6 +31,9 @@ import '../helpers/probe_findings.dart';
 import '../helpers/scenario_database.dart';
 
 void main() {
+  // What the app runs in: P28's wake listener follows the app's lifecycle
+  // through the binding. `setUpAll` takes away the HTTP layer it installs.
+  TestWidgetsFlutterBinding.ensureInitialized();
   final server = BackendServer(
     backendPath: BackendServer.pathFrom(Directory.current.path),
   );

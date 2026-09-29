@@ -42,6 +42,18 @@ import 'package:sync_socket_wake_listener/src/wake_link_status.dart';
 ///   `reconnectionDelayMax`, with jitter, and back to the start once a
 ///   connection has held for `reconnectionDelayMax`. In the background
 ///   nothing is retried.
+/// - **Refused credentials.** A refusal — a `4401`, a `4403`, a refused
+///   handshake — is an expired or revoked sign-in, not a network blip: asking
+///   again with the same token gets the same answer. Give `onRefused` and the
+///   listener calls it — renew the credentials there — and connects again as
+///   soon as it returns, asking the auth provider for what it hands out
+///   then. A refusal that follows a renewal without a connection that held
+///   in between waits for the backoff before it renews again, so a server
+///   that keeps refusing is not asked every few milliseconds (nor the
+///   sign-in). Without
+///   `onRefused` a refusal is retried with backoff, which helps when
+///   something else renews the token the auth provider reads; [retryNow]
+///   connects at once when the app knows it did.
 /// - **Telling the app.** [status] — state, reason, next retry — the
 ///   `logger`, and `onError`, where a refusal arrives as a
 ///   [WakeRefusedException].
@@ -65,7 +77,7 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
   /// [engine]; `engine.sync()` is the catch-up after every connect.
   ///
   /// [reconnectionDelay] and [reconnectionDelayMax] bound socket.io's backoff
-  /// and the listener's own.
+  /// and the listener's own. [onRefused]: see [SocketWakeListener.channel].
   SocketWakeListener({
     required SocketUrlProvider urlProvider,
     required SocketPathProvider pathProvider,
@@ -73,6 +85,7 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
     required Stream<bool> authStateChanges,
     required SyncEngine<DB> engine,
     Future<void> Function(String kind)? onWake,
+    Future<void> Function(String reason)? onRefused,
     // ignore: avoid_unused_constructor_parameters
     @Deprecated(
       'Not used: the listener no longer re-creates the socket on a timer; '
@@ -98,6 +111,7 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
          engine: engine,
          authStateChanges: authStateChanges,
          onWake: onWake,
+         onRefused: onRefused,
          debounce: debounce,
          reconnectionDelay: reconnectionDelay,
          reconnectionDelayMax: reconnectionDelayMax,
@@ -114,12 +128,20 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
   /// before the catch-up starts counts as part of it, so a [catchUp] of your
   /// own should pull every kind. [randomizationFactor] spreads the
   /// listener's retry delays, 0 to 1.
+  ///
+  /// [onRefused] is called with the server's words when it refuses the
+  /// credentials: renew them there (the app's session, a token refresh). The
+  /// listener connects again as soon as it returns — also when it throws,
+  /// which is reported to [onError] — and asks the auth provider anew. Keep
+  /// it quick and let it fail rather than hang: nothing connects while it
+  /// runs.
   SocketWakeListener.channel({
     required this.channel,
     this.engine,
     this.authStateChanges,
     Future<void> Function(String kind)? onWake,
     Future<void> Function()? catchUp,
+    this._onRefused,
     this.debounce = const Duration(milliseconds: 300),
     Duration reconnectionDelay = const Duration(seconds: 2),
     Duration reconnectionDelayMax = const Duration(seconds: 20),
@@ -167,6 +189,7 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
 
   final Future<void> Function(String kind)? _onWake;
   final Future<void> Function()? _catchUp;
+  final Future<void> Function(String reason)? _onRefused;
   final SocketLog _log;
   final SocketErrorHandler _onError;
   final Backoff _backoff;
@@ -181,6 +204,21 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
 
   /// Whether the channel was asked to connect and has not given up since.
   bool _open = false;
+
+  /// Whether `onRefused` is running: nothing else connects meanwhile, and
+  /// the listener connects when it returns.
+  bool _renewing = false;
+
+  /// Whether the server refused the credentials since the last connection
+  /// that held for `reconnectionDelayMax`: the next refusal renews only
+  /// after the backoff. Not reset by a connection that is merely accepted:
+  /// a feed that finishes the handshake and then closes with 4401 (the
+  /// example backend's) would be renewed in a tight loop.
+  bool _refusedSinceConnected = false;
+
+  /// Moves on whenever the listener lets go of its connection, so that a
+  /// renewal that returns afterwards connects nothing.
+  int _epoch = 0;
 
   StreamSubscription<bool>? _authSubscription;
   StreamSubscription<WakeChannelEvent>? _channelSubscription;
@@ -218,6 +256,23 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
   /// foreground. Ignored unless started and signed in.
   void wake(String kind) {
     if (_started && _signedIn) _wakes.wake(kind);
+  }
+
+  /// Connects now instead of waiting for the retry that is due — after the
+  /// app renewed the credentials the server refused ([WakeLinkState
+  /// .unauthorized]), say, or when the network is back. The auth provider
+  /// is asked anew.
+  ///
+  /// Does nothing while connected or connecting, while `onRefused` runs, and
+  /// while the connection is not wanted: not started, signed out, or the app
+  /// in the background.
+  void retryNow() {
+    if (!_started || !_signedIn || !_visible) return;
+    if (_open || _renewing) return;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _log('SocketWakeListener: retrying now');
+    _connect();
   }
 
   /// Stops the listener: the connection closes, timers and wakes that have
@@ -262,7 +317,7 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
   /// changed, so a retry that is due waits for its timer.
   void _reconcile() {
     if (!_started) return;
-    final linked = _open || _retryTimer != null;
+    final linked = _open || _retryTimer != null || _renewing;
     if (_signedIn && _visible) {
       if (!linked) _connect();
     } else if (linked) {
@@ -280,7 +335,7 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
   /// A fresh connection, so the handshake carries what the auth provider
   /// says now.
   Future<void> _reopen() async {
-    if (_open || _retryTimer != null) await _close();
+    if (_open || _retryTimer != null || _renewing) await _close();
     _reconcile();
   }
 
@@ -310,6 +365,9 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
   /// Everything of closing that happens at once.
   void _unlink() {
     _open = false;
+    _epoch++;
+    _renewing = false;
+    _refusedSinceConnected = false;
     _retryTimer?.cancel();
     _retryTimer = null;
     _stableTimer?.cancel();
@@ -330,7 +388,10 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
         // Only a connection that holds earns the short delays back: a
         // server that kicks every client right after the handshake must not
         // be asked again every [reconnectionDelay].
-        _stableTimer = Timer(_stableAfter, _backoff.reset);
+        _stableTimer = Timer(_stableAfter, () {
+          _backoff.reset();
+          _refusedSinceConnected = false;
+        });
         // Catch up on what was sent while the app was not connected;
         // collected like a wake, so a flapping connection catches up once.
         _wakes.wakeAll();
@@ -355,6 +416,12 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
           _setStatus(WakeLinkStatus(state, reason: reason));
           return;
         }
+        final onRefused = _onRefused;
+        if (event.refused && onRefused != null) {
+          _open = false;
+          _renewAfterRefusal(onRefused, reason);
+          return;
+        }
         final delay = _backoff.next();
         _log(
           'SocketWakeListener: disconnected ($reason); retrying in '
@@ -369,6 +436,54 @@ final class SocketWakeListener<DB extends GeneratedDatabase>
       case WakeChannelError(:final error, :final stackTrace, :final context):
         _onError(error, stackTrace, 'SocketWakeListener: $context');
     }
+  }
+
+  /// The server refused the credentials and the app renews them: calls
+  /// [onRefused], then connects — at once for the first refusal since a
+  /// connection, after the backoff for one that follows a renewal that did
+  /// not help.
+  void _renewAfterRefusal(
+    Future<void> Function(String reason) onRefused,
+    String reason,
+  ) {
+    final delay = _refusedSinceConnected ? _backoff.next() : null;
+    _refusedSinceConnected = true;
+    final epoch = _epoch;
+
+    Future<void> renew() async {
+      _renewing = true;
+      _setStatus(WakeLinkStatus(WakeLinkState.unauthorized, reason: reason));
+      _log('SocketWakeListener: refused ($reason); renewing the credentials');
+      try {
+        await onRefused(reason);
+      } on Object catch (error, stackTrace) {
+        _onError(error, stackTrace, 'SocketWakeListener onRefused');
+      }
+      // Let go of meanwhile — signed out, hidden, disposed: nothing to do.
+      if (epoch != _epoch) return;
+      _renewing = false;
+      if (_started && _signedIn && _visible) _connect();
+    }
+
+    if (delay == null) {
+      unawaited(renew());
+      return;
+    }
+    _log(
+      'SocketWakeListener: refused again ($reason); renewing in '
+      '${delay.inMilliseconds} ms',
+    );
+    _retryTimer = Timer(delay, () {
+      _retryTimer = null;
+      unawaited(renew());
+    });
+    _setStatus(
+      WakeLinkStatus(
+        WakeLinkState.unauthorized,
+        reason: reason,
+        retryIn: delay,
+      ),
+    );
   }
 
   Future<void> _runKind(String kind) async {

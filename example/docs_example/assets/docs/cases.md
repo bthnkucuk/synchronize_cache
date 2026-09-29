@@ -441,24 +441,35 @@ to change.
 A probe is a scenario that *measures* an invariant of the stack — statements, transactions,
 requests, timings, event counts — and prints every number it saw, PASS or FAIL. They run from
 the Sync scenarios page (`/app/lab/sync`, or `/app/lab/sync?run=P4,P5`), and from
-`test/e2e/lab_probes_e2e_test.dart` against the real backend. Three of them fail by design
-today: they are findings, and their tests go red once each is fixed.
+`test/e2e/lab_probes_e2e_test.dart` against the real backend. None fails today; a probe that
+finds something wrong is listed in `test/helpers/probe_findings.dart` with what its evidence says,
+and its test goes red once the finding is fixed (P7, P12 and P19 were findings until they were).
 
 - P1 — the outbox is read through its indexes, also on a database created before them.
 - P3 — a pushed batch costs two commits: marked as taken, written back.
 - P4 — a pull page is one transaction (rows + cursor); a table watch fires once per page.
 - P5 — 5 edits of one row are 1 op and 1 PUT; `coalesce: false` is 5 ops, 5 PUTs in 5 batches.
 - P6 — writes inside the debounce push themselves as one run (`enqueue`), also from inside the caller's transaction.
-- P7 — an edit made while its row is in flight is its own op, sent next, and shown all along *(finding: the row reverts for a round trip)*.
+- P7 — an edit made while its row is in flight is its own op, sent next, and shown all along.
 - P8 — a 422 costs one attempt per sync until stuck; a 503 is retried on the backoff at no cost; times come from `SyncConfig.clock`.
 - P9 — an expired token costs one renewal and one request; a refused renewal fails the sync as `SyncException`, outbox intact.
 - P10 — 412/428 are conflicts resolved by the table's strategy: one PUT and one forced PUT.
 - P11 — a full resync pages once, commits page by page, bookkeeping in transactions, last-resync time written once.
-- P12 — a delete is one DELETE and the row stays hidden, also after a push-only sync *(finding: a row created and deleted before a push comes back)*.
+- P12 — a delete is one DELETE and the row stays hidden, also after a push-only sync.
 - P13 — a whole `sync()` writes nothing outside a transaction.
 - P14 — every run is started and completed once under its runId; batch and conflict events match the counters.
 - P15 — watches fire at most once per commit during a 25-op push.
 - P16 — a `sync()` during a `sync()` joins it: one run's requests, the same stats.
 - P17 — a 25-op push stays within 25 + 15 statements.
 - P18 — search: 1000 documents in one transaction, the MATCH uses the FTS index, 10 000 rows searched in under 50 ms.
-- P19 — rows written in the same millisecond all arrive through small pages *(finding: the demo backend ignores `afterId`)*.
+- P19 — rows written in the same millisecond all arrive through small pages (the real backend only).
+- P20 — discarding a stuck edit hands the row to the edit queued behind it: a plain PUT on the server's version, no 409, without the discarded edit.
+- P21 — an edit made after a failed send is based on the server's version, not on this device's own write time.
+- P22 — a new device's first pull stores the rows that are there, not the tombstones of rows it never had, and counts no deletions for them.
+- P23 — a run that fails ends with a `SyncErrorEvent` naming its `runId` and kind, not a `SyncCompleted`.
+- P24 — with `eventsCarryRows` the events carry the pushed row, the server's answer and a pulled page's rows; a `merge`-strategy merge is a `DataMergedEvent`.
+- P25 — the outbox an app watches is read through its indexes: one row's entries through (kind, entity_id), one kind's through (kind, ts) without a sort.
+- P26 — a 503 with `Retry-After: 2` is sent again no sooner than 2 s later, at no attempt's cost (a layer adds the header: the demo backend sends none).
+- P27 — a token that expires between two pages of a pull costs one renewal and the refused page again, not the pull.
+- P28 — live updates refused for an expired sign-in (4401) renew it through `onRefused` and reconnect at once (the real backend only).
+- P29 — a wake during a full resync joins it (no pull beside its pages) and pulls its kind once more after it when the resync had pulled that kind already.

@@ -122,6 +122,19 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
   /// Every call is an operation of its own: this never folds an edit into
   /// one that is already queued. [enqueueCoalescing] does, and `SyncWriter`
   /// queues that way.
+  ///
+  /// An operation queued behind another of the same row takes that one's
+  /// base (the latest queued one's that has a base), not the one it is given:
+  /// the server has not seen anything of this device's newer than it, and
+  /// the push re-bases every operation of the row together once the one
+  /// before is through. An app bases an edit on its local row, whose
+  /// `updated_at` is, after an edit that is still queued, that edit's own
+  /// write time — a version the server never had. It used to be sent as it
+  /// was when the operation before it was dropped (`dropStuckOperations`):
+  /// a conflict with this device itself. An operation given no base (a
+  /// creation, a delete that must not be conditional) keeps none; one
+  /// queued behind a creation keeps its own, which the creation's push
+  /// replaces.
   Future<void> enqueue(Op op) async {
     final (payload, changedFields, base) = switch (op) {
       UpsertOp(
@@ -137,9 +150,10 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
       DeleteOp(:final baseUpdatedAt) => (null, null, baseUpdatedAt),
     };
     const t = TableNames.syncOutbox;
-    // One statement, the stamp computed inside it: an enqueue that read the
-    // queue first would land a moment later than it used to, behind a push
-    // that was re-basing what it found queued.
+    final storedBase = base == null ? null : encodeTimestamp(base);
+    // One statement, the stamp and the base computed inside it: an enqueue
+    // that read the queue first would land a moment later than it used to,
+    // behind a push that was re-basing what it found queued.
     await customInsert(
       'INSERT INTO $t (${TableColumns.opId}, ${TableColumns.kind}, '
       '${TableColumns.entityId}, ${TableColumns.op}, ${TableColumns.ts}, '
@@ -147,7 +161,14 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
       '${TableColumns.baseUpdatedAt}, ${TableColumns.changedFields}) '
       'VALUES (?, ?, ?, ?, '
       'MAX(?, IFNULL((SELECT MAX(${TableColumns.ts}) FROM $t), -1) + 1), '
-      '?, 0, ?, ?) '
+      '?, 0, '
+      'CASE WHEN ? IS NULL THEN NULL ELSE IFNULL(('
+      'SELECT ${TableColumns.baseUpdatedAt} FROM $t '
+      'WHERE ${TableColumns.kind} = ? AND ${TableColumns.entityId} = ? '
+      'AND ${TableColumns.opId} <> ? '
+      'AND ${TableColumns.baseUpdatedAt} IS NOT NULL '
+      'ORDER BY ${TableColumns.ts} DESC, rowid DESC LIMIT 1), ?) END, '
+      '?) '
       'ON CONFLICT(${TableColumns.opId}) DO UPDATE SET '
       '${TableColumns.kind} = excluded.${TableColumns.kind}, '
       '${TableColumns.entityId} = excluded.${TableColumns.entityId}, '
@@ -164,7 +185,11 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
         Variable.withString(op is UpsertOp ? OpType.upsert : OpType.delete),
         Variable.withInt(op.localTimestamp.toUtc().millisecondsSinceEpoch),
         Variable<String>(payload),
-        Variable<int>(base == null ? null : encodeTimestamp(base)),
+        Variable<int>(storedBase),
+        Variable.withString(op.kind),
+        Variable.withString(op.id),
+        Variable.withString(op.opId),
+        Variable<int>(storedBase),
         Variable<String>(changedFields),
       ],
       updates: {_outbox},
@@ -474,6 +499,8 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     const m = TableNames.syncOutboxMeta;
     final where = <String>[];
     final variables = <Variable<Object>>[];
+    var byKind = false;
+    var byRow = false;
     if (kinds != null) {
       if (kinds.isEmpty) {
         where.add('0');
@@ -484,6 +511,7 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
           '(${List.filled(kindList.length, '?').join(', ')})',
         );
         variables.addAll(kindList.map(Variable.withString));
+        byKind = true;
       }
     }
     if (ids != null) {
@@ -496,8 +524,17 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
           '(${List.filled(ids.length, '?').join(', ')})',
         );
         variables.addAll(ids.map(Variable.withString));
+        byRow = true;
       }
     }
+    // The rows of a kind and some ids — `watchOutboxEntry`, every item's
+    // badge — are few: they are found through `(kind, entity_id)` and sorted.
+    // Ordered by the plain `ts`, SQLite took `(kind, ts)` to spare the sort
+    // and walked every operation of the kind to find them. The unary `+`
+    // keeps `ts` from being taken from an index, and changes nothing else.
+    final ts = byKind && byRow
+        ? '+$o.${TableColumns.ts}'
+        : '$o.${TableColumns.ts}';
 
     return customSelect(
       'SELECT $o.${TableColumns.opId} AS ${TableColumns.opId}, '
@@ -513,7 +550,7 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
       'FROM $o LEFT JOIN $m '
       'ON $m.${TableColumns.opId} = $o.${TableColumns.opId} '
       '${where.isEmpty ? '' : 'WHERE ${where.join(' AND ')} '}'
-      'ORDER BY $o.${TableColumns.ts}, $o.rowid',
+      'ORDER BY $ts, $o.rowid',
       variables: variables,
       readsFrom: {_outbox, _outboxMeta},
     ).map((row) {
@@ -953,6 +990,57 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
       changedFields: changedFields,
     );
   }).toList();
+
+  /// The ids among [ids] of [kind] that have operations in the outbox — any
+  /// operation: taken by a push or not, stuck or not, with a base or without
+  /// one (a delete may have none) — apart from the operations [exceptOpIds].
+  ///
+  /// A row with operations queued shows this device's version: the engine's
+  /// writers of server rows — the push's write-back, the pull, the
+  /// resolution of a conflict — leave such a row alone, and the write-back
+  /// of its last operation makes it the server's. One statement per
+  /// [maxSqlVariables] ids, read along `idx_sync_outbox_kind_entity`.
+  Future<Set<String>> queuedEntityIds(
+    String kind,
+    Iterable<String> ids, {
+    Iterable<String> exceptOpIds = const [],
+  }) async {
+    final all = ids.toSet().toList();
+    if (all.isEmpty) return const {};
+    final except = exceptOpIds.toSet().toList();
+    // The kind and the exceptions are bound in every statement.
+    final perStatement = maxSqlVariables - 1 - except.length;
+    if (perStatement < 1) {
+      throw ArgumentError.value(
+        except.length,
+        'exceptOpIds',
+        'at most ${maxSqlVariables - 2} operations can be left out',
+      );
+    }
+    final queued = <String>{};
+    for (var from = 0; from < all.length; from += perStatement) {
+      final chunk = all.skip(from).take(perStatement).toList();
+      final rows = await customSelect(
+        'SELECT DISTINCT ${TableColumns.entityId} '
+        'FROM ${TableNames.syncOutbox} '
+        'WHERE ${TableColumns.kind} = ? '
+        'AND ${TableColumns.entityId} IN '
+        '(${List.filled(chunk.length, '?').join(', ')})'
+        '${except.isEmpty ? '' : ' AND ${TableColumns.opId} NOT IN '
+                  '(${List.filled(except.length, '?').join(', ')})'}',
+        variables: [
+          Variable.withString(kind),
+          ...chunk.map(Variable.withString),
+          ...except.map(Variable.withString),
+        ],
+        readsFrom: {_outbox},
+      ).get();
+      for (final row in rows) {
+        queued.add(row.read<String>(TableColumns.entityId));
+      }
+    }
+    return queued;
+  }
 
   /// Re-bases the queued ops of one entity onto [serverVersion].
   ///

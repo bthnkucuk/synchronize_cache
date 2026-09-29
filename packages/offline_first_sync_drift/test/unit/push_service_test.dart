@@ -30,7 +30,11 @@ final class _StubConflictService<DB extends GeneratedDatabase>
   int callCount = 0;
 
   @override
-  Future<ConflictResolutionResult> resolve(Op op, PushConflict serverConflict) {
+  Future<ConflictResolutionResult> resolve(
+    Op op,
+    PushConflict serverConflict, {
+    int? runId,
+  }) {
     callCount++;
     return Future.value(_result);
   }
@@ -180,6 +184,73 @@ void main() {
         expect(captured.whereType<PushBatchProcessedEvent>(), hasLength(1));
       },
     );
+
+    test('does not write the answer back over a row whose delete is queued '
+        'behind the pushed upsert; the delete goes out on the version it '
+        'produced (P12)', () async {
+      // Created and deleted before a push: the row is soft-deleted here.
+      final deletedAt = DateTime.utc(2024, 6, 1, 12, 1);
+      await db
+          .into(db.testItems)
+          .insert(
+            TestItem(
+              id: 'a',
+              updatedAt: deletedAt,
+              deletedAtLocal: deletedAt,
+              name: 'Local-a',
+            ).toInsertable(),
+          );
+      await outbox.enqueue(_upsert(id: 'a'));
+      await outbox.enqueue(
+        DeleteOp(
+          opId: 'op-del-a',
+          kind: 'test_item',
+          id: 'a',
+          localTimestamp: deletedAt,
+          baseUpdatedAt: DateTime.utc(2024, 6, 1, 12),
+        ),
+      );
+      final sent = <Op>[];
+      when(() => transport.push(any())).thenAnswer((invocation) async {
+        final ops = invocation.positionalArguments[0] as List<Op>;
+        sent.addAll(ops);
+        return BatchPushResult(
+          results: [
+            for (final o in ops)
+              OpPushResult(
+                opId: o.opId,
+                result: o is UpsertOp
+                    ? const PushSuccess(
+                        serverData: {
+                          'id': 'a',
+                          'updated_at': '2024-06-01T13:00:00.000Z',
+                          'name': 'Server-A',
+                        },
+                      )
+                    // A delete is answered with 204: nothing to write back.
+                    : const PushSuccess(),
+              ),
+          ],
+        );
+      });
+
+      final stats = await buildService().pushAll();
+
+      expect(stats.pushed, 2);
+      expect(sent.map((o) => o.opId), ['op-a', 'op-del-a']);
+      expect(
+        (sent[1] as DeleteOp).baseUpdatedAt,
+        DateTime.utc(2024, 6, 1, 13),
+        reason: 're-based onto the version the upsert produced',
+      );
+      final row = (await db.select(db.testItems).get()).single;
+      expect(
+        row.deletedAtLocal,
+        deletedAt,
+        reason: 'the row deleted here must not come back',
+      );
+      expect(row.name, 'Local-a');
+    });
 
     test('treats PushNotFound for a delete as success (acks) and PushError as '
         'failure', () async {

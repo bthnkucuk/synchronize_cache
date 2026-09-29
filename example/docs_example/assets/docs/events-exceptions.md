@@ -187,9 +187,12 @@ Emitted when an error occurs during sync.
 ```dart
 class SyncErrorEvent implements SyncEvent {
   SyncErrorEvent(this.phase, this.error, [this.stackTrace]);
+  SyncErrorEvent.of(this.phase, this.error, {this.stackTrace, this.runId, this.kind});
   final SyncPhase phase;
   final Object error;
   final StackTrace? stackTrace;
+  final int? runId;
+  final String? kind;
 }
 ```
 
@@ -200,10 +203,17 @@ class SyncErrorEvent implements SyncEvent {
 | `phase`      | `SyncPhase`   | Phase where the error occurred             |
 | `error`      | `Object`      | Error object (typically `SyncException`)   |
 | `stackTrace` | `StackTrace?` | Stack trace                                |
+| `runId`      | `int?`        | The run it happened in: the `SyncRunStarted` with the same id. Null outside a run (`dropStuckOperations`) and for an event made by hand |
+| `kind`       | `String?`     | The kind it is about: a run's kind; for a full resync, which runs every kind, the kind it was pulling when it failed (null when its push failed); a row's kind |
 
 **When emitted:**
-- On any unhandled exception in `_doSync()` or `_doFullResync()`.
-- Emitted **before** the exception is rethrown to the caller.
+- When a run fails: instead of its `SyncCompleted`, with the run's `runId` — so
+  an app can close the run it opened on `SyncRunStarted` — and **before** the
+  exception is rethrown to the caller.
+- For a single row that could not be handled while the sync went on, which does
+  not fail the run: a pulled row that cannot be stored (a `ParseException` with
+  its id), a row that could not be restored from the server. With the row's
+  `kind`, and the `runId` of the run when there is one.
 
 ---
 
@@ -288,7 +298,8 @@ class ConflictUnresolvedEvent implements SyncEvent {
 
 ### DataMergedEvent
 
-Emitted with the `autoPreserve` strategy when data was merged.
+Emitted for every merge a conflict resolution pushes: the `autoPreserve`
+strategy's, the `merge` strategy's, and a resolver's `AcceptMerged`.
 
 ```dart
 class DataMergedEvent implements SyncEvent {
@@ -313,12 +324,18 @@ class DataMergedEvent implements SyncEvent {
 |----------------|-------------------------|--------------------------------------|
 | `kind`         | `String`                | Entity type                          |
 | `entityId`     | `String`                | Entity ID                            |
-| `localFields`  | `Set<String>`           | Fields taken from local data         |
+| `localFields`  | `Set<String>`           | Fields taken from local data that differ from the server's |
 | `serverFields` | `Set<String>`           | Fields taken from the server that differ from the local ones — system fields (`updated_at`, a tombstone's `deleted_at`) included |
 | `mergedData`   | `Map<String, Object?>`  | Final merged data                    |
 
 **When emitted:**
-- Only with `ConflictStrategy.autoPreserve`, after `preservingMerge` is performed.
+- For every `AcceptMerged` of an upsert, before the merge is force-pushed. The
+  fields come from the resolution's `MergeInfo` — `autoPreserve` gives one, a
+  resolver may — and otherwise from `ConflictUtils.mergeInfoOf(local, server,
+  merged)`: a field is the local side's when its merged value is the local one
+  and not the server's, and the other way round.
+- Not for a delete: nothing is merged into one (an `AcceptMerged` for a delete
+  keeps the server's version).
 
 ---
 
@@ -328,10 +345,18 @@ Emitted when the local cache is updated with server data.
 
 ```dart
 class CacheUpdateEvent implements SyncEvent {
-  CacheUpdateEvent(this.kind, {this.upserts = 0, this.deletes = 0});
+  const CacheUpdateEvent(
+    this.kind, {
+    this.upserts = 0,
+    this.deletes = 0,
+    this.waiting = 0,
+    this.unknownDeletes = 0,
+  });
   final String kind;
   final int upserts;
   final int deletes;
+  final int waiting;
+  final int unknownDeletes;
 }
 ```
 
@@ -340,8 +365,13 @@ class CacheUpdateEvent implements SyncEvent {
 | Field     | Type     | Description                                   |
 |-----------|----------|-----------------------------------------------|
 | `kind`    | `String` | Entity type                                   |
-| `upserts` | `int`    | Number of inserted/updated records            |
-| `deletes` | `int`    | Number of records with `deletedAt` (soft delete) |
+| `upserts` | `int`    | Records written                               |
+| `deletes` | `int`    | Tombstones (`deletedAt`) written over a record this device had: the deletions |
+| `waiting` | `int`    | Records not written because this device has operations of theirs queued — such a row shows this device's version (see [What a Row Shows](./sync-engine.md#what-a-row-shows)) |
+| `unknownDeletes` | `int` | Tombstones of records this device does not have — deleted elsewhere before they reached it, or removed here already: not stored, and not counted in `deletes`. A new device's first pull has many |
+
+The page's size (`PullPageProcessedEvent.pageSize`, `SyncStats.pulled`) counts
+every record received; these fields say what the page did here.
 
 **When emitted:**
 - After each processed data page during pull, for each `kind`.
@@ -359,11 +389,19 @@ class OperationPushedEvent implements SyncEvent {
     required this.kind,
     required this.entityId,
     required this.operationType,
+    this.payload,
+    this.changedFields,
+    this.baseUpdatedAt,
+    this.serverData,
   });
   final String opId;
   final String kind;
   final String entityId;
   final String operationType;
+  final Map<String, Object?>? payload;
+  final Set<String>? changedFields;
+  final DateTime? baseUpdatedAt;
+  final Map<String, Object?>? serverData;
 }
 ```
 
@@ -375,6 +413,7 @@ class OperationPushedEvent implements SyncEvent {
 | `kind`          | `String` | Entity type                                |
 | `entityId`      | `String` | Entity ID                                  |
 | `operationType` | `String` | Operation type (`"upsert"` or `"delete"`)  |
+| `payload`, `changedFields`, `baseUpdatedAt`, `serverData` | | With `SyncConfig(eventsCarryRows: true)`: the row the upsert sent (null for a delete), the fields it named, the version it was based on, the row the server answered with. Null otherwise |
 
 **When emitted:**
 - When a `PushSuccess` is received from the server for each operation.
@@ -399,6 +438,10 @@ class OperationFailedEvent implements SyncEvent {
   final String entityId;
   final Object error;
   final bool willRetry;
+  // With SyncConfig(eventsCarryRows: true), what the operation tried to send:
+  final Map<String, Object?>? payload;
+  final Set<String>? changedFields;
+  final DateTime? baseUpdatedAt;
 }
 ```
 

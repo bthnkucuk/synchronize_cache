@@ -269,7 +269,7 @@ final config = SyncConfig(
 
 ### Retry-After
 
-`RestTransport` respects the `Retry-After` header from the server. If the server returns this header, its value is used instead of the calculated backoff, but clamped to the `[backoffMin, backoffMax]` range.
+`RestTransport` respects the `Retry-After` header from the server: a wait up to `backoffMax` is used instead of the calculated backoff (at least `backoffMin`); a longer one fails the request at once with `TransportException.retryAfter`, and the engine's retry after a failed send comes back no sooner. A request is never sent again before the server allows it.
 
 ---
 

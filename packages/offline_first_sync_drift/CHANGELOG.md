@@ -9,6 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`SyncErrorEvent.runId` and `SyncErrorEvent.kind`.** A run that fails
+  ends with a `SyncErrorEvent` instead of a `SyncCompleted`, and it had no
+  way to say which run: an app that opened a run on `SyncRunStarted` could
+  not close it (the docs app ran an automatic-sync timer of its own for that
+  reason). The failure of a run now carries its `runId` and its kind — for a
+  full resync, the kind it was pulling when it failed. The errors of single
+  rows reported during a run (a pulled row that cannot be stored, a row that
+  cannot be restored) carry their kind and the run's id; those of
+  `dropStuckOperations` their kind. `SyncErrorEvent.of(phase, error,
+  {stackTrace, runId, kind})` makes one; the positional constructor is
+  unchanged. `PushService.pushAll`, `PullService.pullKinds` / `pullKind` and
+  `ConflictService.resolve` take an optional `runId` for it.
+- `SyncConfig(eventsCarryRows: true)`: the push and pull events carry the
+  rows they are about — `OperationPushedEvent.payload`, `changedFields`,
+  `baseUpdatedAt` and `serverData`; the same but the answer on
+  `OperationFailedEvent`; `PullPageProcessedEvent.rows`, the page's rows — so
+  that a log shows what went over the wire without tapping the transport.
+  Off by default.
+- `ConflictUtils.mergeInfoOf(local, server, merged)`: which fields of a merge
+  came from which side.
+- **The engine does not retry a failed send before the server allows it.**
+  `TransportException.retryAfter` (and `SyncErrorInfo.retryAfter`) carry the
+  wait a server asked for (`Retry-After` on a `429` or `503`;
+  `offline_first_sync_drift_rest` sets it). The retry the engine schedules
+  after a send that failed for want of a server (`SyncConfig.pushOnEnqueue`)
+  comes back after the longer of its own backoff and that wait; it used to
+  come back after its own backoff alone (QA RT-2).
+
 - **Coalescing in the outbox.** `SyncDatabaseMixin.enqueueCoalescing(op)`
   (and `OutboxService.enqueueCoalescing`) folds an upsert into the latest
   queued operation of the same row when that is an upsert no push has taken
@@ -108,6 +136,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`DataMergedEvent` is emitted for every merge**: the `merge` strategy's
+  and a resolver's `AcceptMerged` too, not only `autoPreserve`'s (it was the
+  one a log could not tell from the others without reading
+  `ConflictResolvedEvent.resultData`). The fields come from the resolution's
+  `MergeInfo` when it has one, otherwise from
+  `ConflictUtils.mergeInfoOf`. Not for a delete, which nothing is merged
+  into.
+- **`TableConflictConfig.timestampField` is read** — by `lastWriteWins`: the
+  side whose record holds the later value of that field wins; either side
+  without a readable value falls back to the times (the operation's, the
+  server version's). It is `String?` now and null by default. It used to
+  default to `'updatedAt'` and was documented as reserved and never read;
+  reading `updatedAt` by default would have changed the verdicts of apps
+  whose `updatedAt` is the version they edited rather than an edit time.
+  Declare it for a record that carries its own edit time, which the server
+  stores as it is sent.
+- `ConflictService.resolve` takes an optional named `runId`: a class that
+  implements or overrides it (a test double) has to add the parameter.
+- **A row with operations queued shows this device's version.** The push
+  wrote the server's answer to an operation into its row whatever else of
+  that row was queued: a todo created and deleted before a push came back,
+  "synced", after a push-only sync — the answer to the upsert un-deleted the
+  row, and the `DELETE`'s `204` writes nothing back — until a pull brought
+  the tombstone; an edit made while its row was in flight reverted on screen
+  for a round trip (the docs app's probes P12 and P7, QA F18). Now the push's
+  write-back, the pull, the resolution of an earlier operation's conflict and
+  the restore of `skipConflictingOps` leave a row with operations queued —
+  taken or not, stuck or not, with a base or without — as it is. The
+  operations behind a pushed one still carry the server's row and version
+  (the re-base), and the write-back of the last of them makes the row the
+  server's. A pulled version of such a row is not stored — the queued
+  operation meets it as a conflict when it is pushed — and
+  `CacheUpdateEvent.waiting` counts it. `fullResync(clearData: true)` keeps
+  the rows with operations queued (a table without
+  `SyncableTable.entityIdColumn` is cleared whole, as before).
+  `SyncDatabaseMixin.queuedEntityIds` and `OutboxService.queued` say which
+  rows have operations queued. "What a Row Shows" in `docs/sync-engine.md`.
+- **`DiscardOperation` leaves the row as the server has it.** It removed the
+  operation and left its edit in the local row, trusting a later pull to
+  bring the server's version; a pull that ran while the operation waited no
+  longer stores that version (see above), so the row would have kept the
+  dropped edit and looked synced. The resolution now writes the conflict's
+  server row — not over a later operation of the row — and the operations
+  queued behind are re-based onto it. A server row the app cannot read is
+  reported as a `SyncErrorEvent`, and the operation is dropped as asked.
 - **A pulled page is one commit: its rows and the cursor that moves past
   them.** The rows were written in the batch's transaction and the cursor on
   its own, two commits per page — on a device each is a write to storage, on
@@ -166,6 +239,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A request that meets a full resync is no longer dropped** (QA WK-3). A
+  `sync()` during a full resync — a wake from the server, the push
+  `pushOnEnqueue` debounces after a write — joined the resync and got its
+  result, whatever the resync had done already. A write queued after the
+  resync's push waited for the next sync; a wake for a kind the resync had
+  pulled before the change waited for the next change of that kind. Such a
+  request still joins the resync (no pull beside its pages), and then runs
+  what the resync no longer covers: the push of its kinds once the resync's
+  push is over, the pull of the kinds whose pull the resync had begun.
+- **The entries of one row are read through `(kind, entity_id)`.**
+  `watchOutboxEntry(kind, id)` — what an item's sync badge follows — and
+  `getOutboxEntries` / `watchOutboxEntries` with `kinds` and `ids` were
+  planned on `(kind, ts)`: SQLite spared the sort by walking every operation
+  of the kind to find the row's few (0.58 ms against 0.04 ms with 10 000
+  operations queued, on every change of the outbox, for every badge on
+  screen). The query now keeps its `ORDER BY` from an index when it asks for
+  rows, so they are looked up and their handful sorted; the entries of a
+  kind still walk `(kind, ts)` unsorted.
+- **A pull no longer stores the tombstone of a row this device never had**
+  (QA F9, SE-4). A new device's first pull stored every row ever deleted on
+  the server and counted each as a deletion ("1337 received (122
+  deletions)"). Such a tombstone deletes nothing here: it is not stored, and
+  `CacheUpdateEvent.deletes` counts only tombstones written over a row the
+  device had; the new `CacheUpdateEvent.unknownDeletes` says how many were
+  left out. One lookup per page that has tombstones, on
+  `SyncableTable.entityIdColumn` (a table without one stores them as
+  before). `SyncStats.pulled` still counts every row received.
+- **An operation queued behind another of its row is based on the server
+  version the device holds** (QA F13, SE-2). An edit made after the row's
+  operation was taken by a push — and failed — is an operation of its own,
+  and its app bases it on the local row, whose `updated_at` is by then that
+  earlier edit's own write time: a version the server never had (an item
+  sheet read "based on the server version of 17:22:02" when every write at
+  17:22:02 had been refused). `enqueue` — and so every writer, `coalesce:
+  false` too — now gives an operation queued behind another of the same row
+  the latest one's base; the push re-bases them all together once the one
+  before is through, as before. An operation given no base keeps none (a
+  creation, an unconditional delete); one queued behind a creation keeps its
+  own until the creation's push re-bases it.
+- **Discarding a stuck operation hands its row over to the newer ones queued
+  behind it** (QA F25, SE-1). `dropStuckOperations()` dropped the stuck
+  operation and left the later operations of its row as they were: on the
+  base of the last bullet — a `409` from this device itself when they were
+  sent ("changed on this device and, meanwhile, on another one") — and
+  carrying the whole row with the dropped edit in it, which then reached the
+  server after all. Now the server's row is fetched for such a row too (no
+  connection: everything is kept, as for a row without later operations);
+  the later operations are based on what the dropped one was based on and
+  carry the server's row with their own `changedFields` laid over it; the
+  local row becomes the server's with their fields. Another device's write in
+  the meantime is still a conflict when they are pushed — a real one.
 - **A sync completes on a fake clock.** Every run cancelled its listener on
   the events stream with an `await` in `finally`; that cancel completes in
   the root zone, which a fake-async test never runs, so `sync()`,

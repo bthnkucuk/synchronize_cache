@@ -113,6 +113,33 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
     }
   }
 
+  /// The `(kind, entity id)`s among [rows] that have operations queued,
+  /// apart from the operations [exceptOpIds]; one lookup per kind. See
+  /// [SyncDatabaseMixin.queuedEntityIds].
+  Future<Set<(String, String)>> queued(
+    Iterable<(String, String)> rows, {
+    Iterable<String> exceptOpIds = const [],
+  }) async {
+    final idsByKind = <String, Set<String>>{};
+    for (final (kind, id) in rows) {
+      (idsByKind[kind] ??= {}).add(id);
+    }
+    if (idsByKind.isEmpty) return const {};
+    try {
+      return {
+        for (final MapEntry(key: kind, value: ids) in idsByKind.entries)
+          for (final id in await _db.queuedEntityIds(
+            kind,
+            ids,
+            exceptOpIds: exceptOpIds,
+          ))
+            (kind, id),
+      };
+    } catch (e, st) {
+      throw DatabaseException.fromError(e, st);
+    }
+  }
+
   /// Acknowledge sent operations (remove from queue).
   Future<void> ack(Iterable<String> opIds) async {
     if (opIds.isEmpty) return;

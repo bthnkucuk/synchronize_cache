@@ -203,7 +203,7 @@ Server: {title: "Edit at 14:03", updatedAt: 2025-01-15T14:03:00Z}
 Result: {title: "Edit at 14:05"}  ← local wins (14:05 > 14:03)
 ```
 
-The comparison uses `conflict.localTimestamp` (from `DateTime.now()` at enqueue time) vs `conflict.serverTimestamp` (server's `updatedAt`). The winner depends solely on these two timestamps — no field-level merging happens.
+The comparison uses `conflict.localTimestamp` (from `DateTime.now()` at enqueue time) vs `conflict.serverTimestamp` (server's `updatedAt`). The winner depends solely on these two timestamps — no field-level merging happens. A table whose records carry their own edit time — a field every device writes and the server stores as it is sent — can decide by it instead: `TableConflictConfig(strategy: ConflictStrategy.lastWriteWins, timestampField: 'edited_at')` compares `localData['edited_at']` with `serverData['edited_at']`, and falls back to the two times when either side has none.
 
 Use when:
 - Single-user, multi-device (phone + tablet)
@@ -308,7 +308,14 @@ Resolution options:
 | `AcceptClient()` | Force-push local version to server |
 | `AcceptMerged(data)` | Force-push custom merged data; optionally pass `mergeInfo` |
 | `DeferResolution()` | Keep in outbox, retry on next `sync()` |
-| `DiscardOperation()` | Remove from outbox, don't touch DB or server |
+| `DiscardOperation()` | Remove from outbox; the local row becomes the server's version the conflict reported. Nothing is sent |
+
+A resolution writes into the local row only when no later operation of that row
+is queued (an edit made while the conflicting one was being pushed). That
+operation carries the outcome instead — it is re-based onto the server's version
+— and its own write-back puts it into the row: a row with changes waiting shows
+this device's version (see
+[What a Row Shows](./sync-engine.md#what-a-row-shows)).
 
 ## Per-Table Configuration
 
@@ -344,7 +351,7 @@ final engine = SyncEngine(
 | `strategy` | `ConflictStrategy?` | Override global strategy |
 | `resolver` | `ConflictResolver?` | Override global resolver (for `manual`) |
 | `mergeFunction` | `MergeFunction?` | Override global merge (for `merge`) |
-| `timestampField` | `String` | Reserved for future use (default: `'updatedAt'`) |
+| `timestampField` | `String?` | For `lastWriteWins`: a field of the record that decides instead of the times — the side whose record holds the later value wins (read like a server timestamp). Either side without a readable value, or null (the default): the operation's time against the server's version |
 
 Per-table config takes priority. Tables without an entry use the global `conflictStrategy`.
 
@@ -650,6 +657,17 @@ user made this edit":
 - the outbox never goes backwards: an operation stamped before the latest queued one takes that one's
   time plus a millisecond.
 
+**A clock corrected while an edit waits** does not change that edit's time: it keeps the stamp it was
+queued with. An edit made 2 h ahead and sent after the clock was set right still wins against an
+edit another device made in between (the demo's C5, "2 h ahead", then "on time" before Send now).
+The engine neither re-stamps the operation when it sends it nor cuts its time to its own clock:
+every version a push meets was written before the push, so a time cut to "now" wins the same
+comparisons, and a time taken at the send would make every edit that waited offline win against
+the newer edits it should lose to. Operations queued after the correction while the early one still
+waits take its time plus a millisecond (the rule above), so they win the same way. Where that
+matters, stamp edits with a clock the app keeps in step with the server — `SyncWriter(clock:)` — or
+decide by a field of the record both devices write (`TableConflictConfig.timestampField`).
+
 Use `lastWriteWins` where "most recent" is good enough and the clocks are trusted (a reading position,
 a last-opened timestamp); inject a clock to test it (`SyncWriter(clock:)` for the stamps,
 `SyncConfig(clock:)` for the engine's own times). The demo's case **C5** runs it with this device's
@@ -674,7 +692,7 @@ What each resolution does with it:
 | `AcceptMerged` from `ConflictUtils.defaultMerge` (`merge` without a `mergeFunction`) | **Stays deleted**: a local `null` never overrides a server value. |
 | `lastWriteWins` | `AcceptClient` when the edit is newer than the server's version, else `AcceptServer`. |
 | `DeferResolution` | The operation stays queued and conflicts again at the next sync. |
-| `DiscardOperation` | The operation is dropped; the local row keeps the edit until a pull brings the tombstone. |
+| `DiscardOperation` | **Stays deleted**: the operation is dropped and the server's tombstone is written into the local row. |
 
 To let the edit win — "an edit beats a delete", the mirror of what the
 merging strategies do for a delete — revive it in the merge:

@@ -694,7 +694,6 @@ final engine = SyncEngine(
   tableConflictConfigs: {
     'todos': const TableConflictConfig(
       strategy: ConflictStrategy.lastWriteWins,
-      timestampField: 'updatedAt',
     ),
     'categories': const TableConflictConfig(
       strategy: ConflictStrategy.serverWins,

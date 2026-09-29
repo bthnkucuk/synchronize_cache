@@ -24,6 +24,7 @@ import 'package:http/http.dart' as http;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:offline_first_sync_drift_rest/offline_first_sync_drift_rest.dart';
 import 'package:search_engine/search_engine.dart';
+import 'package:sync_socket_wake_listener/sync_socket_wake_listener.dart';
 import 'package:uuid/uuid.dart';
 
 const _kind = 'todos';
@@ -1988,6 +1989,918 @@ Future<List<Map<String, dynamic>>> _serverRows(ScenarioContext ctx) async {
 }
 
 // ---------------------------------------------------------------------------
+// P20
+// ---------------------------------------------------------------------------
+
+/// P20 (QA SE-1, F25): discarding a stuck edit while a later edit of the same
+/// row is queued hands the row over to the later one — it goes out as a
+/// plain PUT on the server's version (no `409` from this device itself), and
+/// without the discarded edit, which the row loses too.
+Future<ScenarioOutcome> discardHandsTheRowOver(ScenarioContext ctx) async {
+  final client = RecordingClient(maxRequests: 60, inner: ctx.client);
+  const budget = 5;
+  final engine = _engine(
+    ctx,
+    client,
+    config: const SyncConfig(maxOutboxTryCount: budget),
+  );
+
+  try {
+    final synced = await _createAndSync(ctx, engine, title: 'Kept title');
+    final id = synced.id;
+    final path = '/$_kind/$id';
+    await _simulate(ctx, 'fail_writes', {
+      'status': 422,
+      'requests': 100,
+      'id': id,
+    });
+    await _editLikeTheApp(ctx.db, id, title: 'Refused title');
+    for (var i = 0; i < budget; i++) {
+      await engine.sync(pushKinds: {_kind}, pullKinds: const {});
+    }
+    final stuck = (await engine.getStuckOperations()).length;
+    await _editPriorityLikeTheApp(ctx.db, id, priority: 1);
+    await _simulate(ctx, 'fail_writes', {'status': 422, 'requests': 0});
+
+    await engine.dropStuckOperations();
+    final left = [
+      for (final op in await ctx.db.takeOutbox(limit: 100))
+        if (op.id == id) op,
+    ];
+    final later = left.length == 1 ? left.single as UpsertOp : null;
+    final row = (await _todoIn(ctx.db, id))!;
+
+    final from = client.responses.length;
+    final stats = await engine.sync(pushKinds: {_kind}, pullKinds: const {});
+    final answers = [
+      for (final response in client.responses.skip(from))
+        if (response.url.path.endsWith(path)) response.status,
+    ];
+    final server = await _serverTodo(ctx, id);
+
+    final evidence =
+        'Stuck $stuck, then a later edit (priority) queued; after the '
+        'discard: ${left.length} op(s) left, based on '
+        '${later?.baseUpdatedAt?.toIso8601String()} — the server\'s version '
+        '${synced.updatedAt.toIso8601String()}, carrying title '
+        '"${later?.payloadJson['title']}", priority '
+        '${later?.payloadJson['priority']}; the row shows "${row.title}", '
+        'priority ${row.priority}. The next push: PUT(s) answered $answers, '
+        'conflicts ${stats.conflicts}; the server has "${server['title']}", '
+        'priority ${server['priority']}.';
+
+    if (stuck == 1 &&
+        later != null &&
+        later.baseUpdatedAt == synced.updatedAt &&
+        later.payloadJson['title'] == synced.title &&
+        later.payloadJson['priority'] == 1 &&
+        row.title == synced.title &&
+        row.priority == 1 &&
+        _listEquals(answers, [200]) &&
+        stats.conflicts == 0 &&
+        server['title'] == synced.title &&
+        server['priority'] == 1) {
+      return ScenarioOutcome.pass(evidence);
+    }
+    return ScenarioOutcome.fail(
+      'Discarding the stuck edit did not hand the row over to the later one: '
+      'it went out on a version the server never had (a conflict with this '
+      'device itself), or it carried the discarded edit to the server. '
+      '$evidence',
+    );
+  } finally {
+    engine.dispose();
+    client.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// P21
+// ---------------------------------------------------------------------------
+
+/// P21 (QA SE-2, F13): an edit made after a failed send is an operation of
+/// its own, based on the server version the device holds — the failed one's
+/// base — not on this device's own write time; both go out without a
+/// conflict once the server is back.
+Future<ScenarioOutcome> editBehindAFailedSendIsBasedOnTheServer(
+  ScenarioContext ctx,
+) async {
+  final client = RecordingClient(maxRequests: 60, inner: ctx.client);
+  final engine = _engine(ctx, client);
+
+  try {
+    final synced = await _createAndSync(ctx, engine, title: 'Sent twice');
+    final id = synced.id;
+    final path = '/$_kind/$id';
+    await _simulate(ctx, 'fail_writes', {
+      'status': 503,
+      'requests': 1,
+      'id': id,
+    });
+    await _editLikeTheApp(ctx.db, id, title: 'First edit');
+    await engine.sync(pushKinds: {_kind}, pullKinds: const {});
+    final ownWrite = (await _todoIn(ctx.db, id))!.updatedAt;
+    await _editPriorityLikeTheApp(ctx.db, id, priority: 2);
+    final entries = await engine.getOutboxEntries(ids: {id});
+
+    final from = client.responses.length;
+    final stats = await engine.sync(pushKinds: {_kind}, pullKinds: const {});
+    final answers = [
+      for (final response in client.responses.skip(from))
+        if (response.url.path.endsWith(path)) response.status,
+    ];
+    final server = await _serverTodo(ctx, id);
+
+    String at(DateTime? time) => time?.toIso8601String() ?? 'none';
+    final evidence =
+        'After a 503: ${entries.length} op(s) for the row; op 1 based on '
+        '${at(entries.firstOrNull?.baseUpdatedAt)}, op 2 on '
+        '${at(entries.length > 1 ? entries[1].baseUpdatedAt : null)} — the '
+        'server\'s version ${at(synced.updatedAt)}, this device\'s own write '
+        '${at(ownWrite)}. Once the server is back: PUT(s) answered $answers, '
+        'conflicts ${stats.conflicts}; the server has "${server['title']}", '
+        'priority ${server['priority']}.';
+
+    if (entries.length == 2 &&
+        entries[0].baseUpdatedAt == synced.updatedAt &&
+        entries[1].baseUpdatedAt == synced.updatedAt &&
+        _listEquals(answers, [200, 200]) &&
+        stats.conflicts == 0 &&
+        server['title'] == 'First edit' &&
+        server['priority'] == 2) {
+      return ScenarioOutcome.pass(evidence);
+    }
+    return ScenarioOutcome.fail(
+      'The edit queued behind the failed send is based on a version the '
+      'server never had — this device\'s own write time — or the two did '
+      'not go out cleanly. $evidence',
+    );
+  } finally {
+    engine.dispose();
+    client.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// P22
+// ---------------------------------------------------------------------------
+
+/// P22: rows another device wrote, and deleted most of.
+const probeNewDeviceRows = 100;
+const probeNewDeviceDeleted = 90;
+
+/// P22 (QA SE-4, F9): a new device's first pull stores the rows that are
+/// there and not the tombstones of rows it never had, and counts no
+/// deletions for them.
+Future<ScenarioOutcome> newDeviceSkipsForeignTombstones(
+  ScenarioContext ctx,
+) async {
+  final db = ctx.openDatabase(_probeDatabase);
+  final client = RecordingClient(maxRequests: 40, inner: ctx.client);
+  final engine = _engineOn(db, _transport(ctx, client));
+  var upserts = 0;
+  var deletes = 0;
+  var unknownDeletes = 0;
+  final subscription = engine.events.listen((event) {
+    if (event is CacheUpdateEvent) {
+      upserts += event.upserts;
+      deletes += event.deletes;
+      unknownDeletes += event.unknownDeletes;
+    }
+  });
+
+  try {
+    await _wipe(db);
+    final ids = <String>[];
+    for (var i = 0; i < probeNewDeviceRows; i++) {
+      final id = 'scenario-${_uuid.v4()}';
+      await _putOneOnServer(ctx, id, 'Written elsewhere ${i + 1}');
+      ids.add(id);
+    }
+    for (final id in ids.take(probeNewDeviceDeleted)) {
+      final response = await ctx.delete(
+        Uri.parse('${ctx.backendUrl}/$_kind/$id'),
+        headers: ctx.authorization,
+      );
+      if (response.statusCode >= 300) {
+        throw StateError('deleting a todo failed: ${response.statusCode}');
+      }
+    }
+
+    // The new device: nothing local, no cursor — its first sync pulls all.
+    final stats = await engine.sync();
+    await _eventsDelivered();
+    final rows = await db.select(db.todos).get();
+    final tombstonesStored = rows.where((row) => row.deletedAt != null).length;
+    const expectedStored = probeNewDeviceRows - probeNewDeviceDeleted;
+
+    final evidence =
+        '$probeNewDeviceRows rows written on another device, '
+        '$probeNewDeviceDeleted of them deleted there. A new device\'s first '
+        'pull: ${stats.pulled} received; ${rows.length} stored '
+        '($tombstonesStored of them tombstones); CacheUpdateEvent: upserts '
+        '$upserts, deletions $deletes, tombstones of rows never here '
+        '$unknownDeletes.';
+
+    if (stats.pulled == probeNewDeviceRows &&
+        rows.length == expectedStored &&
+        tombstonesStored == 0 &&
+        upserts == expectedStored &&
+        deletes == 0 &&
+        unknownDeletes == probeNewDeviceDeleted) {
+      return ScenarioOutcome.pass(evidence);
+    }
+    return ScenarioOutcome.fail(
+      'The first pull stored or counted the tombstones of rows this device '
+      'never had. $evidence',
+    );
+  } finally {
+    await subscription.cancel();
+    engine.dispose();
+    client.close();
+    await _wipe(db);
+    await db.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// P23
+// ---------------------------------------------------------------------------
+
+/// P23: a run that fails ends with a `SyncErrorEvent` that names it — the
+/// `runId` of its `SyncRunStarted` and its kind — instead of a
+/// `SyncCompleted`, so that a log can close the run it opened.
+Future<ScenarioOutcome> failedRunIsNamed(ScenarioContext ctx) async {
+  final client = RecordingClient(maxRequests: 40, inner: ctx.client);
+  final engine = _engine(ctx, client);
+  final events = <SyncEvent>[];
+  final subscription = engine.events.listen(events.add);
+
+  try {
+    await engine.sync();
+    await _simulate(ctx, 'fail_lists', {'status': 503, 'requests': 1});
+    events.clear();
+    Object? thrown;
+    try {
+      await engine.sync(pushKinds: const {}, pullKinds: {_kind});
+    } on Object catch (e) {
+      thrown = e;
+    }
+    await _eventsDelivered();
+
+    final started = events.whereType<SyncRunStarted>().toList();
+    final errors = events.whereType<SyncErrorEvent>().toList();
+    final completed = events.whereType<SyncCompleted>().toList();
+    final run = started.length == 1 ? started.single : null;
+    final error = errors.length == 1 ? errors.single : null;
+
+    final evidence =
+        'A pull answered 503: sync() threw '
+        '${thrown == null ? 'nothing' : _nameOf(thrown)}; runs started '
+        '${[for (final s in started) '#${s.runId} ${s.kinds.join(',')}']}; '
+        'SyncErrorEvent(s) ${[for (final e in errors) '${e.phase.name} run #${e.runId} kind ${e.kind}']}; '
+        'SyncCompleted ${[for (final c in completed) '#${c.runId}']}.';
+
+    if (thrown is SyncException &&
+        run != null &&
+        error != null &&
+        error.runId == run.runId &&
+        error.kind == _kind &&
+        error.phase == SyncPhase.pull &&
+        completed.isEmpty) {
+      return ScenarioOutcome.pass(evidence);
+    }
+    return ScenarioOutcome.fail(
+      'The failed run is not named by its error: a log cannot tell which run '
+      'ended. $evidence',
+    );
+  } finally {
+    await subscription.cancel();
+    engine.dispose();
+    client.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// P24
+// ---------------------------------------------------------------------------
+
+/// P24: with `SyncConfig(eventsCarryRows: true)` the events carry what a log
+/// shows — the pushed row and the server's answer, a pulled page's rows —
+/// and a merge made by the `merge` strategy is announced with the fields
+/// each side gave (`DataMergedEvent`), not only one `autoPreserve` makes.
+Future<ScenarioOutcome> eventsCarryWhatALogShows(ScenarioContext ctx) async {
+  final client = RecordingClient(maxRequests: 40, inner: ctx.client);
+  final engine = _engineOn(
+    ctx.db,
+    _transport(ctx, client),
+    config: SyncConfig(
+      eventsCarryRows: true,
+      mergeFunction: (local, server) => {...server, 'title': local['title']},
+    ),
+    tableConflictConfigs: const {
+      _kind: TableConflictConfig(strategy: ConflictStrategy.merge),
+    },
+  );
+  final events = <SyncEvent>[];
+  final subscription = engine.events.listen(events.add);
+
+  try {
+    await engine.sync();
+    final created = (await _queueNew(ctx.db, 1, title: 'Logged')).single;
+    events.clear();
+    await engine.sync(pushKinds: {_kind}, pullKinds: const {});
+    await _eventsDelivered();
+    final pushed = events.whereType<OperationPushedEvent>().firstOrNull;
+
+    // A conflict the merge strategy settles: a title here, a priority there.
+    await _editLikeTheApp(ctx.db, created, title: 'Renamed here');
+    await _prioritizeOnServer(ctx, created, priority: 1);
+    events.clear();
+    await engine.sync(pushKinds: {_kind}, pullKinds: const {});
+    await _eventsDelivered();
+    final merge = events.whereType<DataMergedEvent>().firstOrNull;
+
+    await _prioritizeOnServer(ctx, created, priority: 2);
+    events.clear();
+    await engine.sync(pushKinds: const {}, pullKinds: {_kind});
+    await _eventsDelivered();
+    final pulledIds = [
+      for (final page in events.whereType<PullPageProcessedEvent>())
+        for (final row in page.rows ?? const <Map<String, Object?>>[])
+          row['id'],
+    ];
+
+    final evidence =
+        'Pushed a new todo: payload title "${pushed?.payload?['title']}", '
+        'the server\'s answer version ${pushed?.serverData?['updated_at']}. '
+        'A merge (merge strategy): DataMergedEvent '
+        '${merge == null ? 'none' : 'local ${merge.localFields.toList()..sort()}, '
+                  'server ${merge.serverFields.toList()..sort()}, merged title '
+                  '"${merge.mergedData['title']}", priority ${merge.mergedData['priority']}'}. '
+        'A pull: PullPageProcessedEvent rows $pulledIds.';
+
+    if (pushed != null &&
+        pushed.entityId == created &&
+        pushed.payload?['title'] == 'Logged 1' &&
+        pushed.serverData?['updated_at'] != null &&
+        merge != null &&
+        merge.localFields.contains('title') &&
+        merge.serverFields.contains('priority') &&
+        merge.mergedData['title'] == 'Renamed here' &&
+        merge.mergedData['priority'] == 1 &&
+        pulledIds.contains(created)) {
+      return ScenarioOutcome.pass(evidence);
+    }
+    return ScenarioOutcome.fail(
+      'The events do not carry what a log shows: a row, the server\'s '
+      'answer, a page, or the merge. $evidence',
+    );
+  } finally {
+    await subscription.cancel();
+    engine.dispose();
+    client.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// P25
+// ---------------------------------------------------------------------------
+
+/// P25: the outbox as an app watches it — one row's entries (every item's
+/// sync badge, `watchOutboxEntry`), one kind's, every kind's — is read
+/// through an index: one row's through `(kind, entity_id)`, not by walking
+/// every operation of its kind; one kind's through `(kind, ts)`, unsorted.
+Future<ScenarioOutcome> watchedOutboxIsIndexed(ScenarioContext ctx) async {
+  final probe = StatementProbe();
+  final db = ctx.openDatabase(_probeDatabase, interceptor: probe);
+  final client = RecordingClient(maxRequests: 40, inner: ctx.client);
+  final engine = _engineOn(db, _transport(ctx, client));
+
+  try {
+    await _wipe(db);
+    await engine.sync(); // creates the indexes on a database without them
+    await db.batch(
+      (b) => b.insertAll(db.syncOutbox, [
+        for (var i = 0; i < probeQueuedOps; i++)
+          SyncOutboxCompanion.insert(
+            opId: 'probe-$i',
+            kind: i.isEven ? _kind : 'notes',
+            entityId: 'entity-${i % (probeQueuedOps ~/ 3)}',
+            op: 'upsert',
+            ts: 1700000000000 + i,
+            payload: Value(jsonEncode({'id': 'entity-$i'})),
+          ),
+      ]),
+    );
+
+    const runs = 20;
+    final shapes = <String, Future<List<OutboxEntry>> Function()>{
+      'one row': () => engine.watchOutboxEntry(_kind, 'entity-8').first,
+      'one kind': () => engine.watchOutboxEntries(kinds: {_kind}).first,
+      'two kinds': () =>
+          engine.watchOutboxEntries(kinds: {_kind, 'notes'}).first,
+    };
+    final plans = <String, List<String>>{};
+    final times = <String, String>{};
+    final found = <String, int>{};
+    for (final MapEntry(key: shape, value: read) in shapes.entries) {
+      probe.reset();
+      found[shape] = (await read()).length;
+      final statement = probe.statements.lastWhere(
+        (s) => s.sql.contains('LEFT JOIN'),
+      );
+      plans[shape] = await queryPlanOf(db, statement.sql, statement.args);
+      final watch = Stopwatch()..start();
+      for (var i = 0; i < runs; i++) {
+        await read();
+      }
+      times[shape] = (watch.elapsedMicroseconds / runs / 1000).toStringAsFixed(
+        2,
+      );
+    }
+
+    bool uses(String shape, String index) =>
+        plans[shape]!.first.contains(index);
+    bool sorts(String shape) =>
+        plans[shape]!.any((step) => step.contains('TEMP B-TREE'));
+    final evidence =
+        'With $probeQueuedOps operations queued (average of $runs reads): '
+        '${[for (final shape in shapes.keys) '$shape — ${found[shape]} entries, ${times[shape]} ms, plan ${plans[shape]!.join(' | ')}'].join('; ')}.';
+
+    if (uses('one row', 'idx_sync_outbox_kind_entity') &&
+        uses('one kind', 'idx_sync_outbox_kind_ts') &&
+        !sorts('one kind') &&
+        plans.values.every(
+          (plan) => plan
+              .where((step) => step.contains('sync_outbox '))
+              .every((step) => step.contains('INDEX')),
+        )) {
+      return ScenarioOutcome.pass(evidence);
+    }
+    return ScenarioOutcome.fail(
+      'The outbox an app watches is not read through the index that fits: '
+      'one row\'s entries walk every operation of its kind, or a query '
+      'scans or sorts the queue. $evidence',
+    );
+  } finally {
+    engine.dispose();
+    client.close();
+    await _wipe(db);
+    await db.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// P26
+// ---------------------------------------------------------------------------
+
+/// P26: the wait a server asks for (`Retry-After`, seconds).
+const probeRetryAfterSeconds = 2;
+
+/// P26 (QA RT-2): a `503` that says `Retry-After: 2` is not tried again
+/// before those 2 s — not after the transport's backoff, not after the
+/// engine's own (200 ms here) — and it costs the operation no attempt. The
+/// demo's backend sends no `Retry-After`: a layer in front of it adds one to
+/// its `503`s.
+Future<ScenarioOutcome> retryAfterIsHonoured(ScenarioContext ctx) async {
+  final server = _RetryAfterServer(ctx.client);
+  final client = RecordingClient(maxRequests: 40, inner: server);
+  final engine = _engineOn(
+    ctx.db,
+    _transport(ctx, client),
+    config: SyncConfig(
+      pushOnEnqueue: true,
+      enqueuePushDebounce: const Duration(milliseconds: 50),
+      backoffMin: probeBackoff.first,
+      backoffMultiplier: probeBackoff.factor,
+      backoffMax: probeBackoff.cap,
+    ),
+  );
+  final completed = <SyncCompleted>[];
+  final subscription = engine.events.listen((event) {
+    if (event is SyncCompleted) completed.add(event);
+  });
+
+  try {
+    await engine.sync();
+    final id = 'scenario-${_uuid.v4()}';
+    final path = '/$_kind/$id';
+    await _simulate(ctx, 'fail_writes', {
+      'status': 503,
+      'requests': 1,
+      'id': id,
+    });
+    final now = DateTime.now().toUtc();
+    await _writer(ctx.db).insertAndEnqueue(
+      Todo(id: id, title: 'Waits as the server asks', updatedAt: now),
+      localTimestamp: now,
+    );
+    final scheduled = await _until(
+      () => client.responses.any(
+        (r) => r.url.path.endsWith(path) && r.status == 503,
+      ),
+    );
+    await _eventsDelivered();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    final entry = (await engine.getOutboxEntries(ids: {id})).firstOrNull;
+    final nextIn = entry?.nextAttemptAt?.difference(DateTime.now().toUtc());
+    final delivered = await _until(
+      () => completed.any((run) => (run.stats?.pushed ?? 0) > 0),
+      timeout: const Duration(seconds: probeRetryAfterSeconds + 6),
+    );
+
+    final sentAt = [
+      for (var i = 0; i < client.requests.length; i++)
+        if (client.requests[i].method == 'PUT' &&
+            client.requests[i].url.path.endsWith(path))
+          client.sentAt[i],
+    ];
+    final answers = [
+      for (final r in client.responses)
+        if (r.url.path.endsWith(path)) r.status,
+    ];
+    final gap = sentAt.length > 1 ? sentAt[1] - sentAt[0] : null;
+
+    final evidence =
+        'The PUT answered ${answers.join(', then ')} (the 503 with '
+        'Retry-After: $probeRetryAfterSeconds); the next PUT '
+        '${gap == null ? 'never came' : 'after ${(gap.inMilliseconds / 1000).toStringAsFixed(2)} s'} '
+        '(the engine\'s own backoff ${probeBackoff.first.inMilliseconds} ms '
+        'not used); while it waited: tryCount ${entry?.tryCount}, next '
+        'attempt in ${nextIn == null ? 'none' : '${(nextIn.inMilliseconds / 1000).toStringAsFixed(1)} s'}, '
+        'last error ${entry?.lastError}; delivered: $delivered.';
+
+    if (scheduled &&
+        delivered &&
+        _listEquals(answers, [503, 200]) &&
+        gap != null &&
+        gap >= const Duration(seconds: probeRetryAfterSeconds) &&
+        entry != null &&
+        entry.tryCount == 0) {
+      return ScenarioOutcome.pass(evidence);
+    }
+    return ScenarioOutcome.fail(
+      'The server\'s Retry-After was not honoured: the send was tried again '
+      'before it allowed, or the wait cost the operation an attempt. '
+      '$evidence',
+    );
+  } finally {
+    await subscription.cancel();
+    engine.dispose();
+    client.close();
+    server.close();
+  }
+}
+
+/// The demo's backend with a `Retry-After` on its `503`s, which it does not
+/// send itself.
+final class _RetryAfterServer extends http.BaseClient {
+  /// [inner] is the scenario's client; `null` for one of this server's own.
+  new(this._inner);
+
+  final http.Client? _inner;
+  late final http.Client _client = _inner ?? http.Client();
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final response = await _client.send(request);
+    if (response.statusCode != 503) return response;
+    return http.StreamedResponse(
+      response.stream,
+      response.statusCode,
+      contentLength: response.contentLength,
+      request: response.request,
+      headers: {...response.headers, 'retry-after': '$probeRetryAfterSeconds'},
+      isRedirect: response.isRedirect,
+      persistentConnection: response.persistentConnection,
+    );
+  }
+
+  @override
+  void close() {
+    if (_inner == null) _client.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// P27
+// ---------------------------------------------------------------------------
+
+/// P27: rows on the server, and the page size they are pulled with.
+const probeExpiryRows = 25;
+const probeExpiryPageSize = 10;
+
+/// P27 (QA RT-3): a `401` on page 2 of a pull — a token that expires in the
+/// middle of it — costs one renewal and the same page asked for again: the
+/// pull goes on from page 2, not from page 1, and the kind's sync does not
+/// fail.
+Future<ScenarioOutcome> expiryMidPullResumes(ScenarioContext ctx) async {
+  final db = ctx.openDatabase(_probeDatabase);
+  final client = RecordingClient(maxRequests: 40, inner: ctx.client);
+  final auth = AuthClient(
+    backendUrl: Uri.parse(ctx.backendUrl),
+    client: ctx.client,
+  );
+  final issued = <String>[];
+  var renewals = 0;
+  final engine = _engineOn(
+    db,
+    _transport(
+      ctx,
+      client,
+      refreshToken: () async {
+        renewals++;
+        final token = await auth.login(ctx.user);
+        issued.add(token);
+        return 'Bearer $token';
+      },
+    ),
+    config: const SyncConfig(pageSize: probeExpiryPageSize),
+  );
+
+  try {
+    await _wipe(db);
+    await _putOnServer(ctx, probeExpiryRows, title: 'Paged');
+    // Page 1 goes through; page 2 is refused as if the token had expired.
+    await _simulate(ctx, 'fail_lists', {
+      'after': 1,
+      'requests': 1,
+      'status': 401,
+    });
+    final from = client.requests.length;
+    Object? thrown;
+    SyncStats? stats;
+    try {
+      stats = await engine.sync();
+    } on Object catch (e) {
+      thrown = e;
+    }
+
+    final lists = [
+      for (var i = from; i < client.requests.length; i++)
+        if (client.requests[i].method == 'GET' &&
+            client.requests[i].url.path.endsWith('/$_kind'))
+          client.requests[i],
+    ];
+    final statuses = [
+      for (final r in client.responses)
+        if (r.method == 'GET' && r.url.path.endsWith('/$_kind')) r.status,
+    ];
+    String at(http.BaseRequest request) =>
+        request.url.queryParameters['afterId'] ?? 'the start';
+    final rows = await db.select(db.todos).get();
+    final distinct = {for (final row in rows) row.id}.length;
+
+    final evidence =
+        '$probeExpiryRows rows, pulled $probeExpiryPageSize a page; the list '
+        'requests were answered ${statuses.join(', ')}, from '
+        '${lists.map(at).join(' / ')}; $renewals renewal(s); sync() '
+        '${thrown == null ? 'returned, pulled ${stats?.pulled}' : 'threw ${_nameOf(thrown)}'}; '
+        '${rows.length} row(s) stored, $distinct distinct.';
+
+    if (thrown == null &&
+        renewals == 1 &&
+        _listEquals(statuses, [200, 401, 200, 200]) &&
+        lists.length == 4 &&
+        at(lists[2]) == at(lists[1]) &&
+        at(lists[1]) != at(lists[0]) &&
+        stats?.pulled == probeExpiryRows &&
+        rows.length == probeExpiryRows &&
+        distinct == probeExpiryRows) {
+      return ScenarioOutcome.pass(evidence);
+    }
+    return ScenarioOutcome.fail(
+      'A token that expired between two pages of a pull was not renewed '
+      'once and the pull resumed from the refused page: it started over, '
+      'failed the kind, or stored rows twice. $evidence',
+    );
+  } finally {
+    engine.dispose();
+    for (final token in issued) {
+      try {
+        await auth.logout(token);
+      } on Object {
+        // Gone with the server's memory.
+      }
+    }
+    auth.close();
+    client.close();
+    await _wipe(db);
+    await db.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// P28
+// ---------------------------------------------------------------------------
+
+/// P28 (QA WK-1, F4): live updates refused for an expired sign-in (`/ws`
+/// closes with 4401) renew it through the listener's `onRefused` and are
+/// back at once — not retried with the stale token every 15–30 s, which
+/// nothing renewed. Needs the demo's backend: the one in memory has no
+/// WebSocket feed.
+Future<ScenarioOutcome> refusedFeedRenewsItsSignIn(ScenarioContext ctx) async {
+  final backend = Uri.parse(ctx.backendUrl);
+  final auth = AuthClient(backendUrl: backend, client: ctx.client);
+  final issued = <String>[];
+  // An expired sign-in: a token the server has forgotten.
+  final stale = await auth.login(ctx.user);
+  await auth.logout(stale);
+  var current = stale;
+  final handshakes = <String>[];
+  final refusals = <String>[];
+  final states = <String>[];
+  final channel = WebSocketWakeChannel(
+    url: backend.replace(
+      scheme: backend.scheme == 'https' ? 'wss' : 'ws',
+      path: '/ws',
+    ),
+    parse: (_) => null,
+    authProvider: () async {
+      handshakes.add(current == stale ? 'stale' : 'renewed');
+      return WebSocketAuth(
+        query: {'token': current},
+        headers: {'Authorization': 'Bearer $current'},
+      );
+    },
+  );
+  final listener = SocketWakeListener<GeneratedDatabase>.channel(
+    channel: channel,
+    onWake: (_) async {},
+    catchUp: () async {},
+    onRefused: (reason) async {
+      refusals.add(reason);
+      final token = await auth.login(ctx.user);
+      issued.add(token);
+      current = token;
+    },
+    reconnectionDelay: const Duration(seconds: 1),
+    reconnectionDelayMax: const Duration(seconds: 8),
+  );
+  void noteState() {
+    final state = listener.status.value.state.name;
+    if (states.isEmpty || states.last != state) states.add(state);
+  }
+
+  listener.status.addListener(noteState);
+  final watch = Stopwatch();
+
+  try {
+    watch.start();
+    await listener.start();
+    // The feed finishes the handshake before it closes with 4401: a
+    // connection counts once it was made with the renewed token, and holds.
+    final renewedAndConnected = await _until(
+      () =>
+          issued.isNotEmpty &&
+          listener.status.value.state == WakeLinkState.connected,
+      timeout: const Duration(seconds: 10),
+    );
+    watch.stop();
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    final connected =
+        renewedAndConnected &&
+        listener.status.value.state == WakeLinkState.connected;
+
+    final evidence =
+        'An expired sign-in (signed out on the server): handshakes '
+        '${handshakes.join(', ')}; refused ${refusals.length} time(s) '
+        '(${refusals.join(' | ')}); renewed ${issued.length} time(s); '
+        '${connected ? 'connected with the renewed token after ${watch.elapsedMilliseconds} ms, and held' : 'not connected with a renewed token that held'}; '
+        'states ${states.join(' → ')}.';
+
+    if (connected &&
+        refusals.length == 1 &&
+        issued.length == 1 &&
+        _listEquals(handshakes, ['stale', 'renewed'])) {
+      return ScenarioOutcome.pass(evidence);
+    }
+    return ScenarioOutcome.fail(
+      'Live updates refused for an expired sign-in did not renew it and '
+      'reconnect at once. $evidence',
+    );
+  } finally {
+    listener.status.removeListener(noteState);
+    await listener.dispose();
+    for (final token in issued) {
+      try {
+        await auth.logout(token);
+      } on Object {
+        // Gone with the server's memory.
+      }
+    }
+    auth.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// P29
+// ---------------------------------------------------------------------------
+
+/// P29 (QA WK-3): a wake that arrives during a full resync joins it — no
+/// pull beside the resync's pages — and, when the resync has pulled its kind
+/// already, pulls that kind once more after it: the change the wake
+/// announced arrives. A layer holds the resync's pull of notes, the second
+/// kind, while another device writes a todo and its wake asks for todos.
+Future<ScenarioOutcome> wakeDuringResyncCatchesUp(ScenarioContext ctx) async {
+  final gate = _HeldPulls(ctx.client, heldPath: '/notes');
+  final client = RecordingClient(maxRequests: 40, inner: gate);
+  final engine = SyncEngine<AppDatabase>(
+    db: ctx.db,
+    transport: _transport(ctx, client),
+    // Pulled in this order: todos, then notes.
+    tables: [todoSyncTable(ctx.db), noteSyncTable(ctx.db)],
+  );
+  final started = <SyncRunStarted>[];
+  final subscription = engine.events.listen((event) {
+    if (event is SyncRunStarted) started.add(event);
+  });
+
+  try {
+    final resync = engine.fullResync();
+    final held = await _until(() => gate.holding);
+    final todosDuring = _lists(client, 0);
+    final id = 'scenario-${_uuid.v4()}';
+    await _putOneOnServer(ctx, id, 'Written during the resync');
+    final wake = engine.sync(
+      pushKinds: {_kind},
+      pullKinds: {_kind},
+      trigger: SyncTrigger.wake,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    final todosBeside = _lists(client, 0) - todosDuring;
+    gate.release();
+    await resync;
+    await wake;
+    await _eventsDelivered();
+    final todosAfter = _lists(client, 0) - todosDuring - todosBeside;
+    final arrived = await _todoIn(ctx.db, id) != null;
+
+    final evidence =
+        'The resync\'s pull of notes held: $held. Todo list requests: '
+        '$todosDuring by the resync, $todosBeside beside it while the wake '
+        'waited, $todosAfter after it; the todo written during the resync is '
+        'here: $arrived. Runs started: '
+        '${[for (final run in started) '#${run.runId} ${run.trigger.name} ${run.kinds.join(',')}']}.';
+
+    if (held &&
+        todosDuring == 1 &&
+        todosBeside == 0 &&
+        todosAfter == 1 &&
+        arrived) {
+      return ScenarioOutcome.pass(evidence);
+    }
+    return ScenarioOutcome.fail(
+      'The wake did not join the full resync and catch up after it: it '
+      'pulled beside the resync, or the change it announced did not arrive. '
+      '$evidence',
+    );
+  } finally {
+    gate.release();
+    await subscription.cancel();
+    engine.dispose();
+    client.close();
+    gate.close();
+  }
+}
+
+/// The demo's backend, with the list requests of [heldPath] held until
+/// [release]d.
+final class _HeldPulls extends http.BaseClient {
+  /// [inner] is the scenario's client; `null` for one of this layer's own.
+  new(this._inner, {required this.heldPath});
+
+  final http.Client? _inner;
+  late final http.Client _client = _inner ?? http.Client();
+  final String heldPath;
+  final _released = Completer<void>();
+
+  /// Whether a request is being held.
+  bool holding = false;
+
+  void release() {
+    if (!_released.isCompleted) _released.complete();
+  }
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    if (request.method == 'GET' &&
+        request.url.path.endsWith(heldPath) &&
+        !_released.isCompleted) {
+      holding = true;
+      await _released.future;
+    }
+    return _client.send(request);
+  }
+
+  @override
+  void close() {
+    if (_inner == null) _client.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
 
@@ -2094,6 +3007,21 @@ Future<void> _editLikeTheApp(
     before.copyWith(title: title, updatedAt: DateTime.now().toUtc()),
     baseUpdatedAt: (base ?? before).updatedAt,
     changedFields: {'title'},
+  );
+}
+
+/// Changes the priority of [id] the way `TodoRepository.update` does: the
+/// row stamped with "now", based on the version the row has.
+Future<void> _editPriorityLikeTheApp(
+  AppDatabase db,
+  String id, {
+  required int priority,
+}) async {
+  final before = (await _todoIn(db, id))!;
+  await _writerOn(db).replaceAndEnqueue(
+    before.copyWith(priority: priority, updatedAt: DateTime.now().toUtc()),
+    baseUpdatedAt: before.updatedAt,
+    changedFields: {'priority'},
   );
 }
 

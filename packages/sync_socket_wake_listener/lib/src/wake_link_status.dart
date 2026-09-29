@@ -15,8 +15,10 @@ enum WakeLinkState {
   /// The connection dropped; a retry is under way or scheduled.
   reconnecting,
 
-  /// The server refused the credentials. Retried with backoff, asking the
-  /// auth provider again every time.
+  /// The server refused the credentials. With the listener's `onRefused`
+  /// they are renewed and the connection is tried again at once; without
+  /// it, retried with backoff, asking the auth provider again every time
+  /// (`SocketWakeListener.retryNow` tries at once).
   unauthorized,
 }
 

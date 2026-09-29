@@ -7,6 +7,8 @@ import 'package:offline_first_sync_drift/src/conflict_resolution.dart';
 import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/internal/event_emitter.dart';
 import 'package:offline_first_sync_drift/src/op.dart';
+import 'package:offline_first_sync_drift/src/server_timestamp.dart';
+import 'package:offline_first_sync_drift/src/sync_database.dart';
 import 'package:offline_first_sync_drift/src/sync_events.dart';
 import 'package:offline_first_sync_drift/src/syncable_table.dart';
 import 'package:offline_first_sync_drift/src/transport_adapter.dart';
@@ -58,10 +60,14 @@ class ConflictService<DB extends GeneratedDatabase> {
   final StreamController<SyncEvent> _events;
 
   /// Resolve conflict for an operation.
+  ///
+  /// [runId] is the run the conflict was met in, for the events that report
+  /// a failure on the way ([SyncErrorEvent.runId]).
   Future<ConflictResolutionResult> resolve(
     Op op,
-    PushConflict serverConflict,
-  ) async {
+    PushConflict serverConflict, {
+    int? runId,
+  }) async {
     final tableConfig = _tableConflictConfigs[op.kind];
     final strategy = tableConfig?.strategy ?? _config.conflictStrategy;
 
@@ -94,7 +100,7 @@ class ConflictService<DB extends GeneratedDatabase> {
         ? const AcceptServer()
         : await _determineResolution(conflict, strategy, tableConfig);
 
-    return _applyResolution(op, conflict, resolution);
+    return _applyResolution(op, conflict, resolution, runId: runId);
   }
 
   bool _merges(ConflictStrategy strategy) =>
@@ -114,9 +120,11 @@ class ConflictService<DB extends GeneratedDatabase> {
         return const AcceptClient();
 
       case ConflictStrategy.lastWriteWins:
-        if (conflict.localTimestamp.isAfter(conflict.serverTimestamp)) {
-          return const AcceptClient();
-        }
+        final (local, server) = _lastWriteTimes(
+          conflict,
+          tableConfig?.timestampField,
+        );
+        if (local.isAfter(server)) return const AcceptClient();
         return const AcceptServer();
 
       case ConflictStrategy.merge:
@@ -147,16 +155,7 @@ class ConflictService<DB extends GeneratedDatabase> {
           changedFields: conflict.changedFields,
         );
 
-        _events.emit(
-          DataMergedEvent(
-            kind: conflict.kind,
-            entityId: conflict.entityId,
-            localFields: mergeResult.localFields,
-            serverFields: mergeResult.serverFields,
-            mergedData: mergeResult.data,
-          ),
-        );
-
+        // Announced with the others, by `_applyResolution`.
         return AcceptMerged(
           mergeResult.data,
           mergeInfo: MergeInfo(
@@ -167,14 +166,36 @@ class ConflictService<DB extends GeneratedDatabase> {
     }
   }
 
+  /// The two times that decide lastWriteWins: the values of [field] in the
+  /// two records when it names one both carry readably, else the time the
+  /// operation was queued and the server's version.
+  (DateTime, DateTime) _lastWriteTimes(Conflict conflict, String? field) {
+    if (field != null) {
+      final local = _timeOf(conflict.localData[field]);
+      final server = _timeOf(conflict.serverData[field]);
+      if (local != null && server != null) return (local, server);
+    }
+    return (conflict.localTimestamp, conflict.serverTimestamp);
+  }
+
+  static DateTime? _timeOf(Object? value) {
+    if (value == null) return null;
+    try {
+      return parseServerTimestamp(value);
+    } on FormatException {
+      return null;
+    }
+  }
+
   Future<ConflictResolutionResult> _applyResolution(
     Op op,
     Conflict conflict,
-    ConflictResolution resolution,
-  ) async {
+    ConflictResolution resolution, {
+    int? runId,
+  }) async {
     switch (resolution) {
       case AcceptServer():
-        await _applyServerData(conflict);
+        await _writeServerRow(op, conflict.serverData);
         _events.emit(
           ConflictResolvedEvent(
             conflict: conflict,
@@ -212,13 +233,36 @@ class ConflictService<DB extends GeneratedDatabase> {
           resolution: resolution,
         );
 
-      case AcceptMerged(:final mergedData):
+      case AcceptMerged(:final mergedData, :final mergeInfo):
         if (op is DeleteOp) {
           // What a manual resolver may answer for a delete: there is no
           // merged delete to push, keeping the server's version is the
           // closest thing that loses nothing.
-          return _applyResolution(op, conflict, const AcceptServer());
+          return _applyResolution(
+            op,
+            conflict,
+            const AcceptServer(),
+            runId: runId,
+          );
         }
+        // Every merge is announced, whatever made it: `autoPreserve`, the
+        // `merge` strategy, a resolver. Only the first used to be.
+        final info =
+            mergeInfo ??
+            ConflictUtils.mergeInfoOf(
+              conflict.localData,
+              conflict.serverData,
+              mergedData,
+            );
+        _events.emit(
+          DataMergedEvent(
+            kind: conflict.kind,
+            entityId: conflict.entityId,
+            localFields: info.localFields,
+            serverFields: info.serverFields,
+            mergedData: mergedData,
+          ),
+        );
         final pushed = await _pushMergedData(op, mergedData);
         final success = pushed != null;
         if (success) {
@@ -254,10 +298,39 @@ class ConflictService<DB extends GeneratedDatabase> {
         );
 
       case DiscardOperation():
+        // The operation is dropped, and with it its effect on the row: the
+        // row becomes the server's version the conflict reported. It used
+        // to be left as it was — the dropped edit in a row that looked
+        // synced — trusting a later pull to bring the server's version; a
+        // pull leaves a row with operations queued alone, so one that ran
+        // while this one waited would not bring it again.
+        (Object, StackTrace)? unrestored;
+        try {
+          await _writeServerRow(op, conflict.serverData);
+        } on Object catch (e, st) {
+          // Not a record this app can read: the operation is dropped as
+          // asked all the same, and the app is told.
+          unrestored = (e, st);
+        }
+        if (unrestored case (final error, final stackTrace)) {
+          _events.emit(
+            SyncErrorEvent.of(
+              SyncPhase.push,
+              error,
+              stackTrace: stackTrace,
+              runId: runId,
+              kind: op.kind,
+            ),
+          );
+        }
         _events.emit(
           ConflictResolvedEvent(conflict: conflict, resolution: resolution),
         );
-        return ConflictResolutionResult(resolved: true, resolution: resolution);
+        return ConflictResolutionResult(
+          resolved: true,
+          serverData: unrestored == null ? conflict.serverData : null,
+          resolution: resolution,
+        );
     }
   }
 
@@ -271,27 +344,32 @@ class ConflictService<DB extends GeneratedDatabase> {
       'The forced push of the resolution did not go through; the operation '
       'stays queued and the conflict is resolved again at the next sync.';
 
-  /// Writes a row the server returned into the local table, so the local
-  /// entity carries the server's version of it. No-op without data or for an
-  /// unregistered kind.
-  Future<void> _applyServerRow(String kind, Map<String, Object?>? row) async {
-    final tableConfig = _tables[kind];
+  /// Writes [row], the server's version of [op]'s entity, into the local
+  /// table. No-op without data or for an unregistered kind.
+  ///
+  /// Not while operations of the row other than [op] are queued — an edit
+  /// made while [op] was being pushed or resolved: a row with changes
+  /// waiting shows this device's version, and the write-back of the last of
+  /// them makes it the server's. They carry [row] meanwhile (the push
+  /// re-bases them onto it). The check and the write are one transaction,
+  /// so an edit made between them cannot be written over.
+  Future<void> _writeServerRow(Op op, Map<String, Object?>? row) async {
+    final tableConfig = _tables[op.kind];
     if (row == null || tableConfig == null) return;
 
-    final entity = tableConfig.fromJson(row);
-    await _db
-        .into(tableConfig.table)
-        .insertOnConflictUpdate(tableConfig.getInsertable(entity));
-  }
-
-  Future<void> _applyServerData(Conflict conflict) async {
-    final tableConfig = _tables[conflict.kind];
-    if (tableConfig == null) return;
-
-    final entity = tableConfig.fromJson(conflict.serverData);
-    await _db
-        .into(tableConfig.table)
-        .insertOnConflictUpdate(tableConfig.getInsertable(entity));
+    final insertable = tableConfig.getInsertable(tableConfig.fromJson(row));
+    await _db.transaction(() async {
+      final db = _db;
+      if (db is SyncDatabaseMixin) {
+        final waiting = await db.queuedEntityIds(
+          op.kind,
+          [op.id],
+          exceptOpIds: [op.opId],
+        );
+        if (waiting.isNotEmpty) return;
+      }
+      await _db.into(tableConfig.table).insertOnConflictUpdate(insertable);
+    });
   }
 
   /// Force-pushes [op]; returns the server's success, or `null` on failure.
@@ -301,7 +379,7 @@ class ConflictService<DB extends GeneratedDatabase> {
       final result = await _transport.forcePush(op);
 
       if (result is PushSuccess) {
-        await _applyServerRow(op.kind, result.serverData);
+        await _writeServerRow(op, result.serverData);
         return result;
       }
 
@@ -340,7 +418,7 @@ class ConflictService<DB extends GeneratedDatabase> {
       if (result is PushSuccess) {
         // Prefer the row the server returned: it carries the version the
         // write produced. The merged data still has the version it replaced.
-        await _applyServerRow(op.kind, result.serverData ?? mergedData);
+        await _writeServerRow(op, result.serverData ?? mergedData);
         return result;
       }
 

@@ -298,12 +298,15 @@ void main() {
     expect(await db.takeOutbox(), isEmpty);
   });
 
-  test('an edit folded in after the push of an earlier one wrote the '
-      'server row back keeps the queued edit\'s field', () async {
-    // The row is written back from the server when the first push is
-    // through — without the title edit that is still queued behind it. The
-    // body edit made after that reads the row without the title; folded in
-    // as a whole row, it would undo the edit it is folded into.
+  test('an edit folded in after the push of an earlier one keeps the queued '
+      'edit\'s field', () async {
+    // The row used to be written back from the server when the first push
+    // was through — without the title edit still queued behind it — and the
+    // body edit made after that read the row without the title: folded in as
+    // a whole row, it would have undone the edit it was folded into. The
+    // push no longer writes over a row with an edit waiting; the fold keeps
+    // the queued edit's fields all the same, for a row written over by
+    // anything else.
     final e = engine();
     for (final id in ['c', 'd']) {
       await cardWriter.insertAndEnqueue(
@@ -332,7 +335,11 @@ void main() {
       ..gate!.complete()
       ..gate = null;
     await run;
-    expect((await localCard('c')).title, 'created', reason: 'written back');
+    expect(
+      (await localCard('c')).title,
+      'my title',
+      reason: 'not written back while the title edit waits',
+    );
 
     await editCard('c', body: 'body 2');
     final queued = (await db.takeOutbox()).where((op) => op.id == 'c');
@@ -345,8 +352,8 @@ void main() {
     expect(server.conflicts, 0);
   });
 
-  test('an edit folded in after a pull stored the server row keeps the queued '
-      'edit\'s field', () async {
+  test('an edit folded in after a pull brought the server row keeps the '
+      'queued edit\'s field', () async {
     final e = engine();
     await cardWriter.insertAndEnqueue(
       Card(
@@ -363,8 +370,9 @@ void main() {
     );
     await editCard('c', title: 'my title');
 
-    // Another device changes the body; a pull stores the server's row over
-    // the local one, title edit and all.
+    // Another device changes the body. The pull used to store the server's
+    // row over the local one, title edit and all; a row with an edit waiting
+    // keeps this device's version now.
     server.rows['c'] = {
       ...server.rows['c']!,
       'body': 'their body',
@@ -372,7 +380,7 @@ void main() {
     };
     server.nextPull[_cardKind] = [server.rows['c']!];
     await e.sync(pushKinds: const {}, pullKinds: {_cardKind});
-    expect((await localCard('c')).title, 'created', reason: 'pulled over');
+    expect((await localCard('c')).title, 'my title', reason: 'not pulled over');
 
     await editCard('c', body: 'my body');
     final op = (await db.takeOutbox()).single as UpsertOp;

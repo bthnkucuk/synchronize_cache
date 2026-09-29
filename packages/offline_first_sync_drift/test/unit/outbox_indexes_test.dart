@@ -396,6 +396,42 @@ void main() {
       await expectIndexed((s) => s.startsWith('DELETE FROM sync_outbox'));
     });
 
+    // `watchOutboxEntry(kind, id)` — what every item's sync badge follows —
+    // was planned on (kind, ts): it avoided the sort by walking every
+    // operation of the kind to find the row's few (package gap of
+    // 2026-09-28; 0.58 ms against 0.04 ms with 10 000 queued).
+    test('the entries of one row are read through (kind, entity_id)', () async {
+      await seed();
+
+      await db.getOutboxEntries(kinds: {_kind}, ids: {'a'});
+
+      final (statement, args) = recorder.statements.lastWhere(
+        (s) => s.$1.contains('LEFT JOIN'),
+      );
+      final plan = await _planOf(db, statement, args);
+      expect(
+        plan.first,
+        contains('idx_sync_outbox_kind_entity (kind=? AND entity_id=?)'),
+        reason: '$statement\n  plan: $plan',
+      );
+    });
+
+    test('the entries of one kind walk (kind, ts), without a sort', () async {
+      await seed();
+
+      await db.getOutboxEntries(kinds: {_kind});
+
+      await expectIndexed((s) => s.contains('LEFT JOIN'));
+    });
+
+    test('the entries of one row come in the order they are sent', () async {
+      await seed();
+
+      final entries = await db.getOutboxEntries(kinds: {_kind}, ids: {'a'});
+
+      expect([for (final e in entries) e.opId], ['op-1', 'op-3', 'op-6']);
+    });
+
     test('the queue drains completely and in order', () async {
       await seed();
 

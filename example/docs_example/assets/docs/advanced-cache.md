@@ -237,10 +237,9 @@ final engine = SyncEngine(
     'comments': const TableConflictConfig(
       strategy: ConflictStrategy.serverWins,
     ),
-    // Tasks -- custom merge with special timestamps field
+    // Tasks -- custom merge
     'todos': TableConflictConfig(
       strategy: ConflictStrategy.merge,
-      timestampField: 'updatedAt',
       mergeFunction: (local, server) {
         final merged = Map<String, Object?>.from(server);
         // Priority always from server
@@ -259,7 +258,7 @@ Each `TableConflictConfig` can override:
 - `strategy` — strategy for this table
 - `resolver` — custom `ConflictResolver` (for the `manual` strategy)
 - `mergeFunction` — custom merge function (for the `merge` strategy)
-- `timestampField` — field name for time comparison (default is `'updatedAt'`)
+- `timestampField` — for `lastWriteWins`: a field of the record that decides instead of the times (null by default: the operation's time against the server's version)
 
 ---
 
@@ -401,7 +400,7 @@ const DeferResolution()
 
 ### DiscardOperation
 
-Cancel the operation. The operation is removed from the outbox; neither the local DB nor the server is modified. Data in the local DB remains as-is.
+Cancel the operation. The operation is removed from the outbox and nothing is sent; the local row becomes the server's version the conflict reported, so the dropped edit does not stay behind in a row that looks synced. (Unless a later operation of the row is queued: that one owns the row until it is through.)
 
 ```dart
 const DiscardOperation()

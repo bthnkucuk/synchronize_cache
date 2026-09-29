@@ -142,16 +142,52 @@ class SyncStats {
 }
 
 /// Synchronization error.
+///
+/// A run that fails ends with one of these instead of a [SyncCompleted], and
+/// it carries the run's [runId] — the [SyncRunStarted] it ends — so that an
+/// app can close the run it opened. Errors of single rows reported while a
+/// run goes on (a pulled row that cannot be stored, a row that cannot be
+/// restored) carry their [kind], and the [runId] of the run they happened
+/// in.
 class SyncErrorEvent implements SyncEvent {
   SyncErrorEvent(this.phase, this.error, [this.stackTrace])
-    : errorInfo = SyncErrorInfo.fromError(error);
+    : runId = null,
+      kind = null,
+      errorInfo = SyncErrorInfo.fromError(error);
+
+  /// A [SyncErrorEvent] that says where it belongs: the run [runId] and the
+  /// entity [kind].
+  SyncErrorEvent.of(
+    this.phase,
+    this.error, {
+    this.stackTrace,
+    this.runId,
+    this.kind,
+  }) : errorInfo = SyncErrorInfo.fromError(error);
+
   final SyncPhase phase;
   final Object error;
   final StackTrace? stackTrace;
   final SyncErrorInfo errorInfo;
 
+  /// The run this happened in — the [SyncRunStarted] and [SyncCompleted]
+  /// with the same id — or null when it happened outside one
+  /// (`dropStuckOperations`) or the event was made by hand.
+  final int? runId;
+
+  /// The entity kind this is about, when it is about one: the kind of a
+  /// run of one kind; for a full resync, which runs every kind, the kind
+  /// that was being pulled when it failed (null when its push failed); the
+  /// kind of a row that could not be stored or restored.
+  final String? kind;
+
   @override
-  String toString() => 'SyncError($phase): $error';
+  String toString() => [
+    'SyncError($phase',
+    if (kind != null) ', $kind',
+    if (runId != null) ', run #$runId',
+    '): $error',
+  ].join();
 }
 
 /// Data conflict detected.
@@ -251,17 +287,39 @@ class DataMergedEvent implements SyncEvent {
       'local: ${localFields.length} fields, server: ${serverFields.length} fields)';
 }
 
-/// Cache update.
+/// A pulled page was stored: what it did to the local table of [kind].
 @immutable
 class CacheUpdateEvent implements SyncEvent {
-  const CacheUpdateEvent(this.kind, {this.upserts = 0, this.deletes = 0});
+  const CacheUpdateEvent(
+    this.kind, {
+    this.upserts = 0,
+    this.deletes = 0,
+    this.waiting = 0,
+    this.unknownDeletes = 0,
+  });
   final String kind;
+
+  /// Rows written.
   final int upserts;
+
+  /// Tombstones written over a row this device had: the deletions.
   final int deletes;
+
+  /// Rows not written because this device has operations of theirs queued:
+  /// such a row shows this device's version until they are through, and
+  /// their push meets the pulled version as a conflict when it has to.
+  final int waiting;
+
+  /// Tombstones of rows this device does not have — deleted elsewhere
+  /// before they ever reached it, or removed here already: not stored, and
+  /// not counted in [deletes]. A new device's first pull has many.
+  final int unknownDeletes;
 
   @override
   String toString() =>
-      'CacheUpdate($kind, upserts: $upserts, deletes: $deletes)';
+      'CacheUpdate($kind, upserts: $upserts, deletes: $deletes'
+      '${waiting == 0 ? '' : ', waiting: $waiting'}'
+      '${unknownDeletes == 0 ? '' : ', unknownDeletes: $unknownDeletes'})';
 }
 
 /// Operation pushed successfully.
@@ -272,12 +330,25 @@ class OperationPushedEvent implements SyncEvent {
     required this.kind,
     required this.entityId,
     required this.operationType,
+    this.payload,
+    this.changedFields,
+    this.baseUpdatedAt,
+    this.serverData,
   });
 
   final String opId;
   final String kind;
   final String entityId;
   final String operationType;
+
+  /// With `SyncConfig.eventsCarryRows`: the row the upsert sent (null for a
+  /// delete), the fields it named as its own, the version it was based on,
+  /// and the row the server answered with (null without one — a `204`, a
+  /// delete). Null otherwise.
+  final Map<String, Object?>? payload;
+  final Set<String>? changedFields;
+  final DateTime? baseUpdatedAt;
+  final Map<String, Object?>? serverData;
 
   @override
   String toString() => 'OperationPushed($operationType $kind/$entityId)';
@@ -291,6 +362,9 @@ class OperationFailedEvent implements SyncEvent {
     required this.entityId,
     required this.error,
     this.willRetry = false,
+    this.payload,
+    this.changedFields,
+    this.baseUpdatedAt,
   }) : errorInfo = SyncErrorInfo.fromError(error);
 
   final String opId;
@@ -299,6 +373,13 @@ class OperationFailedEvent implements SyncEvent {
   final Object error;
   final bool willRetry;
   final SyncErrorInfo errorInfo;
+
+  /// With `SyncConfig.eventsCarryRows`: what the operation tried to send —
+  /// the row of an upsert (null for a delete), the fields it named, the
+  /// version it was based on. Null otherwise.
+  final Map<String, Object?>? payload;
+  final Set<String>? changedFields;
+  final DateTime? baseUpdatedAt;
 
   @override
   String toString() => 'OperationFailed($kind/$entityId, retry: $willRetry)';
@@ -311,11 +392,17 @@ class PullPageProcessedEvent implements SyncEvent {
     required this.kind,
     required this.pageSize,
     required this.totalDone,
+    this.rows,
   });
 
   final String kind;
   final int pageSize;
   final int totalDone;
+
+  /// With `SyncConfig.eventsCarryRows`: the page's rows as the server sent
+  /// them — stored or not ([CacheUpdateEvent] says how many were). Null
+  /// otherwise.
+  final List<Map<String, Object?>>? rows;
 }
 
 /// Push batch processed.
