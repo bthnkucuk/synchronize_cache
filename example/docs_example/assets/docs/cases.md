@@ -129,7 +129,9 @@ to change.
   (`Conflict.serverTimestamp`). A device whose clock runs behind loses with a later edit; one whose
   clock runs ahead wins with an earlier one.
 - **API:** `ConflictStrategy.lastWriteWins`; the writer's clock (`SyncWriter(clock:)`), the engine's
-  (`SyncConfig(clock:)`). `TableConflictConfig.timestampField` is not read by the engine.
+  (`SyncConfig(clock:)`). `TableConflictConfig.timestampField` names a field of the row to compare
+  instead — `Conflict.localData[timestampField]` against `Conflict.serverData[timestampField]`,
+  each read like a server timestamp; `null` (the default) keeps the clocks above.
 - **Table / flow:** `progress` (`title`, `page`, `pages`).
 - **Run it:** `/app/lab/cases`, lastWriteWins: set **This device's clock** — 2 h behind, on time,
   2 h ahead — then **Read 10 pages here**, **Another device turns 25 pages**, **Send now**. Try it
@@ -631,7 +633,7 @@ own, as a user made up for it; each prints what it measured:
 |---|---|---|
 | socket.io wakes | `SocketWakeListener(...)` | the example backend speaks plain WebSocket |
 | Lifecycle and network handlers | `AppLifecycleSyncHandler`, `NetworkSyncHandler` | the demo drives its engine through its own service |
-| `412` / `428`, `If-Match` | `RestTransport(sendIfMatch:)` | the example backend compares `_baseUpdatedAt` |
+| `412` / `428`, `If-Match` | `RestTransport(sendIfMatch:)` | the example backend compares `_baseUpdatedAt`; probe P10 puts a precondition-checking layer in front of it and proves both codes settle as conflicts |
 
 ## Probes
 

@@ -104,9 +104,15 @@ final class BackendServer {
     );
   }
 
-  /// Stops the server.
+  /// Stops the server — the `dart_frog` wrapper and the server it started.
+  ///
+  /// `dart_frog` is a shell script that starts the real server as a child:
+  /// killing the wrapper alone left the server listening on its port after
+  /// every run (seven runs, seven servers). Whatever still holds the port is
+  /// killed too, and the port is waited for.
   Future<void> stop() async {
     final process = _process;
+    final port = _port;
     if (process == null) return;
     _process = null;
     process.kill();
@@ -117,6 +123,34 @@ final class BackendServer {
         return -1;
       },
     );
+    if (port != null) await _killListeners(port);
+  }
+
+  /// Kills every process listening on [port] (`lsof -ti tcp:<port>`) — a
+  /// term first, a kill after a while — and returns once the port is free.
+  /// Without `lsof` on the machine there is nothing more to do.
+  static Future<void> _killListeners(int port) async {
+    for (var attempt = 0; attempt < 15; attempt++) {
+      final List<int> pids;
+      try {
+        final result = await Process.run('lsof', ['-ti', 'tcp:$port']);
+        pids = (result.stdout as String)
+            .split(RegExp(r'\s+'))
+            .map(int.tryParse)
+            .whereType<int>()
+            .toList();
+      } on ProcessException {
+        return;
+      }
+      if (pids.isEmpty) return;
+      for (final pid in pids) {
+        Process.killPid(
+          pid,
+          attempt < 5 ? ProcessSignal.sigterm : ProcessSignal.sigkill,
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
   }
 
   static Future<int> _freePort() async {

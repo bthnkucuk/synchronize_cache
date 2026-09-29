@@ -11,6 +11,26 @@ Yöntem: 5 paralel inceleme ajanı (salt-okunur) + en ciddi iddiaların elle do�
 | ✅ okundu | İlgili kod okunarak doğrulandı |
 | 📋 ajan | Ajanın kendi kanıtıyla raporladığı; bağımsız olarak yeniden doğrulanmadı — düzeltmeden önce doğrula |
 
+## Durum (2026-09-29) — bu dosyanın altındaki tablolar 2026-09-22 tarihli; sonrası için `.claude/reviews/2026-09-2{8,9}/*.md`
+
+Dal `feat/search-engine-v2` (yayınlanmamış). 09-28/29'da inenler: çekirdek "faz-aware join" ve
+push-on-enqueue zone düzeltmesi; paket turu (outbox coalescing, `setPushOnEnqueue`, zengin
+conflict'ler, `OutboxEntry`, çözülmemiş conflict'ler, retry takvimi, `clock`, 401 yenileme
+(`refreshToken`), 409/412/428 sınıflandırıcı, `sendIfMatch`); paket turu B (kuyrukta işlemi olan
+satır bu cihazın sürümünü gösterir — push write-back / pull / çözüm / `clearData` onu ezmez —,
+`DiscardOperation` sunucu satırını yazar ve arkadaki op'ları rebase eder, başarısız op'un
+arkasındaki op'un base'i sunucu sürümüdür, bilinmeyen tombstone saklanmaz (`unknownDeletes`),
+`SyncErrorEvent.runId/kind`, `DataMergedEvent` merge/AcceptMerged için, `timestampField` okunur,
+`eventsCarryRows`, REST `Retry-After`, 2. sayfada 401 devam eder, wake `onRefused` /
+`WakeLinkState.unauthorized`, `watchOutboxEntries` indeksi); pull sayfası tek transaction.
+Docs uygulamasındaki probe'lar (P1–P29) ve laboratuvarlar bunların kanıtı: `/app/lab/sync?run=all`.
+Kapananlar: K2-4 (push-only sync full resync tetiklemiyor, 0.2.4/K1-14), K2-16 (401 → yenile ve
+tekrar dene), K2-17 (412/428 conflict, tek sınıflandırıcı), P1, P3, P4 (arama: 1000 belge tek
+transaction — probe P18). Demo backend: sayfalama `(updatedSince, afterId)` (probe P19), `[id]`
+yüzde-kodu çözülür, `/batch`, `Retry-After` hook'u. Açık: `purgeOlderThan(kinds:)`,
+`db.onOutboxCommitted` tek hook (ikinci motor birincininkini çalar), `changed` çerçevesinde
+cihaz yok (uygulama kendi yazımını sürümden tanıyor).
+
 ## Durum (2026-09-22; çekirdek 0.2.4, REST 0.2.2, search_engine 0.3.0 — diğer paketler 0.2.0)
 
 **Düzeltildi** (her biri kırmızı→yeşil regresyon testiyle + `todo_advanced` "Sync scenarios" ekranında
@@ -306,7 +326,7 @@ Beş Opus ajanı paketleri muadilleriyle (WatermelonDB, RxDB, Replicache, PowerS
 | K2-1 ✔ | `dispose()` sync sürerken çağrılırsa `StateError: Cannot add new events after calling close`. `lib/`'de hiç `isClosed` koruması yok. Düzeltme: tüm yayınları `_emit()` üzerinden geçir. **2026-09-21:** Sonnet incelemesi probe ile yeniden üretti; bütün yayınlar `internal/event_emitter.dart`'taki `emit()` üzerinden (kapalıysa atlıyor), koşu sessizce bitiyor; dispose edilmiş motorda `sync()`/`fullResync()` açık mesajlı `StateError`. 2 test, önce kırmızı. | `sync_engine.dart`, `internal/event_emitter.dart` | ✅ çalıştırıldı · 0.2.4 | S |
 | K2-2 ✔ | `startAuto`: `Timer.periodic(interval, (_) => sync())` future'ı düşürüyor → her başarısız tick unhandled async error. `_scheduleEnqueuePush` doğrusunu yapıyor (`unawaited(...catchError)`). **2026-09-21:** düzeltildi; `runZonedGuarded` testi eski satırla kırmızı (çevrimdışı her tick yakalanmamış hata), yenisiyle yeşil. | `sync_engine.dart` | ✅ çalıştırıldı · 0.2.4 | S |
 | K2-3 | Devam eden kind koşusuna push/pull kapsamına bakılmadan katılınıyor → push isteyen, pull-only koşunun sonucunu alıyor ve **push sessizce düşüyor**. `test/sync_engine_test.dart:2678-2710` bu davranışı sabitliyor. Düzeltme: anahtar olarak `(String kind, bool push, bool pull)` record'u; tam eşleşme yoksa zincirle. | `sync_engine.dart:324-343` | 📋 ajan | M |
-| K2-4 | Push-only `sync()` tam resync kapısını tetikleyebiliyor (kapı `pushKinds`/`pullKinds`'e bakmıyor). `resetAll` pull'dan önce, `setLastFullResync` sonra → yarıda kesilen resync her seferinde sıfırdan başlıyor. | `sync_engine.dart:289-307`, `:561`, `:575` | 📋 ajan | M |
+| K2-4 | Push-only `sync()` tam resync kapısını tetikleyebiliyor (kapı `pushKinds`/`pullKinds`'e bakmıyor). `resetAll` pull'dan önce, `setLastFullResync` sonra → yarıda kesilen resync her seferinde sıfırdan başlıyor. | `sync_engine.dart:289-307`, `:561`, `:575` | ✔ DÜZELTİLDİ (0.2.4, K1-14: push-only sync kapıyı tetiklemez; yarıda kalan resync devam eder) | M |
 | K2-5 ✔ | `ops.firstWhere` `orElse`'süz: transport bilinmeyen `opId` döndürürse `StateError` → tüm batch'in başarıları ack'lenmiyor. Ayrıca batch başına O(n²) (500×500/2 dizgi karşılaştırması); `successOpIds` `List` + `contains`. Düzeltme: `{opId: op}` map'i, `Set<String>`. | `push_service.dart:101`, `:181` | ✅ okundu | S |
 | K2-6 | `firstError` eşzamanlı kind'lar arasında karışıyor: her koşu paylaşılan broadcast `events`'i kind filtresiz dinliyor. | `sync_engine.dart:361-368`, `:539-546` | 📋 ajan | S |
 | K2-7 | `SyncCoordinator`: `_started = true` await'ten önce set ediliyor → açılışta çevrimdışıysa `startAuto` ve outbox aboneliği hiç kurulmuyor, `start()` yeniden çağrılsa da no-op. `watchPendingPushCount().distinct()` yüzünden başarısız push yeniden denenmiyor. | `sync_coordinator.dart:60-78` | 📋 ajan | S |
@@ -326,8 +346,8 @@ Beş Opus ajanı paketleri muadilleriyle (WatermelonDB, RxDB, Replicache, PowerS
 | ID | Bulgu | Yer | Durum | Efor |
 |---|---|---|---|---|
 | K2-15 | Batch modu hata fırlatıyor (tek-op modu `PushError`'a çeviriyor) → `ack`/`recordFailures` çalışmıyor, `tryCount` 0'da kalıyor: kalıcı 400 veren tek chunk kuyruğu sonsuza dek tıkıyor. Sıralı döngüde 3. chunk fırlatırsa 1–2'nin sonuçları atılıyor. İki test bu davranışı sabitliyor. | `rest_transport.dart:232-305` | 📋 ajan | S |
-| K2-16 | 401 işlenmiyor; token `push()` başına bir kez alınıyor (500 op'a kadar). Süresi dolan token → her op `PushError` → 5 sync sonra hepsi "stuck". Düzeltme: `_withRetry` içinde tek seferlik yenile-ve-dene. | `rest_transport.dart:160`, `:449-451` | 📋 ajan | M |
-| K2-17 | `If-Match` ölü kod (hiçbir çağıran `version:` geçmiyor); 412/428 conflict sayılmıyor. Üç ayrı durum merdiveni (`_parseResponse`, `_pushDelete`, `_parseBatchItem`) birbirinden sapmış → tek `switch` sınıflandırıcı. | `rest_transport.dart:91-101`, `:425`, `:411`, `:307` | 📋 ajan | S/M |
+| K2-16 | 401 işlenmiyor; token `push()` başına bir kez alınıyor (500 op'a kadar). Süresi dolan token → her op `PushError` → 5 sync sonra hepsi "stuck". Düzeltme: `_withRetry` içinde tek seferlik yenile-ve-dene. | `rest_transport.dart:160`, `:449-451` | ✔ DÜZELTİLDİ (paket turu 09-28: `refreshToken`, 401'de tek yenile-ve-dene; probe P9) | M |
+| K2-17 | `If-Match` ölü kod (hiçbir çağıran `version:` geçmiyor); 412/428 conflict sayılmıyor. Üç ayrı durum merdiveni (`_parseResponse`, `_pushDelete`, `_parseBatchItem`) birbirinden sapmış → tek `switch` sınıflandırıcı. | `rest_transport.dart:91-101`, `:425`, `:411`, `:307` | ✔ DÜZELTİLDİ (paket turu 09-28: 412/428 conflict, `sendIfMatch`, tek `switch`; probe P10) | S/M |
 | K2-18 | `RestTransport` kendi oluşturduğu `http.Client`'ı hiç kapatmıyor; `TransportAdapter` sözleşmesinde `close()` yok. Dikkat: `abstract interface class`'a metot eklemek dış implementer'ları kırar → opsiyonel `Closeable` kontrolü. | `rest_transport.dart:52`, `transport_adapter.dart:49-73` | 📋 ajan | S |
 | K2-19 | Batch: eksik `statusCode` 200 sayılıyor → op başarıyla ack'lenip **sessizce kayboluyor** (doküman alanı zorunlu sayıyor; varsayılan bir testle sabit). Bozuk öğe `TypeError`'ı `NetworkException` olarak etiketleniyor. | `rest_transport.dart:309`, `:302-307` | 📋 ajan | S |
 | K2-20 | Örnek backend DELETE için `X-Base-Updated-At` header'ını okuyor; transport (ve doküman, ve e2e test sunucusu) `?_baseUpdatedAt` kullanıyor → örnekte silme conflict tespiti **kapalı**. Transport doğru, örnek yanlış. | `example/todo_advanced/backend/routes/todos/[id].dart:129` | 📋 ajan | S |
@@ -386,7 +406,7 @@ Beş Opus ajanı paketleri muadilleriyle (WatermelonDB, RxDB, Replicache, PowerS
 | P1 ✔ | `sync_outbox`'ta hiç indeks yok. `takeOutbox`: `SCAN` + `USE TEMP B-TREE FOR ORDER BY`, `SELECT *` ile payload'lar dahil tüm satırlar okunup sıralanıyor; `pushAll` bunu batch başına yeniliyor. `watchOutboxCount` her insert/ack/tryCount güncellemesinde tam `COUNT(*)`. Öneri: `(ts)`, `(kind, ts)`, `(tryCount)`. **K2-9 ile birlikte.** | `tables/outbox.dart:35-39`, `sync_database.dart:171-177`, `:209-213` | N op boşaltma O(N²/pageSize) → O(N) | ✅ okundu | M | Şema. Kırmayan yol: init'te idempotent `CREATE INDEX IF NOT EXISTS` |
 | P2 ✔ (kalan: native'de ms hassasiyetli tabanlarda op başına PK okuması, ~5 ms / 100 op) | N+1: `_reStampBaseUpdatedAt` op başına sıralı `SELECT * ... LIMIT 1` (batch başına 500'e kadar), ağ çağrısından önce. Öneri: kind başına tek `WHERE pk IN (...)` (≤ ~900 değişkenlik parçalar); yalnızca değer değiştiyse kopya ayır. | `push_service.dart:227-295` | Mobilde batch başına ~100–500 ms | 📋 ajan · büyük ölçüde giderildi (0.2.0): satır okuması yalnızca ms hassasiyetli tabanlarda | M | hayır |
 | P3 ✔ | `_applyServerRow` her başarıda ayrı statement + örtük transaction; `ack` ile atomik değil. Öneri: döngüde topla, `ack`'ten önce tek `batch`. | `push_service.dart:111-113`, `:307-318` | 500 commit → 1 | ✅ okundu | S | hayır |
-| P4 | search: cursor indekslemesi satır başına bir kilit + bir transaction. Öneri: `upsertAll` (varsayılan gövdeli) + sayfa başına tek transaction; `_deleteNoTxn`'de `DELETE ... RETURNING`. | `search_engine.dart:79-83`, `search_database.dart:302-336`, `search_indexer.dart:107-126` | Masaüstü SSD'de ölçülen 4,7× (2000 satır: 0,232 sn → 0,049 sn); mobil flash'ta daha fazla | 📋 ajan | M | hayır |
+| P4 | search: cursor indekslemesi satır başına bir kilit + bir transaction. Öneri: `upsertAll` (varsayılan gövdeli) + sayfa başına tek transaction; `_deleteNoTxn`'de `DELETE ... RETURNING`. | `search_engine.dart:79-83`, `search_database.dart:302-336`, `search_indexer.dart:107-126` | Masaüstü SSD'de ölçülen 4,7× (2000 satır: 0,232 sn → 0,049 sn); mobil flash'ta daha fazla | ✔ DÜZELTİLDİ (arama: 1000 belge tek transaction, FTS indeksi kullanılıyor — probe P18) | M | hayır |
 | P5 | FTS indeksi ham + normalize metni iki kez tutuyor. Aynı 8,9 MB külliyatta: mevcut 57,9 MB; ham kolonlar `UNINDEXED` → 38,4 MB (−%34); `unicode61` → 26,0 MB (−%55, ama kelime-içi eşleşme kaybolur ve Türkçe `ı`/`ç` yine katlanmaz). **Bedel:** `highlight()`/`snippet()` `UNINDEXED` kolonda işaretsiz döner → vurgu normalize kolonlara taşınıp ofsetler istemcide ham metne uygulanmalı (normalizer karakter-başına eşleme olduğu sürece kesin). | `tables/search_tables.drift:23-34`, `search_database.dart:437-440` | Cihazdaki DB boyutu −%34 | 📋 ajan | L | Şema + göç |
 | P6 | `SELECT *`: her sonuç tam `content` **ve** `content_normalized` taşıyor; UI ~66 karakterlik snippet gösteriyor. Öneri: kolonları adlandır, `includeContent` bayrağı, `*_normalized` okumalarını `fromSql`'den çıkar. | `search_database.dart:464-468`, `models/global_search.dart:44-58` | 50 KB'lık belgelerde 50 sonuç ≈ tuş başına 5 MB string | 📋 ajan | S | bayrakla hayır |
 | P7 | `processPendingItems` yazmadan önce 5000 payload'ı çözüp iki liste hâlinde bellekte tutuyor. Öneri: iç sayfalama; tek satırlık hafifletme: varsayılan `batchSize` ~500. | `search_engine.dart:116-130`, `search_database.dart:160-187` | 20 KB/satırda tepe ~200 MB | 📋 ajan | S–M | hayır |
