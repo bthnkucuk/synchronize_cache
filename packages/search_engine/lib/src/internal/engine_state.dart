@@ -32,6 +32,22 @@ final class EngineState {
   /// SQLite agrees that they are damaged.
   final Set<String> repairsDue = {};
 
+  /// The indexes `simulateDamage` made look damaged, by user and kind: left
+  /// out of their user's searches, and damaged to the check of the pass
+  /// that repairs them — which ends it.
+  final Set<(String userId, String kind)> simulatedDamage = {};
+
+  /// Which of [kinds] are made to look damaged for [userId]; they are not
+  /// any more once this has told.
+  Set<String> takeSimulatedDamage(String userId, Iterable<String> kinds) {
+    final taken = {
+      for (final kind in kinds)
+        if (simulatedDamage.contains((userId, kind))) kind,
+    };
+    simulatedDamage.removeAll([for (final kind in taken) (userId, kind)]);
+    return taken;
+  }
+
   /// Set once by `dispose`; every entry point checks it.
   bool isDisposed = false;
 

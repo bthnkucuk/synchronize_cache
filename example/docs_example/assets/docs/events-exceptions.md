@@ -251,10 +251,12 @@ class ConflictResolvedEvent implements SyncEvent {
     required this.conflict,
     required this.resolution,
     this.resultData,
+    this.alreadyOnServer = false,
   });
   final Conflict conflict;
   final ConflictResolution resolution;
   final Map<String, Object?>? resultData;
+  final bool alreadyOnServer;
 }
 ```
 
@@ -265,9 +267,13 @@ class ConflictResolvedEvent implements SyncEvent {
 | `conflict`   | `Conflict`               | Conflict information                       |
 | `resolution` | `ConflictResolution`     | Resolution method (AcceptServer, AcceptClient, AcceptMerged, DiscardOperation) |
 | `resultData` | `Map<String, Object?>?`  | Resulting data after resolution            |
+| `alreadyOnServer` | `bool`              | The server had what the operation would send: the conflict settled itself — nothing sent, nobody asked; `resolution` is `AcceptServer` |
 
 **When emitted:**
 - After any conflict resolution strategy is successfully applied.
+- After a conflict with nothing to decide settled itself, before any strategy
+  (`alreadyOnServer: true`) — see "When There Is Nothing to Decide" in
+  `conflict-resolution.md`.
 
 ---
 

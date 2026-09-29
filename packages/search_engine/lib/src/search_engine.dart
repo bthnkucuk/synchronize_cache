@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:search_engine/src/config.dart';
+import 'package:search_engine/src/exceptions.dart';
 import 'package:search_engine/src/internal/bindings.dart';
 import 'package:search_engine/src/internal/engine_drain.dart';
 import 'package:search_engine/src/internal/engine_lifecycle.dart';
@@ -332,9 +333,28 @@ class SearchEngine<DB extends GeneratedDatabase>({
   /// Merges each kind's index into one b-tree: the fastest searches, at the
   /// price of blocking writes while it runs. The engine does bounded merge
   /// steps by itself after a large pass; call this when the device is idle
-  /// and the app knows it.
+  /// and the app knows it. A table SQLite finds damaged — anybody's — is
+  /// passed over: its user's next search finds it, and a pass builds it
+  /// again.
   Future<void> optimize({Set<String>? kinds}) =>
       _maintenance.optimize(kinds: kinds);
+
+  /// For labs and tests: makes the signed-in user's index of [kind] behave
+  /// as if SQLite had found it damaged — without touching it, or anybody
+  /// else's.
+  ///
+  /// The next searches leave [kind] out and name it in
+  /// `SearchResults.failedKinds` (with a [SimulatedIndexDamage]), the first
+  /// of them reports it as an [IndexingErrorEvent] and wakes a pass, and
+  /// that pass — or [verify] — finds it damaged and builds it again, which
+  /// ends the simulation: exactly what a real damaged table goes through,
+  /// with nothing damaged. A lab used to empty FTS5's shadow tables for it,
+  /// and a `LIKE` over their names damaged every user's index of the kind
+  /// in the database (QA N1).
+  ///
+  /// Throws an [ArgumentError] for a kind this engine does not index, and a
+  /// [StateError] while no user is attached.
+  void simulateDamage(String kind) => _queries.simulateDamage(kind);
 
   /// Checks the index tables and rebuilds the kinds SQLite reports as
   /// damaged, returning them. A search of a rebuilt kind keeps answering
@@ -343,7 +363,12 @@ class SearchEngine<DB extends GeneratedDatabase>({
   /// searches leave the kind out until then (`SearchResults.failedKinds`).
   ///
   /// The engine does this by itself for a kind a search found damaged; see
-  /// [search].
+  /// [search]. A kind [simulateDamage] made look damaged is reported and
+  /// built again as well, which ends the simulation.
+  ///
+  /// Only the signed-in user's tables and the shared ones are checked:
+  /// another user's damaged table waits for their next sign-in, and does
+  /// not stand in the way of anybody's `start()`, `clear()`, pass or search.
   Future<Set<String>> verify({Set<String>? kinds}) =>
       _maintenance.verify(kinds: kinds);
 

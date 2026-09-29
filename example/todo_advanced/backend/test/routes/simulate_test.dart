@@ -949,6 +949,7 @@ void main() {
               required id,
               required userId,
               required at,
+              device,
             }) => announced.add('$kind/$id'),
           )..create(
             Note(

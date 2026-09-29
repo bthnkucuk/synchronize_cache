@@ -180,8 +180,11 @@ void main() {
 
     final reads = await pushAndRecordReads();
 
-    expect(server.pushed, hasLength(3));
+    // The kind without a table is not this push's at all (QA N17): another
+    // engine on the database sends it.
+    expect(server.pushed, hasLength(2));
     expect(reads, isEmpty);
+    expect([for (final op in await db.takeOutbox()) op.kind], ['other_kind']);
   });
 
   test('600 operations of one kind are read in two SELECTs of at most 500 '

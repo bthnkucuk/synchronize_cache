@@ -560,9 +560,11 @@ final class FtsIndex {
   }
 
   /// Merges everything of [kinds] into one b-tree: the fastest searches, at
-  /// the price of blocking writes while it runs.
-  Future<void> optimize(Iterable<String> kinds) =>
-      _tables.optimize(_writeTables(kinds));
+  /// the price of blocking writes while it runs. A table SQLite finds
+  /// damaged is passed over (see [FtsTables.optimize]).
+  Future<void> optimize(Iterable<String> kinds) async {
+    await _tables.optimize(_writeTables(kinds));
+  }
 
   /// Asks SQLite whether the tables [userId] searches for [kinds] — their
   /// own and the shared ones — are sound, and returns the kinds that are

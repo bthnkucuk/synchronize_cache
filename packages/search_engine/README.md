@@ -224,6 +224,14 @@ shared documents of tables without a user column alone — those are indexed
 under `''`, and `clear(userId: '')` is what removes them; it needs no `start()`
 first.
 
+A damaged index table is its user's alone: another user's `start()`, passes
+and searches do not touch it, and its user's first search names the kind
+(`SearchResults.failedKinds`) and wakes the pass that builds it again.
+`simulateDamage(kind)` shows that path in a lab or a test without damaging
+anything. To wipe the index, use `clear(userId:)` or `resetSearchSchema(m)` —
+never delete the rows of FTS5's shadow tables (`…_data`, `…_idx`): that *is*
+damage.
+
 A host database upgrades in one line — the index is derived data:
 
 ```dart

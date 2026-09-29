@@ -18,9 +18,10 @@ import 'package:offline_first_sync_drift_rest/offline_first_sync_drift_rest.dart
 /// queued readings go out as `POST /batch` requests of [batchSize]
 /// operations, [pushConcurrency] of them at a time, and every operation
 /// gets its own answer, so a refused reading is refused alone. The session's
-/// engine does not know the kind (`FeatureKinds.session`) and the readings
-/// are queued without waking it (`FeatureRepository.addReadings`), so it
-/// never sends them one by one.
+/// engine does not know the kind (`FeatureKinds.session`), and an engine
+/// sends only the kinds of its own tables — its pushes, its full resync and
+/// its push after a write leave the readings alone — so it never sends them
+/// one by one.
 ///
 /// **`Retry-After`**: a `429` or a `503` that says how long to wait is
 /// retried after that long — clamped to [backoffMin]…[backoffMax] — not
@@ -32,9 +33,10 @@ import 'package:offline_first_sync_drift_rest/offline_first_sync_drift_rest.dart
 /// one kind would stand for the whole database. The readings are this
 /// device's measurements; the server has what they were sent as.
 ///
-/// An engine installs its push-after-write hook on the database when it is
-/// made (`SyncDatabaseMixin.onOutboxCommitted`); the session's engine owns
-/// that hook, so it is put back the moment this one is made.
+/// Every engine on the database listens to what is queued
+/// (`SyncDatabaseMixin.addOutboxCommittedListener`) and follows its own
+/// kinds, so this one, made for a send and disposed after it, takes nothing
+/// from the session's engine — its push after a write goes on as it was.
 final class ReadingsSync {
   /// [token] and [refreshToken] are the session's (`UserCredentials`);
   /// [client] is what the requests go through, underneath the tap that
@@ -97,7 +99,6 @@ final class ReadingsSync {
         entry.opId: entry.tryCount,
     };
     final tap = _Tap(client, device: device, now: _now, tell: _tell);
-    final hook = _db.onOutboxCommitted;
     final engine = SyncEngine<AppDatabase>(
       db: _db,
       transport: RestTransport(
@@ -121,8 +122,6 @@ final class ReadingsSync {
         conflictStrategy: ConflictStrategy.clientWins,
       ),
     );
-    // The session's engine keeps its push-after-write hook.
-    _db.onOutboxCommitted = hook;
     _tell(const ReadingsWire(sending: true));
     SyncRunResult? result;
     String? error;
@@ -136,9 +135,6 @@ final class ReadingsSync {
       error = '$e';
     } finally {
       engine.dispose();
-      if (!identical(_db.onOutboxCommitted, hook)) {
-        _db.onOutboxCommitted = hook;
-      }
       _tell(const ReadingsWire());
     }
     // What the server refused is what is still queued with one more

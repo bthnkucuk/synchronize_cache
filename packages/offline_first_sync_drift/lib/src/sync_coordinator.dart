@@ -71,9 +71,12 @@ class SyncCoordinator {
     }
 
     if (pushOnOutboxChanges) {
-      _outboxSubscription = _engine.watchPendingPushCount().distinct().listen(
-        _onOutboxPendingCountChanged,
-      );
+      // The engine's own kinds: another engine's queue on the same database
+      // is nothing this engine's push would send.
+      _outboxSubscription = _engine
+          .watchPendingPushCount(kinds: _engine.kinds)
+          .distinct()
+          .listen(_onOutboxPendingCountChanged);
     }
   }
 

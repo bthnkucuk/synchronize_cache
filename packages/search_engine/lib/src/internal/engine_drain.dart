@@ -73,7 +73,10 @@ final class EngineDrain {
         // while it waits for `content` callbacks.
         shouldContinue: () => !attachment.isOver && !_state.pause.isPaused,
       );
-      await _services.afterPass.swapRebuiltKinds(userId);
+      final swapped = await _services.afterPass.swapRebuiltKinds(userId);
+      // A kind built again is sound: found damaged once more, that is news
+      // again — reported, and repaired by the pass after.
+      _state.damagedKinds.removeAll(swapped);
       await _services.afterPass.maintain(userId);
       await _armRetry(userId, attachment);
       return stats;
@@ -101,13 +104,36 @@ final class EngineDrain {
   /// Taken off the list before the check, so a check that cannot run is not
   /// tried again by every pass; a search that runs into the kind again says
   /// so in its results, and `verify()` is there for the app.
+  ///
+  /// A kind `simulateDamage` made look damaged is damaged to this check; its
+  /// simulation ends here, and it is built again like the others.
   Future<void> _repairDamaged(String userId) async {
     if (_state.repairsDue.isEmpty) return;
     final due = _state.repairsDue.toSet();
     _state.repairsDue.clear();
-    final broken = await _services.transport.verify(due, userId: userId);
+    final simulated = _state.takeSimulatedDamage(userId, due);
+    final broken = {
+      ...await _services.transport.verify(due, userId: userId),
+      ...simulated,
+    };
     if (broken.isNotEmpty) {
       await _services.backfill.rebuild(userId: userId, kinds: broken);
+      _forgetRebuiltInPlace(userId, broken);
+    }
+  }
+
+  /// [kinds] that were built again without a new table beside the old one —
+  /// they had none — are sound already: nothing will swap them in.
+  void _forgetRebuiltInPlace(String userId, Set<String> kinds) {
+    for (final kind in kinds) {
+      final binding = _services.bindings[kind];
+      if (binding == null) continue;
+      if (!_services.transport.isRebuilding(
+        kind,
+        userId: binding.userScope(userId),
+      )) {
+        _state.damagedKinds.remove(kind);
+      }
     }
   }
 

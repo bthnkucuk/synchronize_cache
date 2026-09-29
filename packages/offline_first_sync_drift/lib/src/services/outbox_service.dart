@@ -150,10 +150,12 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
     }
   }
 
-  /// Purge operations older than threshold.
-  Future<int> purgeOlderThan(DateTime threshold) async {
+  /// Purge operations older than threshold — of [kinds] when given, of
+  /// every kind otherwise (this is the database's outbox: another engine's
+  /// operations on it too). See [SyncDatabaseMixin.purgeOutboxOlderThan].
+  Future<int> purgeOlderThan(DateTime threshold, {Set<String>? kinds}) async {
     try {
-      return await _db.purgeOutboxOlderThan(threshold);
+      return await _db.purgeOutboxOlderThan(threshold, kinds: kinds);
     } catch (e, st) {
       throw DatabaseException.fromError(e, st);
     }

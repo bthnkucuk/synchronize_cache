@@ -28,11 +28,14 @@ class OperationNotFound<T extends SyncRecord> extends OperationResult<T> {}
 /// The repository knows nothing about WebSockets; the middleware wires this
 /// to `ChangeHub.recordChanged` so every write — a client push, a delete or
 /// one of the `/simulate/*` endpoints — wakes the other connected apps.
+/// [device] is the device that wrote the stored version
+/// (`SyncRecord.deviceId`), `null` when nobody said.
 typedef RecordChanged = void Function({
   required String kind,
   required String id,
   required String userId,
   required DateTime at,
+  String? device,
 });
 
 /// In-memory store for one synced kind, with conflict detection.
@@ -91,6 +94,7 @@ class SyncRepository<T extends SyncRecord> {
       id: record.id,
       userId: record.userId,
       at: record.updatedAt,
+      device: record.deviceId,
     );
   }
 

@@ -38,6 +38,7 @@ void main() {
   setUp(() {
     engine = _MockEngine();
     when(() => engine.isDisposed).thenReturn(false);
+    when(() => engine.kinds).thenReturn(const {'todos', 'notes'});
     when(() => engine.sync(trigger: any(named: 'trigger')))
         .thenAnswer((_) async => const SyncStats());
     when(
@@ -300,6 +301,30 @@ void main() {
           {'todos'},
           {'todos'},
         ]);
+        unawaited(l.dispose());
+      });
+    });
+
+    test('by default a wake of a kind the engine does not sync pulls '
+        'nothing and is no error', () {
+      fakeAsync((async) {
+        final l = listener(engineDefaults: true);
+        connect(async, l);
+        clearInteractions(engine);
+
+        // Another engine's kind on the same database, say: the engine syncs
+        // its own kinds only, and naming another is an ArgumentError.
+        channel.wake('readings');
+        async.elapse(_window);
+
+        verifyNever(
+          () => engine.sync(
+            pushKinds: any(named: 'pushKinds'),
+            pullKinds: any(named: 'pullKinds'),
+            trigger: any(named: 'trigger'),
+          ),
+        );
+        expect(errors, isEmpty);
         unawaited(l.dispose());
       });
     });
@@ -712,6 +737,116 @@ void main() {
           ),
         );
       });
+    });
+  });
+
+  // QA round 3, item 7: the example backend's `changed` frame names the
+  // device that wrote the change; an app skips its own writes by it.
+  group('onWakeEvent', () {
+    SocketWakeListener<GeneratedDatabase> eventListener(
+      List<WakeEvent> events,
+    ) => SocketWakeListener<GeneratedDatabase>.channel(
+      channel: channel,
+      engine: engine,
+      onWakeEvent: (event) async => events.add(event),
+      catchUp: () async => catchUps++,
+      reconnectionDelay: const Duration(seconds: 1),
+      reconnectionDelayMax: const Duration(seconds: 8),
+      randomizationFactor: 0,
+      onError: (error, _, [_]) => errors.add(error),
+    );
+
+    test('gets what woke the kind: every wake of the burst, with the record '
+        'and the device each names', () {
+      fakeAsync((async) {
+        final events = <WakeEvent>[];
+        final l = eventListener(events);
+        connect(async, l);
+
+        channel
+          ..wake('todos', id: 't1', device: 'B')
+          ..wake('todos', id: 't2', device: 'B')
+          ..wake('notes', id: 'n1', device: 'A');
+        async.elapse(_window);
+
+        expect(events, hasLength(2));
+        final todos = events.singleWhere((e) => e.kind == 'todos');
+        expect([for (final m in todos.messages) m.id], ['t1', 't2']);
+        expect(todos.device, 'B');
+        expect(todos.id, isNull, reason: 'two records');
+        expect(todos.onlyFrom('B'), isTrue);
+        final notes = events.singleWhere((e) => e.kind == 'notes');
+        expect((notes.id, notes.device), ('n1', 'A'));
+        expect(notes.onlyFrom('B'), isFalse);
+        verifyNever(
+          () => engine.sync(
+            pushKinds: any(named: 'pushKinds'),
+            pullKinds: any(named: 'pullKinds'),
+            trigger: any(named: 'trigger'),
+          ),
+        );
+        unawaited(l.dispose());
+      });
+    });
+
+    test('a wake the catch-up took in is not handed to a later run', () {
+      fakeAsync((async) {
+        final events = <WakeEvent>[];
+        final l = eventListener(events);
+        unawaited(l.start());
+        async.flushMicrotasks();
+        channel
+          ..accept()
+          // Before the catch-up starts: part of it.
+          ..wake('todos', id: 't1', device: 'B');
+        async.elapse(_window);
+        expect(catchUps, 1);
+        expect(events, isEmpty);
+
+        channel.wake('todos', id: 't2', device: 'C');
+        async.elapse(_window);
+
+        expect(events.single.messages.map((m) => m.id), ['t2']);
+        unawaited(l.dispose());
+      });
+    });
+
+    test('a wake from elsewhere — wake(kind) — carries no message', () {
+      fakeAsync((async) {
+        final events = <WakeEvent>[];
+        final l = eventListener(events);
+        connect(async, l);
+
+        l.wake('notes');
+        async.elapse(_window);
+
+        expect(events.single.kind, 'notes');
+        expect(events.single.messages, isEmpty);
+        expect(events.single.device, isNull);
+        expect(events.single.onlyFrom('B'), isFalse);
+        unawaited(l.dispose());
+      });
+    });
+
+    test('onWake and onWakeEvent are one or the other', () {
+      expect(
+        () => SocketWakeListener<GeneratedDatabase>.channel(
+          channel: channel,
+          engine: engine,
+          onWake: (_) async {},
+          onWakeEvent: (_) async {},
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => SocketWakeListener<GeneratedDatabase>.channel(
+          channel: channel,
+          onWakeEvent: (_) async {},
+          catchUp: () async {},
+        ),
+        returnsNormally,
+        reason: 'without an engine, onWakeEvent stands for onWake',
+      );
     });
   });
 

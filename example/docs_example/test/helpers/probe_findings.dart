@@ -21,9 +21,9 @@ const probeFindings = <String, String>{};
 ///
 /// P19 found that backend paging by `updatedSince` alone, skipping rows
 /// written in the same millisecond as a page's last row; it pages by
-/// `(updatedSince, afterId)` since, and P19 passes against it. P28 needs its
-/// live feed (`/ws`), which the backend in memory does not have.
-const probesOfTheRealBackend = {'P19', 'P28'};
+/// `(updatedSince, afterId)` since, and P19 passes against it. P28 and P34
+/// need its live feed (`/ws`), which the backend in memory does not have.
+const probesOfTheRealBackend = {'P19', 'P28', 'P34'};
 
 /// [outcome] is what [probe] must come to: a pass, or — for one of
 /// [findings] — the failure that finding is.

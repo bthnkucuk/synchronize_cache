@@ -9,6 +9,7 @@ import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/exceptions.dart';
 import 'package:offline_first_sync_drift/src/internal/base_precision.dart';
 import 'package:offline_first_sync_drift/src/internal/event_emitter.dart';
+import 'package:offline_first_sync_drift/src/internal/own_kinds.dart';
 import 'package:offline_first_sync_drift/src/op.dart';
 import 'package:offline_first_sync_drift/src/server_timestamp.dart';
 import 'package:offline_first_sync_drift/src/services/conflict_service.dart';
@@ -68,14 +69,21 @@ final class PushService {
 
   /// Push operations from outbox.
   ///
-  /// If [kinds] is provided, only operations for those kinds are processed.
+  /// Only the kinds this service has tables for: all of them by default,
+  /// the ones in [kinds] when given — and naming a kind it has no table for
+  /// is an [ArgumentError]. Another engine on the same database queues its
+  /// operations in the same outbox; they used to be taken by a push of every
+  /// kind and sent with this transport (QA N17).
+  ///
   /// [runId] is the run this push is part of, for the [SyncErrorEvent]s it
   /// reports ([SyncErrorEvent.runId]).
   Future<PushStats> pushAll({Set<String>? kinds, int? runId}) async {
     final counters = _PushCounters();
+    // Outside the `try`: a mistake of the caller, not a failed push.
+    final own = ownKindsOf(_tables, kinds, 'kinds');
 
     try {
-      if (kinds != null && kinds.isEmpty) {
+      if (own.isEmpty) {
         return counters.toStats();
       }
 
@@ -86,7 +94,7 @@ final class PushService {
         final taken = await _db.transaction(() async {
           final outboxOps = await _outbox.take(
             limit: _config.pageSize,
-            kinds: kinds,
+            kinds: own,
             maxTryCountExclusive: _config.maxOutboxTryCount,
           );
           // One op per entity per batch: later ops of the same entity wait

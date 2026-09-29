@@ -7,6 +7,7 @@ import 'package:offline_first_sync_drift/src/config.dart';
 import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/exceptions.dart';
 import 'package:offline_first_sync_drift/src/internal/event_emitter.dart';
+import 'package:offline_first_sync_drift/src/internal/own_kinds.dart';
 import 'package:offline_first_sync_drift/src/internal/timestamp_codec.dart';
 import 'package:offline_first_sync_drift/src/op.dart';
 import 'package:offline_first_sync_drift/src/services/outbox_service.dart';
@@ -40,16 +41,23 @@ final class StuckOperationsService<DB extends GeneratedDatabase> {
 
   /// Operations that reached the stuck threshold, oldest first: all of them,
   /// or with [limit] the oldest [limit].
-  Future<List<Op>> getStuck({Set<String>? kinds, int? limit}) =>
+  ///
+  /// Here and in [retry] and [drop], only the kinds this service has tables
+  /// for — the ones in [kinds] when given, and naming another is an
+  /// [ArgumentError]: another engine's stuck operations on the same
+  /// database are that engine's to show, retry or drop.
+  Future<List<Op>> getStuck({Set<String>? kinds, int? limit}) async =>
       _outbox.getStuck(
         minTryCount: _config.maxOutboxTryCount,
         limit: limit,
-        kinds: kinds,
+        kinds: ownKindsOf(_tables, kinds, 'kinds'),
       );
 
   /// Gives every stuck operation a new retry budget, in one statement.
-  Future<void> retry({Set<String>? kinds}) =>
-      _outbox.resetStuck(minTryCount: _config.maxOutboxTryCount, kinds: kinds);
+  Future<void> retry({Set<String>? kinds}) async => _outbox.resetStuck(
+    minTryCount: _config.maxOutboxTryCount,
+    kinds: ownKindsOf(_tables, kinds, 'kinds'),
+  );
 
   /// Drops the stuck operations and restores their rows from the server; see
   /// `SyncEngine.dropStuckOperations`.
@@ -63,9 +71,10 @@ final class StuckOperationsService<DB extends GeneratedDatabase> {
   /// rows, not operations, so the operations of one row are never split
   /// between two pages.
   Future<void> drop({Set<String>? kinds}) async {
+    final own = ownKindsOf(_tables, kinds, 'kinds');
     (String, String)? after;
     while (true) {
-      final page = await _stuckRows(kinds: kinds, after: after);
+      final page = await _stuckRows(kinds: own, after: after);
       // Row by row, each one settled on its own: a row that cannot be
       // restored (or an error while trying) does not keep the others.
       for (final (kind, id) in page) {

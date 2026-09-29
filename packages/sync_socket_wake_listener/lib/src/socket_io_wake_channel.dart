@@ -25,7 +25,9 @@ typedef SocketIoFactory = io.Socket Function(
 
 /// A [WakeChannel] to a socket.io server that emits [event] with
 /// `{"kind": "<kind>"}` — typically to a room per user, such as
-/// `uid:{user_id}`, after the write is committed.
+/// `uid:{user_id}`, after the write is committed. An `id` and a `device` in
+/// the payload (the record, the device that wrote it) go into the
+/// [WakeMessage].
 ///
 /// A wake the server sends with an acknowledgement is acknowledged on
 /// arrival. A dropped transport is retried by socket.io, with its backoff
@@ -218,7 +220,17 @@ final class SocketIoWakeChannel implements WakeChannel {
       );
       return;
     }
-    _emit(WakeReceived(WakeMessage(kind)));
+    final id = payload is Map ? payload['id'] : null;
+    final device = payload is Map ? payload['device'] : null;
+    _emit(
+      WakeReceived(
+        WakeMessage(
+          kind,
+          id: id is String ? id : null,
+          device: device is String ? device : null,
+        ),
+      ),
+    );
   }
 
   /// Ends [socket] for good and says so; the listener decides about a retry.
