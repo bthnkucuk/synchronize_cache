@@ -166,9 +166,9 @@ class SyncApi<T extends SyncRecord> {
     // The sync client's cursor beside `updatedSince`: the last id it stored.
     final afterId = params['afterId'];
 
-    // Armed via `POST /simulate/fail_lists` — by this user: the connection
-    // drops mid-download.
-    final failure = simulations.takeListFailure(user: userId);
+    // Armed via `POST /simulate/fail_lists` — by this user, for this kind or
+    // any: the connection drops mid-download.
+    final failure = simulations.takeListFailure(user: userId, kind: kind);
     if (failure != null) {
       return Response(
         statusCode: failure,

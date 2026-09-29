@@ -5,6 +5,7 @@ import 'package:docs_example/features/demo/views/demo_layout.dart';
 import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
 import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
 import 'package:docs_example/features/todos/views/todo_conflict_dialog_view.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:signals_core/signals_core.dart' show SignalOptions;
 
 /// The conflict a window should ask about now: its session's current one,
@@ -52,6 +53,8 @@ final class DemoConflictCubit extends CubitSignal<ConflictInfo?> {
       DemoTabsLayout() || SyncPanelSheetRoute() => true,
       _ => false,
     };
+    // The switcher marks a window that waits for an answer.
+    _markNeedsYou(current != null);
     emit(current != null && onScreen && free && !asking ? current : null);
   }
 
@@ -66,6 +69,22 @@ final class DemoConflictCubit extends CubitSignal<ConflictInfo?> {
     if (isClosed) return;
     _coordinator.removeListener(_decideAndEmit);
     _stop();
+    _markNeedsYou(false);
     await super.close();
+  }
+
+  /// Says on the window whether a conflict of its waits — after the frame
+  /// when a navigation is being built: the switcher rebuilds from it.
+  void _markNeedsYou(bool waits) {
+    if (!_window.isOpen || _window.needsYou.value == waits) return;
+    final phase = SchedulerBinding.instance.schedulerPhase;
+    if (phase == SchedulerPhase.idle ||
+        phase == SchedulerPhase.postFrameCallbacks) {
+      _window.needsYou.value = waits;
+      return;
+    }
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (_window.isOpen) _window.needsYou.value = waits;
+    });
   }
 }

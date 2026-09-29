@@ -17,6 +17,14 @@ abstract final class AppTheme {
 
   static ThemeData dark() => fromColors(AppColors.dark);
 
+  /// What a sticker's content is printed in, in both themes — the paper's
+  /// own print: sticker ink for the text, and each tone's text ink as it
+  /// is on paper. A sticker is printed once and looks the same on any page
+  /// (DESIGN.md, "Colors" rule 2); the page's dark-theme inks — near-white
+  /// ink, the pastel tone texts — are for the dark paper, not for a
+  /// yellow fill. [AppCard] with a tone puts its content in it.
+  static final ThemeData onSticker = light();
+
   /// The theme for a palette. [light] and [dark] are this with
   /// [AppColors.light] and [AppColors.dark].
   static ThemeData fromColors(AppColors colors) => _build(colors);

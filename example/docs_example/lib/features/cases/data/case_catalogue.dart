@@ -437,7 +437,9 @@ const syncCases = <SyncCase>[
         'PullPageProcessedEvent',
     place: CasePlace.here,
     steps: 'Cases, many pages: "Another device adds 1,200 tags", Get changes.',
-    log: '"Pulled page by page — tags: 500 · 500 · 200".',
+    log:
+        '"Pulled page by page — tags: 50 × 24 · 3": the demo asks for 50 '
+        "rows a page (the engine's default is 500).",
     code: 'lib/features/cases/views/cases_lab_view.dart',
   ),
   SyncCase(
@@ -450,9 +452,11 @@ const syncCases = <SyncCase>[
     api: 'cursors, fullResyncRun (resumable)',
     place: CasePlace.here,
     steps:
-        'Cases, many pages: arm "cut after the first page", add the rows, '
+        'Cases, many pages: arm "Cut after one page", add the rows, '
         'Get changes twice.',
-    log: 'The first run fails after one page; the second pulls the rest.',
+    log:
+        'The first run fails after one page ("Stored before it failed — '
+        'tags: 50"); the second pulls the rest from its cursor.',
     code: 'lib/features/cases/views/cases_lab_view.dart',
   ),
   SyncCase(

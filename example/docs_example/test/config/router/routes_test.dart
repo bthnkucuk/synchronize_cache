@@ -4,9 +4,12 @@ import 'package:docs_example/config/router/sticky_query.dart';
 import 'package:docs_example/core/device.dart';
 import 'package:docs_example/features/cases/views/case_preferences_sheet_view.dart';
 import 'package:docs_example/features/cases/views/cases_lab_view.dart';
+import 'package:docs_example/features/demo/views/close_device_dialog_view.dart';
 import 'package:docs_example/features/demo/views/close_tab_dialog_view.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
+import 'package:docs_example/features/demo/views/look_inside_sheet_view.dart';
+import 'package:docs_example/features/demo/views/new_sheet_view.dart';
 import 'package:docs_example/features/design/views/design_discard_dialog_view.dart';
 import 'package:docs_example/features/design/views/design_sheet_view.dart';
 import 'package:docs_example/features/design/views/design_sort_sheet_view.dart';
@@ -69,7 +72,7 @@ void main() {
   group('the manifest', () {
     test('is composed of one fragment per feature, and validates', () {
       final manifest = AppRouteModule.manifest;
-      expect(manifest.routes, hasLength(51));
+      expect(manifest.routes, hasLength(54));
       expect(manifest.layouts, hasLength(6));
       // The composed codec scopes each id by its fragment: the graph goes
       // through JSON and comes back the same.
@@ -191,6 +194,13 @@ void main() {
         NoteDetailRoute(id: '7'),
       ),
       '/app/user': isA<UserSheetRoute>(),
+      '/app/new': isA<NewSheetRoute>(),
+      '/app/inside': isA<LookInsideSheetRoute>(),
+      '/app/devices/B/close': isA<CloseDeviceDialogRoute>().having(
+        (r) => r.deviceId,
+        'deviceId',
+        'B',
+      ),
       '/app/search': isA<SearchTab>(),
       '/app/search?q=sunucu&kinds=todos,messages&scopes=destek&sort=recency&page=2':
           isA<SearchTab>()

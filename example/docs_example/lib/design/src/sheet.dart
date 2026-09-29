@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/components/pending.dart';
 import 'package:docs_example/design/src/focus_return.dart';
+import 'package:docs_example/design/src/focus_trap.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/over_page.dart';
 import 'package:docs_example/design/src/tokens.dart';
@@ -161,9 +162,12 @@ class AppSheetPage<T> extends Page<T> {
 /// app's sheet around the content.
 ///
 /// A route made from an [AppSheetPage] reads its content from the page, so
-/// a router that rebuilds the page with new content updates the sheet. Once
-/// it has closed, the keyboard's focus is back where it was when it opened
-/// ([AppFocusReturn]); while it closes, a toast waits ([AppOverPage]).
+/// a router that rebuilds the page with new content updates the sheet.
+/// While it is on top it keeps the keyboard — the focus is in it from its
+/// first frame, Tab goes round inside it, Esc closes it
+/// ([AppRouteFocusTrap]); once it has closed, the keyboard's focus is back
+/// where it was when it opened ([AppFocusReturn]); while it closes, a toast
+/// waits ([AppOverPage]).
 class AppSheetRoute<T> extends StupidSimpleSheetRoute<T>
     with AppFocusReturn<T>, AppOverPage<T> {
   new({
@@ -224,7 +228,12 @@ class AppSheetRoute<T> extends StupidSimpleSheetRoute<T>
       },
     );
     if (!dismissible) sheet = PopScope<T>(canPop: false, child: sheet);
-    return sheet;
+    // The keyboard stays in the sheet while it is on top ([AppRouteFocusTrap]).
+    return AppRouteFocusTrap(
+      route: this,
+      debugLabel: settings.name ?? 'AppSheet',
+      child: sheet,
+    );
   }
 }
 

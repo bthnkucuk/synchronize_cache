@@ -78,10 +78,28 @@ final class DemoWindowsView extends StatelessWidget {
             label: 'Close device ${window.id}',
             icon: LucideIcons.x,
             destructive: true,
-            onSelected: () => unawaited(windows.close(window)),
+            onSelected: () => unawaited(closeDevice(coordinator, window)),
           ),
       ],
     ];
+  }
+
+  /// Closes [window] — the devices menu's "Close device B": with unsaved
+  /// edits in its tabs, the question first (`/app/devices/B/close`, a
+  /// dialog route of the demo's), which closes it when answered.
+  static Future<void> closeDevice(
+    AppCoordinator coordinator,
+    DemoWindow window,
+  ) async {
+    final windows = coordinator.module.windows;
+    if (window.drafts.value.isEmpty) {
+      await windows.close(window);
+      return;
+    }
+    final question = await coordinator.parseRouteFromUri(
+      appLocation(DemoRouteId.deviceClose, pathParameters: {'id': window.id}),
+    );
+    if (question != null) await coordinator.push(question);
   }
 
   /// Takes the reader to [window]: into it — and, from another section of
@@ -110,42 +128,54 @@ final class DemoWindowsView extends StatelessWidget {
     final module = coordinator.module;
     final windows = module.windows;
     final demo = module.demo;
+    // The windows that are open decide what else is listened to: each
+    // window's "needs you".
     return ListenableBuilder(
-      listenable: Listenable.merge([windows, demo]),
-      builder: (context, _) {
-        final focused = windows.focused;
-        return BlocSignalBuilder<DemoWindowCubit, DemoWindowState>(
-          bloc: focused.chrome,
-          builder: (context, chrome) => AppWindowRow(
-            focusedId: focused.id,
-            recentIds: [for (final window in windows.recent) window.id],
-            maximizedId: chrome.maximized ? focused.id : null,
-            onFocus: (id) {
-              final window = windows.byId(id);
-              if (window != null) unawaited(windows.focus(window));
-            },
-            onNew: windows.full || !demo.started
-                ? null
-                : () => unawaited(openNext(coordinator)),
-            newTooltip: newTooltip(windows),
-            items: [
-              for (final window in windows.all)
-                AppWindowRowItem(
-                  id: window.id,
-                  label: window.device.label,
-                  child: DeviceScope(
-                    window: window,
-                    child: _WindowNavigator(
+      listenable: windows,
+      builder: (context, _) => ListenableBuilder(
+        listenable: Listenable.merge([
+          windows,
+          demo,
+          for (final window in windows.all) window.needsYou,
+        ]),
+        builder: (context, _) {
+          final focused = windows.focused;
+          return BlocSignalBuilder<DemoWindowCubit, DemoWindowState>(
+            bloc: focused.chrome,
+            builder: (context, chrome) => AppWindowRow(
+              focusedId: focused.id,
+              recentIds: [for (final window in windows.recent) window.id],
+              maximizedId: chrome.maximized ? focused.id : null,
+              onFocus: (id) {
+                final window = windows.byId(id);
+                if (window != null) unawaited(windows.focus(window));
+              },
+              onNew: windows.full || !demo.started
+                  ? null
+                  : () => unawaited(openNext(coordinator)),
+              newTooltip: newTooltip(windows),
+              items: [
+                for (final window in windows.all)
+                  AppWindowRowItem(
+                    id: window.id,
+                    label: window.device.label,
+                    // A conflict waits there: asked when the reader comes
+                    // in; meanwhile the switcher says so.
+                    attention: window.needsYou.value ? 'Needs you' : null,
+                    child: DeviceScope(
                       window: window,
-                      coordinator: coordinator,
-                      demo: demo,
+                      child: _WindowNavigator(
+                        window: window,
+                        coordinator: coordinator,
+                        demo: demo,
+                      ),
                     ),
                   ),
-                ),
-            ],
-          ),
-        );
-      },
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 }

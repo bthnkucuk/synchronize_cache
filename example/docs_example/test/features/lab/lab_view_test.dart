@@ -242,6 +242,54 @@ void main() {
     await app.close(tester);
   });
 
+  // QA 2026-09-28 F12: in the dark theme an armed card was the page's
+  // near-white ink on the yellow sticker (1.1:1), its "must not happen"
+  // pink on yellow.
+  testWidgets('in the dark theme an armed card is printed in the sticker\'s '
+      'print: its title and its lines read on the yellow', (tester) async {
+    final app = TestApp(
+      bundle: bundle,
+      signedIn: 'alice',
+      themeMode: ThemeMode.dark,
+    );
+    await app.pump(tester, location: '/app/lab');
+    app.session.value.session!.sync.network.online = false;
+    await app.settle(tester);
+    await show(tester, app, 'No connection');
+    expect(armedStamp(tester, 'No connection'), isTrue);
+
+    final fill = AppColors.dark.fill(AppTone.accent);
+    for (final text in [
+      'No connection',
+      'Do this: ',
+      'What must not happen: ',
+    ]) {
+      final rich = tester.widget<RichText>(
+        find
+            .descendant(
+              of: inCard('No connection', find.textContaining(text)).first,
+              matching: find.byType(RichText),
+            )
+            .first,
+      );
+      final colors = <Color>[];
+      rich.text.visitChildren((span) {
+        final color = span.style?.color;
+        if (color != null) colors.add(color);
+        return true;
+      });
+      final color = colors.isEmpty ? rich.text.style!.color! : colors.first;
+      expect(
+        contrastRatio(color, fill),
+        greaterThanOrEqualTo(4.5),
+        reason: '$text: ${contrastRatio(color, fill).toStringAsFixed(2)}:1',
+      );
+    }
+
+    app.session.value.session!.sync.network.online = true;
+    await app.close(tester);
+  });
+
   testWidgets('another device edits a synced todo: the server has the new '
       'priority, and the next pull brings it', (tester) async {
     final app = await open(tester);
@@ -257,7 +305,7 @@ void main() {
     await tap(tester, app, find.text('Another device edits a todo'));
     expect(app.backend.records['todos/${todo.id}']?['priority'], 1);
     expect(
-      toast('Another device changed the priority of “Call Ann”'),
+      toast('Another device set the priority of “Call Ann” to P1'),
       findsOneWidget,
     );
 

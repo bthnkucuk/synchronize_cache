@@ -38,6 +38,7 @@ void main() {
     '/app/search',
     '/app/lab',
     '/app/sync-log',
+    '/app/tables',
   ];
 
   Future<void> go(WidgetTester tester, TestApp app, String url) async {

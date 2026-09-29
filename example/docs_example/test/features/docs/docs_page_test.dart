@@ -17,6 +17,32 @@ void main() {
   Finder inArticle(Finder finder) =>
       find.descendant(of: find.byType(DocArticle), matching: finder);
 
+  // QA 2026-09-28 F2: the heading "ON THIS PAGE" was the node of the whole
+  // docs page — the sidebar, the article and the contents inside it.
+  testWidgets('"ON THIS PAGE" is a heading of its own — the contents\' '
+      'title, not a node around the page', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final app = TestApp(bundle: bundle);
+    await app.pump(tester, location: '/docs/database-tables');
+
+    final heading = find.semantics.byLabel('ON THIS PAGE');
+    expect(heading, findsOne);
+    final node = heading.evaluate().single;
+    expect(node, isSemantics(isHeader: true));
+    expect(node.getSemanticsData().headingLevel, 2);
+    expect(node.rect.height, lessThan(80), reason: 'a line, not the page');
+    // The page's own headings are not inside it.
+    var children = 0;
+    node.visitChildren((_) {
+      children++;
+      return true;
+    });
+    expect(children, 0);
+
+    await app.close(tester);
+    semantics.dispose();
+  });
+
   for (final screen in [TestScreen.phone, TestScreen.desktop]) {
     testWidgets('on a ${screen.name}: the page, and its sidebar and '
         'contents where they fit', (tester) async {

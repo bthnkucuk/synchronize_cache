@@ -18,6 +18,7 @@ import 'package:docs_example/features/session/views/another_user_sheet_view.dart
 import 'package:docs_example/features/session/views/forget_user_dialog_view.dart';
 import 'package:docs_example/features/session/views/user_sheet_view.dart';
 import 'package:docs_example/features/sync_log/views/sync_log_view.dart';
+import 'package:docs_example/features/tables/views/tables_view.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -40,7 +41,14 @@ void main() {
   test("the sections are the window's pinned tabs, in the manifest's order, "
       'and need somebody signed in', () {
     final tabs = coordinator.module.demoTabs.pinned;
-    expect(tabs, [TodosTab(), NotesTab(), SearchTab(), LabTab(), SyncLogTab()]);
+    expect(tabs, [
+      TodosTab(),
+      NotesTab(),
+      SearchTab(),
+      LabTab(),
+      SyncLogTab(),
+      TablesTab(),
+    ]);
     expect(tabs.map((tab) => tab.toUri().path), [
       for (final id in demoTabIds) appLocation(id).path,
     ]);

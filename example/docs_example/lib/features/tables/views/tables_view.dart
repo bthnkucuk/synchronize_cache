@@ -30,13 +30,7 @@ import 'package:zenrouter/zenrouter.dart';
 /// demo's window in the "Look inside" part, beside the sync log it is
 /// opened from. `?table=tags` opens it at that table.
 final class TablesTab extends AppRoute
-    with
-        RequiresSignIn,
-        DemoTab,
-        DemoItemTab,
-        RouteQueryParameters,
-        RunQuery,
-        RouteSeo {
+    with RequiresSignIn, DemoTab, RouteQueryParameters, RunQuery, RouteSeo {
   new({Map<String, String> queries = const {}})
     : queryNotifier = ValueNotifier(queries);
 
@@ -53,14 +47,10 @@ final class TablesTab extends AppRoute
   static Future<void> open({String? table}) =>
       DemoTabs.open(TablesTab(queries: {tableKey: ?table}));
 
+  /// A pinned section of the demo ("Look inside"), like the sync log — not
+  /// an item tab: it has no × and its label and icon are the section's.
   @override
-  DemoSection get section => DemoSection.syncLog;
-
-  @override
-  IconData get tabIcon => LucideIcons.table2;
-
-  @override
-  String get tabLabel => 'Tables';
+  DemoSection get section => DemoSection.tables;
 
   @override
   Uri toUri() => locationWithRun(DemoRouteId.tables);

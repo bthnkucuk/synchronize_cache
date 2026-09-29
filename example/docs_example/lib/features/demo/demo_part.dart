@@ -29,6 +29,7 @@ import 'package:docs_example/features/search/views/search_tab_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/views/sign_in_view.dart';
 import 'package:docs_example/features/sync_log/views/sync_log_view.dart';
+import 'package:docs_example/features/tables/views/tables_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
 import 'package:flutter/widgets.dart';
 import 'package:zenrouter/zenrouter.dart';
@@ -37,10 +38,16 @@ export 'package:docs_example/features/cases/views/case_preferences_sheet_view.da
     show CasePreferencesSheetRoute;
 export 'package:docs_example/features/cases/views/cases_lab_view.dart'
     show CasesLabRoute;
+export 'package:docs_example/features/demo/views/close_device_dialog_view.dart'
+    show CloseDeviceDialogRoute;
 export 'package:docs_example/features/demo/views/close_tab_dialog_view.dart'
     show CloseTabDialogRoute;
 export 'package:docs_example/features/demo/views/devices_sheet_view.dart'
     show DevicesSheetRoute;
+export 'package:docs_example/features/demo/views/look_inside_sheet_view.dart'
+    show LookInsideSheetRoute;
+export 'package:docs_example/features/demo/views/new_sheet_view.dart'
+    show NewSheetRoute;
 export 'package:docs_example/features/lab/views/lab_new_item_sheet_view.dart'
     show LabNewItemSheetRoute;
 export 'package:docs_example/features/lab/views/lab_view.dart' show LabTab;
@@ -108,7 +115,7 @@ final class const _Demo() implements DemoEntry {
   /// closing the only item tab goes back to its section.
   @override
   void pin(TabsPath<AppRoute> tabs) => tabs.pin(
-    [TodosTab(), NotesTab(), SearchTab(), LabTab(), SyncLogTab()],
+    [TodosTab(), NotesTab(), SearchTab(), LabTab(), SyncLogTab(), TablesTab()],
     fallback: (closed) => switch (closed) {
       final DemoTab tab => tabs.pinned.cast<DemoTab>().firstWhere(
         (pinned) => pinned.section == tab.section,

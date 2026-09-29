@@ -12,6 +12,7 @@ import 'package:docs_example/features/demo/demo_windows.dart';
 import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
+import 'package:docs_example/features/session/model/unsent_changes.dart';
 import 'package:docs_example/features/session/views/user_sheet_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
 import 'package:flutter/material.dart';
@@ -87,29 +88,90 @@ final class ForgetUserDialogRoute extends AppRoute
 
 /// What forgetting a user on this device does, and the choice — the
 /// design's dialog: the way back, then the danger.
-final class ForgetUserDialogView extends StatelessWidget {
+///
+/// It reads the user's outbox before it asks, and names what would be lost
+/// with the database — "1 new todo, 1 edited todo" ([UnsentChanges]) —
+/// kept up to date while it is open: a sync that sends meanwhile takes it
+/// off. It used to say only that "what was never sent is lost".
+final class ForgetUserDialogView extends StatefulWidget {
   const new({super.key, required this.route});
 
   final ForgetUserDialogRoute route;
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text('Forget ${route.userId} on this device?'),
-    content: const Text(
-      'Their database on this device is deleted. What reached the server '
-      'comes back at their next sign-in; what was never sent is lost.',
+  State<ForgetUserDialogView> createState() => _ForgetUserDialogViewState();
+}
+
+class _ForgetUserDialogViewState extends State<ForgetUserDialogView> {
+  Stream<UnsentChanges>? _unsent;
+  var _read = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_read) return;
+    _read = true;
+    // Only the signed-in user is forgotten here: theirs is the session's
+    // database.
+    final session = DeviceScope.of(context).session.value.session;
+    if (session == null || session.userId != widget.route.userId) return;
+    _unsent = session.db.watchOutboxEntries().map(UnsentChanges.of);
+  }
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<UnsentChanges>(
+    stream: _unsent,
+    builder: (context, snapshot) => _dialog(context, snapshot.data),
+  );
+
+  Widget _dialog(BuildContext context, UnsentChanges? unsent) => AlertDialog(
+    title: Text('Forget ${widget.route.userId} on this device?'),
+    content: Column(
+      mainAxisSize: .min,
+      crossAxisAlignment: .start,
+      children: [
+        Text(switch (unsent) {
+          null =>
+            'Their database on this device is deleted. What reached the '
+                'server comes back at their next sign-in; what was never '
+                'sent is lost.',
+          UnsentChanges(isEmpty: true) =>
+            'Their database on this device is deleted. Everything changed '
+                'here reached the server: it comes back at their next '
+                'sign-in.',
+          _ =>
+            'Their database on this device is deleted. What reached the '
+                'server comes back at their next sign-in.',
+        }),
+        if (unsent case UnsentChanges(isEmpty: false)) ...[
+          const SizedBox(height: AppTokens.spaceSmPlus),
+          AppCallout(
+            key: const ValueKey('forget-unsent'),
+            tone: AppTone.caution,
+            title: 'Never sent — lost with it',
+            child: Text(
+              '${_capitalized(unsent.words)}. To keep them, cancel and send '
+              "them first: the sync panel's Send now.",
+            ),
+          ),
+        ],
+      ],
     ),
     actions: [
       TextButton(
-        onPressed: () => unawaited(route.cancel(DI.coordinator)),
+        onPressed: () => unawaited(widget.route.cancel(DI.coordinator)),
         child: const Text('Cancel'),
       ),
       FilledButton(
         style: AppButtonStyles.danger(context),
-        onPressed: () =>
-            unawaited(route.confirm(DI.coordinator, DeviceScope.read(context))),
+        onPressed: () => unawaited(
+          widget.route.confirm(DI.coordinator, DeviceScope.read(context)),
+        ),
         child: const Text('Forget'),
       ),
     ],
   );
 }
+
+String _capitalized(String words) =>
+    words.isEmpty ? words : words[0].toUpperCase() + words.substring(1);

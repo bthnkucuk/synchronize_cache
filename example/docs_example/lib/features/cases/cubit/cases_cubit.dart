@@ -161,9 +161,12 @@ final class CasesCubit extends CubitSignal<CasesState> {
   /// The tags the serverWins case starts from.
   static const tagNames = ['home', 'urgent', 'work'];
 
-  /// How many rows the paging case writes: three pages of the engine's
-  /// 500.
+  /// How many rows the paging case writes: 24 pages of the demo's 50
+  /// (`SyncService.pageSize`; the engine's default is 500).
   static const manyRows = 1200;
+
+  /// The rows a pull asks for at a time, in the demo.
+  static const pageSize = SyncService.pageSize;
 
   /// How many changes the burst case makes at once.
   static const burst = 5;
@@ -297,7 +300,7 @@ final class CasesCubit extends CubitSignal<CasesState> {
 
   /// The other device writes [manyRows] tags at once.
   ///
-  /// Cases P1 and P2 (docs/cases.md): three pages of 500, each moving the
+  /// Cases P1 and P2 (docs/cases.md): 24 pages of 50, each moving the
   /// cursor — so a pull cut off after one goes on where it stopped.
   Future<void> addManyElsewhere() => _act(
     'Adding the tags elsewhere',
@@ -306,12 +309,22 @@ final class CasesCubit extends CubitSignal<CasesState> {
     next: 'Press Get changes: they arrive page by page.',
   );
 
-  /// The next pull after the first page fails.
+  /// The tags' next pull fails after its first page (case P2).
+  ///
+  /// Scoped to the tags — a pull runs every kind at once, and a cut
+  /// counted over all of them lands on whichever kind asks second — and
+  /// failing as many attempts as the transport makes, so the page after
+  /// the first fails the run instead of being retried away.
   Future<void> cutAfterFirstPage() => _act(
     'Arming the cut',
-    () => _actions.failListsAfter(),
-    done: 'Armed: the connection drops after the next page',
-    next: 'Add the tags, then press Get changes twice.',
+    () => _actions.failListsAfter(
+      kind: CaseKinds.tags,
+      requests: SyncService.requestAttempts,
+    ),
+    done: "Armed: the tags' next pull stops after one page",
+    next:
+        'Add the tags, then press Get changes twice: the first run fails '
+        'after one page, the second pulls the rest from its cursor.',
   );
 
   /// The other device makes [burst] changes at once.

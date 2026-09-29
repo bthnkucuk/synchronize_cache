@@ -41,6 +41,7 @@ class AppSectionHeader extends StatelessWidget {
 
     if (dense) {
       return Semantics(
+        container: true,
         header: true,
         child: Container(
           constraints: const BoxConstraints(minHeight: AppTokens.minTarget),
@@ -80,6 +81,7 @@ class AppSectionHeader extends StatelessWidget {
     }
 
     return Semantics(
+      container: true,
       header: true,
       child: Column(
         crossAxisAlignment: .stretch,

@@ -276,7 +276,7 @@ void main() {
         verify(() => loader.load(part)).called(1);
       }
       expect(coordinator.module.demo.started, isTrue);
-      expect(coordinator.module.demoTabs.pinned, hasLength(5));
+      expect(coordinator.module.demoTabs.pinned, hasLength(6));
     });
   });
 }

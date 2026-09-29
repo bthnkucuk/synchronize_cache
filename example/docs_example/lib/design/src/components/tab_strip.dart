@@ -517,6 +517,7 @@ class _TabViewState extends State<_TabView> {
             _CloseButton(
               visible: showClose,
               tooltip: widget.closeTooltip,
+              semanticLabel: 'Close ${tab.label}',
               onPressed: onClose,
             ),
         ],
@@ -568,15 +569,23 @@ class _TabViewState extends State<_TabView> {
 /// A tab's ×: [AppTokens.minTarget] square to hit, a 24 px face that
 /// darkens under the pointer. Hidden, it keeps its room — hovering a tab
 /// moves nothing — and lets taps through to the tab.
+///
+/// Shown, it is a button of its own to a screen reader — "Close Todo 42" —
+/// inside the tab's node: on the web the accessibility tree is what a
+/// click lands on, and a × that was part of the tab's node selected the
+/// tab instead of closing it (QA 2026-09-28 F24). The tab keeps its
+/// "Close tab" action as well.
 class _CloseButton extends StatefulWidget {
   const new({
     required this.visible,
     required this.tooltip,
+    required this.semanticLabel,
     required this.onPressed,
   });
 
   final bool visible;
   final String tooltip;
+  final String semanticLabel;
   final VoidCallback onPressed;
 
   @override
@@ -596,8 +605,12 @@ class _CloseButtonState extends State<_CloseButton> {
         : _hovered
         ? colors.ink.withValues(alpha: 0.10)
         : null;
-    // A screen reader closes a tab with the tab's own "Close tab" action.
-    return ExcludeSemantics(
+    return Semantics(
+      container: widget.visible,
+      button: widget.visible,
+      label: widget.visible ? widget.semanticLabel : null,
+      onTap: widget.visible ? widget.onPressed : null,
+      excludeSemantics: true,
       child: IgnorePointer(
         ignoring: !widget.visible,
         child: Opacity(

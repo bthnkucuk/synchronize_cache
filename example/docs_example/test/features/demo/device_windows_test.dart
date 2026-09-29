@@ -2,7 +2,10 @@ import 'dart:async';
 
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/core/device.dart';
+import 'package:docs_example/core/message/message.dart';
+import 'package:docs_example/core/message/message_sink.dart';
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/cubit/demo_drafts.dart';
 import 'package:docs_example/features/demo/demo_windows.dart';
 import 'package:docs_example/features/demo/views/demo_layout.dart';
 import 'package:docs_example/features/demo/views/demo_windows_view.dart';
@@ -455,5 +458,209 @@ void main() {
 
     await TestApp.letToastsGo(tester);
     await app.close(tester);
+  });
+
+  // The multi-window round's leftover 5, decided with SD-1: a conflict of a
+  // window out of sight waits — asked only in the window the reader is in —
+  // and the switcher says so.
+  testWidgets('on a phone a window out of sight that waits for an answer is '
+      'marked "Needs you" on the switcher, until it is answered', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final app = TestApp(
+      bundle: bundle,
+      signedIn: 'alice',
+      signedInOn: const {'B': 'bob'},
+    );
+    await app.pump(tester, location: '/app/todos', screen: TestScreen.phone);
+    await openNext(tester, app);
+    await TestApp.drive(
+      tester,
+      windowsOf(app).focus(windowsOf(app).byId('A')!),
+    );
+    await app.settle(tester);
+    final conflicts = app.sessionOf('B').value.session!.sync.conflicts;
+    final attention = find.byKey(
+      const ValueKey<String>('app-window-attention'),
+    );
+    expect(attention, findsNothing);
+
+    final now = DateTime.now().toUtc();
+    Map<String, Object?> todo(String title) => {
+      'id': 'todo-1',
+      'title': title,
+      'completed': false,
+      'priority': 3,
+      'updated_at': now.toIso8601String(),
+    };
+    final answer = conflicts.resolve(
+      Conflict(
+        kind: 'todos',
+        entityId: 'todo-1',
+        opId: 'op-1',
+        localData: todo('Written on B'),
+        serverData: todo('Written elsewhere'),
+        localTimestamp: now,
+        serverTimestamp: now,
+        operationType: OpType.upsert,
+      ),
+    );
+    await app.settle(tester);
+    expect(windowsOf(app).byId('B')!.needsYou.value, isTrue);
+    expect(attention, findsOneWidget);
+    expect(
+      find.bySemanticsLabel('Device B, out of sight, needs you'),
+      findsOneWidget,
+    );
+
+    conflicts.resolveWithServer();
+    await TestApp.drive(tester, answer);
+    await app.settle(tester);
+    expect(windowsOf(app).byId('B')!.needsYou.value, isFalse);
+    expect(attention, findsNothing);
+
+    await app.close(tester);
+    semantics.dispose();
+  });
+
+  // The multi-window round's leftover 1: a window's unsaved edits went with
+  // it, and nothing asked.
+  testWidgets('closing a window whose tabs hold unsaved edits asks first: '
+      '"Keep it open" keeps it, "Close Device B" closes it — from its title '
+      'bar and from the devices menu alike', (tester) async {
+    final app = TestApp(
+      bundle: bundle,
+      signedIn: 'alice',
+      signedInOn: const {'B': 'bob'},
+    );
+    await app.pump(tester, location: '/app/todos');
+    await openNext(tester, app);
+    final b = windowsOf(app).byId('B')!;
+    b.drafts.put(
+      '/app/todos/todo-9',
+      const DemoDraft(label: 'r3 gamma', values: 'draft'),
+    );
+    await app.settle(tester);
+
+    await tester.tap(inWindow('B', find.byTooltip('Close Device B')));
+    await app.settle(tester);
+    expect(find.text('Close Device B?'), findsOneWidget);
+    expect(find.textContaining('“r3 gamma”'), findsOneWidget);
+    expect(app.location.path, '/app/devices/B/close');
+    await tester.tap(find.text('Keep it open'));
+    await app.settle(tester);
+    await tester.pump(const Duration(seconds: 1));
+    expect(idsOf(app), ['A', 'B']);
+    expect(b.drafts.isDirty('/app/todos/todo-9'), isTrue);
+
+    // The devices menu asks the same.
+    unawaited(DemoWindowsView.closeDevice(app.coordinator, b));
+    await app.settle(tester);
+    expect(find.text('Close Device B?'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Close Device B'));
+    await app.settle(tester);
+    await tester.pump(const Duration(seconds: 1));
+    expect(idsOf(app), ['A']);
+
+    await app.close(tester);
+  });
+
+  testWidgets('a window without unsaved edits closes at once', (tester) async {
+    final app = TestApp(
+      bundle: bundle,
+      signedIn: 'alice',
+      signedInOn: const {'B': 'bob'},
+    );
+    await app.pump(tester, location: '/app/todos');
+    await openNext(tester, app);
+
+    await tester.tap(inWindow('B', find.byTooltip('Close Device B')));
+    await app.settle(tester);
+    expect(find.text('Close Device B?'), findsNothing);
+    expect(idsOf(app), ['A']);
+
+    await app.close(tester);
+  });
+
+  // The multi-window round's leftover 3: back to an entry of a closed
+  // device opened it again without a word.
+  testWidgets("back to a page that had a closed device's window opens it "
+      'again — an undo of the close — and says so', (tester) async {
+    final app = TestApp(
+      bundle: bundle,
+      signedIn: 'alice',
+      signedInOn: const {'B': 'bob'},
+    );
+    await app.pump(tester, location: '/app/todos');
+    await openNext(tester, app);
+    final entryWithB = app.location;
+    expect(entryWithB.queryParameters['devices'], 'A');
+    await TestApp.drive(
+      tester,
+      windowsOf(app).close(windowsOf(app).byId('B')!),
+    );
+    await app.settle(tester);
+    expect(idsOf(app), ['A']);
+
+    final said = <Message>[];
+    final listening = MessageSink.stream.listen(said.add);
+    addTearDown(listening.cancel);
+    // The browser's back to the entry that had B.
+    await TestApp.drive(
+      tester,
+      app.coordinator.routerDelegate.setNewRoutePath(entryWithB),
+    );
+    await app.settle(tester);
+
+    expect(idsOf(app), ['A', 'B']);
+    expect(said.whereType<WindowReopenedMessage>().map((m) => m.localized), [
+      'Device B opened again',
+    ]);
+
+    // A device opened by hand is no surprise: nothing is said.
+    said.clear();
+    await TestApp.drive(
+      tester,
+      windowsOf(app).close(windowsOf(app).byId('B')!),
+    );
+    await openNext(tester, app);
+    expect(said.whereType<WindowReopenedMessage>(), isEmpty);
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  testWidgets('after a refresh, a window the reader was not in comes back at '
+      'the tab it was on — its first only when it had none', (tester) async {
+    TestApp app() => TestApp(
+      bundle: bundle,
+      device: const Device('B'),
+      signedIn: 'alice',
+      signedInOn: const {'A': 'bob', 'C': 'carol'},
+    );
+    const url = '/app/todos?device=B&devices=A,C';
+    final before = app();
+    await before.pump(tester, location: url);
+    // A goes to its notes, in place: the reader stays in B.
+    await TestApp.drive(
+      tester,
+      windowsOf(before).byId('A')!.tabs.navigate(NotesTab()),
+    );
+    await before.settle(tester);
+    expect(windowsOf(before).focused.id, 'B');
+    await before.close(tester);
+
+    // The refresh: the same URL, the page's memory of each window's tab.
+    final after = app();
+    await after.pump(tester, location: url);
+    expect(windowsOf(after).focused.id, 'B');
+    expect(windowsOf(after).byId('A')!.tabs.activeRoute, NotesTab());
+    expect(inWindow('A', find.byType(NotesView)), findsOneWidget);
+    expect(windowsOf(after).byId('C')!.tabs.activeRoute, TodosTab());
+    expect(after.location.toString(), url);
+    expect(tester.takeException(), isNull);
+
+    await after.close(tester);
   });
 }

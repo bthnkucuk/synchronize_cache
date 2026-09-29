@@ -20,9 +20,9 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 /// `/app/user`: who is signed in on this device, and the way to somebody
-/// else — a sheet over the demo's window, opened by the user pill of its
-/// title bar (ire's sheets as routes; Material's popup menu does not fit
-/// the design).
+/// else — a sheet over the demo's window: the user pill's menu on a phone
+/// (on a tablet or a desktop the pill opens the same entries next to
+/// itself, [menu]), and the URL that names them anywhere.
 ///
 /// It offers the other users by name — the demo's and whoever signed in on
 /// this device before — "Another user…" (a sheet of its own), "Sign out",
@@ -45,6 +45,73 @@ final class UserSheetRoute extends AppRoute
 
   @override
   Uri toUri() => appLocation(DemoRouteId.user);
+
+  /// Opens the sheet over the window the reader is in — the user pill's
+  /// menu on a phone. (Not in a navigation transaction: a push completes
+  /// when its route is closed, and a transaction that waited for it would
+  /// hold every navigation after it.)
+  static Future<void> open(AppCoordinator coordinator) =>
+      coordinator.push(UserSheetRoute());
+
+  /// The users of [window]'s device as the pill's menu has them — the
+  /// entries of the sheet, in its order: the signed-in user marked, the
+  /// others to switch to, "Another user…", "Sign out" and "Forget …". A
+  /// pick has closed the menu already; what it opens is a route over the
+  /// window the reader is in — [window], whose pill they tapped.
+  static List<AppMenuEntry> menu(
+    AppCoordinator coordinator,
+    DemoWindow window,
+  ) {
+    final state = window.session.value;
+    final userId = state.userId ?? state.opening ?? '';
+    return [
+      AppMenuHeading('Users on ${window.device.label}'),
+      AppMenuItem(
+        label: userId,
+        icon: LucideIcons.userRoundCheck,
+        selected: true,
+        hint: 'signed in',
+        // Already the one on screen: the pick only closes the menu.
+        onSelected: () {},
+      ),
+      for (final user in othersOf(state))
+        AppMenuItem(
+          label: user,
+          icon: LucideIcons.arrowLeftRight,
+          hint: state.knownUsers.contains(user) ? 'data here' : 'new here',
+          onSelected: () => unawaited(window.session.signIn(user)),
+        ),
+      const AppMenuDivider(),
+      AppMenuItem(
+        label: 'Another user…',
+        icon: LucideIcons.userRoundPlus,
+        onSelected: () => unawaited(coordinator.push(AnotherUserSheetRoute())),
+      ),
+      const AppMenuDivider(),
+      AppMenuItem(
+        label: 'Sign out',
+        icon: LucideIcons.logOut,
+        onSelected: () => unawaited(window.session.signOut()),
+      ),
+      AppMenuItem(
+        label: 'Forget $userId…',
+        icon: LucideIcons.userRoundX,
+        destructive: true,
+        onSelected: () =>
+            unawaited(coordinator.push(ForgetUserDialogRoute(userId: userId))),
+      ),
+    ];
+  }
+
+  /// The users [state]'s device can switch to: whoever signed in on it
+  /// before, and the demo's own — but the one signed in.
+  static List<String> othersOf(SessionState state) {
+    final userId = state.userId ?? state.opening ?? '';
+    return [
+      for (final user in {...state.knownUsers, ...demoUsers})
+        if (user != userId) user,
+    ];
+  }
 
   /// Closes the sheet, then signs [user] in on [window]'s device: the
   /// window is built again for them.
@@ -95,10 +162,7 @@ final class UserSheetView extends StatelessWidget {
       bloc: window.session,
       builder: (context, state) {
         final userId = state.userId ?? state.opening ?? '';
-        final others = [
-          for (final user in {...state.knownUsers, ...demoUsers})
-            if (user != userId) user,
-        ];
+        final others = UserSheetRoute.othersOf(state);
         final coordinator = DI.coordinator;
         return AppSheetLayout(
           title: 'Signed in as $userId',

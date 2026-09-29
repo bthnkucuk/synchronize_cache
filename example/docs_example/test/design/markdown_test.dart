@@ -80,6 +80,68 @@ void main() {
     }
   }
 
+  // QA 2026-09-28 F1 / UI-4: the source's soft line breaks were drawn as
+  // hard ones — ragged half-lines on 14 of the 17 pages.
+  for (final size in [const Size(375, 812), desktop]) {
+    testWidgets('a paragraph and a list item wrapped in the source flow to '
+        'the column at ${size.width.toInt()} wide; a hard break and code '
+        'keep their lines', (tester) async {
+      const source =
+          'A **case** is one feature you can do in the demo and\n'
+          'explained by the sync log: the device that\n'
+          'wrote it, and when.\n'
+          '\n'
+          '- the engine\'s cursor moves on\n'
+          '  with every page it stores.\n'
+          '\n'
+          'Two spaces end this line  \n'
+          'on purpose.\n'
+          '\n'
+          '```\n'
+          'first line\n'
+          'second line\n'
+          '```\n';
+      await pumpDesign(
+        tester,
+        Builder(
+          builder: (context) => MarkdownBlock(
+            data: source,
+            config: AppMarkdownStyle.of(context),
+            generator: AppMarkdownStyle.generator(),
+          ),
+        ),
+        size: size,
+        scroll: true,
+      );
+      await tester.pumpAndSettle();
+
+      final texts = [
+        for (final text in tester.widgetList<RichText>(find.byType(RichText)))
+          text.text.toPlainText(),
+      ];
+      final paragraph = texts.firstWhere((text) => text.contains('A case'));
+      expect(paragraph, isNot(contains('\n')));
+      expect(
+        paragraph,
+        contains(
+          'in the demo and explained by the sync log: the device that '
+          'wrote it',
+        ),
+      );
+      final item = texts.firstWhere((text) => text.contains('cursor'));
+      expect(item, contains('moves on with every page'));
+      // A hard break is still one.
+      final broken = texts.firstWhere((text) => text.contains('Two spaces'));
+      expect(broken, contains('\n'));
+      // Code keeps its lines.
+      expect(
+        tester.widget<AppCodeBlock>(find.byType(AppCodeBlock)).code,
+        contains('first line\nsecond line'),
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('fenced code becomes a code block with its language', (
     tester,
   ) async {

@@ -11,6 +11,7 @@ import 'package:docs_example/features/sync/cubit/network_switch.dart';
 import 'package:docs_example/features/sync/cubit/remote_changes.dart';
 import 'package:docs_example/features/sync/cubit/sync_log.dart';
 import 'package:docs_example/features/sync/cubit/sync_service.dart';
+import 'package:docs_example/features/sync/data/sync_leadership.dart';
 import 'package:docs_example/features/sync/data/sync_settings.dart';
 import 'package:docs_example/features/sync_log/cubit/sync_run_log.dart';
 import 'package:docs_example/features/sync_log/data/sync_run_store.dart';
@@ -58,6 +59,7 @@ final class SessionSync {
     this.liveUpdates = true,
     WebSocketChannel Function(Uri url)? connectLiveFeed,
     this.device,
+    SyncLeadership? leadership,
   }) : todoTable = todoSyncTable(_db),
        noteTable = noteSyncTable(_db),
        caseTables = caseSyncTables(_db) {
@@ -87,6 +89,7 @@ final class SessionSync {
       onFact: (fact) {
         runs.recordWire(fact);
         remoteChanges.record(fact);
+        tellFeed(fact, service.live);
       },
     );
     conflicts = ConflictHandler(log: log);
@@ -95,6 +98,7 @@ final class SessionSync {
       backendUrl: backendUrl,
       token: credentials.authorization,
       refreshToken: credentials.renewedAuthorization,
+      renewToken: credentials.renewAfterRejecting,
       todoTable: todoTable,
       noteTable: noteTable,
       conflicts: conflicts,
@@ -103,13 +107,16 @@ final class SessionSync {
       network: network,
       settings: settings,
       userId: userId,
+      device: device,
       liveUpdates: liveUpdates,
       connectLiveFeed: connectLiveFeed,
       extraTables: caseTables,
       extraConflictConfigs: caseConflictConfigs,
+      leadership: leadership,
     );
     runs
       ..follow(service.events)
+      ..followCalls(service.calls)
       ..followLines(log);
     itemStates = ItemSyncStateStore(
       db: _db,
@@ -119,6 +126,20 @@ final class SessionSync {
       conflicts: conflicts,
       events: service.events,
     );
+  }
+
+  /// Tells the live feed of a write of this device the server took
+  /// ([fact]): its `changed` frame comes back to this device too, and must
+  /// wake nothing (QA 2026-09-28 F11).
+  static void tellFeed(WireFact fact, LiveUpdates live) {
+    if (fact case PushFact(status: final status?)
+        when status >= 200 && status < 300) {
+      live.noteOwnWrite(
+        fact.kind,
+        fact.entityId,
+        version: DateTime.tryParse('${fact.response?['updated_at']}'),
+      );
+    }
   }
 
   final AppDatabase _db;

@@ -279,6 +279,86 @@ void main() {
     }
   });
 
+  testWidgets('a bar of the sections takes a group as one entry — a sixth '
+      'section of the group keeps it at four — selected while one of its '
+      'items is, with their counts', (tester) async {
+    const sections = [
+      AppSidebarSection(
+        items: [
+          AppSidebarItem(id: 'todos', label: 'Todos', icon: LucideIcons.list),
+          AppSidebarItem(id: 'notes', label: 'Notes', icon: LucideIcons.file),
+          AppSidebarItem(
+            id: 'search',
+            label: 'Search',
+            icon: LucideIcons.search,
+          ),
+        ],
+      ),
+      AppSidebarSection(
+        title: 'Look inside',
+        barEntry: AppSidebarItem(
+          id: 'inside',
+          label: 'Look inside',
+          icon: LucideIcons.telescope,
+        ),
+        items: [
+          AppSidebarItem(
+            id: 'lab',
+            label: 'Lab',
+            icon: LucideIcons.flaskConical,
+          ),
+          AppSidebarItem(
+            id: 'log',
+            label: 'Sync log',
+            icon: LucideIcons.history,
+            badges: [AppSidebarBadge(kind: AppStatusKind.retrying, count: 2)],
+          ),
+          AppSidebarItem(
+            id: 'tables',
+            label: 'Tables',
+            icon: LucideIcons.table,
+            badges: [AppSidebarBadge(kind: AppStatusKind.retrying, count: 1)],
+          ),
+        ],
+      ),
+    ];
+    final picked = <String>[];
+    await pumpDesign(
+      tester,
+      Align(
+        alignment: Alignment.bottomCenter,
+        child: AppWindowBottomBar.ofSections(
+          sections: sections,
+          selectedId: 'tables',
+          onSelected: picked.add,
+        ),
+      ),
+      size: narrowPhone,
+    );
+    expect(tester.takeException(), isNull);
+    final bar = tester.widget<AppWindowBottomBar>(
+      find.byType(AppWindowBottomBar),
+    );
+    expect(
+      [for (final item in bar.items) item.label],
+      ['Todos', 'Notes', 'Search', 'Look inside'],
+    );
+    expect(bar.selectedId, 'inside');
+    expect(find.text('Lab'), findsNothing);
+    // The group's counts, on its entry: 3 waiting to retry.
+    expect(
+      tester.getSemantics(find.text('Look inside')),
+      isSemantics(
+        isSelected: true,
+        isButton: true,
+        value: '3 waiting to retry',
+      ),
+    );
+    await tester.tap(find.text('Look inside'));
+    await tester.pump();
+    expect(picked, ['inside']);
+  });
+
   test('a badge says its count in words', () {
     expect(
       const AppSidebarBadge.pending(1204).description,

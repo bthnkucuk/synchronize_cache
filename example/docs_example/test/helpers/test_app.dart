@@ -11,6 +11,7 @@ import 'package:docs_example/core/seo/meta_sink.dart';
 import 'package:docs_example/database/database.dart';
 import 'package:docs_example/database/device_database.dart';
 import 'package:docs_example/database/device_search.dart';
+import 'package:docs_example/features/demo/data/window_tab_memory.dart';
 import 'package:docs_example/features/docs/cubit/docs_index.dart';
 import 'package:docs_example/features/docs/data/docs_library.dart';
 import 'package:docs_example/features/docs/data/docs_source.dart';
@@ -171,13 +172,16 @@ final class TestApp {
       id == device.id ? session : sessionsOf[id]!;
 
   /// Pumps the app opened at [location] — the URL a browser would load, or
-  /// reload — on [screen]. [beforeFirstFrame] runs where `bootstrap` starts
-  /// the background work: the services are registered, `runApp` has been
-  /// called, and the app's first frame has not been drawn yet.
+  /// reload — on [screen]. [seed] writes into the signed-in user's
+  /// databases before the app is built — what a refresh finds there.
+  /// [beforeFirstFrame] runs where `bootstrap` starts the background work:
+  /// the services are registered, `runApp` has been called, and the app's
+  /// first frame has not been drawn yet.
   Future<void> pump(
     WidgetTester tester, {
     String location = '/',
     TestScreen screen = TestScreen.desktop,
+    Future<void> Function(Session session)? seed,
     VoidCallback? beforeFirstFrame,
   }) async {
     tester.view
@@ -190,6 +194,9 @@ final class TestApp {
     );
     // Every app opens its first search palette empty.
     SearchRoute.forgetLast();
+    // What the page kept of each window's tab lasts through a refresh — a
+    // second pump of the same test — and not into the next test.
+    addTearDown(WindowTabMemory.clear);
     final query = Uri.parse(location).queryParameters;
     StickyQuery.configure({
       if (query.containsKey('device')) 'device': query['device']!,
@@ -201,6 +208,9 @@ final class TestApp {
       await drive(tester, settings.rememberSignIn(signedIn));
     }
     await drive(tester, session.restore());
+    if (session.value.session case final opened? when seed != null) {
+      await drive(tester, seed(opened));
+    }
 
     registerDependencies(
       device: device,

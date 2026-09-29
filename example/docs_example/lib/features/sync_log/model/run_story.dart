@@ -1,4 +1,6 @@
 import 'package:docs_example/design/design.dart' show counted, groupDigits;
+import 'package:docs_example/features/sync/cubit/sync_service.dart'
+    show SyncService;
 import 'package:docs_example/features/sync_log/model/sync_run.dart';
 import 'package:flutter/foundation.dart' show immutable, listEquals;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
@@ -135,19 +137,24 @@ String deviceName(String? device, {required String self}) {
   };
 }
 
-/// What a run is called — what started it.
+/// What a run is called — what started it: the name the sync gave the
+/// call it was made for ("Pull at start", "Get changes", "Live updates
+/// connected"), as the sync panel says it; for a run the engine started by
+/// itself, or one kept from before the names were kept, its trigger.
 String runTitle(SyncRun run) {
-  final title = switch (run.trigger) {
-    SyncTrigger.manual when run.fullResync == FullResyncReason.manual =>
-      'Full resync',
-    SyncTrigger.manual when run.push && run.pull => 'Sync',
-    SyncTrigger.manual when run.push => 'Send now',
-    SyncTrigger.manual => 'Get changes',
-    SyncTrigger.auto => 'Automatic sync',
-    SyncTrigger.enqueue => 'Sent after a change',
-    SyncTrigger.wake => 'Live update',
-    SyncTrigger.retry => 'Retry after a failure',
-  };
+  final title =
+      run.what ??
+      switch (run.trigger) {
+        SyncTrigger.manual when run.fullResync == FullResyncReason.manual =>
+          SyncService.fullResyncRun,
+        SyncTrigger.manual when run.push && run.pull => SyncService.syncRun,
+        SyncTrigger.manual when run.push => SyncService.sendNowRun,
+        SyncTrigger.manual => SyncService.getChangesRun,
+        SyncTrigger.auto => SyncService.autoSyncRun,
+        SyncTrigger.enqueue => 'Sent after a change',
+        SyncTrigger.wake => SyncService.liveUpdateRun,
+        SyncTrigger.retry => 'Retry after a failure',
+      };
   return run.fullResync == FullResyncReason.scheduled
       ? '$title · full resync'
       : title;
@@ -178,16 +185,34 @@ String runCause(SyncRun run) {
     (false, true) => 'pulled what changed',
     (false, false) => 'did nothing',
   };
-  final cause = switch (run.trigger) {
-    SyncTrigger.manual => 'You asked for it',
-    SyncTrigger.auto => 'The automatic sync started it',
-    SyncTrigger.enqueue =>
-      'A change was made here, and "Send right after every change" sent it',
-    SyncTrigger.wake =>
+  final cause = switch (run.what) {
+    SyncService.startRun =>
+      'The app started, and live updates are off: it pulled once, so what '
+          'changed elsewhere meanwhile is here',
+    SyncService.catchUpRun =>
+      'Live updates connected: what may have changed while they were not '
+          'listening is pulled — perhaps nothing',
+    SyncService.unansweredRun =>
+      'Conflicts left without an answer before were asked again',
+    SyncService.liveUpdateRun =>
       'The server said something changed elsewhere (a live update)',
-    SyncTrigger.retry =>
-      'The engine tried again by itself after a send that failed for want '
-          'of a connection',
+    SyncService.autoSyncRun => 'The automatic sync started it',
+    SyncService.syncRun ||
+    SyncService.sendNowRun ||
+    SyncService.getChangesRun ||
+    SyncService.fullResyncRun => 'You asked for it',
+    _ => switch (run.trigger) {
+      SyncTrigger.manual => 'You asked for it',
+      SyncTrigger.auto => 'The automatic sync started it',
+      SyncTrigger.enqueue =>
+        'A change was made here, and "Send right after every change" sent '
+            'what was queued',
+      SyncTrigger.wake =>
+        'The server said something changed elsewhere (a live update)',
+      SyncTrigger.retry =>
+        'The engine tried again by itself after a send that failed for want '
+            'of a connection',
+    },
   };
   final full = switch (run.fullResync) {
     FullResyncReason.manual =>
@@ -204,28 +229,60 @@ String runCounts(SyncRun run) {
   final counts = run.counts;
   return [
     '${counts.sent} sent',
-    counts.deletions == 0
-        ? '${counts.received} received'
-        : '${counts.received} received '
-              '(${counted(counts.deletions, 'deletion')})',
+    switch ((counts.deletions, counts.alreadyGone)) {
+      (0, 0) => '${counts.received} received',
+      (final deletions, 0) =>
+        '${counts.received} received (${counted(deletions, 'deletion')})',
+      (0, final gone) =>
+        '${counts.received} received ($gone deleted before they reached '
+            'this device, or deleted here already)',
+      (final deletions, final gone) =>
+        '${counts.received} received (${counted(deletions, 'deletion')}; '
+            '$gone deleted before they reached this device, or deleted here '
+            'already)',
+    },
     counted(counts.conflicts, 'conflict'),
     if (counts.skipped > 0) '${counts.skipped} skipped',
     counts.errors == 0 ? 'no errors' : counted(counts.errors, 'error'),
   ].join(' · ');
 }
 
-/// The pages a run pulled: `tags: 500 · 500 · 200`; `null` for one page of
-/// each kind or none.
+/// The pages a run pulled: `tags: 50 × 24 · 3` (three or more pages of one
+/// size in a row are counted); `null` for one page of each kind or none —
+/// unless the run failed, when what it stored before the failure is the
+/// story (`tags: 50`).
 String? runPages(SyncRun run) {
   final byKind = <String, List<int>>{};
   for (final page in run.pages) {
+    if (run.failed && page.rows == 0) continue;
     (byKind[page.kind] ??= []).add(page.rows);
   }
-  if (byKind.values.every((pages) => pages.length < 2)) return null;
+  if (byKind.isEmpty) return null;
+  if (!run.failed && byKind.values.every((pages) => pages.length < 2)) {
+    return null;
+  }
   return [
     for (final MapEntry(key: kind, value: pages) in byKind.entries)
-      '$kind: ${pages.map(groupDigits).join(' · ')}',
+      '$kind: ${_pageSizes(pages)}',
   ].join('; ');
+}
+
+/// `50 × 24 · 3`, `50 · 50 · 23`.
+String _pageSizes(List<int> pages) {
+  final parts = <String>[];
+  for (var start = 0; start < pages.length;) {
+    var end = start;
+    while (end + 1 < pages.length && pages[end + 1] == pages[start]) {
+      end++;
+    }
+    final size = groupDigits(pages[start]);
+    final count = end - start + 1;
+    parts.add(
+      count >= 3 ? '$size × $count' : List.filled(count, size).join(' · '),
+    );
+    start = end + 1;
+  }
+  return parts.join(' · ');
 }
 
 /// How long [run] took, in words: `240 ms`, `6.1 s`.
@@ -318,6 +375,15 @@ String showValue(Object? value) {
 
 final _isoDate = RegExp(r'^\d{4}-\d{2}-\d{2}T');
 
+/// Whether [row], a row as this device had it, was deleted here already —
+/// a tombstone of the server's, or one of this device's own that waits to
+/// be sent.
+bool _deletedIn(Map<String, Object?> row) =>
+    row['deleted_at'] != null ||
+    row['deletedAt'] != null ||
+    row['deleted_at_local'] != null ||
+    row['deletedAtLocal'] != null;
+
 /// The story of [op], a record of [run].
 OperationStory storyOf(SyncRunOperation op, SyncRun run) =>
     switch (op.direction) {
@@ -358,6 +424,39 @@ OperationStory _pullStory(SyncRunOperation op, SyncRun run) {
 
   final pulled = op.pulled ?? const {};
   final before = op.before;
+  // A tombstone of a row this device had deleted already, or never had —
+  // a full resync reads every row again, deletes included: no news, and
+  // not told as a delete that just arrived (QA 2026-09-28 F9).
+  if (op.tombstone && (before == null || _deletedIn(before))) {
+    return OperationStory(
+      headline: before == null
+          ? 'Deleted before it reached this device'
+          : 'Already deleted here',
+      verdict: 'Same',
+      mood: StoryMood.quiet,
+      from: who,
+      sentences: [
+        before == null
+            ? '${_capital(who)} deleted this $noun before this device ever '
+                  'had it. The pull brought its tombstone anyway; there was '
+                  'nothing here to remove.'
+            : 'This device had deleted this $noun already; the pull brought '
+                  'its tombstone again — a full resync reads every row, '
+                  'deletes too. Nothing changes here.',
+        ?queued,
+      ],
+      fields: [
+        FieldStory(
+          name: 'deleted',
+          here: before == null ? null : 'yes',
+          server: 'yes',
+          result: 'yes',
+          winner: before == null ? FieldWinner.arrived : FieldWinner.same,
+          why: before == null ? 'never here' : 'deleted on both sides',
+        ),
+      ],
+    );
+  }
   if (op.tombstone) {
     return OperationStory(
       headline: 'Deleted by $who',
@@ -368,7 +467,6 @@ OperationStory _pullStory(SyncRunOperation op, SyncRun run) {
         '${_capital(who)} deleted this $noun. The pull brought its '
             'tombstone — a pull that simply left it out would say nothing — '
             'so it disappears from this device too.',
-        if (before == null) 'This device never had it.',
         ?queued,
       ],
       fields: [

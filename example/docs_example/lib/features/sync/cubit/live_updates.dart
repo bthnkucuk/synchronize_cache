@@ -23,8 +23,13 @@ enum LiveUpdatesState {
   /// second.
   connected,
 
-  /// The socket dropped, or the server refused it; a retry is scheduled.
+  /// The socket dropped; a retry is scheduled.
   reconnecting,
+
+  /// The server refused the sign-in (`4401`): the token expired, or the
+  /// server forgot it. The session signs in again and the feed reconnects
+  /// at once; until then other devices' changes arrive at the next sync.
+  refused,
 }
 
 /// Where the live feed stands, for the sync panel.
@@ -54,6 +59,8 @@ final class LiveUpdatesStatus {
       'Live updates: on — connected'
           '${clients == null || clients! < 2 ? '' : ', $clients apps online'}',
     LiveUpdatesState.reconnecting => 'Live updates: on — reconnecting…',
+    LiveUpdatesState.refused =>
+      'Live updates: off for now — the sign-in expired; signing in again…',
   };
 
   @override
@@ -94,9 +101,17 @@ final class LiveUpdatesStatus {
 /// since a browser's WebSocket carries no headers), and the backend puts
 /// the app in its user's room. Its `hello` counts that user's apps, and its
 /// frames are that user's changes; a frame that names somebody else is
-/// dropped all the same. A token the backend does not know is refused
-/// (close code 4401): the listener tries again with backoff, asking for the
-/// token each time — renewed meanwhile by the sync's next request.
+/// dropped all the same.
+///
+/// A token the backend does not know is refused (close code 4401): an
+/// expired sign-in, not a network blip (QA 2026-09-28 F4). The feed signs
+/// in again at once — [renewToken], the session's `credentials.renew` — and
+/// reconnects with the new token, rather than retrying the stale one with
+/// backoff until some request of the sync happens to renew it (23 refusals
+/// in 11 minutes, silently, with automatic sync off). Until it is back the
+/// status says so ([LiveUpdatesState.refused]). One renewal per refusal: a
+/// server that refuses the renewed token too is left to the listener's
+/// backoff.
 final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
   /// [onChanged] pulls a kind the server said changed — and, after a
   /// (re)connect, every one of [kinds]. [token] signs the socket in: the
@@ -108,11 +123,16 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
     required this.kinds,
     required this._onChanged,
     required this._log,
+    Future<void> Function(String kind)? onCatchUp,
     this.userId,
+    this.device,
     Future<String?> Function()? token,
+    this.renewToken,
     WebSocketChannel Function(Uri url)? connect,
     this.debounce = const Duration(milliseconds: 300),
+    this.heldAfter = const Duration(seconds: 5),
   }) : _connect = connect ?? openLiveFeedSocket,
+       _onCatchUp = onCatchUp ?? _onChanged,
        super(
          initialState: const LiveUpdatesStatus(),
          options: const SignalOptions(name: 'LiveUpdates'),
@@ -124,7 +144,7 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
       // the next one carries.
       authProvider: token == null
           ? null
-          : () async => switch (await token()) {
+          : () async => switch (_handedOut = await token()) {
               final token? when token.isNotEmpty => WebSocketAuth(
                 query: {'token': token},
                 headers: {'Authorization': 'Bearer $token'},
@@ -139,12 +159,47 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
       catchUp: _catchUp,
       debounce: debounce,
       reconnectionDelay: const Duration(seconds: 1),
-      reconnectionDelayMax: const Duration(seconds: 30),
+      reconnectionDelayMax: _backoffMax,
       logger: (message) => log(LogTopic.sync, message, level: LogLevel.debug),
-      onError: (error, _, [_]) =>
-          _log.add('Live updates: $error', level: SyncLogLevel.warning),
+      onError: (error, _, [_]) => _log.add(
+        error is WakeRefusedException
+            ? 'Live updates: the server refused the sign-in ($error)'
+            : 'Live updates: $error',
+        level: SyncLogLevel.warning,
+      ),
+      // Refused (4401 — an expired sign-in): the listener asks for a new
+      // token through this, and connects again as soon as it returns, with
+      // the token as it is then.
+      onRefused: (_) async {
+        await _renewAfterRefusal();
+      },
     );
   }
+
+  /// Signs the user in again after the feed was refused, and says whether
+  /// there is a token to try — `credentials.renewAfterRejecting`: given the
+  /// token the refused handshake carried, it renews only when that one is
+  /// still the session's (the sync's own requests may have renewed it
+  /// already). `null`: nothing renews; the listener retries with backoff.
+  final Future<bool> Function(String? rejected)? renewToken;
+
+  /// How long a connection has to hold before a later refusal may renew
+  /// the token again: a server that accepts the handshake and then refuses
+  /// the renewed token as well must not be renewed in a loop.
+  final Duration heldAfter;
+
+  /// The longest the listener waits between two attempts.
+  static const _backoffMax = Duration(seconds: 30);
+
+  /// The token the last handshake carried.
+  String? _handedOut;
+
+  /// When the token was last renewed after a refusal, and whether a
+  /// connection has held since.
+  DateTime? _renewedAt;
+  bool _heldSinceRenewal = false;
+  bool _renewing = false;
+  Timer? _holding;
 
   /// `http://host` → `ws://host/ws`, `https` → `wss`.
   static Uri feedUrl(Uri backendUrl) => backendUrl.replace(
@@ -157,6 +212,10 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
   /// user's pull anyway. `null` follows every frame.
   final String? userId;
 
+  /// This device (`X-Device-Id`): a `changed` frame that names it as the
+  /// writer is this device's own change — should the backend say so.
+  final String? device;
+
   /// What a (re)connect pulls: everything may have changed meanwhile.
   final Set<String> kinds;
 
@@ -166,6 +225,10 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
   final Duration debounce;
 
   final Future<void> Function(String kind) _onChanged;
+
+  /// The pull of a kind after (re)connecting — [_onChanged] unless told
+  /// otherwise: the sync names it apart ("Live updates connected").
+  final Future<void> Function(String kind) _onCatchUp;
   final SyncLog _log;
   final WebSocketChannel Function(Uri url) _connect;
 
@@ -180,6 +243,51 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
   /// each kind on its own: a pull that waits (for a todo's conflict to be
   /// answered) holds up the pulls of its kind, never another kind's.
   final Map<String, Future<void>> _pulls = {};
+
+  /// The writes of this device the server accepted lately, by kind and id:
+  /// the version the server stored (`updated_at` of its answer), or `null`
+  /// for a delete, which is answered with nothing — and when each was
+  /// accepted.
+  final Map<(String, String), ({DateTime? version, DateTime at})> _ownWrites =
+      {};
+
+  /// The `changed` frames heard since each kind's last pull: the record
+  /// and its version.
+  final Map<String, List<({String? id, DateTime? at})>> _heard = {};
+
+  /// How long a write of this device is remembered, to know its frame.
+  static const _ownWindow = Duration(seconds: 30);
+
+  /// How long after a delete of this device its frame is taken for its
+  /// own: a delete's answer carries no version to compare.
+  static const _ownDeleteWindow = Duration(seconds: 10);
+
+  /// Notes a write of this device that the server accepted — [version] is
+  /// the stored record's `updated_at`, `null` for a delete — so that the
+  /// `changed` frame it causes wakes nothing: the server sends it to the
+  /// writer too (QA 2026-09-28 F11: every push cost a pull of its own row
+  /// and a "Live update — 1 received" run told as a change "elsewhere").
+  void noteOwnWrite(String kind, String id, {DateTime? version}) {
+    final now = DateTime.now();
+    _ownWrites
+      ..removeWhere((_, write) => now.difference(write.at) > _ownWindow)
+      ..[(kind, id)] = (version: version, at: now);
+  }
+
+  /// Whether a frame about [id] of [kind] at [at] is this device's own
+  /// write coming back: its version, or an older one; for a delete, one
+  /// made a moment ago.
+  bool _isOwn(String kind, ({String? id, DateTime? at}) frame) {
+    final id = frame.id;
+    if (id == null) return false;
+    final own = _ownWrites[(kind, id)];
+    if (own == null) return false;
+    final version = own.version;
+    final at = frame.at;
+    if (version != null && at != null) return !at.isAfter(version);
+    return version == null &&
+        DateTime.now().difference(own.at) < _ownDeleteWindow;
+  }
 
   /// How the connection stands — the app bar's status reads it.
   ValueListenable<WakeLinkStatus> get link => _listener.status;
@@ -211,9 +319,56 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
 
   Future<void> _stop() async {
     _listener.status.removeListener(_linkChanged);
+    _holding?.cancel();
+    _holding = null;
     await _listener.dispose();
     unawaited(_frames?.cancel());
     _frames = null;
+  }
+
+  /// The server refused the feed's sign-in: sign in again — once per
+  /// refusal streak — and say whether the feed may connect with the new
+  /// token now. The sync log says what happened.
+  Future<bool> _renewAfterRefusal() async {
+    final renew = renewToken;
+    if (renew == null || _renewing || isClosed || !enabled) return false;
+    final renewedAt = _renewedAt;
+    if (renewedAt != null &&
+        !_heldSinceRenewal &&
+        DateTime.now().difference(renewedAt) < _backoffMax) {
+      _log.add(
+        'Live updates: refused again right after signing in again — the '
+        'next try is the listener\'s own',
+        level: SyncLogLevel.warning,
+      );
+      return false;
+    }
+    _renewing = true;
+    try {
+      _log.add(
+        'Live updates: the sign-in expired — signing in again',
+        level: SyncLogLevel.warning,
+      );
+      final renewed = await renew(_handedOut);
+      _renewedAt = DateTime.now();
+      _heldSinceRenewal = false;
+      if (!renewed) {
+        _log.add(
+          'Live updates: could not sign in again — the listener tries '
+          'later',
+          level: SyncLogLevel.warning,
+        );
+      }
+      return renewed && enabled && !isClosed;
+    } on Object catch (error) {
+      _log.add(
+        'Live updates: signing in again failed: $error',
+        level: SyncLogLevel.warning,
+      );
+      return false;
+    } finally {
+      _renewing = false;
+    }
   }
 
   /// `hello` says how many apps are listening, this one included.
@@ -226,7 +381,10 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
     _emitStatus(value.copyWith(clients: count));
   }
 
-  /// `changed` wakes its kind — unless it is another user's record.
+  /// `changed` wakes its kind — unless it is another user's record, or a
+  /// frame that names this device as its writer. Whether it was this
+  /// device's own write is known for sure only once the push's answer is
+  /// in, which may come after the frame: the pull decides ([_pull]).
   WakeMessage? _readChange(Object? message) {
     final frame = _decode(message);
     if (frame == null || frame['type'] != 'changed') return null;
@@ -236,7 +394,18 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
     // everybody's business.
     final owner = frame['userId'];
     if (userId != null && owner is String && owner != userId) return null;
-    _log.add('Woken by the server: $kind changed elsewhere', verbose: true);
+    final writer = frame['device'];
+    if (device != null && writer is String && writer == device) {
+      _log.add('Woken by this device\'s own change of $kind', verbose: true);
+      return null;
+    }
+    final id = frame['id'];
+    final at = frame['at'];
+    (_heard[kind] ??= []).add((
+      id: id is String ? id : null,
+      at: at is String ? DateTime.tryParse(at) : null,
+    ));
+    _log.add('Woken by the server: $kind changed', verbose: true);
     return WakeMessage(kind);
   }
 
@@ -254,6 +423,16 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
       _pulls[kind] = (_pulls[kind] ?? Future.value()).then((_) => pull());
 
   Future<void> _pull(String kind) async {
+    // Every frame since the last pull was this device's own write coming
+    // back: nothing changed elsewhere, nothing to pull.
+    final heard = _heard.remove(kind) ?? const [];
+    if (heard.isNotEmpty && heard.every((frame) => _isOwn(kind, frame))) {
+      _log.add(
+        'Woken by this device\'s own change of $kind: nothing to pull',
+        verbose: true,
+      );
+      return;
+    }
     try {
       await _onChanged(kind);
     } on Object catch (error) {
@@ -275,7 +454,7 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
       unawaited(
         _oneAtATime(kind, () async {
           try {
-            await _onChanged(kind);
+            await _onCatchUp(kind);
           } on Object catch (error) {
             _log.add(
               'Catching up after a reconnect failed: $error',
@@ -290,23 +469,27 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
   void _linkChanged() {
     final status = _listener.status.value;
     final retryIn = status.retryIn;
-    if (retryIn != null) {
+    if (retryIn != null && status.state != WakeLinkState.unauthorized) {
       _log.add(
         'Live updates lost (${status.reason}); retrying in '
         '${retryIn.inSeconds}s',
         level: SyncLogLevel.warning,
       );
     }
+    // A connection that holds lets a later refusal renew the token again.
+    _holding?.cancel();
+    _holding = status.state == WakeLinkState.connected
+        ? Timer(heldAfter, () => _heldSinceRenewal = true)
+        : null;
     _emitStatus(
       value.copyWith(
         state: switch (status.state) {
           WakeLinkState.off => LiveUpdatesState.off,
           WakeLinkState.connecting => LiveUpdatesState.connecting,
           WakeLinkState.connected => LiveUpdatesState.connected,
-          // Refused — a token the backend does not know any more: the
-          // listener tries again, with the token as it is then.
-          WakeLinkState.reconnecting ||
-          WakeLinkState.unauthorized => LiveUpdatesState.reconnecting,
+          WakeLinkState.reconnecting => LiveUpdatesState.reconnecting,
+          // A token the backend does not know any more: signing in again.
+          WakeLinkState.unauthorized => LiveUpdatesState.refused,
         },
       ),
     );

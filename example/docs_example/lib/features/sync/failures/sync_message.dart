@@ -65,3 +65,17 @@ final class SyncFailedMessage extends SyncMessage {
         code: 'sync-failed',
       );
 }
+
+/// A button that sends, pressed in a tab that follows: the tab of this
+/// device that runs the sync was asked to run it ([what]: `Send now`, …).
+final class SyncAskedMessage extends SyncMessage {
+  new(String what)
+    : super(
+        '$what: asked the tab that runs the sync',
+        detail:
+            'Another tab of this device runs the sync of this user, and asks '
+            'the conflicts there: this one sends nothing itself.',
+        importance: MessageImportance.info,
+        code: 'sync-asked',
+      );
+}

@@ -18,6 +18,7 @@ class AppWindowRowItem {
     required this.label,
     required this.child,
     this.icon = LucideIcons.smartphone,
+    this.attention,
   });
 
   /// Unique in the row; what the row reports when the window is focused.
@@ -27,6 +28,10 @@ class AppWindowRowItem {
   final String label;
   final IconData icon;
   final Widget child;
+
+  /// What waits for the reader in the window — "Needs you" — which the
+  /// switcher marks; `null`: nothing.
+  final String? attention;
 }
 
 /// Several `AppWindow`s side by side on one page — the demo's devices, one
@@ -233,6 +238,7 @@ class _AppWindowRowState extends State<AppWindowRow> {
                     id: item.id,
                     label: item.label,
                     icon: item.icon,
+                    attention: item.attention,
                   ),
               ],
               selectedId: widget.focusedId,
@@ -260,34 +266,42 @@ class _AppWindowRowState extends State<AppWindowRow> {
     return Positioned.fromRect(
       key: ValueKey<String>('app-window-row:${item.id}'),
       rect: rect,
-      child: Offstage(
-        offstage: !shown,
-        child: TickerMode(
-          enabled: shown,
-          child: ExcludeFocus(
-            excluding: !shown,
-            child: _AppWindowRowScope(
-              margin: several
-                  ? const EdgeInsets.only(
-                      right: AppTokens.shadowLg,
-                      bottom: AppTokens.shadowLg,
-                    )
-                  : null,
-              focused: focused || !several,
-              child: Focus(
-                canRequestFocus: false,
-                skipTraversal: true,
-                onFocusChange: (inside) {
-                  if (inside && !focused && _travelling()) {
-                    widget.onFocus?.call(item.id);
-                  }
-                },
-                child: Listener(
-                  behavior: HitTestBehavior.translucent,
-                  onPointerDown: (_) {
-                    if (!focused) widget.onFocus?.call(item.id);
+      // A semantics container per window: a window's navigator lays its
+      // page over a modal barrier, which hides from a screen reader what
+      // was painted before it in the same container — the switcher over
+      // the row, the windows beside it.
+      child: Semantics(
+        container: true,
+        explicitChildNodes: true,
+        child: Offstage(
+          offstage: !shown,
+          child: TickerMode(
+            enabled: shown,
+            child: ExcludeFocus(
+              excluding: !shown,
+              child: _AppWindowRowScope(
+                margin: several
+                    ? const EdgeInsets.only(
+                        right: AppTokens.shadowLg,
+                        bottom: AppTokens.shadowLg,
+                      )
+                    : null,
+                focused: focused || !several,
+                child: Focus(
+                  canRequestFocus: false,
+                  skipTraversal: true,
+                  onFocusChange: (inside) {
+                    if (inside && !focused && _travelling()) {
+                      widget.onFocus?.call(item.id);
+                    }
                   },
-                  child: item.child,
+                  child: Listener(
+                    behavior: HitTestBehavior.translucent,
+                    onPointerDown: (_) {
+                      if (!focused) widget.onFocus?.call(item.id);
+                    },
+                    child: item.child,
+                  ),
                 ),
               ),
             ),
@@ -335,6 +349,7 @@ class AppWindowSwitcherItem {
     required this.id,
     required this.label,
     this.icon = LucideIcons.smartphone,
+    this.attention,
   });
 
   final String id;
@@ -342,6 +357,10 @@ class AppWindowSwitcherItem {
   /// "Device B".
   final String label;
   final IconData icon;
+
+  /// What waits for the reader in that window — "Needs you": a small
+  /// conflict sticker after the name, and said to a screen reader.
+  final String? attention;
 }
 
 /// The windows of an [AppWindowRow] that are not all on screen — a phone
@@ -480,11 +499,12 @@ class _SwitcherDeviceState extends State<_SwitcherDevice> {
         : widget.shown
         ? 'on screen'
         : 'out of sight';
+    final attention = widget.item.attention;
     return Semantics(
       container: true,
       button: true,
       selected: selected,
-      label: '${widget.item.label}, $where',
+      label: [widget.item.label, where, ?attention?.toLowerCase()].join(', '),
       onTap: widget.onTap,
       excludeSemantics: true,
       child: Material(
@@ -545,6 +565,26 @@ class _SwitcherDeviceState extends State<_SwitcherDevice> {
                         style: AppTypography.of(context).chip
                             .copyWith(color: ink),
                       ),
+                      if (attention != null) ...[
+                        const SizedBox(width: AppTokens.spaceXs),
+                        Tooltip(
+                          message: attention,
+                          excludeFromSemantics: true,
+                          child: Container(
+                            key: const ValueKey<String>('app-window-attention'),
+                            padding: const EdgeInsets.all(2),
+                            decoration: AppDecorations.sticker(
+                              colors,
+                              AppTone.conflict,
+                            ),
+                            child: Icon(
+                              LucideIcons.gitMerge,
+                              size: 12,
+                              color: colors.stickerInk,
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),

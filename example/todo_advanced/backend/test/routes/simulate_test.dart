@@ -21,6 +21,7 @@ import '../../routes/simulate/edit_note.dart' as simulate_edit_note;
 import '../../routes/simulate/empty_page.dart' as simulate_empty_page;
 import '../../routes/simulate/fail_attachments.dart'
     as simulate_fail_attachments;
+import '../../routes/simulate/fail_lists.dart' as simulate_fail_lists;
 import '../../routes/simulate/fail_writes.dart' as simulate_fail_writes;
 import '../../routes/simulate/prioritize.dart' as simulate_prioritize;
 import '../../routes/simulate/reminder.dart' as simulate_reminder;
@@ -617,6 +618,91 @@ void main() {
       );
 
       expect((await simulate_empty_page.onRequest(context)).statusCode, 405);
+    });
+  });
+
+  // QA 2026-09-28 F21 / RT-1: a sync pulls every kind at once, so a cut
+  // counted over all of them landed on another kind — and one 503 was
+  // retried away by the transport.
+  group('POST /simulate/fail_lists', () {
+    Future<Response> arm(Map<String, Object?> body) {
+      when(() => context.request).thenReturn(
+        Request.post(
+          Uri.parse('http://localhost/simulate/fail_lists'),
+          body: jsonEncode(body),
+        ),
+      );
+      return simulate_fail_lists.onRequest(context);
+    }
+
+    test('scoped by kind: only that kind counts and fails; the others go '
+        'through and are not counted', () async {
+      final response = await arm({
+        'kind': 'tags',
+        'after': 1,
+        'requests': 2,
+        'status': 503,
+      });
+      expect(response.statusCode, HttpStatus.ok);
+      final body = jsonDecode(await response.body()) as Map<String, dynamic>;
+      expect(body['kind'], 'tags');
+      expect(body['requests'], 2);
+
+      // Every other kind of the same sync: through, uncounted.
+      for (final kind in ['todos', 'notes', 'preferences', 'progress']) {
+        expect(
+          simulationService.takeListFailure(user: 'alice', kind: kind),
+          isNull,
+          reason: kind,
+        );
+      }
+      // The tags' first page, then two failures in a row — as many as the
+      // demo's transport tries — then the rest.
+      expect(
+        [
+          for (var i = 0; i < 4; i++)
+            simulationService.takeListFailure(user: 'alice', kind: 'tags'),
+        ],
+        [null, 503, 503, null],
+      );
+    });
+
+    test('without a kind it counts every list request, as before', () async {
+      await arm({'after': 1, 'requests': 1});
+
+      expect(
+        simulationService.takeListFailure(user: 'alice', kind: 'todos'),
+        isNull,
+      );
+      expect(
+        simulationService.takeListFailure(user: 'alice', kind: 'notes'),
+        503,
+      );
+      expect(
+        simulationService.takeListFailure(user: 'alice', kind: 'tags'),
+        isNull,
+      );
+    });
+
+    test('the armed kind shows in the state', () async {
+      await arm({'kind': 'tags', 'after': 1, 'requests': 2});
+
+      expect(simulationService.armedFor('alice')['fail_lists'], {
+        'after': 1,
+        'requests': 2,
+        'status': 503,
+        'kind': 'tags',
+      });
+    });
+
+    test('rejects an empty kind', () async {
+      final response = await arm({'kind': '', 'requests': 2});
+
+      expect(response.statusCode, HttpStatus.badRequest);
+      expect(
+        simulationService.takeListFailure(user: 'alice', kind: ''),
+        isNull,
+      );
     });
   });
 

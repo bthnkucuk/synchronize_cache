@@ -210,6 +210,23 @@ void main() {
       expect(parsed.toUri(), route.toUri());
     });
 
+    // QA 2026-09-28 F5: /logs/clear dropped the log's filters, and a
+    // refresh on it rebuilt an unfiltered log under the dialog.
+    test("the confirm keeps the log's queries: its URL says them, the log "
+        'beneath it has them', () async {
+      final coordinator = AppCoordinator();
+      addTearDown(coordinator.dispose);
+      const queries = {'levels': 'warning', 'since': '1h'};
+      final route = ClearLogsDialogRoute.over(LogsRoute(queries: queries));
+
+      expect(route.toUri().path, '/logs/clear');
+      expect(route.toUri().queryParameters, queries);
+      expect((route.parent as LogsRoute).queries, queries);
+      final parsed = await coordinator.parseRouteFromUri(route.toUri());
+      expect((parsed! as ClearLogsDialogRoute).queries, queries);
+      expect(parsed.toUri(), route.toUri());
+    });
+
     test('the confirm: /logs/clear, a dialog on the log\'s stack', () async {
       final coordinator = AppCoordinator();
       addTearDown(coordinator.dispose);

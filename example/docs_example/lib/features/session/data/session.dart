@@ -13,6 +13,7 @@ import 'package:docs_example/features/session/data/user_credentials.dart';
 import 'package:docs_example/features/sync/cubit/network_switch.dart';
 import 'package:docs_example/features/sync/data/session_sync.dart';
 import 'package:docs_example/features/sync/data/switchable_client.dart';
+import 'package:docs_example/features/sync/data/sync_leadership.dart';
 import 'package:docs_example/features/sync/data/sync_settings.dart';
 import 'package:docs_example/features/todos/data/todo_repository.dart';
 import 'package:http/http.dart' as http;
@@ -32,6 +33,7 @@ final class SessionEnvironment {
     http.Client? client,
     bool liveUpdates = true,
     WebSocketChannel Function(Uri url)? connectLiveFeed,
+    SyncLeadership Function(String name)? leadership,
   }) {
     final airplane = network ?? NetworkSwitch();
     return SessionEnvironment._(
@@ -48,6 +50,7 @@ final class SessionEnvironment {
       client: client,
       liveUpdates: liveUpdates,
       connectLiveFeed: connectLiveFeed,
+      leadership: leadership,
     );
   }
 
@@ -60,6 +63,7 @@ final class SessionEnvironment {
     required this.client,
     required this.liveUpdates,
     required this.connectLiveFeed,
+    required this.leadership,
   });
 
   final Uri backendUrl;
@@ -86,6 +90,11 @@ final class SessionEnvironment {
 
   /// Opens the feed's WebSocket; `null` for a real one.
   final WebSocketChannel Function(Uri url)? connectLiveFeed;
+
+  /// Which tab of this device runs the sync of a user — named by device and
+  /// user: on the web the tabs of one device share its databases, and one
+  /// of them sends (`acquireSyncLeadership`). `null`: this tab, always.
+  final SyncLeadership Function(String name)? leadership;
 }
 
 /// Everything that belongs to one signed-in user on this device: their
@@ -163,6 +172,9 @@ final class Session {
       liveUpdates: environment.liveUpdates,
       connectLiveFeed: environment.connectLiveFeed,
       device: environment.device.id,
+      leadership: environment.leadership?.call(
+        'docs_example.sync.${environment.device.id}.$userId',
+      ),
     );
     // An attachment is as private as its note, and its download is this
     // device's request: the user's token, and the device's network switch.

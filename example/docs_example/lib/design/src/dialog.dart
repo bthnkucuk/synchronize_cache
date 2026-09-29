@@ -1,5 +1,6 @@
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/focus_return.dart';
+import 'package:docs_example/design/src/focus_trap.dart';
 import 'package:docs_example/design/src/over_page.dart';
 import 'package:flutter/material.dart';
 
@@ -38,9 +39,11 @@ abstract final class AppDialog {
 
 /// A dialog route as a [Page], for a navigator driven by a router: Flutter's
 /// [DialogRoute] over the design's scrim. Build it with [AppDialog.page] —
-/// ire's `DialogPageX`. Once it has closed, the keyboard's focus is back
-/// where it was when it opened ([AppFocusReturn]); while it closes, a toast
-/// waits ([AppOverPage]).
+/// ire's `DialogPageX`. While it is on top it keeps the keyboard — the
+/// focus is in it from its first frame, Tab goes round inside it, Esc
+/// closes it ([AppRouteFocusTrap]); once it has closed, the keyboard's focus
+/// is back where it was when it opened ([AppFocusReturn]); while it closes,
+/// a toast waits ([AppOverPage]).
 class AppDialogPage<T> extends Page<T> {
   const new({
     required this.child,
@@ -64,8 +67,7 @@ class AppDialogPage<T> extends Page<T> {
     barrierDismissible: dismissible,
     barrierColor: AppColors.of(context).scrim,
     barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-    builder: (_) =>
-        dismissible ? child : PopScope<T>(canPop: false, child: child),
+    content: dismissible ? child : PopScope<T>(canPop: false, child: child),
   );
 }
 
@@ -73,10 +75,23 @@ class _AppDialogRoute<T> extends DialogRoute<T>
     with AppFocusReturn<T>, AppOverPage<T> {
   new({
     required super.context,
-    required super.builder,
+    required Widget content,
     super.settings,
     super.barrierDismissible,
     super.barrierColor,
     super.barrierLabel,
-  });
+  }) : super(builder: (_) => content);
+
+  /// The dialog in the focus trap: the keyboard stays in it while it is on
+  /// top ([AppRouteFocusTrap]).
+  @override
+  Widget buildPage(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+  ) => AppRouteFocusTrap(
+    route: this,
+    debugLabel: settings.name ?? 'AppDialog',
+    child: super.buildPage(context, animation, secondaryAnimation),
+  );
 }

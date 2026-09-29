@@ -32,16 +32,17 @@ void main() {
     return app;
   }
 
-  test('it is an item tab of the window in the "Look inside" part: the sync '
-      'log\'s section, closable, for somebody signed in', () {
+  test('it is a pinned section of the window under "Look inside", for '
+      'somebody signed in', () {
     final tab = TablesTab(queries: const {'table': 'labels'});
-    expect(tab, isA<DemoItemTab>());
-    expect(tab.section, DemoSection.syncLog);
+    // A pinned section of "Look inside", like the sync log: no × of its own.
+    expect(tab, isA<DemoTab>());
+    expect(tab, isNot(isA<DemoItemTab>()));
+    expect(tab.section, DemoSection.tables);
     expect(tab.section.group, DemoSectionGroup.inside);
     expect(tab.layout, DemoTabsLayout);
     expect(tab.deeplinkStrategy, DeeplinkStrategy.custom);
     expect(tab, isA<RequiresSignIn>());
-    expect(tab.closeLocation, isNull);
     // One tab, whatever table it is opened at.
     expect(tab.tabId, '/app/tables');
     expect(tab.toUri().toString(), '/app/tables?table=labels');

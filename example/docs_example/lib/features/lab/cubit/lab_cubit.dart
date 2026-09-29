@@ -168,6 +168,22 @@ final class LabCubit extends CubitSignal<LabState> {
     done: 'Disarmed: writes go through again',
   );
 
+  /// Makes the server forget this device's sign-in, and drops the live
+  /// feed, which comes back with the stale token — experiment 2's second
+  /// half: the feed is refused (`4401`), signs in again and is back at once;
+  /// the next send is answered `401`, signs in again and goes.
+  Future<void> expireSignIn() => _act(
+    'Expiring the sign-in',
+    () async {
+      await _actions.forgetToken();
+      _sync.live.dropConnection();
+    },
+    done: 'The server forgot this sign-in',
+    next:
+        'With live updates on, the sync panel says the sign-in expired, then '
+        'connected again; press Send now: signed in again, sent.',
+  );
+
   /// Makes the next request take six seconds — experiment 8.
   Future<void> delayNextRequest() => _act(
     'Arming the slow server',
@@ -197,17 +213,38 @@ final class LabCubit extends CubitSignal<LabState> {
 
   // --- The other device.
 
+  /// The priority another device gives [todo]: one it does not have. The
+  /// first todo is the top of the list — ordered by priority — so it is
+  /// usually P1 already, and "priority 1" changed nothing: the question
+  /// showed no change of the other device's (QA 2026-09-28 F14).
+  static int otherPriority(Todo todo) => todo.priority == 1 ? 3 : 1;
+
+  /// Another device changes [todo]'s priority to [otherPriority].
+  Future<void> _prioritizeElsewhere(Todo todo) =>
+      _actions.editTodoElsewhere(todo.id, priority: otherPriority(todo));
+
   /// Another device changes the first todo's priority — experiment 5.
   Future<void> editFirstTodoElsewhere() async {
     final todo = await _firstTodo();
     if (todo == null) return;
     await _act(
       'Editing the todo elsewhere',
-      () => _actions.editTodoElsewhere(todo.id),
-      done: 'Another device changed the priority of “${todo.title}”',
-      next: 'Edit it here too, and press Send now.',
+      () => _prioritizeElsewhere(todo),
+      done:
+          'Another device set the priority of “${todo.title}” to '
+          'P${otherPriority(todo)}',
+      next: _liveUpdatesOffOr('Edit it here too, and press Send now.'),
     );
   }
+
+  /// What to do next in a conflict experiment — [next] — or, while live
+  /// updates are on, the step before it: they pull the other device's
+  /// change within a second, and the edit here then meets no conflict
+  /// (QA 2026-09-28 F15).
+  String _liveUpdatesOffOr(String next) => _sync.live.enabled
+      ? 'Live updates are on: they pull the change within a second, and no '
+            'conflict follows. Switch them off in the sync panel first.'
+      : next;
 
   /// Another device edits the first note's body — experiment 5.
   Future<void> editFirstNoteElsewhere() async {
@@ -220,7 +257,7 @@ final class LabCubit extends CubitSignal<LabState> {
         body: 'Added by another device at ${_clockTime()}',
       ),
       done: 'Another device changed the body of “${note.title}”',
-      next: 'Change its title here, and press Send now.',
+      next: _liveUpdatesOffOr('Change its title here, and press Send now.'),
     );
   }
 
@@ -260,11 +297,11 @@ final class LabCubit extends CubitSignal<LabState> {
     await _act(
       'Editing elsewhere and deleting here',
       () async {
-        await _actions.editTodoElsewhere(todo.id);
+        await _prioritizeElsewhere(todo);
         await _todos.delete(todo);
       },
       done: 'Edited elsewhere, deleted here',
-      next: 'Press Send now.',
+      next: _liveUpdatesOffOr('Press Send now.'),
     );
   }
 
@@ -307,7 +344,7 @@ final class LabCubit extends CubitSignal<LabState> {
         await _todos.update(todo, title: '${todo.title} (edited here)');
       },
       done: 'Deleted elsewhere, edited here',
-      next: 'Press Send now.',
+      next: _liveUpdatesOffOr('Press Send now.'),
     );
   }
 
@@ -323,7 +360,7 @@ final class LabCubit extends CubitSignal<LabState> {
         await _notes.update(note, title: '${note.title} (edited here)');
       },
       done: 'Deleted elsewhere, edited here',
-      next: 'Press Send now: the note settles it by itself.',
+      next: _liveUpdatesOffOr('Press Send now: the note settles it by itself.'),
     );
   }
 
@@ -335,11 +372,13 @@ final class LabCubit extends CubitSignal<LabState> {
     await _act(
       'Editing on two devices',
       () async {
-        await _actions.editTodoElsewhere(todo.id);
+        await _prioritizeElsewhere(todo);
         await _todos.update(todo, title: '${todo.title} (renamed here)');
       },
-      done: 'The priority changed elsewhere, the title here',
-      next: 'Press Send now.',
+      done:
+          'The priority changed elsewhere (P${otherPriority(todo)}), the '
+          'title here',
+      next: _liveUpdatesOffOr('Press Send now.'),
     );
   }
 
@@ -388,7 +427,7 @@ final class LabCubit extends CubitSignal<LabState> {
         // The push goes after its debounce and waits on the server; then
         // the other device writes, and the server wakes this one.
         await Future<void>.delayed(const Duration(milliseconds: 800));
-        await _actions.editTodoElsewhere(other.id);
+        await _prioritizeElsewhere(other);
       },
       done: '“${other.title}” changed elsewhere while a push was under way',
       next:

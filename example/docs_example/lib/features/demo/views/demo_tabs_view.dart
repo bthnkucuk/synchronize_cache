@@ -5,6 +5,7 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/tabs_path.dart';
+import 'package:docs_example/core/lost_focus_keys.dart';
 import 'package:docs_example/core/message/message.dart';
 import 'package:docs_example/core/message/message_toast.dart';
 import 'package:docs_example/design/design.dart';
@@ -15,16 +16,18 @@ import 'package:docs_example/features/demo/cubit/demo_strip_cubit.dart';
 import 'package:docs_example/features/demo/cubit/demo_window_cubit.dart';
 import 'package:docs_example/features/demo/demo_windows.dart';
 import 'package:docs_example/features/demo/model/demo_section.dart';
+import 'package:docs_example/features/demo/views/close_device_dialog_view.dart';
 import 'package:docs_example/features/demo/views/close_tab_dialog_view.dart';
 import 'package:docs_example/features/demo/views/demo_layout.dart';
 import 'package:docs_example/features/demo/views/demo_windows_view.dart';
+import 'package:docs_example/features/demo/views/look_inside_sheet_view.dart';
+import 'package:docs_example/features/demo/views/new_sheet_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/session/widgets/user_pill.dart';
 import 'package:docs_example/features/shell/site_navigation.dart';
 import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
 import 'package:docs_example/features/sync/widgets/sync_status_pill.dart';
-import 'package:docs_example/features/todos/views/todos_view.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -157,6 +160,17 @@ abstract final class DemoTabs {
     return null;
   }
 
+  /// The section of the tab [window] shows: the one its navigation
+  /// selects.
+  static DemoSection sectionOf(DemoWindow window) {
+    final tabs = window.tabs;
+    if (tabs.stack.isEmpty) return DemoSection.todos;
+    return switch (tabs.activeRoute) {
+      final DemoTab tab => tab.section,
+      _ => DemoSection.todos,
+    };
+  }
+
   /// The pinned tab of [section] in [window].
   static DemoTab pinnedOf(DemoSection section, {DemoWindow? window}) =>
       _in(window).tabs.pinned
@@ -179,6 +193,13 @@ abstract final class DemoTabs {
   static Future<void> closeDevice(DemoWindow window) async {
     final windows = DI.coordinator.module.windows;
     if (windows.all.length < 2) return closeWindow(window: window);
+    // Unsaved edits of its tabs would go with it: it asks first.
+    if (window.drafts.value.isNotEmpty) {
+      await DI.coordinator.push<bool>(
+        CloseDeviceDialogRoute(deviceId: window.id),
+      );
+      return;
+    }
     await windows.close(window);
   }
 }
@@ -223,14 +244,15 @@ Map<ShortcutActivator, VoidCallback> _closeTabShortcuts(
 /// around everything the demo shows there while somebody is signed in.
 ///
 /// - The title bar: the app's name, the device (leading), the signed-in
-///   user — a pill that opens the user sheet — and the sync status
+///   user — a pill that opens the users' menu — and the sync status
 ///   (trailing); "New device" opens the next device's window beside this
 ///   one, maximize fills the viewport (the window's own chrome), close goes
 ///   back to the site — or, with other windows on the page, closes this
 ///   one.
 /// - The tab strip: the sections pinned, then the opened items, closable,
 ///   marked while they hold unsaved edits; the close chord in the ×'s
-///   tooltip ([closeTabHint]).
+///   tooltip ([closeTabHint]); at its end the "+", a menu of what can be
+///   made ([NewSheetRoute.newMenu]).
 /// - The navigation: the sections with the counts waiting on them — a
 ///   sidebar on a tablet or a desktop, a bottom bar on a phone.
 /// - The body: the tabs ([tabs], a [TabsPathView]), built again from
@@ -354,76 +376,113 @@ class DemoWindowFrame extends StatelessWidget {
     final session = this.session;
     final platform = Theme.of(context).platform;
     final windows = DI.coordinator.module.windows;
-    return CallbackShortcuts(
-      bindings: _closeTabShortcuts(platform, window),
-      child: Focus(
-        autofocus: true,
-        child: ListenableBuilder(
-          listenable: windows,
-          builder: (context, _) {
-            final alone = windows.all.length < 2;
-            return AppWindow(
-              title: DemoTabsView.title,
-              logo: const AppLogo.mark(size: AppTokens.iconLg),
-              leading: [
-                AppStamp(window.device.label, icon: LucideIcons.smartphone),
-              ],
-              trailing: [
-                if (session != null) ...[
-                  UserPill(userId: session.userId),
-                  SyncStatusPill(session: session),
+    final closeTab = _closeTabShortcuts(platform, window);
+    return LostFocusKeys(
+      // The close chord while the focus is nowhere — the page lost the
+      // browser's focus: the window the reader is in, while the demo is
+      // on screen, closes its tab.
+      bindings: closeTab,
+      enabled: () =>
+          window.isOpen &&
+          identical(DI.windows.focused, window) &&
+          DI.site.section == AppSection.demo,
+      child: CallbackShortcuts(
+        bindings: closeTab,
+        child: Focus(
+          autofocus: true,
+          child: ListenableBuilder(
+            listenable: windows,
+            builder: (context, _) {
+              final alone = windows.all.length < 2;
+              return AppWindow(
+                title: DemoTabsView.title,
+                logo: const AppLogo.mark(size: AppTokens.iconLg),
+                leading: [
+                  AppStamp(window.device.label, icon: LucideIcons.smartphone),
                 ],
-              ],
-              maximized: chrome.maximized,
-              onMaximizedChanged: window.chrome.setMaximized,
-              onClose: () => unawaited(DemoTabs.closeDevice(window)),
-              closeTooltip: alone
-                  ? 'Back to the site'
-                  : 'Close ${window.device.label}',
-              onNew: windows.full
-                  ? null
-                  : () => unawaited(DemoWindowsView.openNext(DI.coordinator)),
-              newTooltip: DemoWindowsView.newTooltip(windows),
-              tabStrip: session == null
-                  ? null
-                  : BlocSignalBuilder<DemoStripCubit, DemoStripState>(
-                      builder: (context, strip) => AppTabStrip(
-                        tabs: strip.tabs,
-                        activeId: strip.activeId,
-                        onSelect: (id) {
-                          final tab = DemoTabs.byId(id, window: window);
-                          if (tab != null) unawaited(DemoTabs.open(tab));
-                        },
-                        onClose: (id) {
-                          final tab = DemoTabs.byId(id, window: window);
-                          if (tab != null) {
-                            unawaited(DemoTabs.close(tab, window: window));
-                          }
-                        },
-                        shortcutHint: closeTabHint(platform),
-                        semanticLabel: 'Open tabs of the demo',
-                        actions: const [
-                          IconButton(
-                            tooltip: 'New todo',
-                            onPressed: TodosView.newTodo,
-                            icon: Icon(LucideIcons.plus),
-                          ),
-                        ],
+                trailing: [
+                  if (session != null) ...[
+                    UserPill(userId: session.userId),
+                    SyncStatusPill(session: session),
+                  ],
+                ],
+                maximized: chrome.maximized,
+                onMaximizedChanged: window.chrome.setMaximized,
+                onClose: () => unawaited(DemoTabs.closeDevice(window)),
+                closeTooltip: alone
+                    ? 'Back to the site'
+                    : 'Close ${window.device.label}',
+                onNew: windows.full
+                    ? null
+                    : () => unawaited(DemoWindowsView.openNext(DI.coordinator)),
+                newTooltip: DemoWindowsView.newTooltip(windows),
+                tabStrip: session == null
+                    ? null
+                    : BlocSignalBuilder<DemoStripCubit, DemoStripState>(
+                        builder: (context, strip) => AppTabStrip(
+                          tabs: strip.tabs,
+                          activeId: strip.activeId,
+                          onSelect: (id) {
+                            final tab = DemoTabs.byId(id, window: window);
+                            if (tab != null) unawaited(DemoTabs.open(tab));
+                          },
+                          onClose: (id) {
+                            final tab = DemoTabs.byId(id, window: window);
+                            if (tab != null) {
+                              unawaited(DemoTabs.close(tab, window: window));
+                            }
+                          },
+                          shortcutHint: closeTabHint(platform),
+                          semanticLabel: 'Open tabs of the demo',
+                          actions: [_NewMenu(window: window)],
+                        ),
                       ),
-                    ),
-              sidebar: session == null
-                  ? null
-                  : _Navigation(window: window, chrome: chrome, sidebar: true),
-              bottomBar: session == null
-                  ? null
-                  : _Navigation(window: window, chrome: chrome, sidebar: false),
-              body: body,
-            );
-          },
+                sidebar: session == null
+                    ? null
+                    : _Navigation(
+                        window: window,
+                        chrome: chrome,
+                        sidebar: true,
+                      ),
+                bottomBar: session == null
+                    ? null
+                    : _Navigation(
+                        window: window,
+                        chrome: chrome,
+                        sidebar: false,
+                      ),
+                body: body,
+              );
+            },
+          ),
         ),
       ),
     );
   }
+}
+
+/// The tab strip's "+": what can be made — a todo, a note, another
+/// device's window — in the design's adaptive menu ([AppMenu]): next to the
+/// "+" on a tablet or a desktop, the sheet `/app/new` on a phone
+/// ([NewSheetRoute]). A tap opens it — never a todo by itself, whichever
+/// section is on screen; the section's own kind comes first, so Enter,
+/// Enter makes one.
+class _NewMenu extends StatelessWidget {
+  const new({required this.window});
+
+  final DemoWindow window;
+
+  @override
+  Widget build(BuildContext context) => AppMenu(
+    semanticLabel: 'New',
+    entries: () => NewSheetRoute.newMenu(DI.coordinator, window),
+    onSheet: () => unawaited(NewSheetRoute.open(DI.coordinator)),
+    builder: (context, toggle) => IconButton(
+      tooltip: 'New…',
+      onPressed: toggle,
+      icon: const Icon(LucideIcons.plus),
+    ),
+  );
 }
 
 /// What the window does by itself, inside its body: shows its toasts — the
@@ -465,6 +524,11 @@ class _Navigation extends StatelessWidget {
   final bool sidebar;
 
   void _select(String id) {
+    // A phone's entry for a whole group: its sheet lists the sections.
+    if (DemoSectionGroup.byId(id) == DemoSectionGroup.inside) {
+      unawaited(LookInsideSheetRoute.open(DI.coordinator));
+      return;
+    }
     final section = DemoSection.byId(id);
     if (section == null) return;
     unawaited(DemoTabs.open(DemoTabs.pinnedOf(section, window: window)));
@@ -488,26 +552,31 @@ class _Navigation extends StatelessWidget {
       (strip) => strip.value.section,
     );
     final counts = context.value<DemoCountsCubit, DemoCounts>();
+    final sections = [
+      for (final group in DemoSectionGroup.values)
+        AppSidebarSection(
+          title: group.title,
+          items: [for (final section in group.sections) _item(section, counts)],
+          // On a phone, "Look inside" is one entry: five at most.
+          barEntry: switch (group.icon) {
+            final icon? => AppSidebarItem(
+              id: group.id,
+              label: group.title,
+              icon: icon,
+            ),
+            null => null,
+          },
+        ),
+    ];
     if (!sidebar) {
-      return AppWindowBottomBar(
-        items: [
-          for (final section in DemoSection.values) _item(section, counts),
-        ],
+      return AppWindowBottomBar.ofSections(
+        sections: sections,
         selectedId: selected.id,
         onSelected: _select,
       );
     }
     return AppSidebar(
-      sections: [
-        for (final group in DemoSectionGroup.values)
-          AppSidebarSection(
-            title: group.title,
-            items: [
-              for (final section in DemoSection.values)
-                if (section.group == group) _item(section, counts),
-            ],
-          ),
-      ],
+      sections: sections,
       selectedId: selected.id,
       onSelected: _select,
       collapsed: chrome.sidebarCollapsed,

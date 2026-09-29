@@ -249,9 +249,23 @@ class AppStatusChip extends StatelessWidget {
     );
     Widget chip = onTap == null
         ? sticker
-        : _Pressable(onTap: onTap!, semanticLabel: text, child: sticker);
-    if (tooltip != null) chip = Tooltip(message: tooltip, child: chip);
-    return chip;
+        : _Pressable(onTap: onTap!, child: sticker);
+    if (tooltip != null) {
+      chip = Tooltip(message: tooltip, excludeFromSemantics: true, child: chip);
+    }
+    // One node of its own to a screen reader: the words, what they mean,
+    // and — tappable — a button whose tap opens what the chip opens. As an
+    // annotation of the row, the button spanned the chips beside it and its
+    // activation did nothing (QA 2026-09-28 F7).
+    return Semantics(
+      container: true,
+      button: onTap != null,
+      label: text,
+      tooltip: tooltip,
+      onTap: onTap,
+      excludeSemantics: true,
+      child: chip,
+    );
   }
 }
 
@@ -316,15 +330,10 @@ class _StickerLabel extends StatelessWidget {
 /// A small sticker that can be tapped: [AppTokens.minTarget] tall to hit,
 /// a hard shadow on hover, a focus ring.
 class _Pressable extends StatefulWidget {
-  const new({
-    required this.onTap,
-    required this.child,
-    required this.semanticLabel,
-  });
+  const new({required this.onTap, required this.child});
 
   final VoidCallback onTap;
   final _StickerLabel child;
-  final String semanticLabel;
 
   @override
   State<_Pressable> createState() => _PressableState();
@@ -343,37 +352,32 @@ class _PressableState extends State<_Pressable> {
         : _hovered
         ? AppTokens.shadowSm
         : 0.0;
-    return Semantics(
-      button: true,
-      label: widget.semanticLabel,
-      excludeSemantics: true,
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          onTap: widget.onTap,
-          onHover: (value) => setState(() => _hovered = value),
-          onFocusChange: (value) => setState(() => _focused = value),
-          onHighlightChanged: (value) => setState(() => _pressed = value),
-          overlayColor: const WidgetStatePropertyAll(Colors.transparent),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: AppTokens.minTarget),
-            child: Align(
-              alignment: .centerLeft,
-              widthFactor: 1,
-              heightFactor: 1,
-              child: Padding(
-                padding: const .only(
-                  right: AppTokens.shadowSm,
-                  bottom: AppTokens.shadowSm,
-                ),
-                child: _StickerLabel(
-                  tone: label.tone,
-                  icon: label.icon,
-                  label: label.label,
-                  dense: label.dense,
-                  depth: depth,
-                  focused: _focused,
-                ),
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        onTap: widget.onTap,
+        onHover: (value) => setState(() => _hovered = value),
+        onFocusChange: (value) => setState(() => _focused = value),
+        onHighlightChanged: (value) => setState(() => _pressed = value),
+        overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: AppTokens.minTarget),
+          child: Align(
+            alignment: .centerLeft,
+            widthFactor: 1,
+            heightFactor: 1,
+            child: Padding(
+              padding: const .only(
+                right: AppTokens.shadowSm,
+                bottom: AppTokens.shadowSm,
+              ),
+              child: _StickerLabel(
+                tone: label.tone,
+                icon: label.icon,
+                label: label.label,
+                dense: label.dense,
+                depth: depth,
+                focused: _focused,
               ),
             ),
           ),

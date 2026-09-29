@@ -91,6 +91,7 @@ final class DocsGroupLabel extends StatelessWidget {
     ),
     // A heading at its level: on the web `header` alone is a <header>.
     child: Semantics(
+      container: true,
       header: true,
       headingLevel: 2,
       child: Text(

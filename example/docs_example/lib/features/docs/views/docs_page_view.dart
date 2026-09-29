@@ -329,6 +329,7 @@ class _DocArticleState extends State<DocArticle> {
       // A heading to a screen reader, at its level — `header` for the phones'
       // readers, the level for the web's <h1>…<h6>.
       blocks[block] = Semantics(
+        container: true,
         header: true,
         headingLevel: heading.level.clamp(1, 6),
         child: blocks[block],

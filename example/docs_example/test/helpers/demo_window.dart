@@ -11,6 +11,7 @@ const demoTabIds = [
   DemoRouteId.search,
   DemoRouteId.lab,
   DemoRouteId.syncLog,
+  DemoRouteId.tables,
 ];
 
 /// The parts of the demo's window, as a test finds them.

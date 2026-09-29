@@ -146,10 +146,26 @@ abstract final class AppMarkdownStyle {
   /// Code — fenced or indented — goes to [of]'s code builder, with its
   /// language or none; markdown_widget's own node would print "get language
   /// error" to the console for every block without one.
+  ///
+  /// A line break in the source inside a paragraph or a list item is a
+  /// soft break — CommonMark's, which a browser shows as a space — so the
+  /// text flows to the column's width. markdown_widget kept it as `\n` in
+  /// the text, and 14 of the 17 pages, hard-wrapped in their source,
+  /// broke every paragraph and bullet into ragged half-lines (QA 2026-09-28
+  /// F1). A hard break — two spaces or a backslash at the end of the line —
+  /// is the parser's `<br>`, and stays one. Code keeps every line: its
+  /// nodes draw the element's own text.
   static MarkdownGenerator generator({RichTextBuilder? richTextBuilder}) =>
       MarkdownGenerator(
         linesMargin: const .symmetric(vertical: AppTokens.spaceSm),
         richTextBuilder: richTextBuilder,
+        textGenerator: (node, config, visitor) =>
+            node is m.Text && node.text.contains('\n')
+            ? TextNode(
+                text: node.text.replaceAll(_softBreak, ' '),
+                style: config.p.textStyle,
+              )
+            : null,
         generators: [
           SpanNodeGeneratorWithTag(
             tag: MarkdownTag.blockquote.name,
@@ -221,6 +237,9 @@ abstract final class AppMarkdownStyle {
     );
   }
 }
+
+/// A soft line break of the source and the spaces around it.
+final RegExp _softBreak = RegExp(r'[ \t]*\r?\n[ \t]*');
 
 /// An invisible rule: markdown_widget applies a heading's padding only
 /// when the heading has a divider.

@@ -1,6 +1,7 @@
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/components/pending.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
+import 'package:docs_example/design/src/theme.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/material.dart';
 
@@ -9,8 +10,11 @@ import 'package:flutter/material.dart';
 /// With [onTap] it is a control: it sinks onto its shadow while pressed,
 /// shows a focus ring for the keyboard, and reads as a button to a screen
 /// reader. With a [tone] it is a sticker of that tone — the "armed"
-/// experiment, a highlighted feature — and its text and icons switch to the
-/// sticker ink.
+/// experiment, a highlighted feature — and what it holds is printed in the
+/// sticker's print ([AppTheme.onSticker]) in both themes: sticker ink for
+/// text and icons — also text that names a style of the theme — and the
+/// tones' paper inks, not the dark page's near-white ones (QA 2026-09-28
+/// F12: an armed experiment card was 1.1:1 in the dark theme).
 ///
 /// The shadow is painted outside the card's box: keep
 /// [AppTokens.shadowMd] of room to the right and below (list paddings and
@@ -75,6 +79,10 @@ class _AppCardState extends State<AppCard> {
         ),
       ),
     );
+
+    if (tone != null) {
+      content = Theme(data: AppTheme.onSticker, child: content);
+    }
 
     if (_interactive) {
       content = Material(

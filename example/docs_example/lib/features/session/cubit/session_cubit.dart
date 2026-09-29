@@ -12,6 +12,7 @@ import 'package:docs_example/features/session/data/device_settings.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/session/failures/session_failure.dart';
 import 'package:docs_example/features/session/model/user_names.dart';
+import 'package:docs_example/features/sync/data/sync_leadership.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:get_it/get_it.dart';
@@ -370,6 +371,8 @@ final class DeviceSessions {
     final environment = SessionEnvironment(
       backendUrl: Uri.parse(Env.backendUrl),
       device: device,
+      // Two tabs of one device share its databases: one of them sends.
+      leadership: acquireSyncLeadership,
     );
     final session = SessionCubit(
       device: device,

@@ -123,6 +123,20 @@ final class SyncPanelView extends StatelessWidget {
                       crossAxisAlignment: .stretch,
                       children: [
                         _LiveLine(live: live),
+                        // Two tabs of this device: the other one sends
+                        // (QA 2026-09-28 SD-1).
+                        if (state.follower) ...[
+                          const SizedBox(height: AppTokens.spaceSm),
+                          const AppCallout(
+                            tone: AppTone.info,
+                            child: Text(
+                              'Another tab of this device runs the sync of '
+                              'this user: this one sends nothing itself — its '
+                              'buttons ask that tab — and the conflicts are '
+                              'asked there.',
+                            ),
+                          ),
+                        ],
                         // Always there: what runs, or what ran last.
                         const SizedBox(height: AppTokens.spaceXs),
                         Semantics(
@@ -408,6 +422,7 @@ class _LiveLine extends StatelessWidget {
       LiveUpdatesState.connecting ||
       LiveUpdatesState.reconnecting => (LucideIcons.wifiOff, AppTone.caution),
       LiveUpdatesState.off => (LucideIcons.cloudOff, AppTone.neutral),
+      LiveUpdatesState.refused => (LucideIcons.keyRound, AppTone.caution),
     };
     return Row(
       children: [

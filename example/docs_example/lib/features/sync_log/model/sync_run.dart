@@ -20,6 +20,7 @@ final class SyncRun {
     required this.pull,
     required this.startedAt,
     required this.device,
+    this.what,
     this.fullResync,
     this.endedAt,
     this.counts = SyncRunCounts.zero,
@@ -35,6 +36,14 @@ final class SyncRun {
 
   /// What started it, as the engine says (`SyncTrigger`).
   final SyncTrigger trigger;
+
+  /// What the sync called the run it asked for — `Pull at start`, `Get
+  /// changes`, `Live updates connected` (`SyncService`'s run names) —
+  /// when it asked for it; `null` for a run the engine started by itself,
+  /// and for a run kept from before this was known. Two runs of one
+  /// trigger can be different things: the pull at start and "Get changes"
+  /// are both `manual`.
+  final String? what;
 
   /// What it synced.
   final Set<String> kinds;
@@ -94,6 +103,7 @@ final class SyncRun {
   }) => SyncRun(
     id: id,
     trigger: trigger,
+    what: what,
     kinds: kinds ?? this.kinds,
     push: push ?? this.push,
     pull: pull ?? this.pull,
@@ -114,6 +124,7 @@ final class SyncRun {
     'v': 1,
     'id': id,
     'trigger': trigger.name,
+    'what': ?what,
     'kinds': kinds.toList(),
     'push': push,
     'pull': pull,
@@ -134,6 +145,7 @@ final class SyncRun {
     id: json['id']! as String,
     trigger:
         SyncTrigger.values.asNameMap()[json['trigger']] ?? SyncTrigger.manual,
+    what: json['what'] as String?,
     kinds: {...(json['kinds'] as List? ?? const []).cast<String>()},
     push: json['push'] as bool? ?? false,
     pull: json['pull'] as bool? ?? false,
@@ -163,6 +175,7 @@ final class SyncRun {
       other is SyncRun &&
           other.id == id &&
           other.trigger == trigger &&
+          other.what == what &&
           setEquals(other.kinds, kinds) &&
           other.push == push &&
           other.pull == pull &&
@@ -181,6 +194,7 @@ final class SyncRun {
   int get hashCode => Object.hash(
     id,
     trigger,
+    what,
     Object.hashAllUnordered(kinds),
     push,
     pull,
@@ -212,6 +226,7 @@ final class SyncRunCounts {
     this.resolved = 0,
     this.errors = 0,
     this.skipped = 0,
+    this.alreadyGone = 0,
   });
 
   static const zero = SyncRunCounts();
@@ -228,6 +243,12 @@ final class SyncRunCounts {
   /// Pulled rows the app could not read.
   final int skipped;
 
+  /// Pulled tombstones of rows that were not on this device, or were
+  /// deleted here already: no delete that arrived — a full resync reads
+  /// them again, a new device's first pull reads every one (QA 2026-09-28
+  /// F9). Not among [deletions].
+  final int alreadyGone;
+
   SyncRunCounts copyWith({
     int? sent,
     int? received,
@@ -236,6 +257,7 @@ final class SyncRunCounts {
     int? resolved,
     int? errors,
     int? skipped,
+    int? alreadyGone,
   }) => SyncRunCounts(
     sent: sent ?? this.sent,
     received: received ?? this.received,
@@ -244,6 +266,7 @@ final class SyncRunCounts {
     resolved: resolved ?? this.resolved,
     errors: errors ?? this.errors,
     skipped: skipped ?? this.skipped,
+    alreadyGone: alreadyGone ?? this.alreadyGone,
   );
 
   /// These and [stats], added.
@@ -263,6 +286,7 @@ final class SyncRunCounts {
     'resolved': resolved,
     'errors': errors,
     'skipped': skipped,
+    if (alreadyGone > 0) 'alreadyGone': alreadyGone,
   };
 
   factory fromJson(Map<String, Object?> json) => SyncRunCounts(
@@ -273,6 +297,7 @@ final class SyncRunCounts {
     resolved: json['resolved'] as int? ?? 0,
     errors: json['errors'] as int? ?? 0,
     skipped: json['skipped'] as int? ?? 0,
+    alreadyGone: json['alreadyGone'] as int? ?? 0,
   );
 
   @override
@@ -285,7 +310,8 @@ final class SyncRunCounts {
           other.conflicts == conflicts &&
           other.resolved == resolved &&
           other.errors == errors &&
-          other.skipped == skipped;
+          other.skipped == skipped &&
+          other.alreadyGone == alreadyGone;
 
   @override
   int get hashCode => Object.hash(
@@ -296,6 +322,7 @@ final class SyncRunCounts {
     resolved,
     errors,
     skipped,
+    alreadyGone,
   );
 
   @override

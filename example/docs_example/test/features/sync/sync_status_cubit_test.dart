@@ -95,9 +95,11 @@ void main() {
     );
   });
 
-  test('the live feed: refused is an Error, connected is Online', () {
+  test('the live feed: refused says the sign-in expired — not an error: '
+      'the feed signs in again —, connected is Online', () {
     link.value = const WakeLinkStatus(WakeLinkState.unauthorized);
-    expect(status.value.health, SyncHealth.error);
+    expect(status.value.health, SyncHealth.online);
+    expect(status.value.detail, contains('the sign-in expired'));
 
     link.value = const WakeLinkStatus(WakeLinkState.connected);
     expect(status.value.health, SyncHealth.online);
@@ -161,5 +163,115 @@ void main() {
 
     service.say(const SyncServiceState(activity: SyncActivity.syncing));
     expect(withService.value.health, SyncHealth.syncing);
+  });
+
+  // QA 2026-09-28 F17 / UI-1: with live updates off, the pill said "Online"
+  // while the connection was off and every send failed.
+  group('the pill over {connection} × {live updates} × {0 / N waiting / '
+      'stuck}', () {
+    /// The events one state of the world makes: live updates connected,
+    /// reconnecting or off; nothing queued, changes sent (or not), or
+    /// stuck changes and one more try.
+    void world({
+      required bool online,
+      required bool live,
+      required String queue,
+    }) {
+      link.value = !live
+          ? WakeLinkStatus.off
+          : online
+          ? const WakeLinkStatus(WakeLinkState.connected)
+          : const WakeLinkStatus(
+              WakeLinkState.reconnecting,
+              retryIn: Duration(seconds: 3),
+            );
+      if (queue == '0') {
+        queued.add(0);
+        return;
+      }
+      queued.add(2);
+      if (queue == 'stuck') {
+        // Stuck: refused by the server until the budget ran out — the
+        // item's fault, not the connection's.
+        events.add(
+          OperationFailedEvent(
+            opId: 'op-0',
+            kind: 'todos',
+            entityId: 'todo-0',
+            error: TransportException.httpError(422),
+          ),
+        );
+      }
+      events
+        ..add(const SyncStarted(SyncPhase.push))
+        ..add(
+          online
+              ? const OperationPushedEvent(
+                  opId: 'op-1',
+                  kind: 'todos',
+                  entityId: 'todo-1',
+                  operationType: 'upsert',
+                )
+              : OperationFailedEvent(
+                  opId: 'op-1',
+                  kind: 'todos',
+                  entityId: 'todo-1',
+                  error: const NetworkException('no connection'),
+                  willRetry: true,
+                ),
+        )
+        // A push whose change failed ends like any other run.
+        ..add(
+          SyncCompleted(
+            const Duration(milliseconds: 5),
+            DateTime(2026),
+            stats: SyncStats(pushed: online ? 1 : 0, errors: online ? 0 : 1),
+          ),
+        );
+    }
+
+    for (final online in [true, false]) {
+      for (final live in [true, false]) {
+        for (final queue in ['0', 'N', 'stuck']) {
+          // Offline whenever the last send found no connection, or the
+          // socket lost it; with nothing sent and no socket, nothing says so.
+          final offline = !online && (live || queue != '0');
+          test('connection ${online ? 'on' : 'off'}, live updates '
+              '${live ? 'on' : 'off'}, $queue waiting: '
+              '${offline ? 'Offline' : 'Online'}', () {
+            world(online: online, live: live, queue: queue);
+            expect(
+              status.value.health,
+              offline ? SyncHealth.offline : SyncHealth.online,
+              reason: status.value.detail,
+            );
+          });
+        }
+      }
+    }
+
+    test('a send that gets through again says Online again', () {
+      world(online: false, live: false, queue: 'N');
+      expect(status.value.health, SyncHealth.offline);
+      expect(
+        status.value.detail,
+        contains('the last send did not get through'),
+      );
+      world(online: true, live: false, queue: 'N');
+      expect(status.value.health, SyncHealth.online);
+    });
+
+    // QA 2026-09-28 F4: refused, the live feed signs in again; the pill
+    // says why other devices' changes wait meanwhile.
+    test('the live feed refused (an expired sign-in): Online, and the '
+        'tooltip says live updates are off until it signs in again', () {
+      link.value = const WakeLinkStatus(
+        WakeLinkState.unauthorized,
+        reason: 'connection closed (4401 Sign in first)',
+      );
+      expect(status.value.health, SyncHealth.online);
+      expect(status.value.detail, contains('Live updates are off for now'));
+      expect(status.value.detail, contains('the sign-in expired'));
+    });
   });
 }

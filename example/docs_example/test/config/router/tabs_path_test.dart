@@ -10,6 +10,7 @@ import 'package:docs_example/features/notes/views/note_detail_view.dart';
 import 'package:docs_example/features/notes/views/notes_view.dart';
 import 'package:docs_example/features/search/views/search_tab_view.dart';
 import 'package:docs_example/features/sync_log/views/sync_log_view.dart';
+import 'package:docs_example/features/tables/views/tables_view.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
 import 'package:docs_example/features/todos/views/todo_edit_sheet_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
@@ -38,7 +39,14 @@ void main() {
   });
   tearDown(() => coordinator.dispose());
 
-  final pinned = [TodosTab(), NotesTab(), SearchTab(), LabTab(), SyncLogTab()];
+  final pinned = [
+    TodosTab(),
+    NotesTab(),
+    SearchTab(),
+    LabTab(),
+    SyncLogTab(),
+    TablesTab(),
+  ];
 
   test('the window has no tab until the demo starts; the demo pins its '
       'sections, before any tab that is open already', () async {

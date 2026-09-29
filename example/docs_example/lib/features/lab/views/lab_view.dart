@@ -485,19 +485,29 @@ abstract final class _Experiments {
         key: const ValueKey('experiment 2'),
         number: 2,
         title: 'Sign-in expired (401)',
-        doThis: 'Arm it, then edit something and press Send now a few times.',
+        doThis:
+            'Arm it, then edit something and press Send now a few times. '
+            'Or "Expire the sign-in": the server forgets this device\'s '
+            'token, as a restart of the server does.',
         youShouldSee:
             'The chip says "Waiting to retry" and the reason reads "Your '
-            'sign-in has expired".',
+            'sign-in has expired". After "Expire the sign-in", with live '
+            'updates on, the sync panel says the sign-in expired and is '
+            'connected again within a second; Send now signs in again and '
+            'goes.',
         mustNotHappen:
             'The item must never become stuck: an expired token is the '
-            'session\'s problem, not the item\'s.',
+            'session\'s problem, not the item\'s. Live updates must not stay '
+            'refused, retrying the old token.',
         armed: armed.failsWrites(401),
-        control: arm(
-          label: 'Arm 6 failing writes (401)',
-          on: armed.failsWrites(401),
-          arm: () => lab.failWrites(401),
-          disarm: lab.stopFailingWrites,
+        control: LabButtons(
+          children: [
+            if (armed.failsWrites(401))
+              outlined(lab.stopFailingWrites, 'Disarm')
+            else
+              tonal(() => lab.failWrites(401), 'Arm 6 failing writes (401)'),
+            outlined(lab.expireSignIn, 'Expire the sign-in'),
+          ],
         ),
       ),
       ExperimentCard(
@@ -548,15 +558,17 @@ abstract final class _Experiments {
         number: 5,
         title: 'Edited on another device',
         doThis:
-            'Press one of the buttons, then edit the same item here and '
-            'press Send now.',
+            'With live updates off (the sync panel): press one of the '
+            'buttons, then edit the same item here and press Send now.',
         youShouldSee:
             'A todo opens the conflict dialog and waits for you. A note '
             'merges by itself — the sync log names which field came from '
             'which device.',
         mustNotHappen:
             'Neither version may be dropped silently, and a note must not '
-            'stop to ask.',
+            'stop to ask. (With live updates on, the other device\'s change '
+            'is pulled within a second, and the edit here meets no '
+            'conflict: that is live updates working.)',
         control: LabButtons(
           children: [
             tonal(lab.editFirstTodoElsewhere, 'Another device edits a todo'),
@@ -568,7 +580,10 @@ abstract final class _Experiments {
         key: const ValueKey('experiment 6'),
         number: 6,
         title: 'Deleted on another device',
-        doThis: 'Press the button, then press Get changes.',
+        doThis:
+            'With live updates off (the sync panel): press the button, then '
+            'press Get changes. (On, the delete arrives by itself within a '
+            'second.)',
         youShouldSee:
             'The item disappears from this device — the pull brought a '
             'tombstone, not an empty answer.',
@@ -629,8 +644,9 @@ abstract final class _Experiments {
         number: 9,
         title: 'Delete here what another device just edited',
         doThis:
-            'Press the button: another device edits the first todo, then '
-            'this device deletes it. Press Send now.',
+            'With live updates off (the sync panel): press the button — '
+            'another device edits the first todo, then this device deletes '
+            'it. Press Send now.',
         youShouldSee:
             'The conflict dialog asks whether to delete anyway or keep the '
             'other device\'s version. Notes answer this one by themselves: '
@@ -677,8 +693,9 @@ abstract final class _Experiments {
         number: 11,
         title: 'Edit here what another device deleted',
         doThis:
-            'Press a button: another device deletes the first todo — or '
-            'note — and this device edits it. Press Send now.',
+            'With live updates off (the sync panel): press a button — '
+            'another device deletes the first todo, or note, and this device '
+            'edits it. Press Send now.',
         youShouldSee:
             'A todo asks "Edited here, deleted elsewhere": bring it back — '
             'with your version, or a merge — or let it go. A note answers by '
@@ -699,8 +716,9 @@ abstract final class _Experiments {
         number: 12,
         title: 'Two devices, two fields',
         doThis:
-            'Press the button: another device changes the first todo\'s '
-            'priority, this device its title. Press Send now.',
+            'With live updates off (the sync panel): press the button — '
+            'another device changes the first todo\'s priority, this device '
+            'its title. Press Send now.',
         youShouldSee:
             'The question shows both changes — the title changed here, the '
             'priority there. Merge keeps both. (Notes do that by themselves: '
@@ -833,12 +851,13 @@ abstract final class _Experiments {
             'and add a todo in one of them.',
         youShouldSee:
             'It is in the other tab at once: the tabs share this device\'s '
-            'database. Each runs a sync of its own: a change from another '
-            'device is pulled by both, and a conflict can be asked in both — '
-            'answer it in one.',
+            'database. One of them runs the sync — the first — and the other '
+            'says so in its sync panel: its changes and its buttons ask the '
+            'first tab to send, and a conflict is asked there only. Close '
+            'the first tab: the other one runs the sync from then on.',
         mustNotHappen:
-            'A change lost, or applied twice: a send the other tab repeats '
-            'carries the same idempotency key, which the server knows.',
+            'A change sent twice, or a conflict asked in both tabs and '
+            'answered twice — two forced sends of one change.',
         control: LabButtons(
           children: [
             outlined(
