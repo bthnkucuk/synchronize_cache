@@ -117,7 +117,13 @@ final class DeferredPart extends ChangeNotifier {
   }
 
   @override
-  String toString() => 'DeferredPart($label, ${_state.runtimeType})';
+  String toString() =>
+      'DeferredPart($label, ${switch (_state) {
+        PartIdle() => 'idle',
+        PartLoading() => 'loading',
+        PartLoaded() => 'loaded',
+        PartFailed() => 'failed',
+      }})';
 }
 
 /// Downloads a [DeferredPart]'s library — its `loadLibrary` — when the

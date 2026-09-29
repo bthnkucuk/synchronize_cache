@@ -303,6 +303,11 @@ final class SyncRunLog extends CubitSignal<SyncRunLogState> {
   }
 
   void _pulled(_Run run, PullFact fact) {
+    // This device's own changes coming back — no news (QA round 4, N29).
+    final own = fact.ownRows(device);
+    if (own > 0) {
+      run.counts = run.counts.copyWith(echoes: run.counts.echoes + own);
+    }
     for (final row in fact.rows) {
       final id = '${row.row['id']}';
       // A delete that arrived is a tombstone of a row this device had and
@@ -350,7 +355,7 @@ final class SyncRunLog extends CubitSignal<SyncRunLogState> {
     } on Object catch (error) {
       log(
         LogTopic.sync,
-        'The sync log could not record $event: $error',
+        'The sync log could not record ${_eventInWords(event)}: $error',
         level: LogLevel.warning,
       );
     }
@@ -965,3 +970,12 @@ final class _EngineRun {
   SyncPhase? phase;
   bool lastFailed = false;
 }
+
+/// [event] in words: the engine's events say themselves, but for the two
+/// with no words of their own, which would read `Instance of '…'` (QA round
+/// 4, N28).
+String _eventInWords(SyncEvent event) => switch (event) {
+  PullPageProcessedEvent() => 'a pulled page',
+  PushBatchProcessedEvent() => 'a pushed batch',
+  _ => '$event',
+};

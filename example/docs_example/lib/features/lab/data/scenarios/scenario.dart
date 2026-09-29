@@ -190,22 +190,41 @@ final class ScenarioRunner {
     try {
       token = await _auth.login(user);
       await wipe(db);
-      return await scenario.run(
-        ScenarioContext(
-          db: db,
-          backendUrl: backendUrl,
-          user: user,
-          token: token,
-          client: client,
-          openDatabase: _openDatabase,
+      return legible(
+        await scenario.run(
+          ScenarioContext(
+            db: db,
+            backendUrl: backendUrl,
+            user: user,
+            token: token,
+            client: client,
+            openDatabase: _openDatabase,
+          ),
         ),
       );
     } catch (error) {
-      return ScenarioOutcome.fail('Scenario crashed: $error');
+      return legible(ScenarioOutcome.fail('Scenario crashed: $error'));
     } finally {
       if (token != null) await _cleanUp(token);
     }
   }
+
+  /// [outcome], unless its evidence names something by a name the release
+  /// build does not keep — a type's (`minified:a3o`), an object's without
+  /// words of its own (`Instance of '…'`): then it fails, and says so. The
+  /// evidence is what a reader of the list reads, in the release build
+  /// (QA round 4, N28: SR-1 named the failure it saw by its type).
+  static ScenarioOutcome legible(ScenarioOutcome outcome) {
+    final unread = _unread.firstMatch(outcome.details);
+    if (unread == null) return outcome;
+    return ScenarioOutcome.fail(
+      'The evidence names something as the release build cannot say it '
+      '(“${unread[0]}”) — a type or an object, not in words: '
+      '${outcome.details}',
+    );
+  }
+
+  static final _unread = RegExp(r"minified:[\w$]+|Instance of '[^']*'");
 
   /// The run's records, attachments and armed hooks go, and its token with
   /// them. A scenario may have signed the token out already, and then the

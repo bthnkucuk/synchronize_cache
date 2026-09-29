@@ -489,7 +489,7 @@ class _NewMenu extends StatelessWidget {
     semanticLabel: 'New',
     entries: () => NewSheetRoute.newMenu(DI.coordinator, window),
     onSheet: () => unawaited(NewSheetRoute.open(DI.coordinator)),
-    builder: (context, toggle) => IconButton(
+    builder: (context, toggle) => AppIconButton(
       tooltip: 'New…',
       onPressed: toggle,
       icon: const Icon(LucideIcons.plus),

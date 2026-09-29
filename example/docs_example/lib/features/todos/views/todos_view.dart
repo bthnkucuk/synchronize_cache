@@ -140,6 +140,12 @@ class _TodoList extends StatelessWidget {
         AppTokens.space2xl + AppTokens.spaceXl,
       ),
       itemCount: todos.length + 1,
+      // A row keeps its element — its focus — as rows arrive above it.
+      findChildIndexCallback: (key) {
+        if (key is! ValueKey<String>) return null;
+        final index = todos.indexWhere((todo) => todo.id == key.value);
+        return index < 0 ? null : index + 1;
+      },
       itemBuilder: (context, index) {
         if (index == 0) {
           return AppSectionHeader(

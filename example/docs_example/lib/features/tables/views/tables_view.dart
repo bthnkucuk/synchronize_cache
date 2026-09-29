@@ -158,7 +158,7 @@ class _HeadButton extends StatelessWidget {
     return AppBusyButton(
       onPressed: action,
       blocked: busy,
-      builder: (context, onPressed, busy) => IconButton(
+      builder: (context, onPressed, busy) => AppIconButton(
         tooltip: tooltip,
         onPressed: onPressed,
         icon: AppButtonProgress(busy: busy, child: Icon(icon)),

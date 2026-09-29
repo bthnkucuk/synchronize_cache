@@ -4,6 +4,7 @@ import 'package:docs_example/database/database.dart';
 import 'package:docs_example/database/device_database.dart';
 import 'package:docs_example/features/lab/cubit/scenarios_cubit.dart';
 import 'package:docs_example/features/lab/data/scenarios/scenario.dart';
+import 'package:docs_example/features/lab/data/scenarios/scenario_scratch.dart';
 import 'package:docs_example/features/lab/data/scenarios/scratch_reset.dart';
 import 'package:docs_example/features/lab/data/scenarios/search_scenarios.dart';
 import 'package:docs_example/features/lab/data/scenarios/user_lab.dart';
@@ -74,6 +75,62 @@ void main() {
     expect(first, '[scenarios] search: $all passed, 0 failed of $all');
     expect(second, '[scenarios] search: $all passed, 0 failed of $all');
   }, timeout: const Timeout(Duration(minutes: 6)));
+
+  // QA round 4, part 1.2 — not done in the browser (the session's
+  // permission layer refused the click on "Reset the scratch database…"):
+  // the list twice, the reset, and the list a third time. As the page and
+  // the dialog do it: the session's scratch database of the list
+  // (`ScenarioScratch.of('search')`), the page's runner over it taking its
+  // turn (`exclusive`), and the dialog's reset — `reset()`, in its turn.
+  // Its button and dialog route are `scenario_reset_test`'s.
+  test('the Search list twice, "Reset the scratch database…", and a third '
+      'time: every scenario passes each time, and the reset empties what the '
+      'runs left', () async {
+    final backend = FakeBackend()..delaysForReal = true;
+    final scratch = ScenarioScratch(
+      (name) => AppDatabase(NativeDatabase(file(name))),
+    );
+    addTearDown(scratch.close);
+    final list = scratch.of('search');
+    final lines = <String>[];
+    final scenarios = searchScenariosWith(openLab: lab);
+    final runner = ScenariosCubit(
+      scenarios: scenarios,
+      runner: ScenarioRunner(
+        db: list.db,
+        backendUrl: 'http://backend.test',
+        wipe: wipeSearchScenarioDatabase,
+        client: backend.client,
+      ),
+      name: 'search',
+      exclusive: list.exclusive,
+      log: lines.add,
+    );
+    addTearDown(runner.close);
+    final all = scenarios.length;
+    final passed = '[scenarios] search: $all passed, 0 failed of $all';
+
+    await runner.runAll();
+    expect(lines.last, passed, reason: 'the first run');
+    await runner.runAll();
+    expect(lines.last, passed, reason: 'the second run');
+
+    final done = await list.reset();
+    expect(done.tables, greaterThan(0), reason: 'the tables emptied');
+    final left = await list.db
+        .customSelect(
+          "SELECT name FROM sqlite_master WHERE name LIKE 'global_search%'",
+        )
+        .get();
+    expect(left, isEmpty, reason: 'no index table of a run left');
+    expect(await list.db.select(list.db.todos).get(), isEmpty);
+
+    await runner.runAll();
+    for (final line in lines) {
+      if (line.contains(' FAIL ')) printOnFailure(line);
+    }
+    expect(lines.last, passed, reason: 'the third run, after the reset');
+  }, timeout: const Timeout(Duration(minutes: 9)));
 
   /// The database QA's browsers kept: an earlier run's user with a notes
   /// index whose data blocks the SR-1 of that version emptied with SQL —

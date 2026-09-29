@@ -165,6 +165,25 @@ void main() {
     (widget) => widget is AppRouteFocusTrap && widget.debugLabel == name,
   );
 
+  /// The semantics nodes of what [finder] finds — the elements of the page
+  /// it is, with the tree on (a node merged into another is that one's).
+  Set<int> nodesOf(WidgetTester tester, Finder finder) {
+    final ids = <int>{};
+    void visit(Element element) {
+      if (element is RenderObjectElement) {
+        var node = element.renderObject.debugSemantics;
+        while (node != null && node.isMergedIntoParent) {
+          node = node.parent;
+        }
+        if (node != null) ids.add(node.id);
+      }
+      element.visitChildren(visit);
+    }
+
+    visit(tester.element(finder));
+    return ids;
+  }
+
   /// The page beneath a route opened by a tap over [parent]: where its
   /// opener is.
   Finder pageAt(String parent) => switch (parent) {
@@ -255,6 +274,18 @@ void main() {
   }) async {
     expect(focusIn(name), isTrue, reason: 'opened, the focus is in $name');
     expect(trapOf(name), findsOneWidget, reason: '$name keeps the keyboard');
+    // The browser's focus too, before the first Tab (QA round 4, N31): a
+    // screen reader is in the route.
+    final browser = web;
+    if (browser != null) {
+      expect(
+        nodesOf(tester, trapOf(name)),
+        contains(browser.domFocus),
+        reason:
+            'the browser\'s focus is in $name, not on '
+            '${browser.domFocusLabel ?? browser.domFocus ?? 'the body'}',
+      );
+    }
 
     // A closed loop: Tab and Shift+Tab never leave it.
     final focus = FocusManager.instance.primaryFocus!;
@@ -292,6 +323,17 @@ void main() {
     expect(LostFocusKeys.focusLost, isFalse, reason: 'the focus is back');
     if (opener != null && dismissible) {
       expect(opener.hasPrimaryFocus, isTrue, reason: 'back on its opener');
+      // And the browser's (QA round 4, N18): on the opener's element.
+      if (browser != null) {
+        final element = opener.context!;
+        expect(
+          browser.domFocus,
+          tester.getSemantics(find.byElementPredicate((e) => e == element)).id,
+          reason:
+              'the browser\'s focus is back on the opener, not on '
+              '${browser.domFocusLabel ?? browser.domFocus ?? 'the body'}',
+        );
+      }
     }
     final context = FocusManager.instance.primaryFocus!.context!;
     if (context.findAncestorWidgetOfExactType<AppTabStrip>() != null ||

@@ -224,11 +224,22 @@ final class LabActions {
   }, record: id);
 
   /// Another device writes [count] records of a case kind at once
-  /// (`/simulate/seed`): ids `{prefix}-1` … `{prefix}-{count}`.
-  Future<void> seed(String kind, int count, {String prefix = 'seed'}) => _post(
-    '/simulate/seed',
-    {'kind': kind, 'count': count, 'prefix': prefix, 'user': user},
-  );
+  /// (`/simulate/seed`): ids `{prefix}-1` … `{prefix}-{count}`, each with
+  /// [fields] — a record as the app writes it has every field of its model
+  /// (QA round 4, N33: tags seeded without a colour, which the app's model
+  /// fills in, read as changed at every full resync).
+  Future<void> seed(
+    String kind,
+    int count, {
+    String prefix = 'seed',
+    Map<String, Object?>? fields,
+  }) => _post('/simulate/seed', {
+    'kind': kind,
+    'count': count,
+    'prefix': prefix,
+    'fields': ?fields,
+    'user': user,
+  });
 
   /// Lets the next [after] list requests through, then fails the next
   /// [requests] with a `503`: a connection that drops in the middle of a

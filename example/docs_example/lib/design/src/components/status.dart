@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/components/masthead_action.dart';
 import 'package:docs_example/design/src/components/pending.dart';
+import 'package:docs_example/design/src/components/tooltip.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
@@ -250,8 +251,12 @@ class AppStatusChip extends StatelessWidget {
     Widget chip = onTap == null
         ? sticker
         : _Pressable(onTap: onTap!, child: sticker);
-    if (tooltip != null) {
-      chip = Tooltip(message: tooltip, excludeFromSemantics: true, child: chip);
+    if (tooltip case final tooltip?) {
+      chip = AppTooltip(
+        message: tooltip,
+        excludeFromSemantics: true,
+        child: chip,
+      );
     }
     // One node of its own to a screen reader: the words, what they mean,
     // and — tappable — a button whose tap opens what the chip opens. As an
@@ -298,15 +303,11 @@ class _StickerLabel extends StatelessWidget {
         vertical: 3,
       ),
       decoration: AppDecorations.sticker(colors, tone, depth: depth),
-      foregroundDecoration: focused
-          ? BoxDecoration(
-              borderRadius: const .all(Radius.circular(AppTokens.radiusSm)),
-              border: Border.all(
-                color: colors.focus,
-                width: AppTokens.focusWidth,
-              ),
-            )
-          : null,
+      foregroundDecoration: AppDecorations.focusRing(
+        colors,
+        focused: focused,
+        radius: const .all(Radius.circular(AppTokens.radiusSm)),
+      ),
       child: Row(
         mainAxisSize: .min,
         children: [
@@ -503,7 +504,7 @@ class AppStatusPill extends StatelessWidget {
     builder: (context, shown) {
       final pill = _pill(context, shown.connection);
       final tooltip = shown.tooltip;
-      return tooltip == null ? pill : Tooltip(message: tooltip, child: pill);
+      return tooltip == null ? pill : AppTooltip(message: tooltip, child: pill);
     },
   );
 

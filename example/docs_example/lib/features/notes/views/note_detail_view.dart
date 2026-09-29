@@ -167,18 +167,18 @@ class _NotePage extends StatelessWidget {
           title: note.title,
           section: DemoSection.notes,
           actions: [
-            IconButton(
+            AppIconButton(
               tooltip: note.pinned ? 'Unpin' : 'Pin',
               icon: Icon(note.pinned ? LucideIcons.pinOff : LucideIcons.pin),
               onPressed: () => unawaited(cubit.togglePinned(note)),
             ),
-            IconButton(
+            AppIconButton(
               tooltip: 'Edit',
               icon: const Icon(LucideIcons.pencil),
               onPressed: () =>
                   unawaited(coordinator.push(NoteEditSheetRoute(id: note.id))),
             ),
-            IconButton(
+            AppIconButton(
               tooltip: 'Delete',
               icon: const Icon(LucideIcons.trash2),
               onPressed: () => unawaited(

@@ -151,6 +151,13 @@ final class const SyncLogView({super.key}) extends StatelessWidget {
         padding: _listPadding,
         sliver: SuperSliverList.builder(
           itemCount: runs.length,
+          // A run's row keeps its element — its focus — as runs arrive
+          // above it.
+          findChildIndexCallback: (key) {
+            if (key is! ValueKey<String>) return null;
+            final index = runs.indexWhere((run) => run.id == key.value);
+            return index < 0 ? null : index;
+          },
           itemBuilder: (context, index) {
             final run = runs[index];
             return SyncRunRow(
@@ -231,7 +238,7 @@ class _Header extends StatelessWidget {
         count: shown == SyncLogShown.runs ? runs : lines,
         trailing: runs == 0 && lines == 0
             ? null
-            : IconButton(
+            : AppIconButton(
                 tooltip: 'Clear the log',
                 icon: const Icon(LucideIcons.listX),
                 onPressed: () {

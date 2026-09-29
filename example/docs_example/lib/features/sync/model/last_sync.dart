@@ -13,6 +13,7 @@ final class LastSyncSummary {
     required this.stuckOps,
     this.firstError,
     this.forced = 0,
+    this.echoes = 0,
   });
 
   /// `Sync`, `Send now`, `Get changes`, `Full resync`, `Live update`.
@@ -32,14 +33,24 @@ final class LastSyncSummary {
   /// them as resolved rather than pushed ([SyncStats.pushed]).
   final int forced;
 
+  /// Pulled rows that were this device's own changes coming back — among
+  /// [SyncStats.pulled], not news (QA round 4, N29: the Cases lab's burst of
+  /// five said "8 received", three of them the set-up's own).
+  final int echoes;
+
   /// What was sent: the plain pushes and the forced ones (QA round 2's F16,
   /// round 3's N16 — the sync log said "1 sent" of a forced merge, the
   /// panel, the toast and the log's line "0 sent").
   int get sent => stats.pushed + forced;
 
-  /// `2 sent, 1 received, 0 conflicts, 1 error`.
+  /// What arrived from elsewhere: the rows pulled but this device's own.
+  int get received => stats.pulled - echoes < 0 ? 0 : stats.pulled - echoes;
+
+  /// `2 sent, 1 received, 0 conflicts, 1 error` — with `3 own changes back`
+  /// after the received when some were this device's own.
   String get counts =>
-      '$sent sent, ${stats.pulled} received, '
+      '$sent sent, $received received, '
+      '${echoes > 0 ? '${counted(echoes, 'own change')} back, ' : ''}'
       '${counted(stats.conflicts, 'conflict')}, '
       '${counted(stats.errors, 'error')}';
 
@@ -57,6 +68,7 @@ final class LastSyncSummary {
           other.at == at &&
           other.stats.pushed == stats.pushed &&
           other.forced == forced &&
+          other.echoes == echoes &&
           other.stats.pulled == stats.pulled &&
           other.stats.conflicts == stats.conflicts &&
           other.stats.conflictsResolved == stats.conflictsResolved &&
@@ -70,6 +82,7 @@ final class LastSyncSummary {
     at,
     stats.pushed,
     forced,
+    echoes,
     stats.pulled,
     stats.conflicts,
     stats.errors,

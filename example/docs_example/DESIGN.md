@@ -524,7 +524,12 @@ item is an ordinary `AppWindow`.
   window; the last window's close goes back to the site. The window that
   slides into the closed one's place is not under a still pointer: the spot
   under it takes no hover, tooltip or click until the pointer moves (4 px) or
-  presses elsewhere — a double click on a × closes one window.
+  presses elsewhere — a double click on a × closes one window. With the
+  accessibility tree on a click is the button's own tap, which no hit test
+  sees: for a double click's while after a window goes
+  (`AppWindowRow.closeSettle`, 500 ms) the windows' buttons take no tap at
+  all, so the second click neither closes the next window nor, with one
+  left, takes the reader out of the demo.
 - **The site's "App" item** has the devices as its menu (`AppMenu`, below):
   the windows on the page (the one the reader is in checked; a pick goes
   there), "Open device B/C" for the free ids, "Close device X" with two or
@@ -650,13 +655,26 @@ Every component is in `DesignGallery`; states are listed as they appear.
   looks like `FilledButton`). States: hover (a light ink overlay), **pressed**
   (the face moves 4 px onto its shadow, at once), focused (3 px focus-blue
   outline), disabled (wash fill, faded ink, no shadow). Height 44, hit area
-  48. `IconButton`: 44 square, flat ink, always with a `tooltip`;
-  `IconButton.filled` is an ink square, `filledTonal` a yellow one. A tooltip
-  goes when the page moves under it: every navigation (a sheet, a dialog, a
-  tab, a window) dismisses them all (`dismissTooltipsOnNavigation`) — with
-  the accessibility tree on the browser takes the pointer, and the leave that
-  hides a hovered tooltip never comes.
+  48. `AppIconButton`: Flutter's `IconButton` — 44 square, flat ink —
+  always with a `tooltip`, which is the button's own to a screen reader;
+  `AppIconButton.filled` is an ink square, `filledTonal` a yellow one.
   `AppButtonStyles.compact` for dense rows (a code block's header).
+- **Tooltips** (`AppTooltip`) — Flutter's `Tooltip`, drawn by the theme (ink,
+  paper words, `radiusSm`, after 400 ms of hover), and never Flutter's alone:
+  `IconButton(tooltip:)`, `Tooltip` and `RawTooltip` are not used in the app
+  (a test holds it; a segmented button's segments are the one exception, as
+  Flutter builds them). A tooltip goes when the page moves under it: every
+  navigation (a sheet, a dialog, a tab, a window) dismisses them all
+  (`dismissTooltipsOnNavigation`) — with the accessibility tree on the
+  browser takes the pointer, and the leave that hides a hovered tooltip never
+  comes. And an `AppTooltip` **ends at once when it cannot be where it
+  points**: its tickers stop (its tab, window or section went out of sight),
+  it shows on stopped tickers, or the widget under it moves while it shows.
+  Flutter's own fades out on its tickers — a hidden tab's never finish — and
+  a tooltip that never finishes is "open" for good: the app root answers
+  every Esc by dismissing it, and no sheet, dialog or panel closed by Esc
+  (QA round 4, N30). The widget under it keeps its state (a global key
+  carries it to the tooltip that takes the ended one's place).
 - **Cards** (`AppCard`) — a sheet with an outline and a 4 px shadow. States:
   plain; interactive (`onTap`: sinks onto its shadow while pressed, focus
   ring, a button to a screen reader); toned (`tone:` — a sticker, e.g. an
@@ -910,7 +928,14 @@ Every component is in `DesignGallery`; states are listed as they appear.
   tables above; asserted in `test/design/contrast_test.dart`). Color is never
   the only signal: every state also has an icon and words.
 - **Focus**: every control shows a 3 px focus-blue ring (`AppColors.focus`) —
-  buttons, chips, cards, rows, the pill. Nothing removes it. **A route over
+  buttons, chips, cards, rows, the pill. Nothing removes it, and **the ring
+  never changes what is built**: it is a foreground decoration that is there
+  either way, drawn or not (`AppDecorations.focusRing`) — one that came and
+  went rebuilt what it was drawn over, and a row's Delete, a card's button,
+  the row itself lost the focus the moment they took it, the ring left
+  behind (QA round 4, N18, N19). For the same reason a list keeps a row by its
+  key as rows arrive above it (`findChildIndexCallback`): the live log grows
+  while a line's sheet is open. **A route over
   the page keeps the keyboard while it is on top** — every sheet, dialog and
   the palette (`AppRouteFocusTrap`, built into `AppSheetRoute`, the dialog
   route and `AppPaletteRoute`): the focus is in it from its first frame,
@@ -929,8 +954,16 @@ Every component is in `DesignGallery`; states are listed as they appear.
   while the page keeps the browser's focus (`AppPageFocus`, the web's
   `document.hasFocus()`), the route on top takes it back, and a route that
   closed gives it back to its opener, also when the browser says so a turn
-  later. The contract is tested both ways (`test/app/focus_contract_test.dart`
-  with a model of the browser, `test/helpers/web_a11y.dart`).
+  later. **The browser's own focus follows** (QA round 4, N31, N18): a sheet
+  is a modal dialog to assistive technology — its node, built by the trap
+  (`AppRouteFocusTrap.asDialog`), takes the focus as the sheet takes it, so
+  the browser's focus and a screen reader are in the sheet before the first
+  Tab (a dialog's route gives its title the focus by itself); and it is back
+  on the opener's element once the route is gone. The contract is tested
+  both ways (`test/app/focus_contract_test.dart` with a model of the browser
+  that moves its focus as the web engine does, `test/helpers/web_a11y.dart`;
+  `test/app/focus_browser_test.dart` with the browser telling the page of a
+  lost focus at once, a turn later, or never).
 - **Targets**: 44 px minimum for everything tappable (`AppTokens.minTarget`;
   Material's padded tap target makes buttons 48). Small visuals like chips keep
   their size and take a 44 px hit area.
@@ -995,7 +1028,8 @@ MaterialApp.router(
       or literal number for padding, gap or radius in the screen: only
       `AppTokens`, `AppColors.of`, the text theme, `AppTypography.of`.
 - [ ] Icons are `LucideIcons.*` (default weight), sized from `AppTokens.icon*`;
-      every `IconButton` has a tooltip.
+      an icon button is an `AppIconButton`, with its tooltip; any other
+      tooltip is an `AppTooltip`.
 - [ ] Looked at 320, 390, 900 and 1440 wide, light and dark, and at 1.5× text:
       nothing overflows, nothing is cut without an ellipsis.
 - [ ] Every tappable thing is ≥ 44 px and shows the focus ring from the

@@ -63,7 +63,7 @@ final class TodoRow extends StatelessWidget {
           if (todo.dueDate case final due?) DueDateStamp(due),
         ],
       ),
-      trailing: IconButton(
+      trailing: AppIconButton(
         tooltip: 'Delete',
         icon: const Icon(LucideIcons.trash2),
         onPressed: onDelete,

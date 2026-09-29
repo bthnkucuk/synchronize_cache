@@ -800,6 +800,40 @@ void main() {
     await app.close(tester);
   });
 
+  // QA round 4's N32: after a send of the readings that the server partly
+  // refused, the pill read "Online, 2 waiting" and the sync panel "2 changes
+  // waiting to be sent" — the two refused readings, which only "Send the
+  // readings" sends: the panel's Send now sent nothing, and the count never
+  // went down.
+  testWidgets('N32: the refused readings are not counted as waiting by the '
+      'pill and the panel, whose Send now cannot send them; the readings say '
+      'they were refused', (tester) async {
+    final app = await open(tester, query: '?table=readings');
+    await press(tester, app, find.text('Add 20, two out of range'));
+    await sendReadings(tester, app);
+    expect(find.text('18 of 20 readings sent — 2 refused'), findsOneWidget);
+    await app.settleSync(tester);
+
+    final pill = tester.widget<AppStatusPill>(find.byType(AppStatusPill));
+    expect(pill.pending, 0, reason: 'nothing the pill\'s sync can send');
+    final service = app.session.value.session!.sync.service;
+    expect(service.value.pending, 0, reason: 'the panel\'s count');
+    expect(service.value.stuck, 0);
+
+    // Where they are: the readings, refused.
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is AppTableNote &&
+            widget.label == '2 refused — fix and retry',
+      ),
+      findsOneWidget,
+    );
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
   testWidgets('opened with ?table=, the page shows that table first', (
     tester,
   ) async {

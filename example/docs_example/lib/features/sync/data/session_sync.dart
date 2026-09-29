@@ -89,6 +89,9 @@ final class SessionSync {
       onFact: (fact) {
         runs.recordWire(fact);
         remoteChanges.record(fact);
+        if (fact is PullFact) {
+          service.noteEchoes(fact.kind, fact.ownRows(device));
+        }
       },
     );
     conflicts = ConflictHandler(log: log);
@@ -178,8 +181,12 @@ final class SessionSync {
   /// The live feed, for the sync panel.
   LiveUpdates get live => service.live;
 
-  /// The changes waiting in this user's outbox, as they come and go.
-  Stream<int> watchQueued() => _db.watchOutboxCount();
+  /// The changes waiting in this user's outbox that this sync sends — of
+  /// its engine's [kinds] — as they come and go. The readings wait in the
+  /// same outbox for an engine of their own ("Send the readings"): counted
+  /// here, two refused ones read "2 waiting" for good, which no Send now
+  /// could send (QA round 4, N32).
+  Stream<int> watchQueued() => _db.watchOutboxCount(kinds: kinds);
 
   /// Starts following the outbox, what the settings ask for — automatic
   /// sync, live updates — and the chips.

@@ -167,13 +167,13 @@ class _TodoPage extends StatelessWidget {
           title: todo.title,
           section: DemoSection.todos,
           actions: [
-            IconButton(
+            AppIconButton(
               tooltip: 'Edit',
               icon: const Icon(LucideIcons.pencil),
               onPressed: () =>
                   unawaited(coordinator.push(TodoEditSheetRoute(id: todo.id))),
             ),
-            IconButton(
+            AppIconButton(
               tooltip: 'Delete',
               icon: const Icon(LucideIcons.trash2),
               onPressed: () => unawaited(

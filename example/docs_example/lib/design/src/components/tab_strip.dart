@@ -1,5 +1,6 @@
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/components/chrome_scroll.dart';
+import 'package:docs_example/design/src/components/tooltip.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -470,7 +471,9 @@ class _TabViewState extends State<_TabView> {
     // The outline is drawn over the tab, not around it: a tab keeps its
     // size whether it is active, focused or neither — selecting one moves
     // nothing — and the whole of it, the × included, is 44 tall to hit.
-    final Decoration? outline;
+    // A decoration either way: a foreground decoration that comes and goes
+    // builds the tab anew ([AppDecorations.focusRing]).
+    final Decoration outline;
     if (_focused) {
       outline = BoxDecoration(
         borderRadius: _radius,
@@ -483,7 +486,7 @@ class _TabViewState extends State<_TabView> {
         border: Border(top: side, left: side, right: side),
       );
     } else {
-      outline = null;
+      outline = const BoxDecoration();
     }
     final inset = iconOnly ? AppTokens.spaceSm : AppTokens.spaceSmPlus;
     final box = Container(
@@ -507,7 +510,7 @@ class _TabViewState extends State<_TabView> {
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Flexible(
-            child: Tooltip(
+            child: AppTooltip(
               message: tab.tooltip ?? tab.label,
               excludeFromSemantics: true,
               child: face,
@@ -615,7 +618,7 @@ class _CloseButtonState extends State<_CloseButton> {
         ignoring: !widget.visible,
         child: Opacity(
           opacity: widget.visible ? 1 : 0,
-          child: Tooltip(
+          child: AppTooltip(
             message: widget.tooltip,
             excludeFromSemantics: true,
             child: InkWell(

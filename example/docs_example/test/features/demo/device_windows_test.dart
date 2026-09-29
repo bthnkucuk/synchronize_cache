@@ -252,6 +252,9 @@ void main() {
     expect(windowsOf(app).focused.id, 'C');
     expect(app.location.queryParameters['device'], 'C');
     expect(app.location.queryParameters['devices'], 'A');
+    // A double click's while after a window went, the windows' buttons
+    // take no tap (QA round 4, N23): the next close is a click of its own.
+    await tester.pump(AppWindowRow.closeSettle);
 
     await tester.tap(find.byTooltip('Close Device C'));
     await app.settle(tester);
@@ -259,6 +262,7 @@ void main() {
     expect(windowsOf(app).focused.id, 'A');
     // The page's own device alone again: nothing in the URL says devices.
     expect(app.location.toString(), '/app/todos');
+    await tester.pump(AppWindowRow.closeSettle);
 
     await tester.tap(find.byTooltip('Back to the site'));
     await app.settle(tester);

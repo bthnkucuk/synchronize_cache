@@ -134,6 +134,12 @@ class _NoteList extends StatelessWidget {
         AppTokens.space2xl + AppTokens.spaceXl,
       ),
       itemCount: notes.length + 2,
+      // A row keeps its element — its focus — as rows arrive above it.
+      findChildIndexCallback: (key) {
+        if (key is! ValueKey<String>) return null;
+        final index = notes.indexWhere((note) => note.id == key.value);
+        return index < 0 ? null : index + 2;
+      },
       itemBuilder: (context, index) {
         if (index == 0) {
           return const Padding(

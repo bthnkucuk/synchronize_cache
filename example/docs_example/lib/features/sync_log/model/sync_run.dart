@@ -227,11 +227,14 @@ final class SyncRunCounts {
     this.errors = 0,
     this.skipped = 0,
     this.alreadyGone = 0,
+    this.echoes = 0,
   });
 
   static const zero = SyncRunCounts();
 
   final int sent;
+
+  /// Every row the run's pulls read — [news] and [echoes].
   final int received;
 
   /// How many of [received] were tombstones.
@@ -249,6 +252,15 @@ final class SyncRunCounts {
   /// F9). Not among [deletions].
   final int alreadyGone;
 
+  /// Pulled rows that were this device's own changes coming back: the
+  /// wake of this device's own write pulls nothing, so the kind's next
+  /// pull reads them again (QA round 4, N29). Among [received], not news.
+  final int echoes;
+
+  /// What the run received from elsewhere: [received] but this device's
+  /// own changes back.
+  int get news => received - echoes < 0 ? 0 : received - echoes;
+
   SyncRunCounts copyWith({
     int? sent,
     int? received,
@@ -258,6 +270,7 @@ final class SyncRunCounts {
     int? errors,
     int? skipped,
     int? alreadyGone,
+    int? echoes,
   }) => SyncRunCounts(
     sent: sent ?? this.sent,
     received: received ?? this.received,
@@ -267,6 +280,7 @@ final class SyncRunCounts {
     errors: errors ?? this.errors,
     skipped: skipped ?? this.skipped,
     alreadyGone: alreadyGone ?? this.alreadyGone,
+    echoes: echoes ?? this.echoes,
   );
 
   /// These and [stats], added.
@@ -287,6 +301,7 @@ final class SyncRunCounts {
     'errors': errors,
     'skipped': skipped,
     if (alreadyGone > 0) 'alreadyGone': alreadyGone,
+    if (echoes > 0) 'echoes': echoes,
   };
 
   factory fromJson(Map<String, Object?> json) => SyncRunCounts(
@@ -298,6 +313,7 @@ final class SyncRunCounts {
     errors: json['errors'] as int? ?? 0,
     skipped: json['skipped'] as int? ?? 0,
     alreadyGone: json['alreadyGone'] as int? ?? 0,
+    echoes: json['echoes'] as int? ?? 0,
   );
 
   @override
@@ -311,7 +327,8 @@ final class SyncRunCounts {
           other.resolved == resolved &&
           other.errors == errors &&
           other.skipped == skipped &&
-          other.alreadyGone == alreadyGone;
+          other.alreadyGone == alreadyGone &&
+          other.echoes == echoes;
 
   @override
   int get hashCode => Object.hash(
@@ -323,12 +340,13 @@ final class SyncRunCounts {
     errors,
     skipped,
     alreadyGone,
+    echoes,
   );
 
   @override
   String toString() =>
-      'SyncRunCounts($sent sent, $received received, $conflicts conflicts, '
-      '$errors errors)';
+      'SyncRunCounts($sent sent, $received received ($echoes own back), '
+      '$conflicts conflicts, $errors errors)';
 }
 
 /// A page a run pulled: of which kind, how many rows.

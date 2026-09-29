@@ -460,6 +460,11 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   /// pushes run one at a time, so what a kind's call finds here is its own.
   final Map<String, int> _forcedSent = {};
 
+  /// This device's own changes that pulls brought back since the call of
+  /// their kind last ended, by kind — what [LastSyncSummary.echoes] counts
+  /// ([noteEchoes]).
+  final Map<String, int> _echoes = {};
+
   /// How the last run that ended went: [SyncActivity.idle] or
   /// [SyncActivity.failed] — what the state says once nothing runs.
   SyncActivity _outcome = SyncActivity.idle;
@@ -526,12 +531,15 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   Future<void> start() async {
     if (_started || _closed) return;
     _started = true;
-    _pendingCounts = _db.watchOutboxCount().listen((count) {
+    // What this engine sends: its kinds' operations. Another engine's (the
+    // readings', which "Send the readings" sends) wait in the same outbox,
+    // and a Send now here could never send them (QA round 4, N32).
+    _pendingCounts = _db.watchOutboxCount(kinds: kinds).listen((count) {
       _emitState(value.copyWith(pending: count));
       _followerQueued(count);
     });
     _stuckCounts = _db
-        .watchStuckOutboxCount(minTryCount: maxOutboxTryCount)
+        .watchStuckOutboxCount(minTryCount: maxOutboxTryCount, kinds: kinds)
         .listen((count) => _emitState(value.copyWith(stuck: count)));
 
     _askedSubscription = _leadership.asked.listen(_onAsked);
@@ -850,6 +858,18 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   /// Pull only: fetches what other devices did.
   Future<SyncStats> getChanges() => _run(getChangesRun, pushKinds: const {});
 
+  /// A page of [kind] that a pull read held [count] rows of this device's
+  /// own changes coming back — the server names this device as their
+  /// writer. The run's summary counts them apart from what it received
+  /// ([LastSyncSummary.echoes]): the wake of this device's own write pulls
+  /// nothing, so the kind's next pull reads them again, and a burst of five
+  /// changes elsewhere said "8 received" (QA round 4, N29). Told by the
+  /// session's wire.
+  void noteEchoes(String kind, int count) {
+    if (count <= 0) return;
+    _echoes.update(kind, (n) => n + count, ifAbsent: () => count);
+  }
+
   /// Forgets the cursors and reads everything again ([clearData]: after
   /// emptying the tables).
   ///
@@ -1023,8 +1043,10 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     required bool announce,
   }) {
     var forced = 0;
+    var echoes = 0;
     for (final kind in call.kinds) {
       forced += _forcedSent.remove(kind) ?? 0;
+      echoes += _echoes.remove(kind) ?? 0;
     }
     final summary = LastSyncSummary(
       what: call.what,
@@ -1033,6 +1055,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
       stuckOps: stuckOps,
       firstError: firstError == null ? null : describeFailure(firstError),
       forced: forced,
+      echoes: echoes,
     );
     _end(call);
     _outcome = SyncActivity.idle;
@@ -1057,6 +1080,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   void _failAndEmit(_Call call, Object error, {required bool announce}) {
     for (final kind in call.kinds) {
       _forcedSent.remove(kind);
+      _echoes.remove(kind);
     }
     _end(call);
     _outcome = SyncActivity.failed;

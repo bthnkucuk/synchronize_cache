@@ -54,7 +54,7 @@ final class DemoPageHeader extends StatelessWidget {
         ),
         child: Row(
           children: [
-            IconButton(
+            AppIconButton(
               tooltip: 'Back to ${section.label.toLowerCase()}',
               icon: const Icon(LucideIcons.arrowLeft),
               onPressed: () => unawaited(back(section)),

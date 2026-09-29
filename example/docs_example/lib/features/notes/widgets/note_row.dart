@@ -45,12 +45,12 @@ final class NoteRow extends StatelessWidget {
       trailing: Row(
         mainAxisSize: .min,
         children: [
-          IconButton(
+          AppIconButton(
             tooltip: note.pinned ? 'Unpin' : 'Pin',
             icon: Icon(note.pinned ? LucideIcons.pinOff : LucideIcons.pin),
             onPressed: onTogglePinned,
           ),
-          IconButton(
+          AppIconButton(
             tooltip: 'Delete',
             icon: const Icon(LucideIcons.trash2),
             onPressed: onDelete,
