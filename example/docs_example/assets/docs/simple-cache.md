@@ -617,11 +617,11 @@ enum SyncStatus { idle, syncing, error }
 
   | File | What it shows |
   |---|---|
-  | [`lib/database/tables/todos.dart`](../example/todo_advanced/frontend/lib/database/tables/todos.dart) | The table with `SyncColumns` |
-  | [`lib/database/database.dart`](../example/todo_advanced/frontend/lib/database/database.dart) | The database, `include` and `SyncDatabaseMixin`, the web options |
-  | [`lib/models/todo.dart`](../example/todo_advanced/frontend/lib/models/todo.dart) | The model, its JSON and a `copyWith` that can clear a field |
-  | [`lib/repositories/todo_repository.dart`](../example/todo_advanced/frontend/lib/repositories/todo_repository.dart) | Reads, and writes through `SyncWriter` |
-  | [`lib/sync/todo_sync.dart`](../example/todo_advanced/frontend/lib/sync/todo_sync.dart) | The table's registration for sync |
+  | [`lib/database/tables/todos.dart`](../example/docs_example/lib/database/tables/todos.dart) | The table with `SyncColumns` |
+  | [`lib/database/database.dart`](../example/docs_example/lib/database/database.dart) | The database, `include` and `SyncDatabaseMixin`, the web options |
+  | [`lib/models/todo.dart`](../example/docs_example/lib/features/todos/model/todo.dart) | The model, its JSON and a `copyWith` that can clear a field |
+  | [`lib/repositories/todo_repository.dart`](../example/docs_example/lib/features/todos/data/todo_repository.dart) | Reads, and writes through `SyncWriter` |
+  | [`lib/sync/todo_sync.dart`](../example/docs_example/lib/features/todos/data/todo_sync.dart) | The table's registration for sync |
 
   Its [README](../example/todo_advanced/README.md) says how to start the backend and the app.
 

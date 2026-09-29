@@ -3,8 +3,9 @@
 The website of the `offline_first_sync_drift` family, written in Flutter on
 the family's own packages: a landing page that introduces them, the
 documentation with a full-text search that runs on `search_engine` in the
-browser, and — being ported in phase 2 — the demo app that replaces
-`example/todo_advanced/frontend`.
+browser, and the demo app — Todo Advanced — which replaced the earlier
+Flutter frontend of `example/todo_advanced` (its backend, in
+`example/todo_advanced/backend`, is the demo's server).
 
 Every screen is a URL — every sheet, every dialog and the search palette
 too. A link from outside, a refresh, the browser's back and forward all land

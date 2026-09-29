@@ -26,7 +26,7 @@
       "label": "Simple Cache",
       "group": "Guides",
       "order": 2,
-      "hash": "bc11858568bcc457"
+      "hash": "7e49474bb15d7190"
     },
     {
       "slug": "advanced-cache",
@@ -62,7 +62,7 @@
       "label": "Flutter Integration",
       "group": "Guides",
       "order": 6,
-      "hash": "9f290c72e6bfdaa7"
+      "hash": "211b813287f7706b"
     },
     {
       "slug": "testing",
@@ -80,7 +80,7 @@
       "label": "Search",
       "group": "Guides",
       "order": 8,
-      "hash": "e2861ab910e5c9b7"
+      "hash": "6d4103d7a22a86a2"
     },
     {
       "slug": "cases",

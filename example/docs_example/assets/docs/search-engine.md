@@ -95,8 +95,8 @@ package's row classes; the engine finds its tables by their generated types
 (`TableInfo<SearchLookup, SearchLookupData>`), so with two classes of that name
 it finds nothing and reports "table not found". No `sqlite: modules:` entry is
 needed — the FTS5 tables are created by the engine at runtime, one per kind and user, and
-the include declares only regular tables. `example/todo_advanced/frontend/
-build.yaml` is a complete configuration.
+the include declares only regular tables. `example/docs_example/build.yaml`
+is a complete configuration.
 
 ## How indexing works
 

@@ -450,7 +450,7 @@ class SyncStatusIndicator extends StatelessWidget {
 
 // _SyncBadge -- colored badge with status (idle/syncing/error). A full
 // implementation, with the count of open conflicts beside it:
-// example/todo_advanced/frontend/lib/ui/widgets/sync_status_indicator.dart
+// example/docs_example/lib/features/sync/widgets/sync_status_pill.dart
 ```
 
 ---

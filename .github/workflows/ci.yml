@@ -138,7 +138,6 @@ jobs:
         run: |
           set -euo pipefail
           for dir in \
-            example/todo_advanced/frontend \
             example/todo_advanced/backend \
             example/docs_example; do
             echo "::group::build_runner in $dir"
@@ -160,7 +159,6 @@ jobs:
       fail-fast: false
       matrix:
         app:
-          - example/todo_advanced/frontend
           - example/todo_advanced/backend
           - example/docs_example
     steps:
@@ -186,8 +184,8 @@ jobs:
         run: flutter pub get
 
       - name: Install dart_frog_cli
-        # Needed by the e2e tests in todo_advanced/frontend, which spawn a
-        # real Dart Frog backend.
+        # Needed by docs_example's e2e tests (tag e2e), which spawn the real
+        # Dart Frog backend of example/todo_advanced/backend.
         # `dart pub global activate` places the binary at
         # $HOME/.pub-cache/bin which subosito/flutter-action already adds
         # to PATH.
@@ -201,18 +199,14 @@ jobs:
           (cd "${{ matrix.app }}" && dart run build_runner build --delete-conflicting-outputs)
           echo "::endgroup::"
 
-          # Frontend e2e tests spawn the sibling backend via dart_frog dev.
+          # docs_example's e2e tests spawn the demo backend via dart_frog dev.
           # Without its generated .g.dart files the backend won't compile,
           # dart_frog will never bind a port, and BackendServer._waitForReady
-          # times out after 36s. Generate the sibling backend's code too.
-          app="${{ matrix.app }}"
-          if [[ "$app" == */frontend ]]; then
-            sibling="${app%/frontend}/backend"
-            if [ -d "$sibling" ]; then
-              echo "::group::build_runner in $sibling (sibling backend)"
-              (cd "$sibling" && dart run build_runner build --delete-conflicting-outputs)
-              echo "::endgroup::"
-            fi
+          # times out. Generate the backend's code too.
+          if [[ "${{ matrix.app }}" == "example/docs_example" ]]; then
+            echo "::group::build_runner in example/todo_advanced/backend (the demo backend)"
+            (cd example/todo_advanced/backend && dart run build_runner build --delete-conflicting-outputs)
+            echo "::endgroup::"
           fi
 
       - name: Docs copies are fresh
@@ -224,6 +218,13 @@ jobs:
       - name: Run tests
         run: flutter test
         working-directory: ${{ matrix.app }}
+
+      - name: E2E against the real backend (the lab's probes)
+        # Skipped in the default run; spawns example/todo_advanced/backend on
+        # a free port and runs every probe of the sync lab against it.
+        if: matrix.app == 'example/docs_example'
+        run: flutter test --run-skipped --tags e2e test/e2e/lab_probes_e2e_test.dart
+        working-directory: example/docs_example
 
       - name: Web build (catches web-only compile errors)
         # The tests run on the VM; only a web build compiles the code that

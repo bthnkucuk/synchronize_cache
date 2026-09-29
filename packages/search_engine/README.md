@@ -53,7 +53,7 @@ search.followUser(auth.userIds);   // or await search.start(userId: uid);
 > the package's row classes, and the engine — which finds its tables by their
 > generated types — would report "table not found". No `sqlite: modules:` entry
 > is needed: the FTS5 tables are created by the engine at runtime. A complete
-> `build.yaml` is in `example/todo_advanced/frontend/`.
+> `build.yaml` is in `example/docs_example/`.
 
 In a widget. The stream is built once — a field or `initState`, never
 `build`, which would start a new search on every frame:

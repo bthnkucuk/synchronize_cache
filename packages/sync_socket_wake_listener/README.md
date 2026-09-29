@@ -138,7 +138,7 @@ The example backend's `GET /ws` (`example/todo_advanced/backend/routes/ws.dart`)
 speaks this frame format: `{"type": "hello", "clients": 2}` when an app
 connects, then `{"type": "changed", "kind": "todos", …}` for a write. The
 example app follows it this way
-(`example/todo_advanced/frontend/lib/services/live_updates.dart`), reading the
+(`example/docs_example/lib/features/sync/cubit/live_updates.dart`), reading the
 `hello` count from `channel.messages` on the same connection. `pingInterval`
 (dart:io only) lets the client notice a connection that died without a close;
 a browser keeps its connection alive by itself.

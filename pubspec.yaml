@@ -11,7 +11,6 @@ workspace:
   - packages/search_engine
   - packages/sync_socket_wake_listener
   - example/todo_advanced/backend
-  - example/todo_advanced/frontend
   - example/docs_example
 dev_dependencies:
   lints: ^6.1.0
