@@ -106,12 +106,14 @@ final class const LabNewItemSheetView({super.key}) extends StatelessWidget {
                 ],
                 const SizedBox(height: AppTokens.spaceMd),
                 TextField(
+                  autofillHints: null,
                   controller: form.title,
                   enabled: enabled,
                   decoration: InputDecoration(labelText: state.titleLabel),
                 ),
                 const SizedBox(height: AppTokens.spaceSmPlus),
                 TextField(
+                  autofillHints: null,
                   controller: form.body,
                   enabled: enabled,
                   minLines: 2,

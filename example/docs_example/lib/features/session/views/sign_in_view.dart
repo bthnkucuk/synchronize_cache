@@ -198,6 +198,7 @@ class _SignInForm extends StatelessWidget {
             const SizedBox(height: AppTokens.spaceMd),
             BlocSignalBuilder<UserNameFieldCubit, String?>(
               builder: (context, problem) => TextField(
+                autofillHints: null,
                 controller: field.controller,
                 enabled: !busy,
                 decoration: InputDecoration(

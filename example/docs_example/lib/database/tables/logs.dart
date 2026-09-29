@@ -10,8 +10,13 @@ import 'package:search_engine/search_engine.dart';
 /// the shared scope, as the kind `logs` — the level and the type as the
 /// title, the head of the message as the description, and the message
 /// with its error and stack trace as the content (`LogStore.searchTable`).
+///
+/// The index is created `IF NOT EXISTS`, as every other statement of the
+/// device's schema: creating the schema again over one that is already
+/// there completes it instead of failing (QA round 5's N36 — see
+/// `DeviceDatabase.migration`).
 @DataClassName('LogEntry')
-@TableIndex(name: 'idx_logs_time', columns: {#time})
+@TableIndex.sql('CREATE INDEX IF NOT EXISTS idx_logs_time ON logs (time)')
 class Logs extends Table with Searchable {
   /// A UUID v7: unique, and in the order the lines were written. The id of
   /// the entry's document in the search index, and its URL: `/logs/<id>`.

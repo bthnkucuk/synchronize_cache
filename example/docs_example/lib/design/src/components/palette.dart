@@ -355,6 +355,7 @@ class AppPaletteInput extends StatelessWidget {
               container: true,
               label: semanticsLabel ?? hintText,
               child: TextField(
+                autofillHints: null,
                 controller: controller,
                 focusNode: focusNode,
                 autofocus: autofocus,

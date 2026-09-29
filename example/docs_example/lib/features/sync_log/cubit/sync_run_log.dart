@@ -308,6 +308,12 @@ final class SyncRunLog extends CubitSignal<SyncRunLogState> {
     if (own > 0) {
       run.counts = run.counts.copyWith(echoes: run.counts.echoes + own);
     }
+    // Another device's rows read again as they were here — no news either
+    // (QA round 5, CT-2).
+    final again = fact.readAgainRows(device);
+    if (again > 0) {
+      run.counts = run.counts.copyWith(readAgain: run.counts.readAgain + again);
+    }
     for (final row in fact.rows) {
       final id = '${row.row['id']}';
       // A delete that arrived is a tombstone of a row this device had and

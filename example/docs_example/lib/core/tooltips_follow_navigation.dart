@@ -1,3 +1,4 @@
+import 'package:docs_example/design/design.dart';
 import 'package:flutter/material.dart';
 import 'package:zenrouter/zenrouter.dart';
 
@@ -18,6 +19,9 @@ void dismissTooltipsOnNavigation(Coordinator coordinator) {
     final commit = coordinator.lastNavigationCommit;
     if (commit == null || commit.revision == seen) return;
     seen = commit.revision;
+    // The app's tooltips are the design's; Flutter's own (a segmented
+    // button's, which Flutter builds) as well.
+    AppTooltip.dismissAll();
     Tooltip.dismissAllToolTips();
   });
 }

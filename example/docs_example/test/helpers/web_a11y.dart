@@ -52,6 +52,16 @@ enum LossTold {
 ///   view may be told it lost it ([lossTold]): `ViewFocusEvent`, unfocused,
 ///   and the framework parks its focus on the root scope, where no key is
 ///   heard;
+/// - when **the element with the focus moves** — it, or an element it is
+///   in, has a new parent: the engine moves a node's element into its new
+///   parent's container (`insertBefore`), a DOM move — the browser blurs it
+///   as if it went, and the engine does not focus it again (its last word
+///   to it has not changed). A text field is focused again by the engine's
+///   text editing, and the browser selects its whole text: the next key
+///   replaces it ([movedFocus], [caretsLost]; QA round 5's N34 — a
+///   tooltip's box at the root of the tree put the page's container under
+///   a new node, after a route closed as much as any time; proposal UI-7).
+///   A change of order among the same parent's children is not modelled;
 /// - when the browser's focus comes into the view while the view had none —
 ///   an element focused by the engine, or the framework asking for the
 ///   view's focus (a node took it while the view had none) — the view is
@@ -96,6 +106,16 @@ final class WebA11y {
   /// The engine's last word to each focusable node's element — focused or
   /// not; forgotten when the node leaves the tree.
   final Map<int, bool> _told = {};
+
+  /// Each element's parent after the last update: an element whose node
+  /// has another parent now was moved.
+  Map<int, int?> _parents = {};
+
+  /// The elements a DOM move took the browser's focus from, in order.
+  final List<int> movedFocus = [];
+
+  /// The text fields a DOM move made the browser select whole, in order.
+  final List<int> caretsLost = [];
 
   SemanticsOwner get _owner =>
       tester.binding.renderViews.first.owner!.semanticsOwner!;
@@ -236,6 +256,7 @@ final class WebA11y {
     }
     final nodes = _all().toList();
     final present = {for (final node in nodes) node.id};
+    final parents = {for (final node in nodes) node.id: node.parent?.id};
 
     // The update removes the elements of the nodes that left the tree
     // first. The one with the browser's focus leaves the page's body with
@@ -246,7 +267,22 @@ final class WebA11y {
       trace.add('element $had went');
       domFocus = null;
       lost = viewFocused && pageHasFocus;
+    } else if (had != null && _moved(had, parents)) {
+      // Then it moves the elements whose node has a new parent — with them
+      // whatever is inside. The browser blurs the element with its focus
+      // when it moves; a text field is focused again, all of it selected.
+      final data = nodes.firstWhere((n) => n.id == had).getSemanticsData();
+      if (data.flagsCollection.isTextField) {
+        trace.add('text field $had moved: focused again, its text selected');
+        caretsLost.add(had);
+      } else {
+        trace.add('element $had moved: the browser blurred it');
+        movedFocus.add(had);
+        domFocus = null;
+        lost = viewFocused && pageHasFocus;
+      }
     }
+    _parents = parents;
     _told.removeWhere((id, _) => !present.contains(id));
 
     // Each focusable node's element hears whether it is focused — when
@@ -297,6 +333,17 @@ final class WebA11y {
       domFocus = target;
       if (!viewFocused && pageHasFocus) _viewFocused();
     }
+  }
+
+  /// Whether the element of [id], or one it is in, has another parent in
+  /// [parents] than after the last update.
+  bool _moved(int id, Map<int, int?> parents) {
+    for (int? node = id; node != null; node = parents[node]) {
+      if (_parents.containsKey(node) && _parents[node] != parents[node]) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// The first node under [route], depth first in traversal order, that

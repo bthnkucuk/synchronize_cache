@@ -90,7 +90,9 @@ final class SessionSync {
         runs.recordWire(fact);
         remoteChanges.record(fact);
         if (fact is PullFact) {
-          service.noteEchoes(fact.kind, fact.ownRows(device));
+          service
+            ..noteEchoes(fact.kind, fact.ownRows(device))
+            ..noteReadAgain(fact.kind, fact.readAgainRows(device));
         }
       },
     );

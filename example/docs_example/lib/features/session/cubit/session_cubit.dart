@@ -208,8 +208,17 @@ final class SessionCubit extends CubitSignal<SessionState> {
     await _closeSession(opening: userId);
     try {
       final session = await _openSession(userId);
-      await _settings.rememberSignIn(userId);
-      _emitSettled(session: session, knownUsers: await _settings.knownUsers());
+      try {
+        await _settings.rememberSignIn(userId);
+        final known = await _settings.knownUsers();
+        _emitSettled(session: session, knownUsers: known);
+      } on Object {
+        // Nobody holds a session the device could not remember: closed,
+        // or its sync and its live feed would go on unseen (QA round 5,
+        // N36: the device's database refused the write).
+        await session.close();
+        rethrow;
+      }
     } on Object catch (error, stackTrace) {
       log(
         LogTopic.session,

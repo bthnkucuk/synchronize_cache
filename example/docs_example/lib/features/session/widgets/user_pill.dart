@@ -23,14 +23,33 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 /// To a screen reader it is a button, "Signed in as …". Not what the chip
 /// says of itself: on the web a chip is announced as a checkbox (Flutter's
 /// chips say `checked` there instead of `selected`), and its tooltip and
-/// its label were read one after the other (QA 2026-09-28 #8).
-final class UserPill extends StatelessWidget {
+/// its label were read one after the other (QA 2026-09-28 #8). The chip's
+/// focus is told on the pill's node, from a focus node of the pill's own
+/// the chip uses: with the chip's node left out, the pill was a Tab stop of
+/// Flutter's with no element the browser's focus could be on (QA round 5,
+/// N35).
+final class UserPill extends StatefulWidget {
   const new({super.key, required this.userId});
 
   final String userId;
 
   @override
+  State<UserPill> createState() => _UserPillState();
+}
+
+class _UserPillState extends State<UserPill> {
+  /// The chip's, or the narrow window's icon button's.
+  final FocusNode _focus = FocusNode(debugLabel: 'UserPill');
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final userId = widget.userId;
     final window = DeviceScope.of(context);
     final tooltip = 'Signed in as $userId';
     // A narrow window's title bar has room for the user's icon, not their
@@ -45,22 +64,31 @@ final class UserPill extends StatelessWidget {
       // One node for a screen reader, the pill's words; the name in a
       // tooltip under a mouse — on a touch screen a long-press is the
       // menu's, not the tooltip's.
-      builder: (context, toggle) => Semantics(
-        container: true,
-        button: true,
-        label: tooltip,
-        onTap: toggle,
-        excludeSemantics: true,
+      builder: (context, toggle) => ListenableBuilder(
+        listenable: _focus,
+        builder: (context, pill) => Semantics(
+          container: true,
+          button: true,
+          label: tooltip,
+          onTap: toggle,
+          focusable: _focus.canRequestFocus,
+          focused: _focus.hasPrimaryFocus,
+          onFocus: _focus.requestFocus,
+          excludeSemantics: true,
+          child: pill,
+        ),
         child: AppTooltip(
           message: tooltip,
           triggerMode: TooltipTriggerMode.manual,
           excludeFromSemantics: true,
           child: compact
               ? IconButton(
+                  focusNode: _focus,
                   icon: const Icon(LucideIcons.userRound),
                   onPressed: toggle,
                 )
               : ActionChip(
+                  focusNode: _focus,
                   avatar: const Icon(LucideIcons.userRound),
                   label: Text(userId),
                   onPressed: toggle,

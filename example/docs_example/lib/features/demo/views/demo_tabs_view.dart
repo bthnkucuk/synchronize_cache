@@ -416,7 +416,7 @@ class DemoWindowFrame extends StatelessWidget {
                 onMaximizedChanged: (maximized) {
                   // Everything moves: a tooltip that shows is about a place
                   // that is gone (QA round 3's N25).
-                  Tooltip.dismissAllToolTips();
+                  AppTooltip.dismissAll();
                   window.chrome.setMaximized(maximized);
                   if (maximized) unawaited(windows.focus(window));
                 },

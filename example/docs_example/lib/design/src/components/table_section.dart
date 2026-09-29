@@ -19,6 +19,14 @@ import 'package:flutter/material.dart';
 /// [AppTokens.shadowMd] of room to the right and below. What changes in
 /// its rows — a note that comes, a row that goes — moves its bottom edge
 /// over [AppMotion.base] ([AppAnimatedBody]).
+///
+/// To a screen reader it is a group: the table's name a heading of its own
+/// (level 3), every text of the head a node, and every entry of [rows] a
+/// node — a row with its title, its stamps and its notes, its chip and its
+/// buttons nodes inside it. The heading was a header flag without a node
+/// of its own, and nothing below formed one: the whole section was one
+/// `<header>` landmark named by all it said, ~1,500 characters (QA round 5,
+/// N37).
 class AppTableSection extends StatelessWidget {
   const new({
     super.key,
@@ -85,7 +93,9 @@ class AppTableSection extends StatelessWidget {
             crossAxisAlignment: .center,
             children: [
               Semantics(
+                container: true,
                 header: true,
+                headingLevel: 3,
                 child: Text.rich(
                   TextSpan(
                     text: name,
@@ -155,17 +165,21 @@ class AppTableSection extends StatelessWidget {
                     thickness: AppTokens.hairline,
                     color: colors.rule,
                   ),
-                row,
+                Semantics(container: true, child: row),
               ],
             ],
           );
-    return DecoratedBox(
-      decoration: AppDecorations.raised(colors),
-      child: AppAnimatedBody(
-        child: Column(
-          crossAxisAlignment: .stretch,
-          mainAxisSize: .min,
-          children: [head, body],
+    return Semantics(
+      container: true,
+      explicitChildNodes: true,
+      child: DecoratedBox(
+        decoration: AppDecorations.raised(colors),
+        child: AppAnimatedBody(
+          child: Column(
+            crossAxisAlignment: .stretch,
+            mainAxisSize: .min,
+            children: [head, body],
+          ),
         ),
       ),
     );

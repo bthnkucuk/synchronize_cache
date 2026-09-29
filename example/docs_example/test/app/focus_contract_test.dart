@@ -47,7 +47,10 @@ import '../helpers/web_a11y.dart';
 /// N18, N19 — the app's tests had the tree off), driven the way a browser
 /// drives the app then ([WebA11y]): the opener has the browser's focus, the
 /// element with it goes when the route covers it or closes, and the view
-/// loses the focus with it.
+/// loses the focus with it — or moves, when something shows over the page
+/// and the tree is rebuilt around it; opened by a tap, the pointer rests on
+/// the opener, and its tooltip shows once the route is gone (QA round 5,
+/// N18, N34).
 void main() {
   late DocsTestBundle bundle;
   setUpAll(() => bundle = DocsTestBundle.load());
@@ -406,6 +409,18 @@ void main() {
         final opener = await focusOpenerIn(tester, pageAt(parent));
         // With the tree on the opener's element has the browser's focus.
         web?.follow();
+        if (tree) {
+          // And a person's pointer rests where they clicked, on the opener:
+          // what shows under it once the route is gone — the opener's
+          // tooltip — must not take the browser's focus from it. A tooltip
+          // that moved the page's elements did (QA round 5, N18 and N34;
+          // UI-7: the model knows a DOM move).
+          final mouse = await tester.createGesture(
+            kind: PointerDeviceKind.mouse,
+          );
+          await mouse.addPointer(location: opener.rect.center);
+          addTearDown(mouse.removePointer);
+        }
 
         final route = (await app.coordinator.parseRouteFromUri(
           Uri.parse(url),

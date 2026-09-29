@@ -9,8 +9,16 @@ import 'package:drift/drift.dart';
 /// names this user's records (their titles), so it lives in this user's
 /// database on this device, beside the records — never in the device's own
 /// database, which every user of the device shares.
+///
+/// The index is created `IF NOT EXISTS`, as every other statement of the
+/// schema, so a creation that meets a schema already there completes it
+/// (QA round 5's N36; SQLite stores the statement without the clause, so
+/// the schema itself — and its dumps — is the same).
 @DataClassName('StoredSyncRun')
-@TableIndex(name: 'idx_sync_log_started_at', columns: {#startedAt})
+@TableIndex.sql(
+  'CREATE INDEX IF NOT EXISTS idx_sync_log_started_at '
+  'ON sync_log (started_at)',
+)
 class SyncLogRuns extends Table {
   /// The run's id, a UUID v7: `/app/sync-log/<id>`.
   TextColumn get id => text()();

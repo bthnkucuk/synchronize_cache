@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:base_menu/base_menu.dart';
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/components/list_row.dart';
+import 'package:docs_example/design/src/focus_return.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
@@ -179,6 +180,23 @@ class _AppMenuState extends State<AppMenu> {
   void initState() {
     super.initState();
     _controller = (widget.controller ?? AppMenuController()).._state = this;
+    _surfaceFocus.addListener(_surfaceFocused);
+  }
+
+  /// Whether this opening kept the focus the menu took ([_surfaceFocused]).
+  var _kept = false;
+
+  /// The menu took the keyboard's focus — its first item, a key's opening:
+  /// it keeps it through what a browser says next. The page's elements move
+  /// as the menu comes, the trigger's with them; a browser that tells of it
+  /// a turn later took the focus from the item, and no key reached the
+  /// menu (QA round 5, N35).
+  void _surfaceFocused() {
+    if (_kept || !_menu.isOpen || !_surfaceFocus.hasFocus) return;
+    final item = FocusManager.instance.primaryFocus;
+    if (item == null) return;
+    _kept = true;
+    appKeepFocus(item);
   }
 
   @override
@@ -193,13 +211,18 @@ class _AppMenuState extends State<AppMenu> {
   void dispose() {
     if (identical(_controller._state, this)) _controller._state = null;
     HardwareKeyboard.instance.removeHandler(_escape);
-    _surfaceFocus.dispose();
+    _surfaceFocus
+      ..removeListener(_surfaceFocused)
+      ..dispose();
     super.dispose();
   }
 
   /// While the menu is open, Esc closes it wherever the keyboard's focus is
   /// — also when a pointer opened it, and the focus stayed on the page.
-  void _opened() => HardwareKeyboard.instance.addHandler(_escape);
+  void _opened() {
+    _kept = false;
+    HardwareKeyboard.instance.addHandler(_escape);
+  }
 
   bool _escape(KeyEvent event) {
     if (event is! KeyDownEvent ||
@@ -275,6 +298,9 @@ class _AppMenuState extends State<AppMenu> {
         back.requestFocus();
       }
     });
+    // And again if the browser says, as the menu's elements go, that the
+    // element with its focus went: a route's return does the same.
+    if (inMenu) appKeepFocus(back);
   }
 
   AlignmentGeometry get _anchorAttachment => switch (widget.placement) {

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/demo_windows.dart';
 import 'package:docs_example/features/demo/views/demo_windows_view.dart';
 import 'package:docs_example/features/shell/site_navigation.dart';
@@ -163,12 +164,16 @@ void main() {
     );
     await app.settle(tester);
     Future<void> show(String tooltip) async {
-      switch (tester.state(find.byTooltip(tooltip).first)) {
-        case final TooltipState state:
-          state.ensureTooltipVisible();
-        case final RawTooltipState state:
-          state.ensureTooltipVisible();
-      }
+      tester
+          .state<AppTooltipState>(
+            find
+                .ancestor(
+                  of: find.byTooltip(tooltip).first,
+                  matching: find.byType(AppTooltip),
+                )
+                .first,
+          )
+          .ensureTooltipVisible();
       await tester.pump(const Duration(seconds: 1));
       expect(find.text(tooltip), findsOneWidget, reason: '$tooltip shows');
     }

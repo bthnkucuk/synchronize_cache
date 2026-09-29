@@ -659,22 +659,32 @@ Every component is in `DesignGallery`; states are listed as they appear.
   always with a `tooltip`, which is the button's own to a screen reader;
   `AppIconButton.filled` is an ink square, `filledTonal` a yellow one.
   `AppButtonStyles.compact` for dense rows (a code block's header).
-- **Tooltips** (`AppTooltip`) — Flutter's `Tooltip`, drawn by the theme (ink,
-  paper words, `radiusSm`, after 400 ms of hover), and never Flutter's alone:
+- **Tooltips** (`AppTooltip`) — Flutter's tooltip as it behaves (the
+  theme's wait on hover, 400 ms; a long press on touch; gone at any other
+  press, at Esc while it shows, when the pointer leaves), drawn by the theme
+  (ink, paper words, `radiusSm`), and never Flutter's widget:
   `IconButton(tooltip:)`, `Tooltip` and `RawTooltip` are not used in the app
   (a test holds it; a segmented button's segments are the one exception, as
-  Flutter builds them). A tooltip goes when the page moves under it: every
-  navigation (a sheet, a dialog, a tab, a window) dismisses them all
-  (`dismissTooltipsOnNavigation`) — with the accessibility tree on the
-  browser takes the pointer, and the leave that hides a hovered tooltip never
-  comes. And an `AppTooltip` **ends at once when it cannot be where it
-  points**: its tickers stop (its tab, window or section went out of sight),
-  it shows on stopped tickers, or the widget under it moves while it shows.
-  Flutter's own fades out on its tickers — a hidden tab's never finish — and
-  a tooltip that never finishes is "open" for good: the app root answers
-  every Esc by dismissing it, and no sheet, dialog or panel closed by Esc
-  (QA round 4, N30). The widget under it keeps its state (a global key
-  carries it to the tooltip that takes the ended one's place).
+  Flutter builds them). **Its box is no part of the semantics tree, and
+  nothing that holds it is**: it goes into the overlay as an `OverlayEntry`
+  under `ExcludeSemantics`. Flutter's goes in through an `OverlayPortal`,
+  whose overlay child always carries a semantics annotation of its own: the
+  route's scope beside it had to form a node of its own, and the page's
+  elements moved under it while a tooltip showed — with the tree on the
+  browser blurs the element with its focus when it moves (QA round 5, N34:
+  a focused control lost the focus, a dialog's opener lost it again under
+  its own tooltip, a focused field had its text selected whole). The
+  message is the control's own node's `tooltip`. A tooltip goes when the
+  page moves under it: every navigation (a sheet, a dialog, a tab, a
+  window) and a maximize dismiss them all (`AppTooltip.dismissAll`) — with
+  the accessibility tree on the browser takes the pointer, and the leave
+  that hides a hovered tooltip never comes. And it **ends at once when it
+  cannot be where it points**: its tickers stop (its tab, window or section
+  went out of sight), it would show on stopped tickers, or the widget under
+  it moves while it shows. Flutter's own fades out on its tickers — a hidden
+  tab's never finish — and a tooltip that never finishes is "open" for
+  good: the app root answered every Esc by dismissing it (QA round 4, N30).
+  An ended tooltip is gone that frame; the widget under it is not rebuilt.
 - **Cards** (`AppCard`) — a sheet with an outline and a 4 px shadow. States:
   plain; interactive (`onTap`: sinks onto its shadow while pressed, focus
   ring, a button to a screen reader); toned (`tone:` — a sticker, e.g. an
@@ -959,11 +969,19 @@ Every component is in `DesignGallery`; states are listed as they appear.
   (`AppRouteFocusTrap.asDialog`), takes the focus as the sheet takes it, so
   the browser's focus and a screen reader are in the sheet before the first
   Tab (a dialog's route gives its title the focus by itself); and it is back
-  on the opener's element once the route is gone. The contract is tested
-  both ways (`test/app/focus_contract_test.dart` with a model of the browser
-  that moves its focus as the web engine does, `test/helpers/web_a11y.dart`;
-  `test/app/focus_browser_test.dart` with the browser telling the page of a
-  lost focus at once, a turn later, or never).
+  on the opener's element once the route is gone, and stays there: **what
+  shows over the page never moves its elements** — a move blurs the one
+  with the browser's focus (a tooltip's box is out of the tree, above). The
+  contract is tested both ways (`test/app/focus_contract_test.dart` with a
+  model of the browser that moves its focus as the web engine does — a
+  removed element, a moved one — and, opened by a tap, the pointer resting
+  on the opener, `test/helpers/web_a11y.dart`;
+  `test/app/focus_browser_test.dart` and `tooltip_semantics_test.dart` with
+  the browser telling the page of a lost focus at once, a turn later, or
+  never). **Every Tab stop is an element the browser's focus can be on**: a
+  control that leaves its own node out (a pill over a chip, a frame's
+  words) tells its focus — `focusable`, `focused`, `onFocus` — and its tap
+  on the node it keeps (QA round 5, N35).
 - **Targets**: 44 px minimum for everything tappable (`AppTokens.minTarget`;
   Material's padded tap target makes buttons 48). Small visuals like chips keep
   their size and take a 44 px hit area.
@@ -979,7 +997,14 @@ Every component is in `DesignGallery`; states are listed as they appear.
   A section's body is a semantics container of its own (a navigator's page
   lies over a modal barrier, which hides what was painted before it in the
   same container). A key hint is for the eyes: a screen reader does not
-  read it. A tab that is not on screen is not read.
+  read it. A tab that is not on screen is not read. **Every visible text is
+  in a node of its own, or of its row — never a whole section in one**: a
+  table section (`AppTableSection`) is a group whose name is a heading of
+  its own (level 3) and whose rows are a node each (QA round 5, N37: a
+  section was one `<header>` landmark named by all it said). **No field
+  autofills** (`autofillHints: null` on every `TextField`): a field that
+  asked for it left its last value behind in a hidden form, with a Submit,
+  which the tree showed (QA round 5, N38).
 
 ## What the app root needs
 
@@ -1030,6 +1055,9 @@ MaterialApp.router(
 - [ ] Icons are `LucideIcons.*` (default weight), sized from `AppTokens.icon*`;
       an icon button is an `AppIconButton`, with its tooltip; any other
       tooltip is an `AppTooltip`.
+- [ ] With the accessibility tree on: every Tab stop is an element the
+      browser's focus follows, every text is read in a node that is not a
+      whole section, and a text field passes `autofillHints: null`.
 - [ ] Looked at 320, 390, 900 and 1440 wide, light and dark, and at 1.5× text:
       nothing overflows, nothing is cut without an ellipsis.
 - [ ] Every tappable thing is ≥ 44 px and shows the focus ring from the

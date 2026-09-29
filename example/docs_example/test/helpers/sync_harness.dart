@@ -70,7 +70,9 @@ final class TestSync {
         onFact: (fact) {
           runs!.recordWire(fact);
           if (fact is PullFact) {
-            sync.noteEchoes(fact.kind, fact.ownRows(device));
+            sync
+              ..noteEchoes(fact.kind, fact.ownRows(device))
+              ..noteReadAgain(fact.kind, fact.readAgainRows(device));
           }
         },
       );

@@ -187,7 +187,7 @@ typedef $$SyncLogRunsTableProcessedTableManager =
     >;
 i0.Index get idxSyncLogStartedAt => i0.Index(
   'idx_sync_log_started_at',
-  'CREATE INDEX idx_sync_log_started_at ON sync_log (started_at)',
+  'CREATE INDEX IF NOT EXISTS idx_sync_log_started_at ON sync_log (started_at)',
 );
 
 class $SyncLogRunsTable extends i2.SyncLogRuns
