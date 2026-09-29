@@ -5,9 +5,11 @@ import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/sticky_query.dart';
 import 'package:docs_example/config/router/tabs_path.dart';
 import 'package:docs_example/core/deferred_part.dart';
+import 'package:docs_example/core/device.dart';
 import 'package:docs_example/features/demo/demo_host.dart';
 import 'package:docs_example/features/demo/demo_part.dart'
     deferred as demo_part;
+import 'package:docs_example/features/demo/demo_windows.dart';
 import 'package:docs_example/features/demo/views/demo_layout.dart';
 import 'package:docs_example/features/design/design_part.dart'
     deferred as design_part;
@@ -22,6 +24,7 @@ import 'package:docs_example/features/logs/views/logs_layout.dart';
 import 'package:docs_example/features/search/views/search_view.dart';
 import 'package:docs_example/features/shell/views/part_failed_view.dart';
 import 'package:docs_example/features/shell/views/site_shell_view.dart';
+import 'package:get_it/get_it.dart';
 import 'package:zenrouter/zenrouter.dart';
 
 /// The id of a route or a layout in the app's manifest.
@@ -106,6 +109,10 @@ enum DemoRouteId implements RouteId {
   /// preferences of its clientWins case, a sheet over it.
   casesLab,
   casePreferences,
+
+  /// The devices on the page — the site's "App" item's menu, as a sheet on
+  /// a phone.
+  devices,
 }
 
 /// `/logs`, a line of it as a sheet (`/logs/:id`), the confirm that
@@ -343,6 +350,7 @@ final class AppRouteModule extends RouteModule<AppRoute>
           '/app/lab/cases/preferences',
           DemoRouteId.layout,
         ),
+        (DemoRouteId.devices, '/app/devices', DemoRouteId.layout),
       ])
         RouteManifestRoute<RouteId>(id: id, path: path, parentId: parent),
     ],
@@ -538,6 +546,7 @@ final class AppRouteModule extends RouteModule<AppRoute>
         DemoRouteId.casePreferences,
         (_) => demo_part.CasePreferencesSheetRoute(),
       ),
+      _inDemo(DemoRouteId.devices, (_) => demo_part.DevicesSheetRoute()),
       _inDemo(DemoRouteId.syncLog, (_) => demo_part.SyncLogTab()),
       _inDemo(
         DemoRouteId.syncRun,
@@ -642,10 +651,36 @@ final class AppRouteModule extends RouteModule<AppRoute>
   /// The demo in this app ([DemoHost]): every binding of the demo starts
   /// it before its route is made, and it gets the demo's side once the
   /// demo's part is there.
-  late final demo = DemoHost(demoTabs, () async {
+  late final demo = DemoHost(windows, () async {
     await demoPart.load();
     return demo_part.entry;
   });
+
+  /// The demo's windows on this page, one device each — the page's own
+  /// device's to begin with ([DemoWindows]). The router drives the one in
+  /// focus: [demoPath] and [demoTabs] are its.
+  late final windows = DemoWindows(
+    page: GetIt.I.isRegistered<Device>() ? GetIt.I<Device>() : Device.from(),
+    coordinator: _app,
+    paths: _windowPaths,
+  );
+
+  /// A window's stack and tabs, labelled after its device: `demo` and
+  /// `demo-tabs` for the page's own device, as when the demo had one
+  /// window; `demo-B` and `demo-tabs-B` for device B.
+  DemoWindowPaths _windowPaths(Device device, {required bool page}) {
+    final suffix = page ? '' : '-${device.id}';
+    return (
+      stack: NavigationPath<AppRoute>.createWith(
+        coordinator: coordinator,
+        label: 'demo$suffix',
+      )..bindLayout(DemoLayout.new),
+      tabs: TabsPath<AppRoute>.createWith(
+        coordinator: _app,
+        label: 'demo-tabs$suffix',
+      )..bindLayout(DemoTabsLayout.new),
+    );
+  }
 
   /// The indexed and branched paths want the Flutter coordinator.
   AppCoordinator get _app => coordinator as AppCoordinator;
@@ -663,24 +698,18 @@ final class AppRouteModule extends RouteModule<AppRoute>
     label: 'docs',
   )..bindLayout(DocsLayout.new);
 
-  /// The demo app: the sign-in, or its window with the sheets and dialogs
-  /// over it.
-  late final demoPath = NavigationPath<AppRoute>.createWith(
-    coordinator: coordinator,
-    label: 'demo',
-  )..bindLayout(DemoLayout.new);
+  /// The demo app in the window the router drives — the focused one: the
+  /// sign-in, or its window with the sheets and dialogs over it.
+  NavigationPath<AppRoute> get demoPath => windows.target.stack;
 
-  /// The tabs of the demo's window: the sections pinned, then the items
-  /// opened in tabs of their own. Each tab keeps its state — its scroll
-  /// position, a half-typed search — while another is on screen; closing
-  /// the only item tab goes back to its section.
+  /// The tabs of the window the router drives: the sections pinned, then
+  /// the items opened in tabs of their own. Each tab keeps its state — its
+  /// scroll position, a half-typed search — while another is on screen;
+  /// closing the only item tab goes back to its section.
   ///
   /// The sections are the demo's routes, pinned when the demo starts
-  /// ([DemoHost.start]): until then the window has no tabs.
-  late final TabsPath<AppRoute> demoTabs = TabsPath<AppRoute>.createWith(
-    coordinator: _app,
-    label: 'demo-tabs',
-  )..bindLayout(DemoTabsLayout.new);
+  /// ([DemoHost.start]): until then a window has no tabs.
+  TabsPath<AppRoute> get demoTabs => windows.target.tabs;
 
   /// The log, a line of it as a sheet, the confirm that empties it, and
   /// the log's filters as a sheet.
@@ -698,19 +727,23 @@ final class AppRouteModule extends RouteModule<AppRoute>
     label: 'sections',
   )..bindLayout(SiteShellLayout.new);
 
+  /// The site's paths, and every window's: the router follows them all
+  /// (a window opened later forwards its own), restores them by label, and
+  /// disposes them.
   @override
   List<StackPath> get paths => [
     sections,
     homePath,
     docsPath,
-    demoPath,
-    demoTabs,
+    for (final window in windows.all) ...[window.stack, window.tabs],
     logsPath,
   ];
 }
 
 /// The URL of the route [id]: the manifest's pattern, the route's own
-/// [query], [anchor] as the fragment, and the sticky query.
+/// [query], [anchor] as the fragment, and the sticky query — its list of
+/// the demo's other windows with bare commas (`devices=A,C`), as a query
+/// may write it.
 ///
 /// The one way a route builds its URL, so matching and reverse routing can
 /// never disagree.
@@ -719,12 +752,23 @@ Uri appLocation(
   Map<String, String> pathParameters = const {},
   Map<String, String> query = const {},
   String? anchor,
-}) => AppRouteModule.manifest.location(
-  id,
-  pathParameters: pathParameters,
-  queryParameters: {...query, ...StickyQuery.values},
-  fragment: anchor == null || anchor.isEmpty ? null : anchor,
-);
+}) {
+  final uri = AppRouteModule.manifest.location(
+    id,
+    pathParameters: pathParameters,
+    queryParameters: {...query, ...StickyQuery.values},
+    fragment: anchor == null || anchor.isEmpty ? null : anchor,
+  );
+  if (!uri.query.contains('devices=')) return uri;
+  return uri.replace(
+    query: uri.query.replaceAllMapped(
+      _devicesParameter,
+      (match) => '${match[1]}devices=${match[2]!.replaceAll('%2C', ',')}',
+    ),
+  );
+}
+
+final _devicesParameter = RegExp('(^|&)devices=([^&]*)');
 
 /// What a binding makes a route with.
 typedef _RouteFactory = AppRoute Function(RouteManifestMatch<Object> match);

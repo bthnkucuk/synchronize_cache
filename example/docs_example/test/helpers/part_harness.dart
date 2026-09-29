@@ -6,6 +6,7 @@ import 'package:docs_example/core/deferred_part.dart';
 import 'package:docs_example/features/cases/views/case_preferences_sheet_view.dart';
 import 'package:docs_example/features/cases/views/cases_lab_view.dart';
 import 'package:docs_example/features/demo/views/close_tab_dialog_view.dart';
+import 'package:docs_example/features/demo/views/devices_sheet_view.dart';
 import 'package:docs_example/features/design/views/design_discard_dialog_view.dart';
 import 'package:docs_example/features/design/views/design_sheet_view.dart';
 import 'package:docs_example/features/design/views/design_sort_sheet_view.dart';
@@ -256,6 +257,11 @@ final demoPartRoutes = <RouteId, PartRoute>{
   DemoRouteId.casePreferences: (
     url: '/app/lab/cases/preferences',
     route: CasePreferencesSheetRoute(),
+    signedIn: true,
+  ),
+  DemoRouteId.devices: (
+    url: '/app/devices',
+    route: DevicesSheetRoute(),
     signedIn: true,
   ),
   DemoRouteId.syncRun: (

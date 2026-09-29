@@ -83,6 +83,7 @@ void main() {
     DemoRouteId.usersLab: '/app/lab/users',
     DemoRouteId.casesLab: '/app/lab/cases',
     DemoRouteId.casePreferences: '/app/lab/cases/preferences',
+    DemoRouteId.devices: '/app/devices',
     DemoRouteId.syncLog: '/app/sync-log',
     DemoRouteId.syncRun: '/app/sync-log/0192f0c4-7b1e-7cc3-9a52-1c2d3e4f5a6b',
     LogsRouteId.logs: '/logs?q=cursor&levels=error',

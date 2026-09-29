@@ -8,6 +8,7 @@ import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/notes/cubit/note_form_cubit.dart';
 import 'package:docs_example/features/notes/model/note.dart';
@@ -43,7 +44,8 @@ final class NoteEditSheetRoute extends AppRoute
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) {
-    final session = DI.session.value.session;
+    final window = DeviceScope.of(context);
+    final session = window.session.value.session;
     if (session == null) return const SizedBox.shrink();
     return StreamBuilder<Note?>(
       stream: session.notes.watchById(id),
@@ -66,7 +68,7 @@ final class NoteEditSheetRoute extends AppRoute
                   create: (_) => NoteFormCubit(
                     notes: session.notes,
                     note: note,
-                    drafts: DI.drafts,
+                    drafts: window.drafts,
                     tabId: NoteDetailRoute(id: id).tabId,
                   ),
                   child: const NoteFormSheet(),

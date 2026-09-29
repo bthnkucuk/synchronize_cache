@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/components/chrome_scroll.dart';
 import 'package:docs_example/design/src/components/masthead_action.dart';
+import 'package:docs_example/design/src/components/window_row.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/toast.dart';
 import 'package:docs_example/design/src/tokens.dart';
@@ -20,9 +21,9 @@ import 'package:zentoast/zentoast.dart';
 /// - The title bar, on the wash over a 2 px ink rule: [logo] and [title]
 ///   (the app's name), [leading] after them (the device and user pills),
 ///   [trailing] before the window buttons (the online/offline stamp), and
-///   the two window buttons a web page can honor: maximize/restore
-///   ([onMaximizedChanged]) and close ([onClose]). A button whose callback
-///   is null is not drawn. A double click on the title bar's empty part
+///   the window buttons a web page can honor: a new window ([onNew] — the
+///   demo's "New device"), maximize/restore ([onMaximizedChanged]) and
+///   close ([onClose]). A button whose callback is null is not drawn. A double click on the title bar's empty part
 ///   maximizes and restores, as on a desktop. Its pills are laid out like
 ///   the site masthead's actions: each in an [AppMastheadAction] — one
 ///   height and one style whatever it is, hit [AppTokens.minTarget] tall —
@@ -43,6 +44,10 @@ import 'package:zentoast/zentoast.dart';
 /// margin, no outline, no shadow, the safe areas kept inside — and is the
 /// caller's state: the window only asks for it through
 /// [onMaximizedChanged].
+///
+/// Inside an [AppWindowRow] — several windows side by side — the window
+/// takes its margin from the row, and only the one the reader is in keeps
+/// the deep hard shadow; the others lie lower ([AppTokens.shadowSm]).
 ///
 /// It needs a bounded width and height: the page under the site's
 /// masthead. Inside, the window is the world: the body's `MediaQuery` size
@@ -67,6 +72,8 @@ class AppWindow extends StatelessWidget {
     this.onMaximizedChanged,
     this.onClose,
     this.closeTooltip = 'Close',
+    this.onNew,
+    this.newTooltip = 'New window',
     this.margin,
     this.scopeToasts = true,
   });
@@ -110,10 +117,18 @@ class AppWindow extends StatelessWidget {
   /// What the close button says, e.g. "Back to the docs".
   final String closeTooltip;
 
+  /// The button that opens another window next to this one — the demo's
+  /// "New device". Null: no such button.
+  final VoidCallback? onNew;
+
+  /// What the new-window button says, e.g. "New device".
+  final String newTooltip;
+
   /// The page kept around a window that is not maximized; by default
   /// [AppTokens.spaceSm] on a phone, [AppTokens.spaceMd] on a tablet,
-  /// [AppTokens.spaceLg] on a desktop. It holds the hard shadow, so keep it
-  /// at least [AppTokens.shadowLg] to the right and below.
+  /// [AppTokens.spaceLg] on a desktop — or, in an [AppWindowRow], the
+  /// row's. It holds the hard shadow, so keep it at least
+  /// [AppTokens.shadowLg] to the right and below.
   final EdgeInsets? margin;
 
   /// Whether toasts shown from inside the window — its body, its title
@@ -144,11 +159,16 @@ class AppWindow extends StatelessWidget {
       final size = AppWindowSize.fromWidth(constraints.maxWidth);
       final compact = size == AppWindowSize.compact;
       final safe = MediaQuery.paddingOf(context);
+      final rowMargin = AppWindowRow.windowMarginOf(context);
+      // In a row, the window the reader is not in lies lower.
+      final depth = AppWindowRow.isFocused(context)
+          ? AppTokens.shadowLg
+          : AppTokens.shadowSm;
       // Not maximized, the window stands inside the safe area; maximized,
       // it reaches the screen's edges and keeps the safe area inside.
       final outer = maximized
           ? EdgeInsets.zero
-          : (margin ?? _marginFor(size)) + safe;
+          : (margin ?? rowMargin ?? _marginFor(size)) + safe;
       final inside = maximized ? safe : EdgeInsets.zero;
       final width = math.max(
         0.0,
@@ -178,6 +198,8 @@ class AppWindow extends StatelessWidget {
               onMaximizedChanged: onMaximizedChanged,
               onClose: onClose,
               closeTooltip: closeTooltip,
+              onNew: onNew,
+              newTooltip: newTooltip,
               topInset: inside.top,
             ),
             Expanded(
@@ -228,7 +250,7 @@ class AppWindow extends StatelessWidget {
                 colors,
                 fill: colors.paper,
                 radius: AppTokens.radiusLg,
-                depth: AppTokens.shadowLg,
+                depth: depth,
               ),
         child: Padding(
           padding: EdgeInsets.all(maximized ? 0 : AppTokens.borderWidth),
@@ -319,6 +341,8 @@ class _TitleBar extends StatelessWidget {
     required this.onMaximizedChanged,
     required this.onClose,
     required this.closeTooltip,
+    required this.onNew,
+    required this.newTooltip,
     required this.topInset,
   });
 
@@ -331,6 +355,8 @@ class _TitleBar extends StatelessWidget {
   final ValueChanged<bool>? onMaximizedChanged;
   final VoidCallback? onClose;
   final String closeTooltip;
+  final VoidCallback? onNew;
+  final String newTooltip;
 
   /// The status bar's height when the window reaches the screen's top.
   final double topInset;
@@ -377,6 +403,13 @@ class _TitleBar extends StatelessWidget {
     final buttons = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (onNew != null)
+          _WindowButton(
+            icon: LucideIcons.plus,
+            tooltip: newTooltip,
+            tone: AppTone.info,
+            onPressed: onNew!,
+          ),
         if (toggle != null)
           _WindowButton(
             icon: maximized ? LucideIcons.minimize2 : LucideIcons.maximize2,

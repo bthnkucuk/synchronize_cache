@@ -1,19 +1,22 @@
 import 'package:bloc_signals/bloc_signals.dart';
 import 'package:docs_example/config/router/coordinator.dart';
+import 'package:docs_example/features/demo/demo_windows.dart';
 import 'package:docs_example/features/demo/views/demo_layout.dart';
 import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
 import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
 import 'package:docs_example/features/todos/views/todo_conflict_dialog_view.dart';
 import 'package:signals_core/signals_core.dart' show SignalOptions;
 
-/// The conflict the demo should ask about now: the session's current one,
-/// while the demo's window is on screen, nothing but the sync panel lies
-/// over it, and it is not asking already — `null` otherwise.
+/// The conflict a window should ask about now: its session's current one,
+/// while that window is the one the reader is in, on screen, nothing but
+/// the sync panel lies over it, and it is not asking already — `null`
+/// otherwise.
 ///
 /// A conflict found by a sync in the background waits while the reader is
-/// in the docs — the Todos section counts it — and is asked about when they
-/// come back to the demo, instead of pulling them out of the page they are
-/// reading. It waits the same way while a sheet or a dialog of theirs is
+/// in the docs — the Todos section counts it — or in another device's
+/// window — its sync pill says "Needs you" — and is asked about when they
+/// come back to this window, instead of pulling them out of what they are
+/// doing. It waits the same way while a sheet or a dialog of theirs is
 /// open over the window. The sync panel is the exception: it is where a
 /// run was asked for, the run waits for the answer, and the question opens
 /// over the panel ([openQuestion]), which stays under it; the answer closes
@@ -22,7 +25,7 @@ import 'package:signals_core/signals_core.dart' show SignalOptions;
 /// replaced sheet is dropped by the navigator in one frame, a moment after
 /// the dialog came in.
 final class DemoConflictCubit extends CubitSignal<ConflictInfo?> {
-  new(this._conflicts, this._coordinator)
+  new(this._window, this._conflicts, this._coordinator)
     : super(
         initialState: null,
         options: const SignalOptions(name: 'DemoConflictCubit'),
@@ -31,6 +34,7 @@ final class DemoConflictCubit extends CubitSignal<ConflictInfo?> {
     _coordinator.addListener(_decideAndEmit);
   }
 
+  final DemoWindow _window;
   final ConflictHandler _conflicts;
   final AppCoordinator _coordinator;
   late final void Function() _stop;
@@ -38,9 +42,10 @@ final class DemoConflictCubit extends CubitSignal<ConflictInfo?> {
   void _decideAndEmit() {
     if (isClosed) return;
     final current = _conflicts.value.current;
-    final demo = _coordinator.module.demoPath.stack;
+    final demo = _window.stack.stack;
     final onScreen =
         _coordinator.module.sections.activeRoute is DemoLayout &&
+        identical(_coordinator.module.windows.focused, _window) &&
         demo.any((route) => route is DemoTabsLayout);
     final asking = demo.any((route) => route is TodoConflictDialogRoute);
     final free = switch (demo.lastOrNull) {

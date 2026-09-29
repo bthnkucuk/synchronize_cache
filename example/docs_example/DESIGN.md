@@ -417,9 +417,11 @@ section's whole width, 32 px gutters (16 on a phone).
 ### The demo's window (`AppWindow`)
 
 The demo is an app of its own inside the site, the way a desktop app sits in
-a window: the `/app` layout route draws **one** `AppWindow` around everything
-the demo shows. It is the frame of the demo, not of a screen — no screen wraps
-itself in a window — and the landing page and the docs never use one.
+a window: the `/app` layout route draws **one** `AppWindow` per device around
+everything the demo shows on that device — one window, or several side by side
+(`AppWindowRow`, below). It is the frame of a device, not of a screen — no
+screen wraps itself in a window — and the landing page and the docs never use
+one.
 
 - **Outside the window**: the site's masthead (the logo, Docs / Demo /
   GitHub, the search trigger, the theme switch) and the page's paper. Nothing
@@ -437,14 +439,16 @@ itself in a window — and the landing page and the docs never use one.
   128 px. On a phone the bar has two lines: the name and the buttons, then
   every pill (`leading` at the start, `trailing` at the end) — keep them short
   there (the user as an icon, as the masthead does).
-- **Window buttons**: only the two a web page can honor, each drawn only when
-  its callback is given — maximize/restore (`maximize2` / `minimize2`, yellow
-  on hover; `onMaximizedChanged`) and close (`x`, tomato on hover; `onClose`,
-  with a `closeTooltip` such as "Back to the site": the page the demo was
-  opened from). Small raised squares, 44 to hit, a tooltip each. No minimize,
-  no traffic lights, no dragging or resizing: a page has nowhere to minimize
-  a window to. A double click on the title bar's empty part maximizes and
-  restores.
+- **Window buttons**: only the ones a web page can honor, each drawn only
+  when its callback is given — a new window (`plus`, sky on hover; `onNew`,
+  with a `newTooltip` such as "New device — Device B"), maximize/restore
+  (`maximize2` / `minimize2`, yellow on hover; `onMaximizedChanged`) and close
+  (`x`, tomato on hover; `onClose`, with a `closeTooltip` such as "Back to the
+  site": the page the demo was opened from — or "Close Device B" when other
+  windows stay). Small raised squares, 44 to hit, a tooltip each. No
+  minimize, no traffic lights, no dragging or resizing: a page has nowhere to
+  minimize a window to. A double click on the title bar's empty part
+  maximizes and restores.
 - **Maximized** is the caller's state (`maximized`), not the window's: the
   window fills the whole viewport — the layout drops the site's masthead —
   with no margin, outline, radius or shadow, and keeps the safe areas inside
@@ -467,6 +471,87 @@ itself in a window — and the landing page and the docs never use one.
 - **One tree**: a resize across the breakpoints and a maximize change only
   the chrome around the body; the body — the demo's navigator, the routes on
   it, what was typed — keeps its state.
+
+### Windows side by side (`AppWindowRow`, `AppWindowSwitcher`)
+
+The demo can show several devices at once — a window each, so a change made on
+one can be watched arriving on another. `AppWindowRow` lays them out; each
+item is an ordinary `AppWindow`.
+
+- **How many show** is the row's own width: three from 1024
+  (`expandedBreakpoint`), two from 640 (`compactBreakpoint`), one below
+  (`AppWindowRow.capacityFor`). At most three windows are open on a page, so a
+  desktop shows them all. The ones shown are the window the reader is in and
+  the most recently used others, always in the row's order (by device), so a
+  window never jumps from one side to the other.
+- **Side by side**: equal widths, the page's margin around the row (as around
+  one window), 12 px (`mastheadGap`) from one window's outline to the next;
+  each window keeps its shadow's room to its right and below
+  (`AppWindowRow.windowMarginOf`). A third of a desktop is a phone's width, so
+  each window there is a phone's window: its bottom bar, its title bar on two
+  lines. One window alone is laid out exactly as before, the page's margin
+  around it.
+- **The window the reader is in is lifted**: its hard shadow is the deep one
+  (`shadowLg`), the others lie lower (`shadowSm`) — the only difference, so
+  nothing moves when the reader goes from one to another. A pointer down
+  anywhere in a window, or the keyboard moving into it (Tab, an arrow), puts
+  the reader in it — before the tap does anything. Focus a window takes by
+  itself (an autofocus, a page its navigator pushes) never moves the reader.
+- **Out of sight, not gone**: a window that does not fit stays mounted — not
+  painted, not hit, not read by a screen reader, its tickers stopped, laid out
+  where it was last shown — so it keeps its tabs, scroll positions and what was
+  typed in it.
+- **The switcher** (`AppWindowSwitcher`) sits over the row whenever not every
+  window shows (a phone always shows one): each device a small raised sheet
+  with its icon and name — the one the reader is in on the yellow sticker, the
+  others on screen on the sheet, the ones out of sight on the wash; a tap puts
+  the reader in that window. "New device" at its end, which never scrolls;
+  the devices scroll sideways behind a fade. To a screen reader each device is
+  a button: "Device B, out of sight".
+- **Maximized**, a window fills the row alone (and the site's masthead and
+  rail step aside, as for one window); going to another window puts it back.
+- **"New device"** is a window button on every window's title bar — and under
+  the sign-in while the page shows one device — until the page has three; then
+  it is not drawn. A window's close with others on the page closes that
+  window; the last window's close goes back to the site.
+- **The site's "App" item** has the devices as its menu (`AppMenu`, below):
+  the windows on the page (the one the reader is in checked; a pick goes
+  there), "Open device B/C" for the free ids, "Close device X" with two or
+  more — next to the rail's item on a tablet or a desktop, a sheet route
+  (`/app/devices`) from the bottom bar on a phone. A tap on the item still
+  opens the demo.
+
+### Menus (`AppMenu`)
+
+A menu is the secondary way to what something offers — a right-click or a
+long-press on it, the keyboard's menu key or Shift+F10 while it has the
+focus, or a button that opens it — never `PopupMenuButton`, never an overlay
+of a screen's own. The one adaptive rule: **on a tablet or a desktop the menu
+opens next to what it is for; on a phone the same entries open as a sheet
+route** (`AppMenu.onSheet`: every sheet is a route, and the design routes
+nothing). The site's "App" item uses it for the demo's devices; the user pill
+will.
+
+- **The surface**: a sheet with the 2 px ink outline, radius 6 and the deep
+  hard shadow (`shadowLg`), 220–320 wide, next to its trigger — at a rail's
+  item's end (`AppMenuPlacement.end`), under a pill (`below`) — and kept on
+  screen (it flips, shifts, then shrinks and scrolls). Under it, nothing
+  dims: a tap outside closes it.
+- **Entries** (`AppMenuEntry`): an item (`AppMenuItem` — an icon, a label, a
+  `hint` in `data` at its end, a check when `selected`, the negative ink when
+  `destructive`, faded without `onSelected`), a hairline between groups
+  (`AppMenuDivider`), a group's name as an eyebrow (`AppMenuHeading`). Items
+  are 44 tall at least; the wash under the pointer, the 3 px focus ring under
+  the keyboard. The entries are built when the menu opens: they say what is
+  true then.
+- **Keyboard** (the WAI-ARIA menu pattern, from `base_menu`, which draws
+  nothing itself): opened by the keyboard, the first item has the focus;
+  ↑/↓ move, Home/End jump, Enter or Space picks, Esc and Tab close; closing
+  gives the focus back to what had it — the trigger. A screen reader hears a
+  menu of menu items, and the trigger's long-press action.
+- **Its sheet** (`AppMenuSheetList`): the same entries as the rows of an
+  `AppSheetLayout` — `AppListRow`s, the selected one marked, the destructive
+  one in the negative ink; a pick closes the sheet, then does what it says.
 
 ### Tabs (`AppTabStrip`)
 
@@ -728,12 +813,20 @@ Every component is in `DesignGallery`; states are listed as they appear.
   `AppWindowBottomBar`) — see "The demo's window" under Layout. In the gallery
   at 1440, 900 and 390 wide and maximized, with twelve tabs: try the tabs, the
   sidebar's foot and the window buttons.
+- **Windows side by side** (`AppWindowRow`, `AppWindowSwitcher`) — see
+  "Windows side by side" under Layout. In the gallery at 1440 (three), 900
+  (two and the switcher) and 390 (one and the switcher): try "New device",
+  close, maximize and the switcher.
+- **Menus** (`AppMenu`, `AppMenuSheetList`, and `AppDestination.menu` for a
+  navigation item) — see "Menus" under Layout. In the gallery: a card with a
+  menu (right-click, long-press, the menu key), a button that opens one, and
+  the sheet's body.
 
 ### todo_advanced's screens in these parts
 
 | Screen part | Build it with |
 |---|---|
-| The demo's frame | One `AppWindow` from the `/app` layout route: `leading` = the device stamp and the user menu, `trailing` = the status pill, `AppTabStrip` (the sections pinned, opened todos and notes closable, `dirty` while a form holds unsaved edits), `AppSidebar` / `AppWindowBottomBar` with each section's pending and conflict counts. |
+| The demo's frame | One `AppWindow` per device from the `/app` layout route, side by side in an `AppWindowRow` when there are several: `leading` = the device stamp, `trailing` = the user pill and the status pill, `onNew` = "New device", `AppTabStrip` (the sections pinned, opened todos and notes closable, `dirty` while a form holds unsaved edits), `AppSidebar` / `AppWindowBottomBar` with each section's pending and conflict counts. |
 | Item sync chip | `AppStatusChip`: synced → `synced`; only on this device / changes not sent / delete not sent → `queued` with those words; waiting to retry → `retrying`; stuck → `error`, "Stuck"; conflict → `conflict`, "Conflict — needs your decision". `tooltip`: the state's explanation; `onTap`: the item's sync sheet route. |
 | App bar sync summary | `AppStatusPill` (idle + connected → `online`, syncing → `syncing`, error → `error`, connection switched off → `offline`; `pending`) and an `IconButton` for the log. Conflicts waiting: an `AppStamp('2 conflicts', tone: AppTone.conflict)`. |
 | Todo / note rows | `AppListRow` in a sliver list: checkbox leading, title (struck through and muted when done), description subtitle, `meta` = the sync chip, the due date as an `AppStamp` with `LucideIcons.calendar` (tomato overdue, orange today, putty later) and the priority as a stamp ("P1" tomato … "P5" putty), trailing delete `IconButton`. |

@@ -8,6 +8,7 @@ import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
 import 'package:docs_example/features/sync/cubit/item_sync_state_store.dart';
 import 'package:docs_example/features/sync/cubit/live_updates.dart';
 import 'package:docs_example/features/sync/cubit/network_switch.dart';
+import 'package:docs_example/features/sync/cubit/remote_changes.dart';
 import 'package:docs_example/features/sync/cubit/sync_log.dart';
 import 'package:docs_example/features/sync/cubit/sync_service.dart';
 import 'package:docs_example/features/sync/data/sync_settings.dart';
@@ -61,6 +62,7 @@ final class SessionSync {
        noteTable = noteSyncTable(_db),
        caseTables = caseSyncTables(_db) {
     log = SyncLog();
+    remoteChanges = RemoteChanges(self: device ?? '');
     runs = SyncRunLog(
       device: device ?? '',
       store: SyncRunStore(_db),
@@ -82,7 +84,10 @@ final class SessionSync {
         'notes': rowReaderOf(_db, noteTable),
         ...caseRowReaders(_db),
       }),
-      onFact: runs.recordWire,
+      onFact: (fact) {
+        runs.recordWire(fact);
+        remoteChanges.record(fact);
+      },
     );
     conflicts = ConflictHandler(log: log);
     service = SyncService(
@@ -144,6 +149,10 @@ final class SessionSync {
   /// Every run of the sync, with every record it touched.
   late final SyncRunLog runs;
 
+  /// The newest change of another device a pull brought here: what the
+  /// sync panel says in "Last change from device B · 0.6 s ago".
+  late final RemoteChanges remoteChanges;
+
   late final SyncWire _wire;
   late final ConflictHandler conflicts;
   late final SyncService service;
@@ -192,6 +201,7 @@ final class SessionSync {
     await service.close();
     await itemStates.close();
     await runs.close();
+    await remoteChanges.close();
     await log.close();
     _wire.close();
   }

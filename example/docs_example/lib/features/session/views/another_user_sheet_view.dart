@@ -8,6 +8,8 @@ import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/demo_windows.dart';
+import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/cubit/user_name_field_cubit.dart';
@@ -41,13 +43,21 @@ final class AnotherUserSheetRoute extends AppRoute
 
   /// Closes the sheet with [name] — and the user sheet it was opened over —
   /// then signs it in: the demo's screens change under no sheet.
-  Future<void> signIn(AppCoordinator coordinator, String name) async {
-    await closeWith(
-      coordinator,
-      result: name,
-      alsoClose: (below) => below is UserSheetRoute,
+  Future<void> signIn(
+    AppCoordinator coordinator,
+    DemoWindow window,
+    String name,
+  ) async {
+    final sessions = window.session;
+    await coordinator.module.windows.run(
+      window,
+      () => closeWith(
+        coordinator,
+        result: name,
+        alsoClose: (below) => below is UserSheetRoute,
+      ),
     );
-    await DI.session.signIn(name);
+    await sessions.signIn(name);
   }
 
   @override
@@ -70,7 +80,9 @@ final class AnotherUserSheetView extends StatelessWidget {
         void submit() {
           final name = field.controller.text;
           if (field.check(name)) {
-            unawaited(route.signIn(DI.coordinator, name));
+            unawaited(
+              route.signIn(DI.coordinator, DeviceScope.read(context), name),
+            );
           }
         }
 

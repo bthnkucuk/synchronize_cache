@@ -20,6 +20,7 @@ import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/config/router/tabs_path.dart';
 import 'package:docs_example/features/demo/demo_host.dart';
+import 'package:docs_example/features/demo/demo_windows.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/lab/views/lab_view.dart';
@@ -38,6 +39,8 @@ export 'package:docs_example/features/cases/views/cases_lab_view.dart'
     show CasesLabRoute;
 export 'package:docs_example/features/demo/views/close_tab_dialog_view.dart'
     show CloseTabDialogRoute;
+export 'package:docs_example/features/demo/views/devices_sheet_view.dart'
+    show DevicesSheetRoute;
 export 'package:docs_example/features/lab/views/lab_new_item_sheet_view.dart'
     show LabNewItemSheetRoute;
 export 'package:docs_example/features/lab/views/lab_view.dart' show LabTab;
@@ -110,16 +113,20 @@ final class const _Demo() implements DemoEntry {
     },
   );
 
-  /// What keeps the demo's screens and the session in step ([DemoView]).
+  /// What keeps [window]'s screens and its device's session in step
+  /// ([DemoView]).
   @override
-  Widget follower() => const DemoView();
+  Widget follower(DemoWindow window) =>
+      DemoView(key: ObjectKey(window), window: window);
 
-  /// The demo's window around [tabs] ([DemoTabsView]).
+  /// The demo's window [window] around [tabs] ([DemoTabsView]).
   @override
-  Widget window(Widget tabs) => DemoTabsView(tabs: tabs);
+  Widget window(DemoWindow window, Widget tabs) =>
+      DemoTabsView(window: window, tabs: tabs);
 
-  /// On to [route] when somebody is signed in, else to the sign-in with the
-  /// way back — once whoever was signed in last is signed in again.
+  /// On to [route] when somebody is signed in on the device of the window
+  /// the router drives, else to the sign-in with the way back — once
+  /// whoever was signed in there last is signed in again.
   @override
   Future<RedirectResult<AppRoute>> signInRequired(AppRoute route) async {
     final session = DI.session;
@@ -143,12 +150,21 @@ final class const _Demo() implements DemoEntry {
     return RedirectResult.redirectTo(await route.destination(coordinator));
   }
 
-  /// Ends the demo's session and forgets it. Nothing to end when nobody
-  /// asked for it.
+  /// [window] was closed: its device's session and its databases close;
+  /// whoever was signed in there stays remembered.
+  @override
+  Future<void> closeWindow(DemoWindow window) => DI.sessions.close(window);
+
+  /// Ends every device's session and forgets them. Nothing to end when
+  /// nobody asked for one.
   @override
   Future<void> close() async {
+    if (DI.isRegistered<DeviceSessions>()) {
+      await DI<DeviceSessions>().closeAll();
+      await DI.unregister<DeviceSessions>();
+    }
     if (!DI.isRegistered<SessionCubit>()) return;
-    await DI.session.close();
+    await DI<SessionCubit>().close();
     await DI.unregister<SessionCubit>();
   }
 }

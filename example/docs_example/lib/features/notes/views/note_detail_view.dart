@@ -11,6 +11,7 @@ import 'package:docs_example/core/loadable.dart';
 import 'package:docs_example/core/loadable_view.dart';
 import 'package:docs_example/core/message/message_toast.dart';
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/demo/model/demo_section.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/demo/widgets/demo_page_header.dart';
@@ -80,7 +81,7 @@ final class NoteDetailView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final session = DI.session.value.session;
+    final session = DeviceScope.of(context).session.value.session;
     if (session == null) return const SizedBox.shrink();
     return BlocSignalProvider<NoteCubit>(
       create: (_) =>

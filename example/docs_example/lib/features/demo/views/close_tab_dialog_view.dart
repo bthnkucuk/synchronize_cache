@@ -6,6 +6,8 @@ import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/demo_windows.dart';
+import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:flutter/material.dart';
@@ -42,16 +44,17 @@ final class CloseTabDialogRoute extends AppRoute
   @override
   Uri toUri() => tab.closeLocation!;
 
-  /// The tab's title, as its unsaved edits have it.
-  String get label => DI.drafts.of(tab.tabId)?.label ?? 'this tab';
+  /// The tab's title in [window], as its unsaved edits have it.
+  String labelIn(DemoWindow window) =>
+      window.drafts.of(tab.tabId)?.label ?? 'this tab';
 
-  /// Closes the dialog and the tab, and throws the edits away — in one
-  /// step of the history.
-  Future<void> confirm(AppCoordinator coordinator) =>
-      coordinator.runNavigationTransaction(() async {
+  /// Closes the dialog and the tab of [window], and throws the edits away
+  /// — in one step of the history.
+  Future<void> confirm(AppCoordinator coordinator, DemoWindow window) =>
+      coordinator.module.windows.run(window, () async {
         await coordinator.pop(true);
-        DI.drafts.discard(tab.tabId);
-        coordinator.module.demoTabs.close(tab);
+        window.drafts.discard(tab.tabId);
+        window.tabs.close(tab);
       }, historyIntent: .replace);
 
   /// Closes the dialog: the tab and its edits stay.
@@ -69,22 +72,25 @@ final class CloseTabDialogView extends StatelessWidget {
   final CloseTabDialogRoute route;
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text('Close “${route.label}”?'),
-    content: const Text(
-      'The changes you have not saved in this tab are thrown away. What was '
-      'saved stays, on this device and in the outbox.',
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => unawaited(route.cancel(DI.coordinator)),
-        child: const Text('Keep editing'),
+  Widget build(BuildContext context) {
+    final window = DeviceScope.of(context);
+    return AlertDialog(
+      title: Text('Close “${route.labelIn(window)}”?'),
+      content: const Text(
+        'The changes you have not saved in this tab are thrown away. What '
+        'was saved stays, on this device and in the outbox.',
       ),
-      FilledButton(
-        style: AppButtonStyles.danger(context),
-        onPressed: () => unawaited(route.confirm(DI.coordinator)),
-        child: const Text('Close tab'),
-      ),
-    ],
-  );
+      actions: [
+        TextButton(
+          onPressed: () => unawaited(route.cancel(DI.coordinator)),
+          child: const Text('Keep editing'),
+        ),
+        FilledButton(
+          style: AppButtonStyles.danger(context),
+          onPressed: () => unawaited(route.confirm(DI.coordinator, window)),
+          child: const Text('Close tab'),
+        ),
+      ],
+    );
+  }
 }

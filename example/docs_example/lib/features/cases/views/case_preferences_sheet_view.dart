@@ -9,6 +9,7 @@ import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/database/database.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/cases/views/cases_lab_view.dart';
+import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/data/session.dart';
@@ -35,7 +36,7 @@ final class CasePreferencesSheetRoute extends AppRoute
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) {
-    final session = DI.session.value.session;
+    final session = DeviceScope.of(context).session.value.session;
     if (session == null) return const SizedBox.shrink();
     return CasePreferencesSheetView(session: session);
   }

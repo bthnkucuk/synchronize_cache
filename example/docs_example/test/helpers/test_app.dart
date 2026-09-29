@@ -62,6 +62,7 @@ final class TestApp {
     DocsSource? docsSource,
     this.device = const Device('A'),
     this.signedIn,
+    this.signedInOn = const {},
     ThemeMode themeMode = ThemeMode.light,
     this.meta,
   }) {
@@ -88,6 +89,7 @@ final class TestApp {
       deleteDatabase: (_) async {},
       releaseScreens: () async {},
     );
+    _backendUrl = backendUrl;
     search = deviceSearch(deviceDb, docs);
     logs = LogStore(db: deviceDb, search: search);
     docsIndex = DocsIndex(db: deviceDb, library: docs, search: search);
@@ -98,10 +100,15 @@ final class TestApp {
   /// Who was signed in when the app last ran — signed in again at startup.
   final String? signedIn;
 
+  /// Who was signed in last on each other device, by id — signed in again
+  /// when a window opens for it.
+  final Map<String, String> signedInOn;
+
   /// Where the document's tags go; nowhere when `null`.
   final MetaSink? meta;
 
   final backend = FakeBackend();
+  late final Uri _backendUrl;
   late final DeviceDatabase deviceDb;
   late final DeviceSettings settings;
   late final DocsLibrary docs;
@@ -116,6 +123,52 @@ final class TestApp {
   late final LogStore logs;
   late final DocsIndex docsIndex;
   late AppCoordinator coordinator;
+
+  /// The session of every other device a window was opened for, by id —
+  /// made the way the page's own is: its settings and its users' databases
+  /// in memory, the same backend in memory, no live feed.
+  final Map<String, SessionCubit> sessionsOf = {};
+
+  /// Opens the session of [device], another device than the page's — or
+  /// the page's own again, after its window was closed.
+  OpenedDevice _openDevice(Device device, {required bool page}) {
+    final deviceDb = page ? null : DeviceDatabase(NativeDatabase.memory());
+    final environment = SessionEnvironment(
+      backendUrl: _backendUrl,
+      device: device,
+      auth: AuthClient(backendUrl: _backendUrl, client: backend.client),
+      openDatabase: (_) => AppDatabase(NativeDatabase.memory()),
+      client: backend.client,
+      liveUpdates: false,
+    );
+    final opened = SessionCubit(
+      device: device,
+      settings: deviceDb == null ? settings : DeviceSettings(deviceDb),
+      openSession: (userId) => Session.open(environment, userId: userId),
+      deleteDatabase: (_) async {},
+      releaseScreens: () async {},
+    );
+    sessionsOf[device.id] = opened;
+    final last = page ? null : signedInOn[device.id];
+    unawaited(
+      last == null
+          ? opened.restore()
+          : DeviceSettings(deviceDb!)
+                .rememberSignIn(last)
+                .then((_) => opened.restore()),
+    );
+    return (
+      session: opened,
+      close: () async {
+        await opened.close();
+        await deviceDb?.close();
+      },
+    );
+  }
+
+  /// The session of the window of device [id].
+  SessionCubit sessionOf(String id) =>
+      id == device.id ? session : sessionsOf[id]!;
 
   /// Pumps the app opened at [location] — the URL a browser would load, or
   /// reload — on [screen]. [beforeFirstFrame] runs where `bootstrap` starts
@@ -161,8 +214,11 @@ final class TestApp {
       meta: meta,
     );
     // The demo's session, registered before the demo asks for it — and
-    // makes one of its own, against the real backend.
-    DI.registerSingleton<SessionCubit>(session);
+    // makes one of its own, against the real backend — and how the session
+    // of any other device a window opens for is made.
+    DI
+      ..registerSingleton<SessionCubit>(session)
+      ..registerSingleton<DeviceSessionMaker>(DeviceSessionMaker(_openDevice));
     coordinator = DI.coordinator;
     if (beforeFirstFrame == null) {
       await tester.pumpWidget(ToastProvider.create(child: const App()));
@@ -261,6 +317,9 @@ final class TestApp {
     if (DI.isRegistered<SessionCubit>()) {
       await drive(tester, session.close());
       await DI.unregister<SessionCubit>();
+    }
+    if (DI.isRegistered<DeviceSessionMaker>()) {
+      await DI.unregister<DeviceSessionMaker>();
     }
     await tester.pump(const Duration(seconds: 1));
   }

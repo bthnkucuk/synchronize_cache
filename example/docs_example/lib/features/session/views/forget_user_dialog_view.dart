@@ -8,6 +8,8 @@ import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/config/router/rules/signed_in_user_only_rule.dart';
 import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/demo_windows.dart';
+import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/views/user_sheet_view.dart';
@@ -61,13 +63,17 @@ final class ForgetUserDialogRoute extends AppRoute
 
   /// Closes the dialog with `true` — and the user sheet it was asked from —
   /// then forgets the user.
-  Future<void> confirm(AppCoordinator coordinator) async {
-    await closeWith(
-      coordinator,
-      result: true,
-      alsoClose: (below) => below is UserSheetRoute,
+  Future<void> confirm(AppCoordinator coordinator, DemoWindow window) async {
+    final sessions = window.session;
+    await coordinator.module.windows.run(
+      window,
+      () => closeWith(
+        coordinator,
+        result: true,
+        alsoClose: (below) => below is UserSheetRoute,
+      ),
     );
-    await DI.session.forget(userId);
+    await sessions.forget(userId);
   }
 
   /// Closes the dialog with `false`: the user stays, and the sheet it was
@@ -100,7 +106,8 @@ final class ForgetUserDialogView extends StatelessWidget {
       ),
       FilledButton(
         style: AppButtonStyles.danger(context),
-        onPressed: () => unawaited(route.confirm(DI.coordinator)),
+        onPressed: () =>
+            unawaited(route.confirm(DI.coordinator, DeviceScope.read(context))),
         child: const Text('Forget'),
       ),
     ],

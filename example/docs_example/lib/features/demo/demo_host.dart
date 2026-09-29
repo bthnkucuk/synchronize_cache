@@ -1,6 +1,7 @@
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/tabs_path.dart';
+import 'package:docs_example/features/demo/demo_windows.dart';
 import 'package:flutter/widgets.dart';
 import 'package:zenrouter/zenrouter.dart';
 
@@ -9,17 +10,18 @@ import 'package:zenrouter/zenrouter.dart';
 /// the first time a URL of `/app` opens — implements it, and the route
 /// module, the one file that imports that library, hands it over.
 abstract interface class DemoEntry {
-  /// Pins the demo's sections in [tabs], its window's tab strip.
+  /// Pins the demo's sections in [tabs], a window's tab strip.
   void pin(TabsPath<AppRoute> tabs);
 
-  /// What keeps the demo's screens and the session in step, beside the
-  /// demo's navigator.
-  Widget follower();
+  /// What keeps [window]'s screens and its device's session in step,
+  /// beside the window's navigator.
+  Widget follower(DemoWindow window);
 
-  /// The demo's window around [tabs].
-  Widget window(Widget tabs);
+  /// The demo's window [window] around [tabs].
+  Widget window(DemoWindow window, Widget tabs);
 
-  /// `SignInRequiredRule`'s answer for [route], a screen of the demo.
+  /// `SignInRequiredRule`'s answer for [route], a screen of the demo in
+  /// the window the router drives.
   Future<RedirectResult<AppRoute>> signInRequired(AppRoute route);
 
   /// `AlreadySignedInRule`'s answer for [route], the demo's sign-in.
@@ -28,22 +30,35 @@ abstract interface class DemoEntry {
     AppRoute route,
   );
 
-  /// Ends the demo's session: the app is going away.
+  /// [window] was closed: its device's session ends.
+  Future<void> closeWindow(DemoWindow window);
+
+  /// Ends every device's session: the app is going away.
   Future<void> close();
 }
 
 /// The demo — everything under `/app` — as the rest of the site sees it: a
 /// part of the app that starts once in this app ([start]) and then answers
-/// what the site asks of it — its window, what follows the session beside
-/// its navigator, the sign-in rules of the app-wide chain.
+/// what the site asks of it — each window, what follows each device's
+/// session beside its navigator, the sign-in rules of the app-wide chain.
 ///
 /// The route module makes one, and every binding of the demo starts it
 /// before its route is made: a link to `/app/todos` downloads the demo, the
 /// landing page never does.
 final class DemoHost extends ChangeNotifier {
-  new(this._tabs, this._load);
+  new(this._windows, this._load) {
+    // A window opened after the demo started gets its sections at once; a
+    // window closed ends its device's session.
+    _windows
+      ..whenOpened((window) {
+        if (_started) _part!.pin(window.tabs);
+      })
+      ..whenClosed((window) async {
+        if (_part case final part?) await part.closeWindow(window);
+      });
+  }
 
-  final TabsPath<AppRoute> _tabs;
+  final DemoWindows _windows;
   final Future<DemoEntry> Function() _load;
 
   /// The part's side, once it has been loaded in this run of the app.
@@ -51,7 +66,7 @@ final class DemoHost extends ChangeNotifier {
 
   bool _started = false;
 
-  /// Whether the demo has started in this app: its part is there and its
+  /// Whether the demo has started in this app: its part is there and every
   /// window has its sections.
   bool get started => _started;
 
@@ -62,24 +77,28 @@ final class DemoHost extends ChangeNotifier {
   Future<void> start() async {
     final part = _part = await _load();
     if (_started) return;
-    part.pin(_tabs);
+    for (final window in _windows.all) {
+      part.pin(window.tabs);
+    }
     _started = true;
     notifyListeners();
   }
 
-  /// Beside the demo's navigator: what keeps the demo's screens and the
+  /// Beside [window]'s navigator: what keeps its screens and its device's
   /// session in step, once the demo has started.
-  Widget follower() => _started ? _part!.follower() : const SizedBox.shrink();
+  Widget follower(DemoWindow window) =>
+      _started ? _part!.follower(window) : const SizedBox.shrink();
 
-  /// The demo's window around [tabs]. It is built for a tab of the demo,
-  /// and a route of the demo is only made once the demo has started.
-  Widget window(Widget tabs) {
+  /// The demo's window [window] around [tabs]. It is built for a tab of the
+  /// demo, and a route of the demo is only made once the demo has started.
+  Widget window(DemoWindow window, Widget tabs) {
     assert(_started, 'The demo window is built before the demo started.');
-    return _started ? _part!.window(tabs) : const SizedBox.shrink();
+    return _started ? _part!.window(window, tabs) : const SizedBox.shrink();
   }
 
   /// `SignInRequiredRule`'s answer for [route], a screen of the demo: the
-  /// demo's session gives it, once the demo has started.
+  /// session of the window the router drives gives it, once the demo has
+  /// started.
   Future<RedirectResult<AppRoute>> signInRequired(AppRoute route) async {
     await start();
     return _part!.signInRequired(route);
@@ -94,8 +113,8 @@ final class DemoHost extends ChangeNotifier {
     return _part!.alreadySignedIn(coordinator, route);
   }
 
-  /// Ends the demo's session — the app is going away. Nothing to end when
-  /// the demo was never loaded.
+  /// Ends every device's session — the app is going away. Nothing to end
+  /// when the demo was never loaded.
   static Future<void> close() async {
     if (_part case final part?) await part.close();
   }

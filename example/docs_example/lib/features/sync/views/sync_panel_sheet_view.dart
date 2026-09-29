@@ -8,14 +8,17 @@ import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/sync/cubit/clock_cubit.dart';
 import 'package:docs_example/features/sync/cubit/live_updates.dart';
+import 'package:docs_example/features/sync/cubit/remote_changes.dart';
 import 'package:docs_example/features/sync/cubit/sync_service.dart';
 import 'package:docs_example/features/sync/model/auto_sync.dart';
 import 'package:docs_example/features/sync/views/sync_discard_dialog_view.dart';
+import 'package:docs_example/features/sync_log/model/run_story.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -53,7 +56,7 @@ final class SyncPanelSheetRoute extends AppRoute
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) {
-    final session = DI.session.value.session;
+    final session = DeviceScope.of(context).session.value.session;
     if (session == null) return const SizedBox.shrink();
     return SyncPanelView(session: session);
   }
@@ -291,6 +294,17 @@ final class SyncPanelView extends StatelessWidget {
                             ],
                           ),
                         ],
+                        // What reached this device from another one: the
+                        // panel's foot, where it moves no button — right
+                        // under them, their hit area's slack the gap.
+                        BlocSignalBuilder<RemoteChanges, RemoteChange?>(
+                          bloc: session.sync.remoteChanges,
+                          builder: (context, change) => RemoteChangeLine(
+                            change: change,
+                            now: now,
+                            self: session.environment.device.id,
+                          ),
+                        ),
                       ],
                     ),
                   );
@@ -311,6 +325,74 @@ bool _isStarting(String line) => line == _starting;
 /// A run as the panel shows it: whether one is under way, the ones a
 /// button started, and how far it is.
 typedef _Run = ({bool busy, List<String> running, double progress});
+
+/// "Last change from device B · 0.6 s ago": the newest change another
+/// device made that reached this one, and how long ago it was made — right
+/// after a live update, the time it took to get here — and what it was.
+/// One line, always there, so the panel does not move when the first one
+/// arrives; a screen reader hears it whole.
+final class RemoteChangeLine extends StatelessWidget {
+  const new({
+    super.key,
+    required this.change,
+    required this.now,
+    required this.self,
+  });
+
+  final RemoteChange? change;
+
+  /// The time on the panel's clock.
+  final DateTime now;
+
+  /// This device's id: what "this device" is.
+  final String self;
+
+  /// [elapsed] as the line says it: tenths of a second under ten seconds,
+  /// then seconds, minutes, hours.
+  static String ago(Duration elapsed) {
+    if (elapsed < const Duration(seconds: 10)) {
+      return '${(elapsed.inMilliseconds / 1000).toStringAsFixed(1)} s';
+    }
+    if (elapsed < const Duration(minutes: 1)) return '${elapsed.inSeconds} s';
+    if (elapsed < const Duration(hours: 1)) return '${elapsed.inMinutes} min';
+    return '${elapsed.inHours} h';
+  }
+
+  /// What the line says about [change] at [now].
+  static String describe(RemoteChange? change, DateTime now, String self) {
+    if (change == null) return 'No change from another device yet';
+    final what = change.title == null ? change.kind : '“${change.title}”';
+    return 'Last change from ${deviceName(change.device, self: self)} · '
+        '${ago(change.agoAt(now))} ago — $what';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final style = AppTypography.of(context).data;
+    return Row(
+      children: [
+        Icon(
+          LucideIcons.arrowDownLeft,
+          size: AppTokens.iconSm,
+          color: AppColors.of(context).inkMuted,
+        ),
+        const SizedBox(width: AppTokens.spaceSm),
+        Expanded(
+          child: Text(
+            describe(change, now, self),
+            style: style,
+            maxLines: 1,
+            softWrap: false,
+            overflow: .ellipsis,
+            // One line's height whatever it says, as the panel's other
+            // line: a glyph from a fallback font must not move the panel.
+            strutStyle: StrutStyle.fromTextStyle(style, forceStrutHeight: true),
+          ),
+        ),
+      ],
+    );
+  }
+}
 
 /// The live feed's state in a line, with its lamp.
 class _LiveLine extends StatelessWidget {

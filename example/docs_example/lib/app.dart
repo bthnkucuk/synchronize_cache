@@ -6,6 +6,7 @@ import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/theme/theme_mode_cubit.dart';
 import 'package:docs_example/core/message/toast_chrome.dart';
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/views/demo_windows_view.dart';
 import 'package:docs_example/features/search/widgets/search_shortcuts.dart';
 import 'package:docs_example/features/shell/widgets/part_loading_stamp.dart';
 import 'package:flutter/foundation.dart';
@@ -46,11 +47,15 @@ final class const App({super.key}) extends StatelessWidget {
           debugShowCheckedModeBanner: false,
           // Toasts appear under the theme, over every navigator of the app —
           // and every message sent is shown from here. Under them, the
-          // stamp of a part of the app on its way.
-          builder: (context, child) => ToastChrome(
-            child: PartLoadingStamp(
-              parts: AppRouteModule.parts,
-              child: child ?? const SizedBox.shrink(),
+          // stamp of a part of the app on its way. Above the router, the
+          // demo's windows come back first after a restart.
+          builder: (context, child) => DemoWindowsRestoration(
+            windows: DI.windows,
+            child: ToastChrome(
+              child: PartLoadingStamp(
+                parts: AppRouteModule.parts,
+                child: child ?? const SizedBox.shrink(),
+              ),
             ),
           ),
         ),

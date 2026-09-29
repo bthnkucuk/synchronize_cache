@@ -8,7 +8,8 @@ import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
 import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/design/design.dart';
-import 'package:docs_example/features/demo/cubit/demo_messages.dart';
+import 'package:docs_example/features/demo/demo_windows.dart';
+import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
@@ -68,18 +69,22 @@ final class TodoConflictDialogRoute extends AppRoute
   /// go in one step of the navigation ([StackedRoute.closeWith]).
   Future<void> settle(
     AppCoordinator coordinator,
+    DemoWindow window,
     String title,
     String how,
     void Function(ConflictHandler conflicts) answer,
   ) async {
-    final conflicts = DI.session.value.session?.sync.conflicts;
+    final conflicts = window.session.value.session?.sync.conflicts;
     if (conflicts != null) answer(conflicts);
-    await closeWith(
-      coordinator,
-      alsoClose: (below) => below is SyncPanelSheetRoute,
+    await coordinator.module.windows.run(
+      window,
+      () => closeWith(
+        coordinator,
+        alsoClose: (below) => below is SyncPanelSheetRoute,
+      ),
     );
     if (conflicts != null) {
-      DemoMessages.send(ConflictSettledMessage(title, how: how));
+      window.messages.send(ConflictSettledMessage(title, how: how));
     }
   }
 
@@ -89,7 +94,12 @@ final class TodoConflictDialogRoute extends AppRoute
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) {
-    final conflicts = DI.session.value.session?.sync.conflicts;
+    final conflicts = DeviceScope.of(context)
+        .session
+        .value
+        .session
+        ?.sync
+        .conflicts;
     if (conflicts == null) return const SizedBox.shrink();
     return BlocSignalProvider<ConflictCubit>(
       create: (_) => ConflictCubit(conflicts, id: id),
@@ -165,6 +175,7 @@ class _EditConflict extends StatelessWidget {
     final merged = state.merged ?? local;
     final cubit = context.read<ConflictCubit>();
     final coordinator = DI.coordinator;
+    final window = DeviceScope.read(context);
     return AlertDialog(
       scrollable: true,
       icon: const Icon(LucideIcons.gitMerge),
@@ -199,6 +210,7 @@ class _EditConflict extends StatelessWidget {
           onPressed: () => unawaited(
             route.settle(
               coordinator,
+              window,
               server.title,
               "The other device's version was kept.",
               (conflicts) => conflicts.resolveWithServer(),
@@ -212,6 +224,7 @@ class _EditConflict extends StatelessWidget {
             onPressed: () => unawaited(
               route.settle(
                 coordinator,
+                window,
                 merged.title,
                 'The merge goes out at this sync.',
                 (conflicts) => conflicts.resolveWithMerged(merged),
@@ -231,6 +244,7 @@ class _EditConflict extends StatelessWidget {
             onPressed: () => unawaited(
               route.settle(
                 coordinator,
+                window,
                 local.title,
                 "This device's version goes out at this sync.",
                 (conflicts) => conflicts.resolveWithLocal(),
@@ -264,6 +278,7 @@ class _DeletedThereConflict extends StatelessWidget {
     final merged = state.merged ?? local;
     final cubit = context.read<ConflictCubit>();
     final coordinator = DI.coordinator;
+    final window = DeviceScope.read(context);
     return AlertDialog(
       scrollable: true,
       icon: const Icon(LucideIcons.triangleAlert),
@@ -308,6 +323,7 @@ class _DeletedThereConflict extends StatelessWidget {
           onPressed: () => unawaited(
             route.settle(
               coordinator,
+              window,
               local.title,
               'It stays deleted; your change was dropped.',
               (conflicts) => conflicts.resolveWithServer(),
@@ -321,6 +337,7 @@ class _DeletedThereConflict extends StatelessWidget {
             onPressed: () => unawaited(
               route.settle(
                 coordinator,
+                window,
                 merged.title,
                 'It comes back with the merge at this sync.',
                 (conflicts) => conflicts.resolveWithMerged(merged),
@@ -340,6 +357,7 @@ class _DeletedThereConflict extends StatelessWidget {
             onPressed: () => unawaited(
               route.settle(
                 coordinator,
+                window,
                 local.title,
                 'It comes back with your version at this sync.',
                 (conflicts) => conflicts.resolveWithLocal(),
@@ -374,6 +392,7 @@ class _DeleteConflict extends StatelessWidget {
     final Todo server = conflict.serverTodo;
     final description = server.description;
     final coordinator = DI.coordinator;
+    final window = DeviceScope.read(context);
     return AlertDialog(
       scrollable: true,
       icon: const Icon(LucideIcons.triangleAlert),
@@ -416,6 +435,7 @@ class _DeleteConflict extends StatelessWidget {
           onPressed: () => unawaited(
             route.settle(
               coordinator,
+              window,
               server.title,
               "The other device's version was kept; the delete was dropped.",
               (conflicts) => conflicts.resolveWithServer(),
@@ -429,6 +449,7 @@ class _DeleteConflict extends StatelessWidget {
           onPressed: () => unawaited(
             route.settle(
               coordinator,
+              window,
               server.title,
               'The delete goes out at this sync.',
               (conflicts) => conflicts.resolveWithLocal(),

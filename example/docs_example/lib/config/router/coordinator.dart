@@ -17,7 +17,9 @@ import 'package:zenrouter/zenrouter.dart';
 /// Every screen is a URL. The browser's back and forward, a refresh and a
 /// link from outside all come in through the manifest — the same patterns
 /// the routes build their URLs from ([appLocation]) — so a URL the app
-/// writes is always one it can read back.
+/// writes is always one it can read back. Such a URL also names the demo's
+/// windows (`?device=`, `&devices=`), which the navigation that shows it
+/// opens and focuses first ([resolveRoute]).
 final class AppCoordinator extends BaseCoordinator<AppRoute> with AppDevtools {
   new()
     : super(
@@ -67,6 +69,47 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> with AppDevtools {
   @override
   AppRoute notFoundRoute(Uri uri) => NotFoundRoute(uri);
 
+  /// The URL the browser brought a route with — a link, a refresh, the
+  /// back button — until the navigation that shows it has begun.
+  static final _broughtAt = Expando<Uri>('brought at');
+
+  /// A URL the browser brings names the demo's windows as well as a route:
+  /// `?device=A&devices=B,C`. The route remembers it, and the navigation
+  /// that shows it — [recover] or [navigate], inside the router's
+  /// transaction — opens every window it names and focuses the `device=`
+  /// one first (`DemoWindows.follow`), so the redirect rules ask that
+  /// device's session and the route lands in its window.
+  @override
+  Future<RouteResolution<AppRoute>> resolveRoute(RouteRequest request) async {
+    final resolution = await super.resolveRoute(request);
+    final route = switch (resolution) {
+      MatchedRouteResolution(:final route) => route,
+      NotFoundRouteResolution(:final route) => route,
+      _ => null,
+    };
+    if (route != null) _broughtAt[route] = request.uri;
+    return resolution;
+  }
+
+  void _followWindows(AppRoute route) {
+    final uri = _broughtAt[route];
+    if (uri == null) return;
+    _broughtAt[route] = null;
+    module.windows.follow(uri);
+  }
+
+  @override
+  Future<void> recover(AppRoute route) {
+    _followWindows(route);
+    return super.recover(route);
+  }
+
+  @override
+  Future<void> navigate(AppRoute route) {
+    _followWindows(route);
+    return super.navigate(route);
+  }
+
   /// A URL read back by state restoration, which cannot wait: the module
   /// makes the route at once ([AppRouteModule.routeNow]), where
   /// [parseRouteFromUri], composed over modules — and loading the part of
@@ -90,4 +133,12 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> with AppDevtools {
   @override
   DefaultTransitionStrategy get transitionStrategy =>
       DefaultTransitionStrategy.none;
+
+  /// The demo's windows stop following the router, then the router goes —
+  /// with every window's paths, which it lists.
+  @override
+  void dispose() {
+    module.windows.dispose();
+    super.dispose();
+  }
 }

@@ -2,9 +2,12 @@ import 'dart:async';
 
 import 'package:bloc_signals/bloc_signals.dart';
 import 'package:docs_example/config/env/env.dart';
+import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/core/device.dart';
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/database/database_files.dart';
+import 'package:docs_example/database/device_database.dart';
+import 'package:docs_example/features/demo/demo_windows.dart';
 import 'package:docs_example/features/session/data/device_settings.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/session/failures/session_failure.dart';
@@ -270,26 +273,98 @@ final class SessionCubit extends CubitSignal<SessionState> {
   }
 }
 
-/// The demo's session by name — `DI.session`.
+/// A device's session, as [DeviceSessions] keeps it: the switch between its
+/// users, and what closing it closes besides — its own settings database.
+typedef OpenedDevice = ({SessionCubit session, Future<void> Function() close});
+
+/// What makes the session of a device with a window on the page — the
+/// app's own ([DeviceSessions.platform]): the device's settings, signed in
+/// again at once, and its users' sessions against the backend. A test
+/// registers one of its own in `DI`: databases in memory, a backend in
+/// memory.
+final class DeviceSessionMaker {
+  const new(this.open);
+
+  /// Opens [device]'s session; [page] says it is the page's own device,
+  /// whose settings are the site's device database.
+  final OpenedDevice Function(Device device, {required bool page}) open;
+}
+
+/// The sessions of the devices with a window on the page — `DI.sessions`:
+/// one [SessionCubit] per device, each over that device's own settings
+/// (who signed in there, who is known there) and its users' databases,
+/// each with its own sync engine, live feed and network switch.
 ///
-/// The session is the demo's, and so is this: its code — the user
-/// databases, the sync and its packages — is a part the web build downloads
-/// the first time the demo opens, and the landing page and the docs never
-/// need it. It is made the first time the demo asks for it, from the
-/// device's services, and signs in again whoever was signed in when the app
-/// last ran — on a native build, which loads every part before its first
-/// frame, that is at startup, as it always was. A test registers its own
-/// first.
-extension SessionDI on GetIt {
-  SessionCubit get session {
-    if (!isRegistered<SessionCubit>()) {
-      registerSingleton<SessionCubit>(_deviceSession());
-    }
-    return get<SessionCubit>();
+/// The page's own device keeps the cubit the app registers for it
+/// (`DI<SessionCubit>()`, a test's own): what the demo always had. Any
+/// other device gets one the first time its window asks, made by the
+/// registered [DeviceSessionMaker] — the platform's by default: that
+/// device's own settings database, `docs_example_b__device`, the one a
+/// `?device=B` tab opens. Closing a window closes its device's session and
+/// that database; the user stays remembered on that device.
+final class DeviceSessions {
+  final Map<String, OpenedDevice> _others = {};
+
+  /// The session of [window]'s device, made the first time it is asked for.
+  SessionCubit of(DemoWindow window) =>
+      ofDevice(window.device, page: window.page);
+
+  /// The session of [device] — the page's own when [page].
+  SessionCubit ofDevice(Device device, {required bool page}) {
+    if (page) return _page();
+    return (_others[device.id] ??= _maker.open(device, page: false)).session;
   }
 
-  SessionCubit _deviceSession() {
-    final device = get<Device>();
+  /// The page's own device's session, made and registered the first time.
+  SessionCubit _page() {
+    final di = GetIt.I;
+    if (!di.isRegistered<SessionCubit>()) {
+      di.registerSingleton<SessionCubit>(
+        _maker.open(di<Device>(), page: true).session,
+      );
+    }
+    return di<SessionCubit>();
+  }
+
+  DeviceSessionMaker get _maker => GetIt.I.isRegistered<DeviceSessionMaker>()
+      ? GetIt.I<DeviceSessionMaker>()
+      : const DeviceSessionMaker(platform);
+
+  /// Closes the session of [window]'s device: its window was closed.
+  Future<void> close(DemoWindow window) async {
+    if (window.page) {
+      await _closePage();
+      return;
+    }
+    final opened = _others.remove(window.id);
+    if (opened != null) await opened.close();
+  }
+
+  /// Closes every device's session: the app is going away.
+  Future<void> closeAll() async {
+    for (final id in [..._others.keys]) {
+      await _others.remove(id)!.close();
+    }
+    await _closePage();
+  }
+
+  static Future<void> _closePage() async {
+    final di = GetIt.I;
+    if (!di.isRegistered<SessionCubit>()) return;
+    await di<SessionCubit>().close();
+    await di.unregister<SessionCubit>();
+  }
+
+  /// The platform's sessions: the page's own device's settings, or a
+  /// database of its own for another device; sign-ins and syncs against
+  /// the backend of the build ([Env.backendUrl]), each device through a
+  /// network switch of its own. Whoever was signed in last on the device
+  /// is signed in again at once.
+  static OpenedDevice platform(Device device, {required bool page}) {
+    final di = GetIt.I;
+    final deviceDb = page
+        ? null
+        : DeviceDatabase.open(name: device.settingsDatabaseName);
     // Sign-ins go through the device's network switch, like every other
     // request of the demo.
     final environment = SessionEnvironment(
@@ -298,10 +373,57 @@ extension SessionDI on GetIt {
     );
     final session = SessionCubit(
       device: device,
-      settings: get<DeviceSettings>(),
+      settings: deviceDb == null
+          ? di<DeviceSettings>()
+          : DeviceSettings(deviceDb),
       openSession: (userId) => Session.open(environment, userId: userId),
     );
     unawaited(session.restore());
-    return session;
+    return (
+      session: session,
+      close: () async {
+        await session.close();
+        await deviceDb?.close();
+      },
+    );
   }
+}
+
+/// The demo's sessions by name — `DI.sessions`, `DI.session`.
+///
+/// The sessions are the demo's, and so is this: their code — the user
+/// databases, the sync and its packages — is a part the web build
+/// downloads the first time the demo opens, and the landing page and the
+/// docs never need it. A device's session is made the first time the demo
+/// asks for it, and signs in again whoever was signed in there when the
+/// app last ran — on a native build, which loads every part before its
+/// first frame, the page's own device at startup, as it always was. A test
+/// registers its own first.
+extension SessionDI on GetIt {
+  /// Every device's session.
+  DeviceSessions get sessions {
+    if (!isRegistered<DeviceSessions>()) {
+      registerSingleton<DeviceSessions>(DeviceSessions());
+    }
+    return get<DeviceSessions>();
+  }
+
+  /// The session of the window the router drives — the focused one: what
+  /// the redirect rules and a route's own actions read. A screen reads its
+  /// own window's ([WindowSession.session]).
+  SessionCubit get session {
+    if (isRegistered<AppCoordinator>()) {
+      return sessions.of(get<AppCoordinator>().module.windows.target);
+    }
+    // No router: the page's own device, as when there was one window.
+    if (isRegistered<SessionCubit>()) return get<SessionCubit>();
+    return sessions.ofDevice(get<Device>(), page: true);
+  }
+}
+
+/// A window's device's session.
+extension WindowSession on DemoWindow {
+  /// The session of this window's device: its users, its databases, its
+  /// sync.
+  SessionCubit get session => GetIt.I.sessions.of(this);
 }
