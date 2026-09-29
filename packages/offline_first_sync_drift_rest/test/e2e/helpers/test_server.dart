@@ -111,7 +111,19 @@ class TestServer {
     _writeAnswer = null;
     requiredAuthorization = null;
     unauthorizedCount = 0;
+    _authorizedLeft = null;
+    _expiresTo = null;
   }
+
+  /// Accepts [requiredAuthorization] for [count] more requests, and then
+  /// only [to]: a token that expires in the middle of a pull.
+  void expireAuthorizationAfter(int count, {required String to}) {
+    _authorizedLeft = count;
+    _expiresTo = to;
+  }
+
+  int? _authorizedLeft;
+  String? _expiresTo;
 
   /// Сделать следующие N запросов неудачными с указанным кодом.
   void failNextRequests(int count, {int statusCode = 500}) {
@@ -214,6 +226,7 @@ class TestServer {
           path: path,
           headers: request.headers,
           body: body,
+          query: request.uri.query,
         ),
       );
 
@@ -224,6 +237,15 @@ class TestServer {
         unauthorizedCount++;
         _sendError(request, 401, 'Unauthorized');
         return;
+      }
+      final left = _authorizedLeft;
+      if (required != null && left != null) {
+        if (left <= 1) {
+          requiredAuthorization = _expiresTo;
+          _authorizedLeft = null;
+        } else {
+          _authorizedLeft = left - 1;
+        }
       }
 
       if (_nextDelay != null && _delayedRequestsCount > 0) {
@@ -734,12 +756,16 @@ class RecordedRequest {
     required this.path,
     required this.headers,
     this.body,
+    this.query = '',
   });
 
   final String method;
   final String path;
   final HttpHeaders headers;
   final Map<String, Object?>? body;
+
+  /// The query string, as sent.
+  final String query;
 }
 
 class _MockHttpRequest implements HttpRequest {

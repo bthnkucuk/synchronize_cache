@@ -1216,7 +1216,9 @@ void main() {
 
     // RFC 9110 lets `Retry-After` be a date as well. It was read as seconds
     // only: a date was ignored and the retry went out after the shortest
-    // backoff, however long the server had asked to wait.
+    // backoff, however long the server had asked to wait. A wait longer than
+    // backoffMax is not waited out inside the call (RT-2): the request fails
+    // at once and carries it, for the engine to come back then.
     for (final (label, headers) in [
       (
         'measured from the response\'s own Date',
@@ -1253,6 +1255,112 @@ void main() {
           backoffMax: const Duration(milliseconds: 300),
         );
 
+        final error = await transport
+            .pull(kind: 'thing', updatedSince: DateTime.utc(2024), pageSize: 10)
+            .then<Object?>((_) => null, onError: (Object e) => e);
+
+        // The minute it asked for — neither cut to backoffMax nor waited out.
+        expect(attempts, 1);
+        expect(
+          error,
+          isA<TransportException>()
+              .having((e) => e.statusCode, 'statusCode', 429)
+              .having(
+                (e) => e.retryAfter?.inSeconds,
+                'retryAfter',
+                inInclusiveRange(58, 60),
+              ),
+        );
+      });
+    }
+
+    group('RT-2: a Retry-After longer than backoffMax', () {
+      test('fails the request at once, carrying the wait, on a push', () async {
+        var attempts = 0;
+        final client = MockClient((req) async {
+          attempts++;
+          return http.Response(
+            'down for maintenance',
+            503,
+            headers: {'retry-after': '120'},
+          );
+        });
+        final transport = buildTransport(
+          client,
+          maxRetries: 3,
+          backoffMax: const Duration(seconds: 1),
+        );
+
+        final result = await transport.push([
+          UpsertOp.create(
+            kind: 'thing',
+            id: 'e1',
+            localTimestamp: DateTime.utc(2024),
+            payloadJson: const {'id': 'e1'},
+          ),
+        ]);
+
+        expect(attempts, 1, reason: 'not asked again before it allows');
+        final error = (result.results.single.result as PushError).error;
+        expect(
+          error,
+          isA<TransportException>()
+              .having((e) => e.statusCode, 'statusCode', 503)
+              .having(
+                (e) => e.retryAfter,
+                'retryAfter',
+                const Duration(seconds: 120),
+              ),
+        );
+        expect(SyncErrorInfo.fromError(error).isEnvironmental, isTrue);
+      });
+
+      test(
+        'with the retries used up, the error carries a shorter one too',
+        () async {
+          final client = MockClient(
+            (req) async =>
+                http.Response('slow down', 429, headers: {'retry-after': '2'}),
+          );
+          final transport = buildTransport(
+            client,
+            maxRetries: 0,
+            backoffMax: const Duration(seconds: 5),
+          );
+
+          final error = await transport
+              .fetch(kind: 'thing', id: 'e1')
+              .then((result) => (result as FetchError).error);
+
+          expect(
+            (error as TransportException).retryAfter,
+            const Duration(seconds: 2),
+          );
+        },
+      );
+
+      test('a shorter one is waited for, and the request sent again', () async {
+        var attempts = 0;
+        final waited = Stopwatch();
+        final client = MockClient((req) async {
+          attempts++;
+          if (attempts == 1) {
+            waited.start();
+            return http.Response(
+              'slow down',
+              503,
+              headers: {'retry-after': '1'},
+            );
+          }
+          waited.stop();
+          return http.Response(jsonEncode({'items': <Object?>[]}), 200);
+        });
+        final transport = buildTransport(
+          client,
+          maxRetries: 2,
+          backoffMax: const Duration(seconds: 2),
+        );
+
         await transport.pull(
           kind: 'thing',
           updatedSince: DateTime.utc(2024),
@@ -1260,13 +1368,12 @@ void main() {
         );
 
         expect(attempts, 2);
-        // The minute it asked for, clamped to backoffMax — not backoffMin.
         expect(
           waited.elapsed,
-          greaterThanOrEqualTo(const Duration(milliseconds: 300)),
+          greaterThanOrEqualTo(const Duration(seconds: 1)),
         );
       });
-    }
+    });
 
     test('network failure exhausts retries → throws NetworkException with attempt count', () async {
       var attempts = 0;

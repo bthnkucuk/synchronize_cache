@@ -624,8 +624,39 @@ void main() {
 
       await e.dropStuckOperations();
 
-      expect(server.fetched, isEmpty);
+      // The server is asked all the same: the newer edit takes over from
+      // the dropped one on the server's row (SE-1). This server has no such
+      // row, so the newer edit stays as it is and meets that when it is sent.
+      expect(server.fetched, ['a']);
       expect((await db.takeOutbox(limit: 10)).map((op) => op.opId), [
+        'edit-a-2',
+      ]);
+      expect(
+        (await db.select(db.testItems).getSingle()).name,
+        'the edit the user gave up on',
+      );
+    });
+
+    test('keeps it when the server cannot be asked, also with a newer edit '
+        'queued', () async {
+      final e = await stuckEdit();
+      await db.enqueue(
+        UpsertOp(
+          opId: 'edit-a-2',
+          kind: _kind,
+          id: 'a',
+          localTimestamp: DateTime.utc(2026, 5, 4),
+          payloadJson: const {'id': 'a', 'name': 'newer'},
+          baseUpdatedAt: DateTime.utc(2026, 5, 1),
+        ),
+      );
+      server.onFetch = (_) =>
+          const FetchError(NetworkException('no connection'));
+
+      await e.dropStuckOperations();
+
+      expect((await db.takeOutbox(limit: 10)).map((op) => op.opId), [
+        'edit-a',
         'edit-a-2',
       ]);
     });

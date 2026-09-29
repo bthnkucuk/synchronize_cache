@@ -199,6 +199,15 @@ way and a wake asks for a pull), the call waits for it and then runs what it
 did not cover: the pull is never lost to a push-only run. Different kinds run
 in parallel. See [Race Condition Protection](#race-condition-protection).
 
+A call that meets a **full resync** joins it too — no pull beside the resync's
+pages. What the resync has already done when the call arrives it does not do
+again for it, though: after its push, a write queued since is not in it; once
+it has begun a kind's pull, a change made meanwhile may have missed the page
+that would have carried it. So such a call waits for the resync and then runs
+that part — the push of its kinds, the pull of the kinds the resync had begun.
+It used to be joined and dropped: the write waited for the next sync, the change
+a wake announced for the next change of its kind.
+
 ### What Happens Inside `sync()`
 
 ```
@@ -215,20 +224,55 @@ sync(pushKinds, pullKinds, trigger)
       ├─ PUSH phase (SyncStarted(SyncPhase.push))
       │   ├─ read a page of the outbox and mark it taken, in one transaction
       │   ├─ transport.push(first operation of every row)
-      │   ├─ successes: server rows written back, acknowledged, the operations
-      │   │  queued behind them re-based — in one transaction
+      │   ├─ successes: acknowledged; the server rows written back into the
+      │   │  rows with nothing else queued; the operations queued behind them
+      │   │  re-based onto those rows — in one transaction
       │   ├─ conflicts: resolved one by one (conflictService.resolve())
       │   └─ loop until the outbox is empty or something failed
       │
       ├─ PULL phase (SyncStarted(SyncPhase.pull))
       │   ├─ cursorService.get(kind) — get current cursor
       │   ├─ transport.pull(kind, updatedSince, pageSize)
-      │   ├─ upsert the page into the local table and
-      │   │  cursorService.set(kind, newCursor) — in one transaction
+      │   ├─ upsert the page into the local table — except the rows with
+      │   │  operations queued here — and cursorService.set(kind, newCursor),
+      │   │  in one transaction
       │   └─ loop while nextPageToken exists or items.length == pageSize
       │
       └─ SyncCompleted(took, at, stats, runId, …)
 ```
+
+### What a Row Shows
+
+A row with operations queued shows **this device's version**. The push's
+write-back, the pull, the resolution of an earlier operation's conflict and the
+clean slate of `fullResync(clearData: true)` leave it as it is; the write-back
+of its last operation — the server's answer to it — makes it the server's,
+`updated_at` and all. So after a push:
+
+| The row | What it shows |
+|---|---|
+| Nothing else of it queued | The server's answer: its version, and whatever the server computed |
+| An edit made while the pushed one was on its way | That edit, until it is pushed too — in the same `sync()`, when nothing fails |
+| A delete queued behind an upsert (created or edited, then deleted before a push) | Still deleted here; the `DELETE` goes out on the version the upsert produced |
+| Its operation failed, is stuck, or waits for a conflict decision | This device's version — a pull does not write over it either |
+
+The operations queued behind a pushed one still carry the server's answer: they
+are re-based onto its version, and an upsert that names its `changedFields` takes
+the server's row with its own fields laid over it.
+
+A pulled version of a row with changes waiting is not stored, and the cursor
+moves past it; `CacheUpdateEvent.waiting` counts such rows. The queued operation
+is still based on the version it was made on, so its push meets the newer one as
+the conflict it is, and the resolution writes the outcome — `DiscardOperation`
+included, which leaves the row as the server has it. Giving up on operations by
+hand (`outbox.ack`, `purgeOlderThan`) gives that up too: the row keeps this
+device's version and looks synced. `dropStuckOperations()` restores it from the
+server.
+
+Before this rule the answer to a push was written over every row: a todo
+created and deleted before a push came back, "synced", after a push-only sync
+(the `DELETE`'s `204` writes nothing back), and an edit made while its row was
+in flight reverted on screen for a round trip.
 
 ## Automatic Synchronization
 
@@ -462,9 +506,10 @@ when that operation is an upsert **no push has taken yet**:
 | its `baseUpdatedAt` — conflict detection stays on the version the first edit was made on | `changedFields`: the union of both (null, meaning every field, if either names none) |
 
 The exception in the second row matters when the local row was written over
-between the two edits — the push of an earlier operation wrote the server's
-row back, a pull stored it. The new edit's row then no longer carries the
-queued edit, and taken whole it would undo it. So name every field an edit
+between the two edits — by the app itself, or by another tab or process of it;
+the engine no longer writes over a row with operations queued (see
+[What a Row Shows](#what-a-row-shows)). The new edit's row then no longer
+carries the queued edit, and taken whole it would undo it. So name every field an edit
 changes in `changedFields` (`replaceAndEnqueueDiff` does it for you); a field
 it leaves out comes from the queued operation.
 
@@ -478,7 +523,13 @@ What is never folded:
   is out is a new operation; when the first one is through, it is re-based
   onto the version the server returned, as before. A failed operation stays
   taken: edits made after the failure fold into the one queued behind it, so
-  an outage costs at most two operations per row.
+  an outage costs at most two operations per row. The one queued behind is
+  based on what the one before it is based on — the last server version this
+  device holds — whatever base its writer gave it: an app bases an edit on
+  its local row, whose `updated_at` is by then the earlier edit's own write
+  time, a version the server never had. (Behind a creation, which has no
+  base, it keeps its own until the creation's push re-bases it; an operation
+  given no base keeps none.) `enqueue` does the same.
 - **Deletes.** A delete is never folded, nothing is folded into one, and
   nothing is folded across one: a row created again after a delete gets an
   operation of its own after it.
@@ -623,10 +674,25 @@ await engine.dropStuckOperations();                // or give up on them
 still in the local row, so each affected row is fetched from the server and
 written back (or removed if the server does not have it). If the server
 cannot be reached, the operation is kept — "nothing queued" always means
-"same as the server". Two cases leave the row as it is: newer operations of
-the same row are still queued (the row is theirs), or the server's version is
-one the app cannot read (the operations are dropped as asked and a
+"same as the server". The server's version being one the app cannot read
+leaves the row as it is (the operations are dropped as asked and a
 `SyncErrorEvent` with a `ParseException` says so).
+
+When newer operations of the same row are queued behind the stuck one (an
+edit made after its send failed), they take over from it:
+
+- they are based on what the dropped operation was based on — the last server
+  version this device holds — so their push is a plain one when nothing else
+  changed the row: no `409` from this device itself;
+- they carry the server's row with their own `changedFields` laid over it, so
+  the dropped edit does not reach the server with them (an operation that
+  names no fields is left as it is: it said every field is its own);
+- the local row becomes the server's with their fields — the dropped edit
+  taken out — when every one of them is an upsert that names its fields.
+
+Another device's write since then is still a conflict when they are pushed: a
+real one. A row the server does not have keeps its newer operations as they
+are.
 
 A **conflict that cannot be resolved** uses the budget too: the server's
 `409` carries a record `fromJson` cannot read, your `conflictResolver` or
@@ -893,10 +959,10 @@ engine.events.listen((event) {
 | `ConflictResolvedEvent(conflict, resolution, resultData)` | Conflict resolved |
 | `ConflictUnresolvedEvent(conflict, reason)` | Conflict could not be resolved |
 | `DataMergedEvent(kind, entityId, ...)` | Data was merged |
-| `CacheUpdateEvent(kind, upserts, deletes)` | Local cache updated |
+| `CacheUpdateEvent(kind, upserts, deletes, waiting, unknownDeletes)` | A pulled page was stored: rows written, deletions, rows kept for their queued changes, tombstones of rows never here |
 | `OperationPushedEvent(opId, kind, entityId, operationType)` | Operation successfully pushed |
 | `OperationFailedEvent(opId, kind, entityId, error, willRetry)` | Operation failed |
-| `PullPageProcessedEvent(kind, pageSize, totalDone)` | A pulled page was stored |
+| `PullPageProcessedEvent(kind, pageSize, totalDone, rows)` | A pulled page was stored (`rows` with `eventsCarryRows`) |
 | `PushBatchProcessedEvent(batchSize, successCount, errorCount, conflictCount)` | A pushed batch was settled |
 
 `SyncEvent` is sealed: a `switch` statement over it names every case, or ends
@@ -1046,6 +1112,7 @@ const SyncConfig({
   bool pushOnEnqueue = false,                          // Push after every write (and retry failed sends)
   Duration enqueuePushDebounce = Duration(milliseconds: 250),  // Debounce of pushOnEnqueue
   SyncClock? clock,                                    // "Now" for the engine; null = DateTime.now
+  bool eventsCarryRows = false,                        // Push/pull events carry their rows
 })
 ```
 
@@ -1053,6 +1120,13 @@ const SyncConfig({
 run ends, when an operation was tried and when it is tried again. Pass a clock
 of your own to show a device whose clock is off, or to let a week go by in a
 test; timers still run on real time.
+
+`eventsCarryRows` makes the push and pull events carry the rows they are about:
+`OperationPushedEvent` and `OperationFailedEvent` the operation's payload,
+changed fields and base (and the server's answer to a pushed one),
+`PullPageProcessedEvent.rows` the page's rows — what a log or a debugging view
+shows without tapping the transport. Off by default, so that the events hold on
+to no rows.
 
 > `pullOnStartup`, `pushImmediately`, `reconcileInterval`, `lazyReconcileOnMiss` are legacy app-flow flags. Prefer `SyncCoordinator` for startup/periodic/debounced triggers.
 

@@ -132,6 +132,96 @@ void main() {
     });
   });
 
+  // An edit made after the row's queued operation was taken by a push (and
+  // failed) is an operation of its own. Its app bases it on the local row,
+  // whose `updated_at` is that earlier edit's own write time — a version the
+  // server never had (QA F13: "based on the server version of 17:22:02",
+  // every write at 17:22:02 refused). What the device knows of the server is
+  // the queued operation's base; every operation of a row waits on it, and
+  // the push re-bases them all together.
+  group('the base of an operation queued behind another of its row', () {
+    final server = DateTime.utc(2026, 4, 1, 9, 0, 0, 0, 123);
+    final ownWrite = DateTime.utc(2026, 4, 1, 10);
+
+    test('is the base of the one queued before it, not the app\'s', () async {
+      await db.enqueue(upsert('first', 'a', base: server));
+      await db.enqueue(upsert('second', 'a', base: ownWrite));
+
+      final bases = {
+        for (final op in await db.takeOutbox()) op.opId: baseOf(op),
+      };
+      expect(bases, {'first': server, 'second': server});
+    });
+
+    test('also for a delete, and also through enqueueCoalescing', () async {
+      await db.enqueue(upsert('taken', 'a', base: server));
+      await db.markOutboxTaken(['taken']);
+      await db.enqueueCoalescing(upsert('edit', 'a', base: ownWrite));
+      await db.enqueue(
+        DeleteOp(
+          opId: 'delete',
+          kind: 'test_item',
+          id: 'a',
+          localTimestamp: DateTime.utc(2026, 4, 1, 11),
+          baseUpdatedAt: ownWrite,
+        ),
+      );
+
+      final bases = {
+        for (final op in await db.takeOutbox()) op.opId: baseOf(op),
+      };
+      expect(bases, {'taken': server, 'edit': server, 'delete': server});
+    });
+
+    test('behind a creation, which has none, is the app\'s: the push of the '
+        'creation re-bases it', () async {
+      await db.enqueue(upsert('create', 'a'));
+      await db.enqueue(upsert('edit', 'a', base: ownWrite));
+
+      final bases = {
+        for (final op in await db.takeOutbox()) op.opId: baseOf(op),
+      };
+      expect(bases, {'create': null, 'edit': ownWrite});
+    });
+
+    test('is none when the app gave none: a delete without a base stays '
+        'unconditional', () async {
+      await db.enqueue(upsert('edit', 'a', base: server));
+      await db.enqueue(
+        DeleteOp(
+          opId: 'delete',
+          kind: 'test_item',
+          id: 'a',
+          localTimestamp: DateTime.utc(2026, 4, 1, 11),
+        ),
+      );
+
+      expect(baseOf((await db.takeOutbox()).last), isNull);
+    });
+
+    test('is the app\'s for the first operation of a row, and for a row of '
+        'another kind or id', () async {
+      await db.enqueue(upsert('a', 'a', base: server));
+      await db.enqueue(upsert('b', 'b', base: ownWrite));
+      await db.enqueue(
+        upsert('other', 'a', base: ownWrite, kind: 'other_kind'),
+      );
+
+      final bases = {
+        for (final op in await db.takeOutbox()) op.opId: baseOf(op),
+      };
+      expect(bases, {'a': server, 'b': ownWrite, 'other': ownWrite});
+    });
+
+    test('an operation queued again under its own id keeps the base it is '
+        'given', () async {
+      await db.enqueue(upsert('first', 'a', base: server));
+      await db.enqueue(upsert('first', 'a', base: ownWrite));
+
+      expect(baseOf((await db.takeOutbox()).single), ownWrite);
+    });
+  });
+
   group('outbox order', () {
     test(
       'ops enqueued within the same millisecond keep insertion order',

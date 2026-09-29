@@ -1,21 +1,18 @@
 import 'package:docs_example/features/lab/data/scenarios/scenario.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// The probes that fail against the current packages — engine findings of
-/// the probe round of 2026-09-28 (`.claude/reviews/2026-09-28/
-/// probe_scenarios.md`), not failures of the probes — with what their
-/// evidence says.
+/// The probes that fail against the current packages — engine findings, not
+/// failures of the probes — with what their evidence says.
 ///
 /// A probe here is expected to fail, and to say why. The day it passes, the
 /// engine was fixed: take it off this list.
-const probeFindings = {
-  // The push writes the server's answer to an operation over a row that
-  // still has an operation queued behind it.
-  'P7':
-      'the write-back of the batch before put the older version into the '
-      'row',
-  'P12': 'A row deleted here came back',
-};
+///
+/// None today. P7 and P12 — found by the probe round of 2026-09-28
+/// (`.claude/reviews/2026-09-28/probe_scenarios.md`, F2): the push wrote the
+/// server's answer to an operation over a row that still had an operation
+/// queued behind it — were here until package round B (2026-09-29), which
+/// made a row with operations queued show this device's version.
+const probeFindings = <String, String>{};
 
 /// The probes that only the demo's backend (`example/todo_advanced/backend`)
 /// can exercise: against the backend in memory they are not run — it stamps
@@ -24,8 +21,9 @@ const probeFindings = {
 ///
 /// P19 found that backend paging by `updatedSince` alone, skipping rows
 /// written in the same millisecond as a page's last row; it pages by
-/// `(updatedSince, afterId)` since, and P19 passes against it.
-const probesOfTheRealBackend = {'P19'};
+/// `(updatedSince, afterId)` since, and P19 passes against it. P28 needs its
+/// live feed (`/ws`), which the backend in memory does not have.
+const probesOfTheRealBackend = {'P19', 'P28'};
 
 /// [outcome] is what [probe] must come to: a pass, or — for one of
 /// [findings] — the failure that finding is.

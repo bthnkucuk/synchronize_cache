@@ -367,7 +367,7 @@ After determining the strategy, `_applyResolution()` performs the specific actio
 | `AcceptClient` | Resend the operation via `TransportAdapter.forcePush()` with retry |
 | `AcceptMerged` | Create a new `UpsertOp` with merged data, `forcePush()`, update local DB |
 | `DeferResolution` | Defer resolution; operation remains in outbox |
-| `DiscardOperation` | Remove operation from outbox (data loss by user decision) |
+| `DiscardOperation` | Remove operation from outbox and write the server's version into the local row (data loss by user decision) |
 
 ### forcePush with Retry
 

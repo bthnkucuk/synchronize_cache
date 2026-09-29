@@ -20,12 +20,17 @@ class SyncErrorInfo {
     required this.retryable,
     this.statusCode,
     this.message,
+    this.retryAfter,
   });
 
   final SyncErrorCategory category;
   final bool retryable;
   final int? statusCode;
   final String? message;
+
+  /// How long the server asked to be left alone, when it said
+  /// ([TransportException.retryAfter]).
+  final Duration? retryAfter;
 
   /// Statuses with which a server says "not now" rather than "not this":
   /// request timeout, too early, too many requests.
@@ -66,6 +71,7 @@ class SyncErrorInfo {
         retryable: isServer || _notNowStatuses.contains(code),
         statusCode: code,
         message: error.message,
+        retryAfter: error.retryAfter,
       );
     }
 

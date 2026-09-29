@@ -170,7 +170,9 @@ void main() {
       expect(config.strategy, isNull);
       expect(config.resolver, isNull);
       expect(config.mergeFunction, isNull);
-      expect(config.timestampField, equals('updatedAt'));
+      // Null: lastWriteWins decides by the times (it was 'updatedAt', and
+      // never read).
+      expect(config.timestampField, isNull);
     });
 
     test('creates with custom values', () {

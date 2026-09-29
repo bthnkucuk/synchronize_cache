@@ -47,6 +47,7 @@ class TransportException extends SyncException {
     String message, {
     this.statusCode,
     this.responseBody,
+    this.retryAfter,
     Object? cause,
     StackTrace? stackTrace,
   }) : super(message, cause, stackTrace);
@@ -56,6 +57,11 @@ class TransportException extends SyncException {
 
   /// Response body.
   final String? responseBody;
+
+  /// How long the server asked to be left alone (`Retry-After` on a `429` or
+  /// a `503`), when it said. The engine does not retry the operation by
+  /// itself before that (`SyncConfig.pushOnEnqueue`).
+  final Duration? retryAfter;
 
   /// Create for unsuccessful HTTP response.
   factory httpError(int statusCode, [String? body]) => TransportException(

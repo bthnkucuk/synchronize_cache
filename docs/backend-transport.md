@@ -1092,7 +1092,10 @@ follow:
   successful sync:
   `(db.delete(db.todos)..where((t) => t.deletedAt.isNotNull())).go()`.
 
-`CacheUpdateEvent.deletes` counts the tombstones a pull delivered.
+`CacheUpdateEvent.deletes` counts the tombstones a pull wrote over a record the
+device had. The tombstone of a record it never had — a new device's first pull
+gets every record ever deleted — is neither stored nor counted there:
+`CacheUpdateEvent.unknownDeletes` says how many there were.
 
 If your list endpoint ignores `includeDeleted` and never returns deleted
 records, a delete made on one device **never** reaches the user's other
@@ -1370,7 +1373,7 @@ Attempt 5: 16 sec
 ... up to backoffMax (2 min by default)
 ```
 
-If the server returns `Retry-After`, the client waits that long instead of the backoff. It reads both forms RFC 9110 allows: seconds (`Retry-After: 30`) and a date in the IMF-fixdate form (`Retry-After: Wed, 15 Jan 2025 12:00:30 GMT`), measured from the response's own `Date` header when there is one. The two obsolete date forms are not read; such a value falls back to the backoff.
+If the server returns `Retry-After` on a `429` or a `5xx`, the client does not ask again before that. It reads both forms RFC 9110 allows: seconds (`Retry-After: 30`) and a date in the IMF-fixdate form (`Retry-After: Wed, 15 Jan 2025 12:00:30 GMT`), measured from the response's own `Date` header when there is one. The two obsolete date forms are not read; such a value falls back to the backoff.
 
 ### Server Recommendations
 
@@ -1379,6 +1382,6 @@ HTTP/1.1 429 Too Many Requests
 Retry-After: 30
 ```
 
-The `Retry-After` value is clamped to the `[backoffMin, backoffMax]` range on the client: a longer wait is cut to `backoffMax`.
+A wait up to `backoffMax` is waited for inside the call (at least `backoffMin`), and the request is sent again. A longer one is not waited out there — a sync would hang for as long as the server says: the request fails at once with a `TransportException` whose `retryAfter` is the wait, and the engine's own retry (`SyncConfig.pushOnEnqueue`) comes back no sooner than that (`OutboxEntry.nextAttemptAt` says when). The wait costs the operation no attempt. It used to be cut to `backoffMax`, and the retry went out before the server allowed it.
 
 In a browser the client can read `Retry-After`, `Date` and `ETag` only when your server lists them in `Access-Control-Expose-Headers`. The requests carry `Authorization`, `Content-Type`, `X-Idempotency-Key`, `X-Force-Update` and `X-Force-Delete`, which `Access-Control-Allow-Headers` has to allow.

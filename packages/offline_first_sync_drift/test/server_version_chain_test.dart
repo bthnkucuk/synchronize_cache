@@ -409,11 +409,13 @@ void main() {
   });
 
   group('another client wrote in the meantime', () {
-    test('the conflict is reported even after a pull refreshed the local '
-        'row', () async {
+    test('the conflict is reported after a pull brought the other client\'s '
+        'version', () async {
       // The base used to be replaced by the local row's `updated_at`. A pull
       // that stored the other client's version there made the queued edit
-      // look up to date, and it silently overwrote that client's write.
+      // look up to date, and it silently overwrote that client's write. The
+      // pull no longer writes over a row with an edit waiting at all; the
+      // base is what the edit was made on either way.
       final e = engine(
         config: const SyncConfig(conflictStrategy: ConflictStrategy.serverWins),
       );
@@ -421,16 +423,21 @@ void main() {
       server.dispatched.clear();
 
       await editLikeAnApp('a', 'mine');
-      final theirs = server.writeAsAnotherClient('a', 'theirs');
+      server.writeAsAnotherClient('a', 'theirs');
       server.nextPull = [server.rows['a']!];
       await e.sync(pushKinds: const {}, pullKinds: {_kind});
-      expect((await local('a')).updatedAt, theirs, reason: 'pulled');
+      expect(
+        (await local('a')).name,
+        'mine',
+        reason: 'a row with an edit waiting keeps this device\'s version',
+      );
 
       final stats = await e.sync(pullKinds: const {});
 
       expect(_baseOf(server.dispatched.first), synced.updatedAt);
       expect(stats.conflicts, 1);
       expect(server.rows['a']!['name'], 'theirs', reason: 'serverWins');
+      expect((await local('a')).name, 'theirs', reason: 'resolved');
     });
 
     test(

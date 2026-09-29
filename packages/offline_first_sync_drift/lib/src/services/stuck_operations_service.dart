@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
@@ -6,6 +7,7 @@ import 'package:offline_first_sync_drift/src/config.dart';
 import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/exceptions.dart';
 import 'package:offline_first_sync_drift/src/internal/event_emitter.dart';
+import 'package:offline_first_sync_drift/src/internal/timestamp_codec.dart';
 import 'package:offline_first_sync_drift/src/op.dart';
 import 'package:offline_first_sync_drift/src/services/outbox_service.dart';
 import 'package:offline_first_sync_drift/src/sync_events.dart';
@@ -126,25 +128,26 @@ final class StuckOperationsService<DB extends GeneratedDatabase> {
 
   /// Drops the stuck operations of `(kind, [id])`, as they are now.
   Future<void> _settle(String kind, String id) async {
-    final opIds = await _stuckOpIds(kind, id);
+    final stuck = await _stuckOf(kind, id);
     // Retried or dropped since its page was read: nothing left to do.
-    if (opIds.isEmpty) return;
-    if (await _hasLiveOps(kind, id)) {
-      // Newer edits of the same row that are still on their way keep their
-      // say: the row is theirs until they are pushed.
-      await _outbox.ack(opIds);
-    } else {
-      await _discard(kind, id, opIds);
-    }
+    if (stuck.opIds.isEmpty) return;
+    await _discard(kind, id, stuck);
   }
 
-  /// The ids of the stuck operations of `(kind, [id])`.
-  Future<List<String>> _stuckOpIds(String kind, String id) async {
+  /// The stuck operations of `(kind, [id])`, oldest first, and the base of
+  /// the oldest of them that has one: the last version of the row this
+  /// device had from the server when they were queued.
+  Future<({List<String> opIds, DateTime? base})> _stuckOf(
+    String kind,
+    String id,
+  ) async {
     final rows = await _db
         .customSelect(
-          'SELECT ${TableColumns.opId} FROM ${TableNames.syncOutbox} '
+          'SELECT ${TableColumns.opId}, ${TableColumns.baseUpdatedAt} '
+          'FROM ${TableNames.syncOutbox} '
           'WHERE ${TableColumns.kind} = ? AND ${TableColumns.entityId} = ? '
-          'AND ${TableColumns.tryCount} >= ?',
+          'AND ${TableColumns.tryCount} >= ? '
+          'ORDER BY ${TableColumns.ts}, rowid',
           variables: [
             Variable.withString(kind),
             Variable.withString(id),
@@ -152,16 +155,29 @@ final class StuckOperationsService<DB extends GeneratedDatabase> {
           ],
         )
         .get();
-    return [for (final row in rows) row.read<String>(TableColumns.opId)];
+    final base = rows
+        .map((row) => row.readNullable<int>(TableColumns.baseUpdatedAt))
+        .nonNulls
+        .firstOrNull;
+    return (
+      opIds: [for (final row in rows) row.read<String>(TableColumns.opId)],
+      base: base == null ? null : decodeTimestamp(base),
+    );
   }
 
-  /// Whether `(kind, id)` has operations queued that are not stuck.
-  Future<bool> _hasLiveOps(String kind, String id) async {
+  /// The operations of `(kind, id)` queued that are not stuck — newer edits
+  /// of the row, still on their way: whether each is a delete, and the
+  /// fields an upsert names as its own (null: every field).
+  Future<List<({bool isDelete, Set<String>? changedFields})>> _laterOps(
+    String kind,
+    String id,
+  ) async {
     final rows = await _db
         .customSelect(
-          'SELECT 1 FROM ${TableNames.syncOutbox} '
+          'SELECT ${TableColumns.op}, ${TableColumns.changedFields} '
+          'FROM ${TableNames.syncOutbox} '
           'WHERE ${TableColumns.kind} = ? AND ${TableColumns.entityId} = ? '
-          'AND ${TableColumns.tryCount} < ? LIMIT 1',
+          'AND ${TableColumns.tryCount} < ?',
           variables: [
             Variable.withString(kind),
             Variable.withString(id),
@@ -169,16 +185,33 @@ final class StuckOperationsService<DB extends GeneratedDatabase> {
           ],
         )
         .get();
-    return rows.isNotEmpty;
+    return [
+      for (final row in rows)
+        (
+          isDelete: row.read<String>(TableColumns.op) == OpType.delete,
+          changedFields: switch (row.readNullable<String>(
+            TableColumns.changedFields,
+          )) {
+            final text? =>
+              (jsonDecode(text) as List<Object?>).cast<String>().toSet(),
+            null => null,
+          },
+        ),
+    ];
   }
 
-  /// Drops the stuck operations [opIds] of `(kind, id)` and makes the local
-  /// row what the server has. Leaves both alone when the server could not be
-  /// asked.
-  Future<void> _discard(String kind, String id, List<String> opIds) async {
+  /// Drops the stuck operations of `(kind, id)` and takes their effect out
+  /// of the row: it becomes what the server has — or, when newer operations
+  /// of the row are queued, those take over (see [_handOver]). Leaves
+  /// everything alone when the server could not be asked.
+  Future<void> _discard(
+    String kind,
+    String id,
+    ({List<String> opIds, DateTime? base}) stuck,
+  ) async {
     final tableConfig = _tables[kind];
     if (tableConfig == null) {
-      await _outbox.ack(opIds);
+      await _outbox.ack(stuck.opIds);
       return;
     }
 
@@ -186,18 +219,29 @@ final class StuckOperationsService<DB extends GeneratedDatabase> {
     try {
       result = await _transport.fetch(kind: kind, id: id);
     } on Object catch (e, st) {
-      _events.emit(SyncErrorEvent(SyncPhase.push, e, st));
+      _events.emit(
+        SyncErrorEvent.of(SyncPhase.push, e, stackTrace: st, kind: kind),
+      );
       return;
     }
 
+    Map<String, Object?>? serverJson;
     Insertable<dynamic>? serverRow;
     switch (result) {
       case FetchError(:final error, :final stackTrace):
-        _events.emit(SyncErrorEvent(SyncPhase.push, error, stackTrace));
+        _events.emit(
+          SyncErrorEvent.of(
+            SyncPhase.push,
+            error,
+            stackTrace: stackTrace,
+            kind: kind,
+          ),
+        );
         return;
       case FetchSuccess(:final data):
         try {
           serverRow = tableConfig.getInsertable(tableConfig.fromJson(data));
+          serverJson = data;
         } on Object catch (e, st) {
           // The server has the row, in a form this app cannot read — a pull
           // skips such a row too. The operations are dropped as asked; the
@@ -209,24 +253,107 @@ final class StuckOperationsService<DB extends GeneratedDatabase> {
     }
 
     await _db.transaction(() async {
-      // An edit made while the server was being asked owns the row now.
-      if (!await _hasLiveOps(kind, id)) {
-        if (serverRow != null) {
-          try {
-            await _db.into(tableConfig.table).insertOnConflictUpdate(serverRow);
-          } on Object catch (e, st) {
-            _reportUnrestoredRow(kind, id, e, st);
-          }
-        } else if (result is FetchNotFound) {
-          try {
-            await _deleteLocalRow(tableConfig, id);
-          } on Object catch (e, st) {
-            _reportUnremovedRow(kind, id, e, st);
-          }
+      await _outbox.ack(stuck.opIds);
+      // Read here: an edit made while the server was being asked counts.
+      final later = await _laterOps(kind, id);
+      if (later.isNotEmpty) {
+        if (serverJson != null) {
+          await _handOver(tableConfig, id, stuck.base, later, serverJson);
+        }
+        return;
+      }
+      if (serverRow != null) {
+        try {
+          await _db.into(tableConfig.table).insertOnConflictUpdate(serverRow);
+        } on Object catch (e, st) {
+          _reportUnrestoredRow(kind, id, e, st);
+        }
+      } else if (result is FetchNotFound) {
+        try {
+          await _deleteLocalRow(tableConfig, id);
+        } on Object catch (e, st) {
+          _reportUnremovedRow(kind, id, e, st);
         }
       }
-      await _outbox.ack(opIds);
     });
+  }
+
+  /// The newer operations of a row whose stuck ones were just dropped take
+  /// over from them, the way operations queued behind a pushed one do:
+  ///
+  /// * based on [base], the version the dropped ones were based on — the
+  ///   last one this device had from the server, and theirs already unless
+  ///   an older version of this package queued them with the app's own
+  ///   write time. They used to go out on that, and meet a `409` from this
+  ///   device itself (QA F25). Another device's write since then is still a
+  ///   conflict when they are pushed: a real one.
+  /// * carrying [serverJson], the server's row, with their own
+  ///   `changedFields` laid over it: an upsert holds the whole row as the app
+  ///   had it, the dropped edit included, and sent as it was it would put
+  ///   that edit on the server after all. One that names no fields is left
+  ///   as it is.
+  /// * the local row becomes the server's with their fields — the dropped
+  ///   edit taken out of it — when every one of them is an upsert that names
+  ///   its fields; otherwise it is left to them as it is.
+  Future<void> _handOver(
+    SyncableTable<dynamic> tableConfig,
+    String id,
+    DateTime? base,
+    List<({bool isDelete, Set<String>? changedFields})> later,
+    Map<String, Object?> serverJson,
+  ) async {
+    final kind = tableConfig.kind;
+    if (base != null) {
+      await _outbox.rebaseAll(
+        {(kind, id): base},
+        serverRows: {(kind, id): serverJson},
+      );
+    }
+    if (later.any((op) => op.isDelete || op.changedFields == null)) return;
+    final theirs = {for (final op in later) ...?op.changedFields};
+    try {
+      final local = await _localJson(tableConfig, id);
+      if (local == null) return;
+      final row = {
+        ...serverJson,
+        for (final field in theirs)
+          if (local.containsKey(field)) field: local[field],
+      };
+      await _db
+          .into(tableConfig.table)
+          .insertOnConflictUpdate(
+            tableConfig.getInsertable(tableConfig.fromJson(row)),
+          );
+    } on Object catch (e, st) {
+      _reportUnrestoredRow(kind, id, e, st);
+    }
+  }
+
+  /// The local row of `(tableConfig, id)` as JSON ([SyncableTable.toJson]),
+  /// or null when there is none or the table cannot pick it out.
+  Future<Map<String, Object?>?> _localJson(
+    SyncableTable<dynamic> tableConfig,
+    String id,
+  ) async {
+    final idColumn = tableConfig.entityIdColumn;
+    if (idColumn == null) return null;
+    final table = tableConfig.table;
+    final rows = await _db
+        .customSelect(
+          'SELECT * FROM "${table.actualTableName}" '
+          'WHERE "${idColumn.name}" = ? LIMIT 1',
+          variables: [Variable.withString(id)],
+          readsFrom: {table},
+        )
+        .get();
+    if (rows.isEmpty) return null;
+    final entity = await table.map(rows.single.data);
+    // Called dynamically: read through `SyncableTable<dynamic>`, the field of
+    // a `SyncableTable<Todo>` is a `(Todo) => …`, which is no
+    // `(dynamic) => …`. The argument is still checked.
+    // ignore: avoid_dynamic_calls
+    return ((tableConfig as dynamic).toJson(entity) as Map)
+        .cast<String, Object?>();
   }
 
   /// Removes the local row of `(kind, [id])`, keyed on the column that holds
@@ -267,6 +394,7 @@ final class StuckOperationsService<DB extends GeneratedDatabase> {
     Object error,
     StackTrace stackTrace,
   ) => _reportRow(
+    kind,
     'Dropped the stuck operations of "$kind" $id, but its row could not be '
     'restored from the server',
     error,
@@ -281,6 +409,7 @@ final class StuckOperationsService<DB extends GeneratedDatabase> {
     Object error,
     StackTrace stackTrace,
   ) => _reportRow(
+    kind,
     'Dropped the stuck operations of "$kind" $id, but its row could not be '
     'removed although the server does not have it',
     error,
@@ -291,14 +420,20 @@ final class StuckOperationsService<DB extends GeneratedDatabase> {
   /// to do, so it reaches the app as it is. Anything else — an app's
   /// `fromJson`, the database — is wrapped in a [ParseException] that says
   /// which row it belongs to, since the bare error rarely names one.
-  void _reportRow(String what, Object error, StackTrace stackTrace) {
+  void _reportRow(
+    String kind,
+    String what,
+    Object error,
+    StackTrace stackTrace,
+  ) {
     _events.emit(
-      SyncErrorEvent(
+      SyncErrorEvent.of(
         SyncPhase.push,
         error is SyncException
             ? error
             : ParseException('$what: $error', error, stackTrace),
-        stackTrace,
+        stackTrace: stackTrace,
+        kind: kind,
       ),
     );
   }

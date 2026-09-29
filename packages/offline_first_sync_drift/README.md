@@ -234,6 +234,13 @@ engine.events.listen((event) {
 engine.watchOutboxEntry('daily_feeling', id).listen((entries) { /* ... */ });
 ```
 
+While a row has entries it shows this device's version: the engine writes the
+server's row into it — the answer to a push, a pulled page, a conflict's
+resolution — only once nothing of it is queued any more, so an edit made while
+the row is being sent, or a delete queued behind an upsert, stays on screen. A
+pulled version it did not store meets the queued operation as a conflict when
+that is pushed.
+
 ## Transports
 
 This package defines the `TransportAdapter` interface. Use one of the implementations:
