@@ -40,6 +40,7 @@ final class NoteFormSheet extends StatelessWidget {
           crossAxisAlignment: .stretch,
           children: [
             TextField(
+              autofillHints: null,
               controller: form.title,
               autofocus: !form.editing,
               maxLength: Note.maxTitleLength,
@@ -52,6 +53,7 @@ final class NoteFormSheet extends StatelessWidget {
             ),
             const SizedBox(height: AppTokens.spaceSm),
             TextField(
+              autofillHints: null,
               controller: form.body,
               minLines: 4,
               maxLines: 10,

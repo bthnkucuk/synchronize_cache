@@ -502,13 +502,25 @@ class AppStatusPill extends StatelessWidget {
     value: (connection: connection, tooltip: tooltip),
     isPending: _syncing,
     builder: (context, shown) {
-      final pill = _pill(context, shown.connection);
+      final pill = _pill(context, shown.connection, shown.tooltip);
       final tooltip = shown.tooltip;
-      return tooltip == null ? pill : AppTooltip(message: tooltip, child: pill);
+      // The sentence is on the pill's own node (below): a screen reader
+      // hears it with the words.
+      return tooltip == null
+          ? pill
+          : AppTooltip(
+              message: tooltip,
+              excludeFromSemantics: true,
+              child: pill,
+            );
     },
   );
 
-  Widget _pill(BuildContext context, AppConnection connection) {
+  Widget _pill(
+    BuildContext context,
+    AppConnection connection,
+    String? tooltip,
+  ) {
     final colors = AppColors.of(context);
     final theme = Theme.of(context);
     final label = this.label ?? connection.label;
@@ -535,34 +547,44 @@ class AppStatusPill extends StatelessWidget {
     final words = DefaultTextStyle.of(context).style
         .merge(theme.textTheme.labelMedium?.copyWith(color: colors.ink));
     final padding = compact ? AppTokens.spaceSm : AppTokens.spaceSmPlus;
-    return Semantics(
-      button: onTap != null,
-      label: waiting == null ? label : '$label, $waiting',
-      excludeSemantics: true,
-      child: AppMastheadFrame(
-        width: _width(context, words, padding),
-        onTap: onTap,
-        padding: .symmetric(horizontal: padding),
-        child: Row(
-          mainAxisAlignment: .center,
-          children: [
-            lamp,
-            if (!compact) ...[
-              const SizedBox(width: AppTokens.spaceSm),
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: .ellipsis,
-                  style: words,
-                ),
-              ),
-            ],
-            if (pending > 0) ...[
-              const SizedBox(width: _countGap),
-              AppCountSticker(count: pending, tone: AppTone.info),
-            ],
-          ],
+    // One node, the pill's: its words, its sentence and — when it opens
+    // something — the frame's button, with the button's tap and focus: an
+    // element the browser's focus follows onto it, and back to it when
+    // what it opened closes (QA round 5, N35: a Tab stop of Flutter's the
+    // browser could not follow, and a node that did nothing when a screen
+    // reader activated it). What the pill draws is not read twice.
+    return MergeSemantics(
+      child: Semantics(
+        button: onTap != null,
+        label: waiting == null ? label : '$label, $waiting',
+        tooltip: tooltip,
+        child: AppMastheadFrame(
+          width: _width(context, words, padding),
+          onTap: onTap,
+          padding: .symmetric(horizontal: padding),
+          child: ExcludeSemantics(
+            child: Row(
+              mainAxisAlignment: .center,
+              children: [
+                lamp,
+                if (!compact) ...[
+                  const SizedBox(width: AppTokens.spaceSm),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: .ellipsis,
+                      style: words,
+                    ),
+                  ),
+                ],
+                if (pending > 0) ...[
+                  const SizedBox(width: _countGap),
+                  AppCountSticker(count: pending, tone: AppTone.info),
+                ],
+              ],
+            ),
+          ),
         ),
       ),
     );

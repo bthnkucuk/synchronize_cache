@@ -67,6 +67,29 @@ mixin AppFocusReturn<T> on ModalRoute<T> {
   }
 }
 
+/// Keeps the focus on [node] through what a browser says next, as a route
+/// does ([AppFocusReturn]) — for a surface that is no route: a menu, as it
+/// opens on its first item and as it closes back on its trigger. At once
+/// when the focus is lost; and, for the next frames, whenever the view
+/// loses the browser's focus while the page keeps it — even after the view
+/// had it again.
+///
+/// With the accessibility tree on, the elements move or go as the surface
+/// comes and goes (Flutter's menus show through an `OverlayPortal`, which
+/// rebuilds the tree around the page): the element with the browser's
+/// focus is blurred or removed, and a browser that says so — at once, or a
+/// turn later, after the focus had come back — parked Flutter's focus
+/// where no key is heard (QA round 5, N35: the user menu).
+void appKeepFocus(FocusNode node) {
+  if (!_usable(node)) return;
+  final back = _FocusReturn(node, untilQuiet: true);
+  if (_lost(around: node)) {
+    back.run();
+  } else {
+    back.watch();
+  }
+}
+
 /// Whether [node] is in the tree and can have the focus now: not disposed,
 /// not detached, not in a part of the page that is hidden.
 bool _usable(FocusNode? node) =>
@@ -88,14 +111,20 @@ bool _lost({required FocusNode around}) {
 /// loses the browser's focus inside the page, or gets it again and hands it
 /// to the first node of the page.
 final class _FocusReturn with WidgetsBindingObserver {
-  new(this._node);
+  new(this._node, {bool untilQuiet = false})
+    : _untilQuiet = untilQuiet,
+      _frames = untilQuiet ? 8 : 4;
 
   final FocusNode _node;
 
+  /// Whether it goes on watching once the view has the focus again — a
+  /// loss the browser tells a turn later can come after it did.
+  final bool _untilQuiet;
+
   /// How long it watches: the route's elements leave the page in a frame
   /// after the route, and the browser says so in the one after that.
-  static const _frames = 4;
-  var _framesLeft = _frames;
+  final int _frames;
+  late var _framesLeft = _frames;
   var _watching = false;
 
   /// Whether it gave [_node] the focus, and the view may get the browser's
@@ -147,7 +176,7 @@ final class _FocusReturn with WidgetsBindingObserver {
     switch (event.state) {
       case ViewFocusState.focused:
         if (!_asked) return;
-        _stop();
+        if (!_untilQuiet) _stop();
         if (_usable(_node)) _node.requestFocus();
       case ViewFocusState.unfocused:
         if (!AppPageFocus.has || !_usable(_node)) return;

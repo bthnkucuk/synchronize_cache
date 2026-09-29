@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:docs_example/features/sync_log/model/row_compare.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show immutable;
 import 'package:http/http.dart' as http;
@@ -104,6 +105,18 @@ final class PullFact extends WireFact {
   int ownRows(String? device) => device == null
       ? 0
       : rows.where((row) => row.row['device_id'] == device).length;
+
+  /// How many of [rows] are another device's that this device had already
+  /// as the server has them: read again, nothing changed — a full
+  /// resync's, a catch-up's (QA round 5, CT-2). What the run's records
+  /// tell "Already as the server has it" ([unchangedByPull]).
+  int readAgainRows(String? device) => rows
+      .where(
+        (row) =>
+            (device == null || row.row['device_id'] != device) &&
+            unchangedByPull(row.row, row.before),
+      )
+      .length;
 
   /// How many rows the page had.
   final int count;

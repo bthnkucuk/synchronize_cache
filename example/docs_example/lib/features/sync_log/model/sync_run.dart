@@ -228,13 +228,14 @@ final class SyncRunCounts {
     this.skipped = 0,
     this.alreadyGone = 0,
     this.echoes = 0,
+    this.readAgain = 0,
   });
 
   static const zero = SyncRunCounts();
 
   final int sent;
 
-  /// Every row the run's pulls read — [news] and [echoes].
+  /// Every row the run's pulls read — [news], [echoes] and [readAgain].
   final int received;
 
   /// How many of [received] were tombstones.
@@ -257,9 +258,20 @@ final class SyncRunCounts {
   /// pull reads them again (QA round 4, N29). Among [received], not news.
   final int echoes;
 
-  /// What the run received from elsewhere: [received] but this device's
-  /// own changes back.
-  int get news => received - echoes < 0 ? 0 : received - echoes;
+  /// Pulled rows of another device that were here already, as the server
+  /// has them: read again, and nothing changed — a full resync's, a
+  /// catch-up's after a conflict settled with the server's version (QA
+  /// round 5, CT-2: "5 received" of five tags that were here). What the
+  /// run's records tell "Already as the server has it". Among [received],
+  /// not news.
+  final int readAgain;
+
+  /// What the run received from elsewhere and changed here: [received] but
+  /// this device's own changes back and the rows read again.
+  int get news {
+    final news = received - echoes - readAgain;
+    return news < 0 ? 0 : news;
+  }
 
   SyncRunCounts copyWith({
     int? sent,
@@ -271,6 +283,7 @@ final class SyncRunCounts {
     int? skipped,
     int? alreadyGone,
     int? echoes,
+    int? readAgain,
   }) => SyncRunCounts(
     sent: sent ?? this.sent,
     received: received ?? this.received,
@@ -281,6 +294,7 @@ final class SyncRunCounts {
     skipped: skipped ?? this.skipped,
     alreadyGone: alreadyGone ?? this.alreadyGone,
     echoes: echoes ?? this.echoes,
+    readAgain: readAgain ?? this.readAgain,
   );
 
   /// These and [stats], added.
@@ -302,6 +316,7 @@ final class SyncRunCounts {
     'skipped': skipped,
     if (alreadyGone > 0) 'alreadyGone': alreadyGone,
     if (echoes > 0) 'echoes': echoes,
+    if (readAgain > 0) 'readAgain': readAgain,
   };
 
   factory fromJson(Map<String, Object?> json) => SyncRunCounts(
@@ -314,6 +329,7 @@ final class SyncRunCounts {
     skipped: json['skipped'] as int? ?? 0,
     alreadyGone: json['alreadyGone'] as int? ?? 0,
     echoes: json['echoes'] as int? ?? 0,
+    readAgain: json['readAgain'] as int? ?? 0,
   );
 
   @override
@@ -328,7 +344,8 @@ final class SyncRunCounts {
           other.errors == errors &&
           other.skipped == skipped &&
           other.alreadyGone == alreadyGone &&
-          other.echoes == echoes;
+          other.echoes == echoes &&
+          other.readAgain == readAgain;
 
   @override
   int get hashCode => Object.hash(
@@ -341,11 +358,13 @@ final class SyncRunCounts {
     skipped,
     alreadyGone,
     echoes,
+    readAgain,
   );
 
   @override
   String toString() =>
-      'SyncRunCounts($sent sent, $received received ($echoes own back), '
+      'SyncRunCounts($sent sent, $received received ($echoes own back, '
+      '$readAgain read again), '
       '$conflicts conflicts, $errors errors)';
 }
 

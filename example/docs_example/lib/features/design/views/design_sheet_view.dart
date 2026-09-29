@@ -39,11 +39,13 @@ final class const DesignSheetView({super.key}) extends StatelessWidget {
       crossAxisAlignment: .stretch,
       children: [
         TextField(
+          autofillHints: null,
           key: ValueKey('title'),
           decoration: InputDecoration(labelText: 'Title'),
         ),
         SizedBox(height: AppTokens.spaceMd),
         TextField(
+          autofillHints: null,
           maxLines: 3,
           decoration: InputDecoration(labelText: 'Description (optional)'),
         ),

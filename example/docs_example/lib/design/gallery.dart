@@ -641,6 +641,7 @@ class _InputsState extends State<_Inputs> {
       crossAxisAlignment: .stretch,
       children: [
         const TextField(
+          autofillHints: null,
           decoration: InputDecoration(
             labelText: 'Title',
             hintText: 'What needs doing?',
@@ -648,6 +649,7 @@ class _InputsState extends State<_Inputs> {
         ),
         const SizedBox(height: AppTokens.spaceMd),
         const TextField(
+          autofillHints: null,
           decoration: InputDecoration(
             labelText: 'Another name',
             errorText: 'A user name is 1 to 32 letters, digits or _.',
@@ -655,6 +657,7 @@ class _InputsState extends State<_Inputs> {
         ),
         const SizedBox(height: AppTokens.spaceMd),
         const TextField(
+          autofillHints: null,
           enabled: false,
           decoration: InputDecoration(
             labelText: 'Disabled',
@@ -663,6 +666,7 @@ class _InputsState extends State<_Inputs> {
         ),
         const SizedBox(height: AppTokens.spaceMd),
         const TextField(
+          autofillHints: null,
           decoration: InputDecoration(
             hintText: 'Search the docs',
             prefixIcon: Icon(LucideIcons.search),

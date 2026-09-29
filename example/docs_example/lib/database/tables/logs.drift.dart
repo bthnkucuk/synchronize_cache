@@ -270,8 +270,10 @@ typedef $$LogsTableProcessedTableManager =
       i1.LogEntry,
       i0.PrefetchHooks Function()
     >;
-i0.Index get idxLogsTime =>
-    i0.Index('idx_logs_time', 'CREATE INDEX idx_logs_time ON logs (time)');
+i0.Index get idxLogsTime => i0.Index(
+  'idx_logs_time',
+  'CREATE INDEX IF NOT EXISTS idx_logs_time ON logs (time)',
+);
 
 class $LogsTable extends i2.Logs with i0.TableInfo<$LogsTable, i1.LogEntry> {
   @override

@@ -136,7 +136,7 @@ void main() {
       // What a click on another row does: the press dismisses the tooltip —
       // its fade starts — and the tap opens the row, which hides the tab
       // before the fade has had a tick.
-      Tooltip.dismissAllToolTips();
+      expect(AppTooltip.dismissAll(), isTrue, reason: 'it showed');
       active.value = 1;
       await frames(tester, const Duration(milliseconds: 500));
       expect(showing('Delete'), findsNothing, reason: 'nothing painted');
@@ -153,8 +153,8 @@ void main() {
 
       // With the accessibility tree on no pointer leaves the hidden tab: a
       // wait that ran out shows the tooltip there, on stopped tickers.
-      final tooltip = tester.state<RawTooltipState>(
-        find.byType(RawTooltip, skipOffstage: false),
+      final tooltip = tester.state<AppTooltipState>(
+        find.byType(AppTooltip, skipOffstage: false),
       );
       tooltip.ensureTooltipVisible();
       await frames(tester, const Duration(milliseconds: 500));
@@ -283,6 +283,86 @@ void main() {
         isEmpty,
       );
       semantics.dispose();
+    });
+
+    testWidgets('a tooltip that shows says its new words when its message '
+        'changes — the status pill\'s reason', (tester) async {
+      final message = ValueNotifier('Online');
+      await pumpDesign(
+        tester,
+        Center(
+          child: ValueListenableBuilder<String>(
+            valueListenable: message,
+            builder: (context, words, _) => AppTooltip(
+              message: words,
+              child: const SizedBox.square(dimension: 44),
+            ),
+          ),
+        ),
+      );
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(
+        location: tester.getCenter(find.byType(AppTooltip)),
+      );
+      await frames(tester, const Duration(milliseconds: 700));
+      expect(showing('Online'), findsOneWidget);
+
+      message.value = 'Syncing, 2 waiting';
+      await tester.pump();
+      await tester.pump(frame);
+      expect(showing('Online'), findsNothing);
+      expect(showing('Syncing, 2 waiting'), findsOneWidget);
+    });
+
+    testWidgets('Esc dismisses a tooltip that shows — after whatever takes '
+        'Esc on the way, as Flutter\'s app root does', (tester) async {
+      var heard = 0;
+      final takesEsc = ValueNotifier(false);
+      final field = FocusNode(debugLabel: 'a field of its own');
+      addTearDown(field.dispose);
+      await pumpDesign(
+        tester,
+        Center(
+          child: Focus(
+            focusNode: field,
+            onKeyEvent: (node, event) {
+              if (!takesEsc.value ||
+                  event is! KeyDownEvent ||
+                  event.logicalKey != LogicalKeyboardKey.escape) {
+                return KeyEventResult.ignored;
+              }
+              heard++;
+              return KeyEventResult.handled;
+            },
+            child: const AppTooltip(
+              message: 'Delete',
+              child: SizedBox.square(dimension: 44),
+            ),
+          ),
+        ),
+      );
+      field.requestFocus();
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(
+        location: tester.getCenter(find.byType(AppTooltip)),
+      );
+      await frames(tester, const Duration(milliseconds: 700));
+      expect(showing('Delete'), findsOneWidget);
+
+      // A field that takes Esc hears it first: the tooltip stays.
+      takesEsc.value = true;
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await frames(tester, const Duration(milliseconds: 200));
+      expect(heard, 1);
+      expect(showing('Delete'), findsOneWidget);
+
+      // Nothing takes it: the tooltip goes.
+      takesEsc.value = false;
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await frames(tester, const Duration(milliseconds: 200));
+      expect(showing('Delete'), findsNothing);
     });
 
     testWidgets('it changes nothing of what a tap hits: a detector behind '

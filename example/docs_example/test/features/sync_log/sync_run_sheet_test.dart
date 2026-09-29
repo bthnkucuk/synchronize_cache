@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/docs_bundle.dart';
+import '../../helpers/sync_harness.dart' show backendUrl, signIn;
 import '../../helpers/test_app.dart';
 
 /// A run's sheet, `/app/sync-log/:runId`: what started the run and what it
@@ -91,6 +92,51 @@ void main() {
     expect(inSheet(find.text('3 of 4')), findsOneWidget);
     expect(app.location.queryParameters['op'], '3');
 
+    await app.close(tester);
+  });
+
+  // QA round 5, CT-2: a full resync's sheet said "5 RECEIVED" of five rows
+  // of another device it read again unchanged.
+  testWidgets('a full resync that reads again what was here already says '
+      'so apart: "0 received", "2 read again"', (tester) async {
+    final app = TestApp(bundle: bundle, signedIn: 'alice');
+    await app.pump(tester, location: '/app/sync-log');
+    final session = app.session.value.session!;
+    await TestApp.drive(tester, session.sync.service.sync());
+    await app.settleSync(tester);
+    // Another device's two tags arrive (the Cases lab's burst).
+    await TestApp.drive(
+      tester,
+      app.backend.client.post(
+        backendUrl.replace(path: '/simulate/seed'),
+        headers: {
+          'Authorization': await TestApp.drive(
+            tester,
+            signIn(app.backend, 'alice'),
+          ),
+          'X-Device-Id': 'LAB',
+        },
+        body: jsonEncode({
+          'kind': 'tags',
+          'count': 2,
+          'prefix': 'lab',
+          'fields': {'color': 'yellow'},
+        }),
+      ),
+    );
+    await TestApp.drive(tester, session.sync.service.getChanges());
+    await app.settleSync(tester);
+
+    await TestApp.drive(tester, session.sync.service.fullResync());
+    await app.settleSync(tester);
+    await tester.tap(find.byType(SyncRunRow).first);
+    await app.settle(tester);
+
+    expect(inSheet(find.textContaining('Full resync')), findsWidgets);
+    expect(inSheet(find.text('0 RECEIVED')), findsOneWidget);
+    expect(inSheet(find.text('2 READ AGAIN')), findsOneWidget);
+
+    await TestApp.letToastsGo(tester);
     await app.close(tester);
   });
 

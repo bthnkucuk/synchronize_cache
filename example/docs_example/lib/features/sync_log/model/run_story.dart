@@ -1,6 +1,7 @@
 import 'package:docs_example/design/design.dart' show counted, groupDigits;
 import 'package:docs_example/features/sync/cubit/sync_service.dart'
     show SyncService;
+import 'package:docs_example/features/sync_log/model/row_compare.dart';
 import 'package:docs_example/features/sync_log/model/sync_run.dart';
 import 'package:flutter/foundation.dart' show immutable, listEquals;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
@@ -224,9 +225,11 @@ String runCause(SyncRun run) {
   return '$cause: it $what, of $kinds$full.';
 }
 
-/// `2 sent · 3 received · 1 conflict · no errors` — and `· 2 own changes
-/// back` after the received when some rows were this device's own changes
-/// coming back, which are no news (QA round 4, N29).
+/// `2 sent · 3 received · 1 conflict · no errors` — with `· 5 read again`
+/// after the received when some rows of another device were read again as
+/// they were here (QA round 5, CT-2), and `· 2 own changes back` when some
+/// were this device's own changes coming back (QA round 4, N29): neither
+/// is news.
 String runCounts(SyncRun run) {
   final counts = run.counts;
   final received = counts.news;
@@ -244,6 +247,7 @@ String runCounts(SyncRun run) {
             '$gone deleted before they reached this device, or deleted here '
             'already)',
     },
+    if (counts.readAgain > 0) '${counts.readAgain} read again',
     if (counts.echoes > 0) '${counted(counts.echoes, 'own change')} back',
     counted(counts.conflicts, 'conflict'),
     if (counts.skipped > 0) '${counts.skipped} skipped',
@@ -332,24 +336,6 @@ String nounOfKind(String kind) => switch (kind) {
   'checklist_items' => 'checklist item',
   'readings' => 'reading',
   _ => 'record',
-};
-
-/// The fields that say where a record is in the sync, not what it holds.
-const _meta = {
-  'id',
-  'user_id',
-  'device_id',
-  'updated_at',
-  'deleted_at',
-  'deleted_at_local',
-  'created_at',
-  'userId',
-  'deviceId',
-  'updatedAt',
-  'deletedAt',
-  'deletedAtLocal',
-  'createdAt',
-  '_baseUpdatedAt',
 };
 
 /// [field] in words.
@@ -501,7 +487,7 @@ OperationStory _pullStory(SyncRunOperation op, SyncRun run) {
         ?queued,
       ],
       fields: [
-        for (final field in _fieldsOf([pulled]))
+        for (final field in contentFields([pulled]))
           if (_hasValue(pulled[field]))
             FieldStory(
               name: fieldName(field),
@@ -520,8 +506,8 @@ OperationStory _pullStory(SyncRunOperation op, SyncRun run) {
   // of a row the Lab seeded without one read "color: yellow → (empty)"
   // every time (QA round 4, N33).
   final changed = [
-    for (final field in _fieldsOf([pulled]))
-      if (!_same(before[field], pulled[field])) field,
+    for (final field in contentFields([pulled]))
+      if (!sameValue(before[field], pulled[field])) field,
   ];
   if (changed.isEmpty) {
     return OperationStory(
@@ -588,7 +574,7 @@ OperationStory _pushStory(SyncRunOperation op, SyncRun run) {
   final fields = op.isDelete
       ? const <FieldStory>[]
       : [
-          for (final field in base == null ? _fieldsOf([sent]) : changed)
+          for (final field in base == null ? contentFields([sent]) : changed)
             if (base != null || _hasValue(sent[field]))
               FieldStory(
                 name: fieldName(field),
@@ -961,14 +947,14 @@ List<FieldStory> _conflictFields(SyncRunOperation op, SyncRun run, String who) {
   }
   if (op.isDelete) return stories;
 
-  for (final field in _fieldsOf([sent, server, ?result])) {
+  for (final field in contentFields([sent, server, ?result])) {
     final mine = sent[field];
     final theirs = server[field];
     final now = result?[field];
-    final same = _same(mine, theirs);
+    final same = sameValue(mine, theirs);
     final changedHere = changed.contains(field);
     final name = fieldName(field);
-    if (same && (result == null || _same(now, mine))) {
+    if (same && (result == null || sameValue(now, mine))) {
       if (!changedHere) continue;
       stories.add(
         FieldStory(
@@ -987,13 +973,13 @@ List<FieldStory> _conflictFields(SyncRunOperation op, SyncRun run, String who) {
     if (result == null) {
       winner = FieldWinner.same;
       why = changedHere ? 'changed here' : 'changed by $who';
-    } else if (_same(now, mine) && !_same(now, theirs)) {
+    } else if (sameValue(now, mine) && !sameValue(now, theirs)) {
       winner = FieldWinner.yours;
       why = changedHere
           ? 'you changed it here — $strategy keeps it'
           : 'not changed here, but $strategy takes this device\'s whole '
                 'version: $who\'s value is overwritten';
-    } else if (_same(now, theirs) && !_same(now, mine)) {
+    } else if (sameValue(now, theirs) && !sameValue(now, mine)) {
       winner = FieldWinner.theirs;
       why = changedHere
           ? 'you changed it here, but $strategy keeps the server\'s'
@@ -1030,8 +1016,9 @@ List<String> _otherSideFields(SyncRunOperation op) {
   final server = op.server ?? const {};
   final changed = _changedOf(op).toSet();
   return [
-    for (final field in _fieldsOf([sent, server]))
-      if (!changed.contains(field) && !_same(sent[field], server[field])) field,
+    for (final field in contentFields([sent, server]))
+      if (!changed.contains(field) && !sameValue(sent[field], server[field]))
+        field,
   ];
 }
 
@@ -1039,10 +1026,10 @@ List<String> _otherSideFields(SyncRunOperation op) {
 /// did not say.
 List<String> _changedOf(SyncRunOperation op) {
   final fields = op.changedFields;
-  if (fields == null) return _fieldsOf([op.sent ?? const {}]);
+  if (fields == null) return contentFields([op.sent ?? const {}]);
   return [
     for (final field in fields)
-      if (!_meta.contains(field)) field,
+      if (!syncMetaFields.contains(field)) field,
   ];
 }
 
@@ -1080,41 +1067,9 @@ String _shortKey(String key) {
   return '${key.substring(0, 8)}…${key.substring(at)}';
 }
 
-/// The ordered union of the fields of [records] that say what a record
-/// holds.
-List<String> _fieldsOf(List<Map<String, Object?>> records) {
-  final fields = <String>[];
-  for (final record in records) {
-    for (final field in record.keys) {
-      if (!_meta.contains(field) && !fields.contains(field)) fields.add(field);
-    }
-  }
-  return fields;
-}
-
 /// Whether [value] says something: not null, not an empty text.
 bool _hasValue(Object? value) =>
     value != null && !(value is String && value.isEmpty);
-
-bool _same(Object? a, Object? b) {
-  if (a is Map && b is Map) {
-    if (a.length != b.length) return false;
-    for (final MapEntry(:key, :value) in a.entries) {
-      if (!b.containsKey(key) || !_same(value, b[key])) return false;
-    }
-    return true;
-  }
-  if (a is num && b is num) return a == b;
-  if (a is String &&
-      b is String &&
-      _isoDate.hasMatch(a) &&
-      _isoDate.hasMatch(b)) {
-    final at = DateTime.tryParse(a);
-    final bt = DateTime.tryParse(b);
-    if (at != null && bt != null) return at.isAtSameMomentAs(bt);
-  }
-  return a == b;
-}
 
 DateTime? _time(Object? value) =>
     value is String ? DateTime.tryParse(value) : null;

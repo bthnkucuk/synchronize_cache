@@ -30,7 +30,10 @@
 /// - icons are `lucide_icons_flutter`'s, nowhere `Icons.*`;
 /// - a tooltip is an [AppTooltip] and an icon button an [AppIconButton],
 ///   never Flutter's `Tooltip` or `IconButton(tooltip:)`: those stay painted,
-///   and swallow Esc, once their tab goes out of sight;
+///   and swallow Esc, once their tab goes out of sight, and while they show
+///   the page's semantics elements move — the browser's focus is lost;
+/// - a text field passes `autofillHints: null`: a field that autofills
+///   leaves its value behind in a hidden form;
 /// - what is on its way — a read, a sync, a button's work — is shown through
 ///   [AppPending], [AppSettled], [AppPendingBuilder] or [AppBusyButton] with
 ///   [AppButtonProgress], never a spinner of a screen's own; a surface whose
@@ -106,7 +109,8 @@ export 'src/components/sync_diagram.dart' show AppSyncDiagram, AppSyncScene;
 export 'src/components/tab_strip.dart' show AppTab, AppTabStrip;
 export 'src/components/table_section.dart'
     show AppTableNote, AppTableRow, AppTableSection;
-export 'src/components/tooltip.dart' show AppIconButton, AppTooltip;
+export 'src/components/tooltip.dart'
+    show AppIconButton, AppTooltip, AppTooltipState;
 export 'src/components/window.dart' show AppWindow;
 export 'src/components/window_row.dart'
     show

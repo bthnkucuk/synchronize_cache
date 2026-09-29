@@ -407,6 +407,7 @@ class _Field extends StatelessWidget {
           const SingleActivator(LogicalKeyboardKey.escape): field.escape,
         },
         child: TextField(
+          autofillHints: null,
           controller: field.controller,
           focusNode: field.focusNode,
           onChanged: field.typed,

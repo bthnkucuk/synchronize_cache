@@ -14,6 +14,7 @@ final class LastSyncSummary {
     this.firstError,
     this.forced = 0,
     this.echoes = 0,
+    this.readAgain = 0,
   });
 
   /// `Sync`, `Send now`, `Get changes`, `Full resync`, `Live update`.
@@ -38,18 +39,29 @@ final class LastSyncSummary {
   /// five said "8 received", three of them the set-up's own).
   final int echoes;
 
+  /// Pulled rows of another device that were here already as the server
+  /// has them — read again, nothing changed: among [SyncStats.pulled], not
+  /// received (QA round 5, CT-2: a full resync said "5 received" of five
+  /// tags it only read again).
+  final int readAgain;
+
   /// What was sent: the plain pushes and the forced ones (QA round 2's F16,
   /// round 3's N16 — the sync log said "1 sent" of a forced merge, the
   /// panel, the toast and the log's line "0 sent").
   int get sent => stats.pushed + forced;
 
-  /// What arrived from elsewhere: the rows pulled but this device's own.
-  int get received => stats.pulled - echoes < 0 ? 0 : stats.pulled - echoes;
+  /// What arrived from elsewhere and changed here: the rows pulled but
+  /// this device's own, and those read again.
+  int get received {
+    final received = stats.pulled - echoes - readAgain;
+    return received < 0 ? 0 : received;
+  }
 
-  /// `2 sent, 1 received, 0 conflicts, 1 error` — with `3 own changes back`
-  /// after the received when some were this device's own.
+  /// `2 sent, 1 received, 0 conflicts, 1 error` — with `5 read again` and
+  /// `3 own changes back` after the received when there were some.
   String get counts =>
       '$sent sent, $received received, '
+      '${readAgain > 0 ? '$readAgain read again, ' : ''}'
       '${echoes > 0 ? '${counted(echoes, 'own change')} back, ' : ''}'
       '${counted(stats.conflicts, 'conflict')}, '
       '${counted(stats.errors, 'error')}';
@@ -69,6 +81,7 @@ final class LastSyncSummary {
           other.stats.pushed == stats.pushed &&
           other.forced == forced &&
           other.echoes == echoes &&
+          other.readAgain == readAgain &&
           other.stats.pulled == stats.pulled &&
           other.stats.conflicts == stats.conflicts &&
           other.stats.conflictsResolved == stats.conflictsResolved &&
@@ -83,6 +96,7 @@ final class LastSyncSummary {
     stats.pushed,
     forced,
     echoes,
+    readAgain,
     stats.pulled,
     stats.conflicts,
     stats.errors,

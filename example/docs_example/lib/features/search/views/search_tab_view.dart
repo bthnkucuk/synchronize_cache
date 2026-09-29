@@ -390,6 +390,7 @@ class _SearchField extends StatelessWidget {
     final field = context.read<SearchFieldCubit>();
     return BlocSignalBuilder<SearchFieldCubit, String>(
       builder: (context, text) => TextField(
+        autofillHints: null,
         controller: field.controller,
         autocorrect: false,
         textInputAction: TextInputAction.search,

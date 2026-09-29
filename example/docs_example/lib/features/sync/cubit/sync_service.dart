@@ -465,6 +465,11 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   /// ([noteEchoes]).
   final Map<String, int> _echoes = {};
 
+  /// Another device's rows that pulls read again as they were here, since
+  /// the call of their kind last ended, by kind — what
+  /// [LastSyncSummary.readAgain] counts ([noteReadAgain]).
+  final Map<String, int> _readAgain = {};
+
   /// How the last run that ended went: [SyncActivity.idle] or
   /// [SyncActivity.failed] — what the state says once nothing runs.
   SyncActivity _outcome = SyncActivity.idle;
@@ -870,6 +875,17 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     _echoes.update(kind, (n) => n + count, ifAbsent: () => count);
   }
 
+  /// A page of [kind] that a pull read held [count] rows of another device
+  /// that this device had already as the server has them: read again,
+  /// nothing changed. The run's summary counts them apart from what it
+  /// received ([LastSyncSummary.readAgain]): a full resync said "5
+  /// received" of five tags that were here (QA round 5, CT-2). Told by the
+  /// session's wire.
+  void noteReadAgain(String kind, int count) {
+    if (count <= 0) return;
+    _readAgain.update(kind, (n) => n + count, ifAbsent: () => count);
+  }
+
   /// Forgets the cursors and reads everything again ([clearData]: after
   /// emptying the tables).
   ///
@@ -1044,9 +1060,11 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   }) {
     var forced = 0;
     var echoes = 0;
+    var readAgain = 0;
     for (final kind in call.kinds) {
       forced += _forcedSent.remove(kind) ?? 0;
       echoes += _echoes.remove(kind) ?? 0;
+      readAgain += _readAgain.remove(kind) ?? 0;
     }
     final summary = LastSyncSummary(
       what: call.what,
@@ -1056,6 +1074,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
       firstError: firstError == null ? null : describeFailure(firstError),
       forced: forced,
       echoes: echoes,
+      readAgain: readAgain,
     );
     _end(call);
     _outcome = SyncActivity.idle;
@@ -1081,6 +1100,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     for (final kind in call.kinds) {
       _forcedSent.remove(kind);
       _echoes.remove(kind);
+      _readAgain.remove(kind);
     }
     _end(call);
     _outcome = SyncActivity.failed;

@@ -78,6 +78,7 @@ final class const TodoFormFields({super.key}) extends StatelessWidget {
           crossAxisAlignment: .stretch,
           children: [
             TextField(
+              autofillHints: null,
               controller: form.title,
               autofocus: !form.editing,
               maxLength: Todo.maxTitleLength,
@@ -91,6 +92,7 @@ final class const TodoFormFields({super.key}) extends StatelessWidget {
             ),
             const SizedBox(height: AppTokens.spaceSm),
             TextField(
+              autofillHints: null,
               controller: form.description,
               minLines: 2,
               maxLines: 4,

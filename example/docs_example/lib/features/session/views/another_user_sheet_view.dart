@@ -90,6 +90,7 @@ final class AnotherUserSheetView extends StatelessWidget {
           title: 'Sign in as',
           body: BlocSignalBuilder<UserNameFieldCubit, String?>(
             builder: (context, problem) => TextField(
+              autofillHints: null,
               controller: field.controller,
               autofocus: true,
               decoration: InputDecoration(
