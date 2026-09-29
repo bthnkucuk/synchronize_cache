@@ -87,10 +87,30 @@ void writeLog(
   ),
 );
 
-/// Writes a route change: where the app went, and whether the browser got a
-/// new history entry, replaced one or travelled through them.
-void logNavigation(NavigationCommit commit) => log(
-  LogTopic.route,
-  '${commit.previousUri} → ${commit.currentUri} '
-  '(${commit.historyIntent.name})',
-);
+/// Writes each navigation [coordinator] commits, once: where the app went,
+/// and whether the browser got a new history entry, replaced one or
+/// travelled through them.
+///
+/// A URL that changes in place — the same path, the entry replaced — is
+/// typing in a search field or reading down a page, not a navigation: a
+/// line per keystroke would bury the log, and the log's own search would
+/// find the URL of every search typed into it. What the coordinator
+/// notifies for that is no navigation — the devtools shown — writes
+/// nothing.
+void logNavigations(Coordinator coordinator) {
+  int? logged;
+  coordinator.addListener(() {
+    final commit = coordinator.lastNavigationCommit;
+    if (commit == null || commit.revision == logged) return;
+    logged = commit.revision;
+    final inPlace =
+        commit.historyIntent == NavigationHistoryIntent.replace &&
+        commit.previousUri.path == commit.currentUri.path;
+    if (!commit.uriChanged || inPlace) return;
+    log(
+      LogTopic.route,
+      '${commit.previousUri} → ${commit.currentUri} '
+      '(${commit.historyIntent.name})',
+    );
+  });
+}

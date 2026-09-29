@@ -10,6 +10,7 @@ import 'package:docs_example/features/docs/views/docs_index_view.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
 import 'package:docs_example/features/home/views/landing_view.dart';
 import 'package:docs_example/features/logs/views/logs_view.dart';
+import 'package:docs_example/features/shell/site_navigation.dart';
 import 'package:docs_example/features/shell/views/part_failed_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -46,10 +47,10 @@ void main() {
       for (final part in everyPart) {
         expect(part.state, isA<PartIdle>(), reason: part.label);
       }
-      expect(app.coordinator.module.demoStarted.value, isFalse);
+      expect(app.coordinator.module.demo.started, isFalse);
 
       // The site's own sections do not either.
-      await app.coordinator.openSection(AppSection.docs);
+      await app.site.openSection(AppSection.docs);
       await app.settle(tester);
       expect(app.coordinator.activePath.activeRoute, isA<DocsIndexRoute>());
       verifyNever(() => loader.load(any()));
@@ -107,7 +108,7 @@ void main() {
       final app = TestApp(bundle: bundle);
       await app.pump(tester);
 
-      unawaited(app.coordinator.openSection(AppSection.logs));
+      unawaited(app.site.openSection(AppSection.logs));
       await tester.pump();
       await tester.pump();
       // A download is a transient state: the stamp waits the design's
@@ -122,9 +123,9 @@ void main() {
       expect(find.text("LOADING THE LOG'S PAGE"), findsNothing);
       expect(app.coordinator.activePath.activeRoute, isA<LogsRoute>());
 
-      await app.coordinator.openSection(AppSection.home);
+      await app.site.openSection(AppSection.home);
       await app.settle(tester);
-      unawaited(app.coordinator.openSection(AppSection.logs));
+      unawaited(app.site.openSection(AppSection.logs));
       await tester.pump();
       expect(find.textContaining('LOADING'), findsNothing);
       await app.settle(tester);
@@ -139,7 +140,7 @@ void main() {
       final app = TestApp(bundle: bundle);
       await app.pump(tester);
 
-      unawaited(app.coordinator.openSection(AppSection.logs));
+      unawaited(app.site.openSection(AppSection.logs));
       for (var i = 0; i < 5; i++) {
         await tester.pump(const Duration(milliseconds: 10));
         expect(find.textContaining('LOADING'), findsNothing);
@@ -164,7 +165,7 @@ void main() {
 
       expect(tester.takeException(), isNull);
       expect(app.location.path, '/app/todos');
-      expect(app.coordinator.section, AppSection.demo);
+      expect(app.site.section, AppSection.demo);
       expect(app.coordinator.module.demoPath.stack, [isA<PartFailedRoute>()]);
       expect(find.text('The demo could not be downloaded.'), findsOneWidget);
 
@@ -185,29 +186,30 @@ void main() {
     });
 
     testWidgets('opened from the site — the demo\'s section — the page says '
-        'so at /app; the section\'s start tries again', (tester) async {
+        'so at the first tab\'s URL, whose binding made it; the section '
+        'opened again tries again', (tester) async {
       firstVisit(const FailingLoader());
       final app = TestApp(bundle: bundle, signedIn: 'alice');
       await app.pump(tester);
 
-      await TestApp.drive(tester, app.coordinator.openLink(DemoIndexRoute()));
+      await TestApp.drive(tester, app.site.openLink(DemoIndexRoute()));
       await app.settle(tester);
-      expect(app.location.path, '/app');
-      expect(app.coordinator.section, AppSection.demo);
+      expect(app.location.path, '/app/todos');
+      expect(app.site.section, AppSection.demo);
       expect(find.text('The demo could not be downloaded.'), findsOneWidget);
 
       // Away and back, still offline: the page is shown again.
-      await TestApp.drive(tester, app.coordinator.openSection(AppSection.home));
+      await TestApp.drive(tester, app.site.openSection(AppSection.home));
       await app.settle(tester);
-      await TestApp.drive(tester, app.coordinator.openSection(AppSection.demo));
+      await TestApp.drive(tester, app.site.openSection(AppSection.demo));
       await app.settle(tester);
-      expect(app.location.path, '/app');
+      expect(app.location.path, '/app/todos');
       expect(app.coordinator.module.demoPath.stack, [isA<PartFailedRoute>()]);
 
       DeferredPart.loader = const PartLoader();
-      await TestApp.drive(tester, app.coordinator.openSection(AppSection.home));
+      await TestApp.drive(tester, app.site.openSection(AppSection.home));
       await app.settle(tester);
-      await TestApp.drive(tester, app.coordinator.openSection(AppSection.demo));
+      await TestApp.drive(tester, app.site.openSection(AppSection.demo));
       await app.settle(tester);
       expect(app.location.path, '/app/todos');
       expect(app.coordinator.module.demoPath.stack, [isA<DemoTabsLayout>()]);
@@ -243,14 +245,15 @@ void main() {
       final coordinator = AppCoordinator();
       addTearDown(coordinator.dispose);
       final module = coordinator.module;
-      final todos = AppCoordinator.location.todos;
+      final todos = appLocation(DemoRouteId.todos);
+      final landing = appLocation(HomeRouteId.landing);
       expect(module.routeNow(todos), TodosTab());
-      expect(module.routeNow(AppCoordinator.location.landing), LandingRoute());
+      expect(module.routeNow(landing), LandingRoute());
 
       AppRouteModule.demoPart.debugForget();
       addTearDown(AppRouteModule.demoPart.debugRestore);
       expect(module.routeNow(todos), isNull);
-      expect(module.routeNow(AppCoordinator.location.landing), LandingRoute());
+      expect(module.routeNow(landing), LandingRoute());
     });
   });
 
@@ -272,7 +275,7 @@ void main() {
         expect(part.isLoaded, isTrue, reason: part.label);
         verify(() => loader.load(part)).called(1);
       }
-      expect(coordinator.module.demoStarted.value, isTrue);
+      expect(coordinator.module.demo.started, isTrue);
       expect(coordinator.module.demoTabs.pinned, hasLength(5));
     });
   });

@@ -50,7 +50,8 @@ final class TodoDetailRoute extends AppRoute
       session.todos.watchById(id).map((todo) => todo?.title);
 
   @override
-  Uri get closeLocation => AppCoordinator.location.todoClose(id);
+  Uri get closeLocation =>
+      appLocation(DemoRouteId.todoClose, pathParameters: {'id': id});
 
   @override
   Uri toUri() => appLocation(DemoRouteId.todo, pathParameters: {'id': id});

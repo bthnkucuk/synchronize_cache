@@ -153,8 +153,11 @@ at the top of its `<feature>_view.dart`, next to the `<Feature>View` it
 builds; a tab is a `<Feature>Tab`, a sheet a `<Feature>SheetRoute`, a dialog
 a `<Feature>DialogRoute`, a layout a `<Feature>Layout`, a redirect rule a
 `<Condition>Rule`. `lib/config/router/module.dart` is the URL table (one
-manifest fragment per section, bound to the routes), `coordinator.dart` the
-`AppCoordinator` with the app-wide redirect chain in its order.
+manifest fragment per section, bound to the routes) and the paths,
+`coordinator.dart` the `AppCoordinator` — only what zenrouter's own examples
+override: the app-wide redirect chain in its order, the module, the
+not-found page, the observer, the transitions — and `devtools.dart` the
+opt-in devtools.
 
 - In the app, a screen is opened with zenrouter's own `navigate`, and a
   sheet, a dialog or a page over a tab with its own `push`: over what is on
@@ -163,8 +166,12 @@ manifest fragment per section, bound to the routes), `coordinator.dart` the
 - Opened from its URL — a link, a refresh, back and forward — a route that
   is only shown over another (`StackedRoute`) brings its parent beneath it
   first: `/app/todos/42` is the todos tab with the todo over it. A demo tab
-  (`DemoTab`) closes what lies over the tabs. `AppCoordinator.openLink` opens
-  a route the way its URL does.
+  (`DemoTab`) closes what lies over the tabs. The site's own navigation —
+  its sections, its links — opens a route the way its URL does
+  (`SiteNavigation`, `lib/features/shell/site_navigation.dart`).
+- A part of the app that does not arrive is its binding's to say: the route
+  asked for is made as the page that says so, which tries again when it is
+  opened again (`PartFailedRoute`).
 
 ## The stack, and where it lives
 
@@ -173,7 +180,7 @@ manifest fragment per section, bound to the routes), `coordinator.dart` the
 | Start: `main` → `bootstrap` (services in `DI`, error handlers) → `App` | `lib/main.dart`, `lib/bootstrap.dart`, `lib/app.dart` |
 | Services: get_it's `DI`, `registerDependencies`, typed getters | `lib/config/di.dart` |
 | Routing: `AppRoute`, `BaseCoordinator`, the URL table, the rules | `lib/config/router/` |
-| The site's frame (Home, Docs, App, Logs) — a layout route | `lib/features/shell/` |
+| The site's frame (Home, Docs, App, Logs) — a layout route — and its navigation | `lib/features/shell/` |
 | State: `bloc_signals` cubits | `lib/features/<feature>/cubit/`, the theme in `lib/config/theme/` |
 | Messages and toasts: `Message`, `MessageSink`, `ToastChrome` | `lib/core/message/` |
 | Logging: one `Talker`, its lines kept in the device's database and searched at `/logs` | `lib/core/logging/`, `lib/features/logs/` |
@@ -185,5 +192,5 @@ manifest fragment per section, bound to the routes), `coordinator.dart` the
 | The device's database (settings, the docs, the log, their search engine) and a user's | `lib/database/` |
 | Users, sign-in, one database per device and user | `lib/features/session/` |
 | Sync status: the core's events, the wake channel, the outbox | `lib/features/sync/` |
-| The demo's layout, tabs and screens | `lib/features/demo/`, `todos/`, `notes/`, `search/`, `lab/`, `sync_log/` |
+| The demo's layout, tabs and screens; its part's host (`DemoHost`) | `lib/features/demo/`, `todos/`, `notes/`, `search/`, `lab/`, `sync_log/` |
 | Docs sync and the static server | `tool/` |

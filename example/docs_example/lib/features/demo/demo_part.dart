@@ -17,8 +17,9 @@ import 'dart:async';
 import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/coordinator.dart';
-import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
+import 'package:docs_example/config/router/tabs_path.dart';
+import 'package:docs_example/features/demo/demo_host.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/lab/views/lab_view.dart';
@@ -91,12 +92,15 @@ export 'package:docs_example/features/todos/views/todo_new_sheet_view.dart'
 export 'package:docs_example/features/todos/views/todos_view.dart'
     show TodosTab;
 
-/// Starts the demo in [module]'s app: the demo's sections, pinned in its
-/// window's tab strip in the order of `demoTabIds` — closing the only item
-/// tab goes back to its section.
-void start(AppRouteModule module) {
-  final tabs = module.demoTabs;
-  tabs.pin(
+/// What the demo does for the site ([DemoEntry]): the route module hands it
+/// to the site's `DemoHost` once this part is loaded.
+const DemoEntry entry = _Demo();
+
+final class const _Demo() implements DemoEntry {
+  /// The demo's sections, pinned in its window's tab strip in this order —
+  /// closing the only item tab goes back to its section.
+  @override
+  void pin(TabsPath<AppRoute> tabs) => tabs.pin(
     [TodosTab(), NotesTab(), SearchTab(), LabTab(), SyncLogTab()],
     fallback: (closed) => switch (closed) {
       final DemoTab tab => tabs.pinned.cast<DemoTab>().firstWhere(
@@ -105,44 +109,46 @@ void start(AppRouteModule module) {
       _ => null,
     },
   );
-}
 
-/// What keeps the demo's screens and the session in step ([DemoView]),
-/// beside the demo's navigator.
-Widget follower() => const DemoView();
+  /// What keeps the demo's screens and the session in step ([DemoView]).
+  @override
+  Widget follower() => const DemoView();
 
-/// The demo's window around [tabs] ([DemoTabsView]).
-Widget window(Widget tabs) => DemoTabsView(tabs: tabs);
+  /// The demo's window around [tabs] ([DemoTabsView]).
+  @override
+  Widget window(Widget tabs) => DemoTabsView(tabs: tabs);
 
-/// [SignInRequiredRule]'s answer for [route], a screen of the demo: on to
-/// it when somebody is signed in, else to the sign-in with the way back —
-/// once whoever was signed in last is signed in again.
-Future<RedirectResult<AppRoute>> signInRequired(AppRoute route) async {
-  final session = DI.session;
-  if (!session.isReady) await session.ready;
-  if (session.value.signedIn) return const RedirectResult.continueRedirect();
-  return RedirectResult.redirectTo(
-    SignInRoute(next: SignInRequiredRule.nextOf(route)),
-  );
-}
+  /// On to [route] when somebody is signed in, else to the sign-in with the
+  /// way back — once whoever was signed in last is signed in again.
+  @override
+  Future<RedirectResult<AppRoute>> signInRequired(AppRoute route) async {
+    final session = DI.session;
+    if (!session.isReady) await session.ready;
+    if (session.value.signedIn) return const RedirectResult.continueRedirect();
+    return RedirectResult.redirectTo(
+      SignInRoute(next: SignInRequiredRule.nextOf(route)),
+    );
+  }
 
-/// `AlreadySignedInRule`'s answer for [route], the sign-in: where it leads,
-/// when somebody is signed in.
-Future<RedirectResult<AppRoute>> alreadySignedIn(
-  AppCoordinator coordinator,
-  AppRoute route,
-) async {
-  if (route is! SignInRoute) return const RedirectResult.continueRedirect();
-  final session = DI.session;
-  if (!session.isReady) await session.ready;
-  if (!session.value.signedIn) return const RedirectResult.continueRedirect();
-  return RedirectResult.redirectTo(await route.destination(coordinator));
-}
+  /// Where the sign-in leads, when somebody is signed in.
+  @override
+  Future<RedirectResult<AppRoute>> alreadySignedIn(
+    AppCoordinator coordinator,
+    AppRoute route,
+  ) async {
+    if (route is! SignInRoute) return const RedirectResult.continueRedirect();
+    final session = DI.session;
+    if (!session.isReady) await session.ready;
+    if (!session.value.signedIn) return const RedirectResult.continueRedirect();
+    return RedirectResult.redirectTo(await route.destination(coordinator));
+  }
 
-/// Ends the demo's session and forgets it — the app is going away. Nothing
-/// to end when nobody asked for it.
-Future<void> close() async {
-  if (!DI.isRegistered<SessionCubit>()) return;
-  await DI.session.close();
-  await DI.unregister<SessionCubit>();
+  /// Ends the demo's session and forgets it. Nothing to end when nobody
+  /// asked for it.
+  @override
+  Future<void> close() async {
+    if (!DI.isRegistered<SessionCubit>()) return;
+    await DI.session.close();
+    await DI.unregister<SessionCubit>();
+  }
 }

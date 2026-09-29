@@ -1,8 +1,8 @@
 import 'dart:async';
 
-import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
+import 'package:docs_example/features/shell/site_navigation.dart';
 import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
 import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
 import 'package:docs_example/features/todos/views/todo_conflict_dialog_view.dart';
@@ -296,7 +296,7 @@ void main() {
   testWidgets('found while the reader is in the docs, a conflict waits for '
       'them to come back to the demo', (tester) async {
     final (app, conflicts) = await open(tester);
-    await TestApp.drive(tester, app.coordinator.openSection(AppSection.docs));
+    await TestApp.drive(tester, app.site.openSection(AppSection.docs));
     await app.settle(tester);
 
     final answer = conflicts.resolve(conflict());
@@ -304,7 +304,7 @@ void main() {
     expect(app.location.path, '/docs');
     expect(find.byType(AlertDialog), findsNothing);
 
-    await TestApp.drive(tester, app.coordinator.openSection(AppSection.demo));
+    await TestApp.drive(tester, app.site.openSection(AppSection.demo));
     await app.settle(tester);
     expect(app.location.path, '/app/todos/test-id/conflict');
 

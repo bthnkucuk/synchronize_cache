@@ -19,6 +19,7 @@ import 'package:docs_example/features/demo/views/demo_layout.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/session/widgets/user_pill.dart';
+import 'package:docs_example/features/shell/site_navigation.dart';
 import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
 import 'package:docs_example/features/sync/widgets/sync_status_pill.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
@@ -94,10 +95,10 @@ mixin DemoItemTab on DemoTab {
 /// the navigation, the lists and the close chord do.
 abstract final class DemoTabs {
   /// Opens [tab], or activates it when it is open: what a click on a row or
-  /// a tab does. As its URL would ([AppCoordinator.openLink]) — whatever
+  /// a tab does. As its URL would ([SiteNavigation.openLink]) — whatever
   /// lies over the window closes — with a history entry of its own, so the
   /// browser's back returns to the tab that was on screen.
-  static Future<void> open(DemoTab tab) => DI.coordinator.openLink(tab);
+  static Future<void> open(DemoTab tab) => DI.site.openLink(tab);
 
   /// Closes the item tab [tab]. A tab with unsaved edits asks first, with
   /// a dialog route ([CloseTabDialogRoute]); a pinned tab stays.
@@ -155,9 +156,9 @@ abstract final class DemoTabs {
   /// window's close button. The window comes back as it was: its tabs stay
   /// open, and it is back in the page.
   static Future<void> closeWindow() async {
-    final coordinator = DI.coordinator;
+    final site = DI.site;
     DI.demoWindow.setMaximized(false);
-    await coordinator.openSection(coordinator.sectionBeforeDemo);
+    await site.openSection(site.beforeDemo);
   }
 }
 

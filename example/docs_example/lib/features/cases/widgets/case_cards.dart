@@ -46,7 +46,7 @@ Widget caseButton(
 }
 
 /// Opens the docs at [sync]'s entry of `docs/cases.md`.
-Future<void> openCaseDocs(SyncCase sync) => DI.coordinator.openLink(
+Future<void> openCaseDocs(SyncCase sync) => DI.site.openLink(
   DocsPageRoute(slug: 'cases', anchor: HeadingSlugger.slugOf(sync.heading)),
 );
 

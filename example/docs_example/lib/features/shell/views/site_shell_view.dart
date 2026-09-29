@@ -13,6 +13,7 @@ import 'package:docs_example/features/docs/views/docs_contents_sheet_view.dart';
 import 'package:docs_example/features/docs/views/docs_index_view.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
 import 'package:docs_example/features/search/views/search_view.dart';
+import 'package:docs_example/features/shell/site_navigation.dart';
 import 'package:docs_example/features/shell/widgets/theme_mode_button.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -56,9 +57,9 @@ final class SiteShellLayout extends AppRoute with RouteLayout<AppRoute> {
 /// a bottom bar, and [body], the section on screen.
 ///
 /// Which section is selected is the router's — the branch that is active,
-/// none while it shows a URL nobody knew ([AppCoordinator.selectedSection])
+/// none while it shows a URL nobody knew ([SiteNavigation.selectedSection])
 /// — so the browser's back button moves the selection too; a tap opens the
-/// section through the coordinator. Every section lays out its own columns
+/// section ([SiteNavigation.openSection]). Every section lays out its own columns
 /// and gets the whole width: the landing page, the docs, the log — and the
 /// demo, which is a window of its own that stops at its own width. The
 /// masthead is the one app bar of every screen: its search slot always holds
@@ -130,12 +131,13 @@ final class SiteShellView extends StatelessWidget {
     DemoWindowState window,
   ) {
     final module = coordinator.module;
-    final section = coordinator.section;
+    final site = DI.site;
+    final section = site.section;
     final size = AppWindowSize.of(context);
     final phone = size == AppWindowSize.compact;
-    final selected = coordinator.selectedSection?.index ?? -1;
+    final selected = site.selectedSection?.index ?? -1;
     void open(int index) =>
-        unawaited(coordinator.openSection(AppSection.values[index]));
+        unawaited(site.openSection(AppSection.values[index]));
 
     // The demo's window fills the viewport while it is maximized and on
     // screen — not over the sign-in, which is a page of the site.

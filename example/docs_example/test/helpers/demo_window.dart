@@ -1,6 +1,17 @@
+import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+/// The ids of the demo's sections, in the order the demo pins them in its
+/// window's tab strip.
+const demoTabIds = [
+  DemoRouteId.todos,
+  DemoRouteId.notes,
+  DemoRouteId.search,
+  DemoRouteId.lab,
+  DemoRouteId.syncLog,
+];
 
 /// The parts of the demo's window, as a test finds them.
 abstract final class DemoWindowFinder {

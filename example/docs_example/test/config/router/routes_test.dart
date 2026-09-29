@@ -36,6 +36,7 @@ import 'package:docs_example/features/search/views/search_tab_view.dart';
 import 'package:docs_example/features/search/views/search_view.dart';
 import 'package:docs_example/features/session/views/sign_in_view.dart';
 import 'package:docs_example/features/session/views/user_sheet_view.dart';
+import 'package:docs_example/features/shell/site_navigation.dart';
 import 'package:docs_example/features/sync/views/item_sync_sheet_view.dart';
 import 'package:docs_example/features/sync/views/sync_discard_dialog_view.dart';
 import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
@@ -51,6 +52,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:search_engine/search_engine.dart';
 import 'package:zenrouter/zenrouter.dart';
 
+import '../../helpers/demo_window.dart';
 import '../../helpers/docs_bundle.dart';
 import '../../helpers/test_app.dart';
 
@@ -348,12 +350,12 @@ void main() {
       await app.pump(tester, location: '/app/todos/42');
       await TestApp.drive(
         tester,
-        app.coordinator.openLink(DocsPageRoute(slug: 'sync-engine')),
+        app.site.openLink(DocsPageRoute(slug: 'sync-engine')),
       );
       await app.settle(tester);
       expect(app.location.path, '/docs/sync-engine');
 
-      await TestApp.drive(tester, app.coordinator.openLink(LogsRoute()));
+      await TestApp.drive(tester, app.site.openLink(LogsRoute()));
       await app.settle(tester);
       expect(app.location.path, '/logs');
       expect(app.coordinator.module.docsPath.stack, [
@@ -377,11 +379,11 @@ void main() {
     ) async {
       final app = TestApp(bundle: bundle);
       await app.pump(tester, location: '/logs');
-      expect(app.coordinator.section, AppSection.logs);
+      expect(app.site.section, AppSection.logs);
 
-      await app.coordinator.openSection(AppSection.docs);
+      await app.site.openSection(AppSection.docs);
       await app.settle(tester);
-      expect(app.coordinator.section, AppSection.docs);
+      expect(app.site.section, AppSection.docs);
       expect(app.location.path, '/docs');
 
       await app.close(tester);

@@ -15,7 +15,7 @@ mixin SignInPage on AppRoute {}
 /// Like the sign-in-required rule, it waits for the startup sign-in, so a
 /// refresh of the sign-in's URL by somebody who never left goes on at once.
 /// The session is the demo's: the rule starts the demo and the demo answers
-/// (`AppRouteModule.alreadySignedIn`).
+/// (`DemoHost.alreadySignedIn`).
 final class AlreadySignedInRule extends RedirectRule<AppRoute> {
   const new();
 
@@ -25,6 +25,6 @@ final class AlreadySignedInRule extends RedirectRule<AppRoute> {
     AppRoute route,
   ) {
     if (route is! SignInPage) return const RedirectResult.continueRedirect();
-    return coordinator.module.alreadySignedIn(route);
+    return coordinator.module.demo.alreadySignedIn(coordinator, route);
   }
 }
