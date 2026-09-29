@@ -620,7 +620,7 @@ For API migration in the current release and schema migration patterns, see:
 
 ## CI/CD
 
-The GitHub Actions pipeline `.github/workflows/ci.yml` runs on every push and pull request to `main`/`master`: `dart analyze .` over the whole workspace; the tests of the five packages (`packages/drift_helpers`, `packages/offline_first_sync_drift`, `packages/offline_first_sync_drift_rest`, `packages/search_engine`, `packages/sync_socket_wake_listener`), and the pub.dev examples of the core and REST packages, which run without a server; and the tests of the apps (`example/todo_advanced/backend` and `example/docs_example`, which is also built for the web and runs its lab's probes against the real backend). `.github/workflows/docs.yml` deploys the docs app to GitHub Pages on every push to `main`. Locally you can mirror the same checks with (the apps and the REST, search and drift_helpers packages run `dart run build_runner build` first; `ci.yml` has every step):
+The GitHub Actions pipeline `.github/workflows/ci.yml` runs on every push and pull request to `main`/`master`: `dart analyze .` over the whole workspace; the tests of the five packages (`packages/drift_helpers`, `packages/offline_first_sync_drift`, `packages/offline_first_sync_drift_rest`, `packages/search_engine`, `packages/sync_socket_wake_listener`), and the pub.dev examples of the core and REST packages, which run without a server; and the tests of the apps (`example/backend`, the demo's server, and `example/docs_example`, which is also built for the web and runs every scenario of its lab — the probes and every list — against that backend, which the tests start themselves). `.github/workflows/docs.yml` deploys the docs app to GitHub Pages on every push to `main`. Locally you can mirror the same checks with (the apps and the REST, search and drift_helpers packages run `dart run build_runner build` first; `ci.yml` has every step):
 
 ```bash
 flutter pub get
@@ -630,7 +630,9 @@ dart analyze .
 (cd packages/search_engine && dart test)
 (cd packages/sync_socket_wake_listener && flutter test)
 (cd packages/drift_helpers && dart test)
+(cd example/backend && dart test)
 (cd example/docs_example && dart run tool/sync_docs.dart --check && flutter test)
+(cd example/docs_example && flutter test --run-skipped --tags e2e --concurrency=1 test/e2e)  # needs dart_frog on the PATH
 ```
 
 ---

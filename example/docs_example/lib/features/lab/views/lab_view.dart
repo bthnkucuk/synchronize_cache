@@ -85,7 +85,7 @@ final class LabScope extends StatelessWidget {
   );
 }
 
-/// Edge cases to trigger by hand, one card each — todo_advanced's Sync lab.
+/// Edge cases to trigger by hand, one card each — the earlier demo's Sync lab.
 ///
 /// The automated scenarios prove the library behaves; this page lets you
 /// *watch* it behave, which is a different kind of understanding. Every
@@ -402,7 +402,7 @@ class _Automated extends StatelessWidget {
   }
 }
 
-/// The nine experiments todo_advanced has, and nine more — the edge cases
+/// The nine experiments of the earlier demo, and nine more — the edge cases
 /// of the app review of 2026-09-28 (#8), each with the scenario that checks
 /// it by itself: E1, E2, E5, E13, E15, E12, E11 and E22 on the Sync
 /// scenarios page, U6 on the Users lab's.

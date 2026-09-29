@@ -18,7 +18,7 @@ import '../../helpers/test_app.dart';
 
 /// A todo that changed here and on another device: the window asks about
 /// it as soon as it may, with a dialog route no tap outside closes, and the
-/// answer reaches the waiting sync. Ported from todo_advanced's conflict
+/// answer reaches the waiting sync. Ported from the earlier demo's conflict
 /// dialog tests.
 void main() {
   late DocsTestBundle bundle;

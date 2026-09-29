@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:search_engine/search_engine.dart';
 
-/// One search hit — todo_advanced's `SearchHitTile` in the design's list
+/// One search hit — the earlier demo's `SearchHitTile` in the design's list
 /// row: the kind's icon, the title and the piece of text the match is in
 /// with the matched parts marked, and the channel of a message. A tap opens
 /// the row behind it.

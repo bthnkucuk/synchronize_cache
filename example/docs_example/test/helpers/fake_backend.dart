@@ -7,7 +7,7 @@ import 'package:docs_example/features/tables/data/feature_sync.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
-/// The example backend (`example/todo_advanced/backend`) in memory, as far
+/// The example backend (`example/backend`) in memory, as far
 /// as the tests need it: sign-in, sign-out, `401` without a valid token, the
 /// attachments, and the sync API of `todos`, `notes`, the cases' kinds
 /// (`CaseKinds.all`) and the feature tables' (`FeatureKinds.all`: a

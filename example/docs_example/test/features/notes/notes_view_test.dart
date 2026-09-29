@@ -18,7 +18,7 @@ import '../../helpers/test_app.dart';
 /// The notes in the demo's window — the second synced kind: the list as it
 /// changes, a note in a tab of its own with the text of its attachment,
 /// and the sheets and the dialog over the window. Ported from
-/// todo_advanced's note screens and their tests.
+/// the earlier demo's note screens and their tests.
 void main() {
   late DocsTestBundle bundle;
   setUpAll(() => bundle = DocsTestBundle.load());

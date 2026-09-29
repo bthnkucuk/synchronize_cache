@@ -12,7 +12,7 @@ import '../../helpers/test_app.dart';
 
 /// The Search lab, without writing a hundred thousand rows: what it offers,
 /// what it says about the index, a run of the generator, and the "Add one
-/// item" form as a sheet route over it. Ported from todo_advanced's
+/// item" form as a sheet route over it. Ported from the earlier demo's
 /// `search_lab_widget_test.dart`.
 void main() {
   late DocsTestBundle bundle;

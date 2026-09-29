@@ -74,7 +74,7 @@ final class SearchLabRoute extends AppRoute
       SearchLabView(route: this);
 }
 
-/// Where you can feel what the index does — todo_advanced's Search lab.
+/// Where you can feel what the index does — the earlier demo's Search lab.
 ///
 /// The todo list will never hold a hundred thousand rows, so this page
 /// writes them: local-only articles, quotes and messages, generated from a

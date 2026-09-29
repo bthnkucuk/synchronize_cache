@@ -69,7 +69,7 @@ final class LabNewItemState {
 }
 
 /// Writes one row by hand and measures how long it takes to become
-/// findable — todo_advanced's `LabNewItemCard`, behind a sheet route.
+/// findable — the earlier demo's `LabNewItemCard`, behind a sheet route.
 ///
 /// Nothing here asks the engine to index: the row is written with plain
 /// drift, and the cubit then repeats the query a user would type until the

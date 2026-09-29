@@ -17,7 +17,7 @@ import '../../helpers/test_app.dart';
 
 /// The todo list in the demo's window, against the user's own database:
 /// what is on it as it changes, the chip on every row, and what a row, its
-/// checkbox and its bin do. Ported from todo_advanced's list tests.
+/// checkbox and its bin do. Ported from the earlier demo's list tests.
 void main() {
   late DocsTestBundle bundle;
   setUpAll(() => bundle = DocsTestBundle.load());

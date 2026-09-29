@@ -613,17 +613,17 @@ enum SyncStatus { idle, syncing, error }
 ## A Complete App
 
 - **Without a server:** the package's example, [`example/example.dart`](../packages/offline_first_sync_drift/example/example.dart), runs the whole cycle on this page — a table with the sync columns, writes through `SyncWriter`, a sync, a conflict, a delete — against a server kept in memory: `dart run example/example.dart` in `packages/offline_first_sync_drift`.
-- **A Flutter app:** [`example/todo_advanced`](../example/todo_advanced/) is the repository's showcase: this page's table, database and repository, plus conflict dialogs, notes, a sync log and a Dart Frog backend, on mobile, desktop and the web. Five files hold what this page describes:
+- **A Flutter app:** the demo of [`example/docs_example`](../example/docs_example/) is the repository's showcase: this page's table, database and repository, plus conflict dialogs, notes and a sync log, on mobile, desktop and the web, against the Dart Frog backend in [`example/backend`](../example/backend/). Five files hold what this page describes:
 
   | File | What it shows |
   |---|---|
   | [`lib/database/tables/todos.dart`](../example/docs_example/lib/database/tables/todos.dart) | The table with `SyncColumns` |
   | [`lib/database/database.dart`](../example/docs_example/lib/database/database.dart) | The database, `include` and `SyncDatabaseMixin`, the web options |
-  | [`lib/models/todo.dart`](../example/docs_example/lib/features/todos/model/todo.dart) | The model, its JSON and a `copyWith` that can clear a field |
-  | [`lib/repositories/todo_repository.dart`](../example/docs_example/lib/features/todos/data/todo_repository.dart) | Reads, and writes through `SyncWriter` |
-  | [`lib/sync/todo_sync.dart`](../example/docs_example/lib/features/todos/data/todo_sync.dart) | The table's registration for sync |
+  | [`lib/features/todos/model/todo.dart`](../example/docs_example/lib/features/todos/model/todo.dart) | The model, its JSON and a `copyWith` that can clear a field |
+  | [`lib/features/todos/data/todo_repository.dart`](../example/docs_example/lib/features/todos/data/todo_repository.dart) | Reads, and writes through `SyncWriter` |
+  | [`lib/features/todos/data/todo_sync.dart`](../example/docs_example/lib/features/todos/data/todo_sync.dart) | The table's registration for sync |
 
-  Its [README](../example/todo_advanced/README.md) says how to start the backend and the app.
+  Its [README](../example/docs_example/README.md) says how to start the backend and the app; the backend's [README](../example/backend/README.md) has its routes, its users and the `/simulate/*` hooks the lab arms.
 
 ## Summary
 

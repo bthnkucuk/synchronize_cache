@@ -3,9 +3,8 @@
 The website of the `offline_first_sync_drift` family, written in Flutter on
 the family's own packages: a landing page that introduces them, the
 documentation with a full-text search that runs on `search_engine` in the
-browser, and the demo app — Todo Advanced — which replaced the earlier
-Flutter frontend of `example/todo_advanced` (its backend, in
-`example/todo_advanced/backend`, is the demo's server).
+browser, and the demo app — Todo Advanced — whose server is the
+repository's demo backend, [`example/backend`](../backend/README.md).
 
 Every screen is a URL — every sheet, every dialog and the search palette
 too. A link from outside, a refresh, the browser's back and forward all land
@@ -21,9 +20,21 @@ fvm flutter run -d chrome
 ```
 
 The landing page and the docs need no server. The demo (`/app/**`) signs in
-against the todo_advanced backend (`http://localhost:8080`; another one with
-`--dart-define=BACKEND_URL=https://…`). `?device=B` in the URL makes the tab
-a second device, with databases of its own.
+against the demo backend, `example/backend`, at `http://localhost:8080`
+(another one with `--dart-define=BACKEND_URL=https://…`). Start it first:
+
+```sh
+cd example/backend
+fvm dart run build_runner build   # its models' generated code, once
+dart_frog dev                     # http://localhost:8080
+```
+
+`dart_frog` is `dart pub global activate dart_frog_cli`. Its data is in
+memory: a restart empties it and signs everybody out, and the app signs in
+again. Any name signs in — there are no passwords — and every user has a
+database of their own on every device; the backend's README has its routes,
+its users and every `/simulate/*` hook the lab arms. `?device=B` in the URL
+makes the tab a second device, with databases of its own.
 
 The docs are assets: after `tool/sync_docs.dart` wrote new ones — or after
 `pubspec.yaml` gained an asset or a font — stop `flutter run` and start it
@@ -146,6 +157,17 @@ The widget tests run the app as `bootstrap` builds it — the same services in
 (`test/helpers/`), at phone and desktop sizes. The tests mirror `lib/`:
 `test/config/router/` for the router and its rules, `test/features/<feature>/`
 for each feature, `test/design/` for the design system.
+
+The end-to-end tests (`test/e2e/`, tag `e2e`) run the lab against the real
+backend: each starts `example/backend` itself — `dart_frog dev` on a free
+port, stopped afterwards — so they need `dart_frog` on the PATH and the
+backend's generated code. The default run skips them (`dart_test.yaml`); CI
+runs both:
+
+```sh
+fvm flutter test --run-skipped --tags e2e test/e2e/lab_probes_e2e_test.dart     # the Sync lab's probes
+fvm flutter test --run-skipped --tags e2e test/e2e/lab_scenarios_e2e_test.dart  # every other scenario of every list
+```
 
 ## Navigation
 

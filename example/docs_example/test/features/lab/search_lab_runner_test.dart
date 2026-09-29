@@ -10,7 +10,7 @@ import '../../helpers/test_database.dart';
 /// The generator has one owner — the session's runner — which both the
 /// search tab and the Search lab drive. What it has to get right is the
 /// state around a run: what is going on, how far it is, and what it did.
-/// Ported from todo_advanced's `search_lab_runner_test.dart`.
+/// Ported from the earlier demo's `search_lab_runner_test.dart`.
 void main() {
   late AppDatabase db;
   late AppSearch search;

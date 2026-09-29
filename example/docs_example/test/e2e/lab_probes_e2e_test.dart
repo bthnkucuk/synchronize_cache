@@ -1,10 +1,11 @@
 /// The Sync lab's probes (`P…`) against the demo's real backend — this
-/// repository's `example/todo_advanced/backend`, started with
-/// `dart_frog dev` on a free port — the way the lab runs them: each as a
-/// user made up for the run, on a scratch database; the databases a probe
-/// opens besides it are in memory, with its statement probe on them. Every
-/// outcome is printed the way the lab logs it:
-/// `[scenario] P4 PASS in 312 ms — …`.
+/// repository's `example/backend`, started with `dart_frog dev` on a free
+/// port — the way the lab runs them: each as a user made up for the run, on
+/// a scratch database; the databases a probe opens besides it are in
+/// memory, with its statement probe on them. Every outcome is printed the
+/// way the lab logs it: `[scenario] P4 PASS in 312 ms — …`. The rest of the
+/// lab's lists — the Sync list's other scenarios, Search, Users and the
+/// Tables page's — are `lab_scenarios_e2e_test.dart`'s.
 ///
 /// Tagged `e2e`, which `dart_test.yaml` skips in the default run. From
 /// `example/docs_example`:

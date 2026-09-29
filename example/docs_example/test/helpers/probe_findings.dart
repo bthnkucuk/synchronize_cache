@@ -14,7 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 /// made a row with operations queued show this device's version.
 const probeFindings = <String, String>{};
 
-/// The probes that only the demo's backend (`example/todo_advanced/backend`)
+/// The probes that only the demo's backend (`example/backend`)
 /// can exercise: against the backend in memory they are not run — it stamps
 /// its writes a second apart, and nothing of what they look for can happen
 /// there. `test/e2e/lab_probes_e2e_test.dart` runs them.

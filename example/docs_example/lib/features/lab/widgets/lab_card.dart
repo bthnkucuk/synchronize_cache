@@ -2,7 +2,7 @@ import 'package:docs_example/design/design.dart';
 import 'package:flutter/material.dart';
 
 /// One card of the Search lab: what it is, why it is worth doing, and the
-/// buttons that do it — todo_advanced's `LabCard` on the design's card.
+/// buttons that do it — the earlier demo's `LabCard` on the design's card.
 final class LabCard extends StatelessWidget {
   const new({
     super.key,

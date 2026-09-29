@@ -1,9 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
-/// The demo's backend (`example/todo_advanced/backend`), started for an
-/// end-to-end test with `dart_frog dev` on a port nobody uses — the pattern
-/// of todo_advanced's frontend tests.
+/// The demo's backend (`example/backend`), started for an end-to-end test
+/// with `dart_frog dev` on a port nobody uses.
 ///
 /// `dart_frog dev` generates the server into the backend's `.dart_frog`
 /// directory before it starts it: git tracks `.dart_frog/server.dart`, so a
@@ -34,7 +33,7 @@ final class BackendServer {
     final docsExample = from.endsWith('docs_example')
         ? from
         : '$from/example/docs_example';
-    return Directory('$docsExample/../todo_advanced/backend').absolute.uri
+    return Directory('$docsExample/../backend').absolute.uri
         .normalizePath()
         .toFilePath();
   }
@@ -47,7 +46,7 @@ final class BackendServer {
   /// wait until the first is up.
   Future<void> start() async {
     final lock = await File(
-      '${Directory.systemTemp.path}/todo_advanced_backend_server.lock',
+      '${Directory.systemTemp.path}/demo_backend_server.lock',
     ).open(mode: FileMode.write);
     await lock.lock(FileLock.blockingExclusive);
     try {

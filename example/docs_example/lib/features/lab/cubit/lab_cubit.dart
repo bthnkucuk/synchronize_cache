@@ -80,7 +80,7 @@ final class LabState {
 }
 
 /// The lab's buttons: what they do to the server, as another device of the
-/// signed-in user ([LabActions]), and to this device — todo_advanced's
+/// signed-in user ([LabActions]), and to this device — the earlier demo's
 /// `LabScreen` state, as a cubit.
 ///
 /// The ARMED stamps show what the server says it has armed for the user,
