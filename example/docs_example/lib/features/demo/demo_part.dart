@@ -37,10 +37,16 @@ export 'package:docs_example/features/cases/views/case_preferences_sheet_view.da
     show CasePreferencesSheetRoute;
 export 'package:docs_example/features/cases/views/cases_lab_view.dart'
     show CasesLabRoute;
+export 'package:docs_example/features/demo/views/close_device_dialog_view.dart'
+    show CloseDeviceDialogRoute;
 export 'package:docs_example/features/demo/views/close_tab_dialog_view.dart'
     show CloseTabDialogRoute;
 export 'package:docs_example/features/demo/views/devices_sheet_view.dart'
     show DevicesSheetRoute;
+export 'package:docs_example/features/demo/views/look_inside_sheet_view.dart'
+    show LookInsideSheetRoute;
+export 'package:docs_example/features/demo/views/new_sheet_view.dart'
+    show NewSheetRoute;
 export 'package:docs_example/features/lab/views/lab_new_item_sheet_view.dart'
     show LabNewItemSheetRoute;
 export 'package:docs_example/features/lab/views/lab_view.dart' show LabTab;

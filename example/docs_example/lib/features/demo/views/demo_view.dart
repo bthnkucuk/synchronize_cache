@@ -4,8 +4,11 @@ import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
 import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
 import 'package:docs_example/config/router/rules/sign_in_required_rule.dart';
+import 'package:docs_example/config/router/sticky_query.dart';
+import 'package:docs_example/features/demo/data/window_tab_memory.dart';
 import 'package:docs_example/features/demo/demo_windows.dart';
 import 'package:docs_example/features/demo/views/demo_layout.dart';
+import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/views/sign_in_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
@@ -31,8 +34,9 @@ export 'package:docs_example/features/demo/views/demo_layout.dart'
 ///   the window around it, a sheet over the tab it belongs to — in the
 ///   sign-in's place in the history.
 /// - A window the router has not brought anything yet — opened beside the
-///   focused one by a URL — starts at its first tab, or its sign-in, once
-///   its device knows who was signed in there.
+///   focused one by a URL — starts at the tab it was on before a refresh
+///   (its first, when the page kept none), or its sign-in, once its device
+///   knows who was signed in there.
 ///
 /// Only the window the reader is in goes through the router — its URL is
 /// the address bar's. Any other window changes in place: nothing pulls the
@@ -67,6 +71,7 @@ final class DemoView extends StatefulWidget {
         else
           SignInRoute(next: SignInRequiredRule.nextOf(TodosTab())),
       ]);
+      if (state.userId case final userId?) _restoreLastTab(window, userId);
       return;
     }
     if (state.signedIn) {
@@ -93,6 +98,31 @@ final class DemoView extends StatefulWidget {
     }
   }
 
+  /// A window a refresh brought back beside the focused one: the tab it
+  /// was last on, as the page kept it ([WindowTabMemory]) — it used to
+  /// come back at its first tab.
+  static void _restoreLastTab(DemoWindow window, String userId) {
+    final saved = WindowTabMemory.recall(windowTabKey(window.id, userId));
+    final uri = saved == null ? null : Uri.tryParse(saved);
+    if (uri == null) return;
+    final route = DI.coordinator.module.routeNow(uri);
+    if (route is DemoTab) unawaited(window.tabs.navigate(route));
+  }
+
+  /// Keeps the tab [window] is on, for a refresh ([_restoreLastTab]).
+  static void rememberTab(DemoWindow window) {
+    if (!window.isOpen) return;
+    final userId = window.session.value.userId;
+    final tab = window.tabs.stack.isEmpty ? null : window.tabs.activeRoute;
+    if (userId == null || tab is! DemoTab) return;
+    final uri = tab.toUri();
+    final own = StickyQuery.strip(uri.queryParameters);
+    WindowTabMemory.remember(
+      windowTabKey(window.id, userId),
+      Uri(path: uri.path, queryParameters: own.isEmpty ? null : own).toString(),
+    );
+  }
+
   /// The demo's route on screen in [window]: the top of its stack, or the
   /// tab its window shows.
   static AppRoute? showingIn(DemoWindow window) {
@@ -115,6 +145,7 @@ class _DemoViewState extends State<DemoView> {
   void initState() {
     super.initState();
     _windows.addListener(_windowsChanged);
+    widget.window.tabs.addListener(_tabsChanged);
     // Once the device knows who was signed in there: a window opened
     // beside the focused one starts where its session says.
     unawaited(_session.ready.then((_) => _follow()));
@@ -133,9 +164,12 @@ class _DemoViewState extends State<DemoView> {
     _focused = focused;
   }
 
+  void _tabsChanged() => DemoView.rememberTab(widget.window);
+
   @override
   void dispose() {
     _windows.removeListener(_windowsChanged);
+    widget.window.tabs.removeListener(_tabsChanged);
     super.dispose();
   }
 

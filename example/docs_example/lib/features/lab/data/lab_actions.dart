@@ -103,6 +103,20 @@ final class LabActions {
   Future<void> stopFailingWrites() =>
       _post('/simulate/fail_writes', {'status': 503, 'requests': 0});
 
+  /// Makes the server forget this session's sign-in (`POST /auth/logout`
+  /// with its token), as a restart of the server does: the sync's next
+  /// request is answered `401` and signs in again, and the live feed's next
+  /// handshake is refused (`4401`) and signs in again.
+  Future<void> forgetToken() async {
+    final response = await _client.post(
+      backendUrl.resolve('/auth/logout'),
+      headers: _as,
+    );
+    if (response.statusCode >= 300) {
+      throw StateError('/auth/logout failed: ${response.statusCode}');
+    }
+  }
+
   /// Makes the next request answer only after [milliseconds].
   Future<void> delayNextRequest({int milliseconds = 6000}) =>
       _post('/simulate/delay', {'milliseconds': milliseconds, 'requests': 1});
@@ -199,12 +213,22 @@ final class LabActions {
     {'kind': kind, 'count': count, 'prefix': prefix, 'user': user},
   );
 
-  /// Lets the next [after] pulls through, then fails the next one: a
-  /// connection that drops in the middle of a long pull.
-  Future<void> failListsAfter({int after = 1, int requests = 1}) => _post(
-    '/simulate/fail_lists',
-    {'after': after, 'requests': requests, 'status': 503},
-  );
+  /// Lets the next [after] list requests through, then fails the next
+  /// [requests] with a `503`: a connection that drops in the middle of a
+  /// long pull. With [kind] only that kind's list requests count and fail
+  /// — a sync pulls every kind at once, and the cut must land on the
+  /// kind's own next page. [requests] as many as the transport's attempts
+  /// fail the run instead of being retried away.
+  Future<void> failListsAfter({
+    int after = 1,
+    int requests = 1,
+    String? kind,
+  }) => _post('/simulate/fail_lists', {
+    'after': after,
+    'requests': requests,
+    'status': 503,
+    'kind': ?kind,
+  });
 
   /// The record [id] of [kind] as the server has it, or `null` when it has
   /// none.

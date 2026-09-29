@@ -260,9 +260,11 @@ to change.
 - **Feature:** a pull asks for a page at a time; every stored page moves the cursor
   (`updatedSince` + `afterId`), so rows that share a timestamp are never skipped.
 - **API:** `SyncConfig.pageSize`, `PullPage.nextPageToken`, the cursors, `PullPageProcessedEvent`.
-- **Table / flow:** `tags`: the other device writes 1,200 at once (`POST /simulate/seed`).
+- **Table / flow:** `tags`: the other device writes 1,200 at once (`POST /simulate/seed`). The demo
+  asks for 50 rows a page (`SyncService.pageSize`; the engine's default is 500): small, so that its
+  rows show the pages — 1,200 tags are 24 of them.
 - **Run it:** `/app/lab/cases`, many pages: **Another device adds 1,200 tags**, **Get changes**.
-- **The sync log shows:** "Pulled page by page — tags: 500 · 500 · 200".
+- **The sync log shows:** "Pulled page by page — tags: 50 × 24 · 3" (the 3 are the cases' own tags).
 - **Code:** `example/docs_example/lib/features/cases/views/cases_lab_view.dart`.
 
 ### P2 an interrupted pull goes on where it stopped
@@ -270,9 +272,14 @@ to change.
 - **Feature:** a pull cut off after a page has stored that page and moved its cursor; the next one
   asks for what follows. A full resync resumes the same way.
 - **API:** the cursors, `SyncEngine.fullResyncRun` (resumable).
+- **Table / flow:** `POST /simulate/fail_lists` with `{"kind": "tags", "after": 1, "requests": 2}`:
+  only the tags' list requests count, the first goes through, and the next fails as often as the
+  demo's transport tries it (twice: a single `503` would be retried away). A sync pulls every kind
+  at once, so a cut not scoped to a kind lands on whichever request comes second.
 - **Run it:** `/app/lab/cases`, many pages: **Cut after one page**, then **Another device adds 1,200
-  tags**, then **Get changes** twice.
-- **The sync log shows:** the first run fails after one page; the second pulls the rest.
+  tags**, then **Get changes** twice (with live updates on, the live update is the first pull).
+- **The sync log shows:** the first run failed — "Stored before it failed — tags: 50"; the second
+  asks from the cursor the first left (`afterId` = the last tag stored) and pulls the rest once.
 - **Code:** `example/docs_example/lib/features/cases/views/cases_lab_view.dart`.
 
 ### P3 a delete elsewhere arrives as a tombstone
@@ -320,7 +327,9 @@ to change.
 
 - **Feature:** the backend says which kind changed; the app pulls that kind.
 - **API:** `SocketWakeListener.channel`, `WebSocketWakeChannel`, `SyncTrigger.wake`.
-- **Run it:** open the demo in a second tab with `?device=B` and change a todo there.
+- **Run it:** open another device beside this one — **New device** in the window's title bar (or in
+  the tab strip's "+"), two windows on one page — sign in there as the same user, and change a todo
+  there; a second browser tab with `?device=B` works the same way.
 - **The sync log shows:** a run named "Live update".
 - **Code:** `example/docs_example/lib/features/sync/cubit/live_updates.dart`.
 

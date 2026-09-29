@@ -4,6 +4,7 @@ import 'package:docs_example/database/database.dart';
 import 'package:docs_example/features/cases/data/case_repository.dart';
 import 'package:docs_example/features/notes/data/note_repository.dart';
 import 'package:docs_example/features/notes/data/note_sync.dart';
+import 'package:docs_example/features/sync/data/sync_settings.dart';
 import 'package:docs_example/features/sync_log/cubit/sync_run_log.dart';
 import 'package:docs_example/features/sync_log/data/sync_run_store.dart';
 import 'package:docs_example/features/sync_log/model/run_story.dart';
@@ -434,6 +435,10 @@ void main() {
         byName['body']!.why,
         "changed by the Lab's other device, not here — the server's value",
       );
+      // QA 2026-09-28 F16: forced onto the server, so sent.
+      expect(op.forced, isTrue);
+      expect(run.counts.sent, 1);
+      expect(runCounts(run), startsWith('1 sent'));
     });
   });
 
@@ -466,6 +471,142 @@ void main() {
     expect(before.verdict, 'Failed');
   });
 
+  // QA 2026-09-28 F8: the pull a session starts with was "Get changes —
+  // You asked for it"; the sync panel called it "Pull at start".
+  test('the pull at start is a run of its own name, and says why it '
+      'ran', () async {
+    await harness.close();
+    harness = TestSync(
+      db,
+      backend,
+      authorization: authorization,
+      device: 'A',
+      settings: true,
+    );
+    await SyncSettings(db).setLiveUpdates(value: false);
+    await harness.sync.start();
+    await until(() => harness.sync.value.lastSync?.what == 'Pull at start');
+    final run = await latest();
+
+    expect(run.what, 'Pull at start');
+    expect(runTitle(run), startsWith('Pull at start'));
+    expect(
+      runCause(run),
+      startsWith('The app started, and live updates are off: it pulled once'),
+    );
+
+    await harness.sync.getChanges();
+    final asked = await latest();
+    expect(runTitle(asked), 'Get changes');
+    expect(runCause(asked), startsWith('You asked for it'));
+  });
+
+  // QA 2026-09-28 F19: the debounced push after a change found the queue
+  // taken by Send now, and still said "Sent after a change — it sent what
+  // was queued".
+  test('a push of the engine\'s own that finds nothing queued is no run of '
+      'the log', () async {
+    await firstSync();
+    final before = runs().value.runs.length;
+    await harness.sync.setPushOnChange(enabled: true);
+    await todos.create(title: 'Sent by the button');
+    // The button takes the queue before the push after the change fires.
+    await harness.sync.sendNow();
+    await Future<void>.delayed(
+      harness.sync.pushDebounce + const Duration(milliseconds: 300),
+    );
+    await settle();
+
+    final added = runs().value.runs.take(runs().value.runs.length - before);
+    expect([for (final run in added) runTitle(run)], ['Send now']);
+    expect(
+      runs().value.runs.where((run) => runTitle(run) == 'Sent after a change'),
+      isEmpty,
+    );
+  });
+
+  // QA 2026-09-28 F9: a full resync told an old delete of this device as
+  // news, and a new device counted tombstones of rows it never had.
+  test('a tombstone of a row deleted here already, or never here, is no '
+      'news: told so, and not counted as a deletion', () async {
+    final todo = await todos.create(title: 'Gone already');
+    await firstSync();
+    await todos.delete((await todos.getById(todo.id))!);
+    await harness.sync.sendNow();
+    backend.write('todos', {
+      'id': 'never-here',
+      'title': 'Never here',
+      'deleted_at': '2026-09-28T10:00:00.000Z',
+      'device_id': 'LAB',
+    }, userId: 'alice');
+
+    await harness.sync.fullResync();
+    final run = await latest();
+
+    expect(run.counts.deletions, 0);
+    expect(run.counts.alreadyGone, 2);
+    expect(runCounts(run), contains('2 deleted before they reached'));
+    final stories = {
+      for (final op in run.operations.where((op) => op.tombstone))
+        op.entityId: storyOf(op, run),
+    };
+    expect(stories[todo.id]!.headline, 'Already deleted here');
+    expect(
+      stories['never-here']!.headline,
+      'Deleted before it reached this device',
+    );
+    expect(
+      stories.values.expand((story) => story.sentences),
+      isNot(contains(contains('disappears from this device too'))),
+    );
+  });
+
+  test('connecting catches up in a run of its own — "Live updates '
+      'connected", which may bring nothing — and a change announced on /ws '
+      'is a live update', () async {
+    await harness.close();
+    final sockets = <FakeFeedChannel>[];
+    harness = TestSync(
+      db,
+      backend,
+      authorization: authorization,
+      device: 'A',
+      connectLiveFeed: (_) {
+        final socket = FakeFeedChannel();
+        sockets.add(socket);
+        return socket;
+      },
+    );
+    // Not the first sync of the database, which would be a full resync.
+    await harness.sync.sync();
+    await harness.sync.start();
+    sockets.single.emit(jsonEncode({'type': 'hello', 'clients': 2}));
+    await until(
+      () => harness.sync.value.lastSync?.what == 'Live updates connected',
+    );
+    final connected = await latest();
+    expect(connected.trigger, SyncTrigger.wake);
+    expect(runTitle(connected), 'Live updates connected');
+    expect(runCause(connected), startsWith('Live updates connected: what may'));
+
+    final todo = await todos.create(title: 'Elsewhere');
+    await harness.sync.sendNow();
+    await elsewhere('todos', todo.id, {'title': 'Changed elsewhere'});
+    sockets.single.emit(
+      jsonEncode({
+        'type': 'changed',
+        'kind': 'todos',
+        'userId': 'alice',
+        'id': todo.id,
+        'at': backend.records['todos/${todo.id}']!['updated_at'],
+      }),
+    );
+    await until(() => harness.sync.value.lastSync?.what == 'Live update');
+    final run = await latest();
+    expect(runTitle(run), 'Live update');
+    expect(runCause(run), startsWith('The server said something changed'));
+  });
+
   test('a live update is its own run, named after the wake that started '
       'it', () async {
     await harness.close();
@@ -485,6 +626,15 @@ void main() {
     await harness.sync.sync();
     await harness.sync.start();
     sockets.single.emit(jsonEncode({'type': 'hello', 'clients': 2}));
+    await until(
+      () => harness.sync.value.lastSync?.what == 'Live updates connected',
+    );
+    final todo = await todos.create(title: 'Woken');
+    await harness.sync.sendNow();
+    await elsewhere('todos', todo.id, {'title': 'Woken elsewhere'});
+    sockets.single.emit(
+      jsonEncode({'type': 'changed', 'kind': 'todos', 'id': todo.id}),
+    );
     await until(() => harness.sync.value.lastSync?.what == 'Live update');
     await settle();
 

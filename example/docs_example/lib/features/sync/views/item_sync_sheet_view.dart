@@ -246,11 +246,19 @@ class _Story extends StatelessWidget {
             dense: true,
           ),
           const SizedBox(height: AppTokens.spaceSm),
-          for (final op in state.operations)
+          for (final (index, op) in state.operations.indexed)
             Padding(
               key: ValueKey(op.opId),
               padding: const .only(bottom: AppTokens.spaceSm),
-              child: _Operation(op: op, maxTryCount: state.maxTryCount),
+              child: _Operation(
+                op: op,
+                maxTryCount: state.maxTryCount,
+                // A creation waits before it: the server has never seen
+                // this row, whatever version this one's base says.
+                afterCreation: state.operations
+                    .take(index)
+                    .any((earlier) => earlier.baseUpdatedAt == null),
+              ),
             ),
         ],
       ],
@@ -259,10 +267,21 @@ class _Story extends StatelessWidget {
 }
 
 class _Operation extends StatelessWidget {
-  const new({required this.op, required this.maxTryCount});
+  const new({
+    required this.op,
+    required this.maxTryCount,
+    this.afterCreation = false,
+  });
 
   final QueuedOperation op;
   final int maxTryCount;
+
+  /// Whether a creation of the same row waits before it: then its base is
+  /// the version that creation will make, never a server version — a
+  /// delete queued behind a creation said "based on the server version of
+  /// 10:48:34", right under "based on nothing — the server has never seen
+  /// this row" (QA 2026-09-28 F13).
+  final bool afterCreation;
 
   static String _time(DateTime value) {
     final local = value.toLocal();
@@ -300,6 +319,9 @@ class _Operation extends StatelessWidget {
           Text(
             base == null
                 ? 'based on nothing — the server has never seen this row'
+                : afterCreation
+                ? 'based on the version the creation above makes — the '
+                      'server has not seen this row yet'
                 : 'based on the server version of ${_time(base)}',
             style: data,
           ),

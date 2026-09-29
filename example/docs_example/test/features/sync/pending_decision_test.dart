@@ -56,7 +56,7 @@ void main() {
       notes = NoteRepository(db, sync.noteTable, userId: 'alice');
       await sync.start();
       sockets.single.emit(jsonEncode({'type': 'hello', 'clients': 1}));
-      await until(() => sync.value.lastSync?.what == 'Live update');
+      await until(() => sync.value.lastSync?.what == 'Live updates connected');
     });
 
     tearDown(() async {

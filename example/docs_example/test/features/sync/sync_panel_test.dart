@@ -1,3 +1,4 @@
+import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/sync/views/sync_discard_dialog_view.dart';
 import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
@@ -27,6 +28,38 @@ void main() {
     await app.settle(tester);
     return app;
   }
+
+  // QA 2026-09-28 F17 (experiment 10): with live updates off — the tests'
+  // sessions have no live feed — the pill said "Online" while the
+  // connection was off and every send failed.
+  testWidgets('the connection off, live updates off: a send that finds no '
+      'connection makes the pill say Offline; one that gets through, '
+      'Online', (tester) async {
+    final app = TestApp(bundle: bundle, signedIn: 'alice');
+    await app.pump(tester, location: '/app/todos');
+    final session = app.session.value.session!;
+    AppConnection pill() =>
+        tester.widget<AppStatusPill>(find.byType(AppStatusPill)).connection;
+    expect(pill(), AppConnection.online);
+
+    session.sync.network.online = false;
+    await TestApp.drive(tester, session.todos.create(title: 'Made offline'));
+    await TestApp.drive(tester, session.sync.service.sendNow());
+    await app.settleSync(tester);
+    expect(pill(), AppConnection.offline);
+    expect(
+      tester.widget<AppStatusPill>(find.byType(AppStatusPill)).tooltip,
+      contains('No connection'),
+    );
+
+    session.sync.network.online = true;
+    await TestApp.drive(tester, session.sync.service.sendNow());
+    await app.settleSync(tester);
+    expect(pill(), AppConnection.online);
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
 
   testWidgets('the sync status opens the panel over the window: the '
       'switches, the intervals, the buttons', (tester) async {

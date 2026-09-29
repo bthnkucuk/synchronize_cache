@@ -875,16 +875,31 @@ class _Cards extends StatelessWidget {
         const SizedBox(height: AppTokens.spaceMd),
         AppCard(
           tone: AppTone.accent,
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  '1 · No connection',
-                  style: theme.textTheme.titleMedium,
+          // Styles read inside the sticker: its print, in both themes.
+          child: Builder(
+            builder: (context) => Column(
+              crossAxisAlignment: .start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '1 · No connection',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                    ),
+                    const AppStamp('Armed', tone: AppTone.negative),
+                  ],
                 ),
-              ),
-              const AppStamp('Armed', tone: AppTone.negative),
-            ],
+                const SizedBox(height: AppTokens.spaceXs),
+                Text(
+                  'What must not happen: a change lost.',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: AppColors.of(context).text(AppTone.negative),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
         const SizedBox(height: AppTokens.spaceMd),
@@ -1693,6 +1708,12 @@ const _demoSections = [
   ),
   AppSidebarSection(
     title: 'Look inside',
+    // On a phone's bar, one entry: its sheet lists the lab and the log.
+    barEntry: AppSidebarItem(
+      id: 'inside',
+      label: 'Look inside',
+      icon: LucideIcons.telescope,
+    ),
     items: [
       AppSidebarItem(id: 'lab', label: 'Lab', icon: LucideIcons.flaskConical),
       AppSidebarItem(
@@ -2415,6 +2436,20 @@ class _NavigationState extends State<_Navigation> {
               items: _demoItems,
               selectedId: _selected,
               onSelected: select,
+            ),
+          ),
+        ),
+        const _Label(
+          'Past five: a group is one entry (ofSections) — its sheet route '
+          'lists the rest; here it picks the lab',
+        ),
+        SizedBox(
+          width: double.infinity,
+          child: framed(
+            AppWindowBottomBar.ofSections(
+              sections: _demoSections,
+              selectedId: _selected,
+              onSelected: (id) => select(id == 'inside' ? 'lab' : id),
             ),
           ),
         ),

@@ -102,12 +102,19 @@ class AppSidebarItem {
 /// A group of [AppSidebarItem]s under an optional title.
 @immutable
 class AppSidebarSection {
-  const new({this.title, required this.items});
+  const new({this.title, required this.items, this.barEntry});
 
   /// Printed in capitals over the items (the docs sidebar's group titles);
   /// a hairline rule in its place on the rail.
   final String? title;
   final List<AppSidebarItem> items;
+
+  /// The one entry that stands for the whole group on a phone's bottom bar
+  /// ([AppWindowBottomBar.ofSections]) — picking it opens a sheet route of
+  /// the group's [items] — so the bar keeps to five entries however many
+  /// items the group gets. `null`: every item is an entry of its own. The
+  /// sidebar and the rail are not affected.
+  final AppSidebarItem? barEntry;
 }
 
 /// The badges with something to say, most urgent first.
@@ -219,6 +226,7 @@ class AppSidebar extends StatelessWidget {
                 AppTokens.spaceXs,
               ),
               child: Semantics(
+                container: true,
                 header: true,
                 child: Text(
                   section.title!.toUpperCase(),
@@ -428,8 +436,9 @@ class _CollapseToggle extends StatelessWidget {
 
 /// The navigation of the demo's window on a phone: the sidebar's items in
 /// a row under the body, over a 2 px ink rule — the selected one's icon on
-/// a yellow sticker, the most urgent count on its corner. Keep it to five
-/// items.
+/// a yellow sticker, the most urgent count on its corner. Five entries at
+/// most: a group that would take it past five is one entry, which opens a
+/// sheet route of the group's items ([ofSections]).
 class AppWindowBottomBar extends StatelessWidget {
   const new({
     super.key,
@@ -438,6 +447,63 @@ class AppWindowBottomBar extends StatelessWidget {
     required this.onSelected,
     this.semanticLabel = 'Sections',
   });
+
+  /// The bar of the sidebar's [sections]: the items of each, or the one
+  /// entry of a section that has one ([AppSidebarSection.barEntry]) in
+  /// their place — selected while one of its items is, and carrying their
+  /// counts. Picking it reports the entry's id: its owner opens the sheet
+  /// route that lists the section.
+  factory ofSections({
+    Key? key,
+    required List<AppSidebarSection> sections,
+    required String? selectedId,
+    required ValueChanged<String> onSelected,
+    String semanticLabel = 'Sections',
+  }) {
+    var selected = selectedId;
+    final items = <AppSidebarItem>[];
+    for (final section in sections) {
+      final entry = section.barEntry;
+      if (entry == null) {
+        items.addAll(section.items);
+        continue;
+      }
+      if (section.items.any((item) => item.id == selectedId)) {
+        selected = entry.id;
+      }
+      items.add(
+        AppSidebarItem(
+          id: entry.id,
+          label: entry.label,
+          icon: entry.icon,
+          selectedIcon: entry.selectedIcon,
+          tooltip: entry.tooltip,
+          badges: [...entry.badges, ..._summed(section.items)],
+        ),
+      );
+    }
+    return AppWindowBottomBar(
+      key: key,
+      items: items,
+      selectedId: selected,
+      onSelected: onSelected,
+      semanticLabel: semanticLabel,
+    );
+  }
+
+  /// The counts of [items], one badge a kind.
+  static List<AppSidebarBadge> _summed(List<AppSidebarItem> items) {
+    final counts = <AppStatusKind, int>{};
+    for (final item in items) {
+      for (final badge in item.badges) {
+        counts[badge.kind] = (counts[badge.kind] ?? 0) + badge.count;
+      }
+    }
+    return [
+      for (final MapEntry(key: kind, value: count) in counts.entries)
+        AppSidebarBadge(kind: kind, count: count),
+    ];
+  }
 
   /// The same items as the sidebar's, e.g.
   /// `[for (final section in sections) ...section.items]`.

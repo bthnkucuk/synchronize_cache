@@ -153,6 +153,28 @@ void main() {
     });
   }
 
+  // QA 2026-09-28 F4: the server forgot the sign-in (a restart). The
+  // sync's requests sign in again after a 401; the live feed's half is
+  // `live_updates_test` ("a refused sign-in (4401)").
+  testWidgets('02 — "Expire the sign-in": the server forgets the token; the '
+      'next send is refused once, signs in again and goes', (tester) async {
+    final (app, session, lab) = await open(tester);
+    final todo = await synced(tester, app, session, 'Pay rent');
+    final before = {...app.backend.tokens.keys};
+    expect(before, hasLength(1));
+
+    await drive(tester, app, lab.expireSignIn());
+    expect(app.backend.tokens.keys.toSet().intersection(before), isEmpty);
+
+    await edit(tester, app, session, todo.id, title: 'Pay rent today');
+    await sendNow(tester, app, session);
+    expect(app.backend.records['todos/${todo.id}']!['title'], 'Pay rent today');
+    expect(chipped(tester, 'Pay rent today', 'Synced'), isTrue);
+    expect(app.backend.tokens, hasLength(1), reason: 'signed in again');
+
+    await close(tester, app, lab);
+  });
+
   testWidgets('04 — the server rejects one item (422): after five attempts '
       'only it is stuck, with the server\'s words; the other one syncs', (
     tester,
@@ -352,6 +374,20 @@ void main() {
       expect([for (final op in queued) op.operationType], ['upsert', 'delete']);
       expect(queued.first.isCreate, isTrue);
 
+      // QA 2026-09-28 F13: its sheet said "Create — based on nothing" and,
+      // right under it, "Delete — based on the server version of …".
+      await openStory(tester, app, id);
+      expect(
+        find.text('based on nothing — the server has never seen this row'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('based on the server version'), findsNothing);
+      expect(
+        find.textContaining('based on the version the creation above makes'),
+        findsOneWidget,
+      );
+      await closeStory(tester, app);
+
       lab.setOnline(online: true);
       await sendNow(tester, app, session);
       expect(requestsFor(app, id), ['PUT', 'DELETE']);
@@ -414,6 +450,36 @@ void main() {
       await tester.tap(find.text('Use server'));
       await app.settleSync(tester);
       expect(app.backend.records['todos/${todo.id}']!['priority'], 1);
+
+      await TestApp.letToastsGo(tester);
+      await close(tester, app, lab);
+    });
+
+    // QA 2026-09-28 F14: the first todo is the top of the list — ordered by
+    // priority — so usually P1, and "priority 1" elsewhere changed nothing:
+    // the question showed no change of the other device's.
+    testWidgets('12 — on a todo that is P1 already, the other device sets a '
+        'priority it does not have, and the question shows both '
+        'changes', (tester) async {
+      final (app, session, lab) = await open(tester);
+      final created = await drive(
+        tester,
+        app,
+        session.todos.create(title: 'Urgent one', priority: 1),
+      );
+      await drive(tester, app, session.sync.service.sync());
+      expect(LabCubit.otherPriority(created), 3);
+
+      await drive(tester, app, lab.differentFieldsOnTwoDevices());
+      expect(app.backend.records['todos/${created.id}']!['priority'], 3);
+      unawaited(session.sync.service.sendNow());
+      await app.settleSync(tester);
+      await app.settle(tester);
+
+      expect(find.text('Changed here and elsewhere'), findsOneWidget);
+      expect(find.text('CHANGED'), findsNWidgets(2));
+      await tester.tap(find.text('Use server'));
+      await app.settleSync(tester);
 
       await TestApp.letToastsGo(tester);
       await close(tester, app, lab);

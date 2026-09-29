@@ -430,6 +430,54 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    // QA 2026-09-28 F12: in the dark theme an armed experiment card was
+    // near-white text on yellow — its texts name the theme's styles, which
+    // carry the dark page's ink.
+    testWidgets("a sticker card prints what it holds in the sticker's print "
+        'in the dark theme too — text that names a theme style included', (
+      tester,
+    ) async {
+      await pumpDesign(
+        tester,
+        AppCard(
+          tone: AppTone.accent,
+          child: Builder(
+            builder: (context) => Column(
+              children: [
+                Text('Title', style: Theme.of(context).textTheme.titleMedium),
+                Text(
+                  'Must not happen',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: AppColors.of(context).text(AppTone.negative),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        brightness: Brightness.dark,
+        scroll: true,
+      );
+      final fill = AppColors.dark.fill(AppTone.accent);
+      for (final text in ['Title', 'Must not happen']) {
+        final color = tester
+            .widget<RichText>(
+              find.descendant(
+                of: find.text(text),
+                matching: find.byType(RichText),
+              ),
+            )
+            .text
+            .style!
+            .color!;
+        expect(
+          contrastRatio(color, fill),
+          greaterThanOrEqualTo(4.5),
+          reason: '$text: ${contrastRatio(color, fill).toStringAsFixed(2)}:1',
+        );
+      }
+    });
+
     testWidgets('a pressed card sinks onto its shadow', (tester) async {
       await pumpDesign(
         tester,

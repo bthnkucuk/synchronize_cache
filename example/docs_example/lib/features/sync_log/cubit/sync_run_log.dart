@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:bloc_signals/bloc_signals.dart';
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/features/sync/cubit/sync_log.dart';
+import 'package:docs_example/features/sync/cubit/sync_service.dart'
+    show SyncCallNote;
 import 'package:docs_example/features/sync/model/failure_reason.dart';
 import 'package:docs_example/features/sync_log/data/sync_run_store.dart';
 import 'package:docs_example/features/sync_log/data/sync_wire.dart';
@@ -114,6 +116,11 @@ final class SyncRunLog extends CubitSignal<SyncRunLogState> {
   _Run? _starting;
 
   StreamSubscription<SyncEvent>? _events;
+  StreamSubscription<SyncCallNote>? _callNotes;
+
+  /// The sync's calls under way, oldest first: what a run the engine starts
+  /// for one of them is called ([SyncRun.what]).
+  final List<SyncCallNote> _callsUnderWay = [];
   void Function()? _stopLines;
   bool _loaded = false;
   Future<void>? _loading;
@@ -150,6 +157,29 @@ final class SyncRunLog extends CubitSignal<SyncRunLogState> {
   void follow(Stream<SyncEvent> events) {
     unawaited(_events?.cancel());
     _events = events.listen(_onEvent);
+  }
+
+  /// Follows the sync's own [calls] — a button, the pull at start, a live
+  /// update, the catch-up after connecting — so a run is named for the call
+  /// it was made for, not only by its trigger (QA 2026-09-28 F8: the pull
+  /// at start was "Get changes — You asked for it").
+  void followCalls(Stream<SyncCallNote> calls) {
+    unawaited(_callNotes?.cancel());
+    _callNotes = calls.listen((note) {
+      _callsUnderWay.removeWhere((call) => call.id == note.id);
+      if (!note.ended) _callsUnderWay.add(note);
+    });
+  }
+
+  /// The call under way that a run of [trigger] over [kinds] is for: the
+  /// oldest of that trigger that syncs every one of them.
+  SyncCallNote? _callFor(SyncTrigger trigger, Set<String> kinds) {
+    for (final call in _callsUnderWay) {
+      if (call.trigger == trigger && call.kinds.containsAll(kinds)) {
+        return call;
+      }
+    }
+    return null;
   }
 
   /// Keeps the lines [lines] gets while a run is under way, as that run's
@@ -275,6 +305,17 @@ final class SyncRunLog extends CubitSignal<SyncRunLogState> {
   void _pulled(_Run run, PullFact fact) {
     for (final row in fact.rows) {
       final id = '${row.row['id']}';
+      // A delete that arrived is a tombstone of a row this device had and
+      // showed; one of a row it never had, or had deleted already, is no
+      // news (QA 2026-09-28 F9). Counted here, from every row of the page
+      // (a page is at most `SyncWire.maxRowsPerPage`), not from the
+      // engine's stored deletes, which include both.
+      if (row.row['deleted_at'] != null) {
+        final before = row.before;
+        run.counts = before == null || _deletedIn(before)
+            ? run.counts.copyWith(alreadyGone: run.counts.alreadyGone + 1)
+            : run.counts.copyWith(deletions: run.counts.deletions + 1);
+      }
       run.upsert(
         _pullKey(fact.kind, id),
         maxOperations,
@@ -452,12 +493,6 @@ final class SyncRunLog extends CubitSignal<SyncRunLogState> {
             result: SyncRunOperation.cut(mergedData),
           ),
         );
-      case CacheUpdateEvent(:final kind, :final deletes):
-        final found = _runOf(kind);
-        if (found == null) break;
-        found.$1.counts = found.$1.counts.copyWith(
-          deletions: found.$1.counts.deletions + deletes,
-        );
       case PullPageProcessedEvent(:final kind, :final pageSize):
         _runOf(kind)?.$1.pages.add(SyncRunPage(kind, pageSize));
       default:
@@ -484,6 +519,7 @@ final class SyncRunLog extends CubitSignal<SyncRunLogState> {
       run = _Run(
         id: _ids.v7(),
         trigger: event.trigger,
+        what: _callFor(event.trigger, event.kinds)?.what,
         startedAt: _now().toUtc(),
       );
       _open.add(run);
@@ -615,6 +651,13 @@ final class SyncRunLog extends CubitSignal<SyncRunLogState> {
     _open.remove(run);
     if (identical(_starting, run)) _starting = null;
     final finished = run.finish(_now().toUtc(), device);
+    // A push of the engine's own — after a change, or its retry — that
+    // found nothing queued (a button took it first) did nothing: it is no
+    // run of the log. It said "sent" of nothing (QA 2026-09-28 F19).
+    if (_didNothing(finished)) {
+      _dirty();
+      return;
+    }
     _finished = _newestFirst([finished, ..._finished]);
     _save(finished);
     _dirty();
@@ -637,6 +680,17 @@ final class SyncRunLog extends CubitSignal<SyncRunLogState> {
         .whenComplete(() => _saving.remove(saving));
     _saving.add(saving);
   }
+
+  /// Whether [run] is a push of the engine's own that touched nothing.
+  static bool _didNothing(SyncRun run) =>
+      (run.trigger == SyncTrigger.enqueue ||
+          run.trigger == SyncTrigger.retry) &&
+      run.what == null &&
+      run.operations.isEmpty &&
+      run.omitted == 0 &&
+      run.pages.isEmpty &&
+      run.error == null &&
+      run.counts == SyncRunCounts.zero;
 
   List<SyncRun> _newestFirst(List<SyncRun> runs) {
     final sorted = [...runs]
@@ -671,6 +725,7 @@ final class SyncRunLog extends CubitSignal<SyncRunLogState> {
   Future<void> close() async {
     if (isClosed) return;
     unawaited(_events?.cancel());
+    unawaited(_callNotes?.cancel());
     _stopLines?.call();
     // A run still under way when the session ends — its engine went with
     // it — ends here, as far as it got.
@@ -684,6 +739,13 @@ final class SyncRunLog extends CubitSignal<SyncRunLogState> {
     await Future.wait([..._saving]);
     await super.close();
   }
+
+  /// Whether [row], as this device had it, was deleted here already.
+  static bool _deletedIn(Map<String, Object?> row) =>
+      row['deleted_at'] != null ||
+      row['deletedAt'] != null ||
+      row['deleted_at_local'] != null ||
+      row['deletedAtLocal'] != null;
 
   static String _pushKey(String kind, String id, String? opId) =>
       'push|$kind|$id|${opId ?? ''}';
@@ -723,16 +785,25 @@ final class SyncRunLog extends CubitSignal<SyncRunLogState> {
     'Resolved: ',
     'Conflict: ',
     'Woken by the server',
+    'Woken by this device',
   ];
 }
 
 /// A run of the log under way: the engine's runs it groups, and what they
 /// have told so far.
 final class _Run {
-  new({required this.id, required this.trigger, required this.startedAt});
+  new({
+    required this.id,
+    required this.trigger,
+    required this.startedAt,
+    this.what,
+  });
 
   final String id;
   final SyncTrigger trigger;
+
+  /// What the sync called the call it was made for, if any.
+  final String? what;
   final DateTime startedAt;
 
   /// The engine's runs, by `runId`, in the order they started.
@@ -787,6 +858,7 @@ final class _Run {
   SyncRun snapshot(String device, {DateTime? endedAt}) => SyncRun(
     id: id,
     trigger: trigger,
+    what: what,
     kinds: kinds,
     push: engine.values.any((engineRun) => engineRun.push),
     pull: engine.values.any((engineRun) => engineRun.pull),
@@ -832,6 +904,13 @@ final class _Run {
                 .length,
       );
     }
+    // A resolution forced onto the server was sent: the engine counts it
+    // as resolved, not pushed, and the header said "0 sent" of a `200 PUT`
+    // (QA 2026-09-28 F16).
+    final forced = operations
+        .where((op) => op.forced && op.accepted != null)
+        .length;
+    if (forced > 0) counts = counts.copyWith(sent: counts.sent + forced);
     for (var i = 0; i < operations.length; i++) {
       final op = operations[i];
       final status = op.status;

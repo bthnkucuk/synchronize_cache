@@ -267,8 +267,11 @@ final class RunHeader extends StatelessWidget {
         if (pages != null) ...[
           const SizedBox(height: AppTokens.spaceXs),
           Text(
-            'Pulled page by page — $pages. Each page moved the cursor, so an '
-            'interrupted pull goes on from the last one.',
+            run.failed
+                ? 'Stored before it failed — $pages. Each page moved the '
+                      'cursor: the next pull goes on after the last one.'
+                : 'Pulled page by page — $pages. Each page moved the cursor, '
+                      'so an interrupted pull goes on from the last one.',
             style: theme.textTheme.bodySmall,
           ),
         ],

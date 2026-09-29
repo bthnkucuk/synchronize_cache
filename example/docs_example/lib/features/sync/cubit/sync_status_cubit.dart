@@ -116,6 +116,7 @@ final class SyncStatusCubit extends CubitSignal<SyncStatus> {
     _stopService = service?.state.subscribe((state) {
       _running = state.isSyncing;
       _waiting = state.activity == SyncActivity.waiting;
+      _follower = state.follower;
       _deriveAndEmit();
     });
     _deriveAndEmit();
@@ -143,19 +144,38 @@ final class SyncStatusCubit extends CubitSignal<SyncStatus> {
 
   /// Whether the only run under way waits for the user's decision.
   bool _waiting = false;
+
+  /// Whether another tab of this device runs the sync (SD-1).
+  bool _follower = false;
   SyncErrorInfo? _failure;
   int _queued = 0;
+
+  /// Why the last send of a change failed, when it found no connection —
+  /// until a change goes through, or a run ends without an error.
+  ///
+  /// A push whose change could not be sent counts the failure and ends
+  /// normally: no [SyncErrorEvent] says the connection is gone, and with
+  /// live updates off (no socket to lose) the pill said "Online" while
+  /// every send failed (QA 2026-09-28 F17). The socket is one signal of
+  /// the connection; a send that found none is another.
+  SyncErrorInfo? _sendFailure;
 
   void _onEvent(SyncEvent event) {
     switch (event) {
       case SyncStarted():
         if (!_followsService) _running = true;
-      case SyncCompleted():
+      case SyncCompleted(:final stats):
         if (!_followsService) _running = false;
         _failure = null;
+        if (stats != null && stats.errors == 0) _sendFailure = null;
       case SyncErrorEvent(:final errorInfo):
         if (!_followsService) _running = false;
         _failure = errorInfo;
+      case OperationFailedEvent(:final errorInfo)
+          when errorInfo.category == SyncErrorCategory.network:
+        _sendFailure = errorInfo;
+      case OperationPushedEvent():
+        _sendFailure = null;
       default:
         return;
     }
@@ -185,15 +205,30 @@ final class SyncStatusCubit extends CubitSignal<SyncStatus> {
         SyncHealth.error,
         'The last sync failed: ${describeFailure(failure).words}',
       ),
+      // The last send found no connection: offline, whatever the socket
+      // says — it may still look open, or be switched off.
+      _ when _sendFailure != null => (
+        SyncHealth.offline,
+        '${describeFailure(_sendFailure!).words} — the last send did not '
+            'get through; it is tried again by itself',
+      ),
+      _ when _follower => (
+        SyncHealth.online,
+        'Another tab of this device runs the sync: this one asks it to send, '
+            'and the conflicts are asked there',
+      ),
       (_, _, WakeLinkState.reconnecting) => (
         SyncHealth.offline,
         'No connection to the server'
             '${link.retryIn == null ? '' : ' — trying again in '
                       '${link.retryIn!.inSeconds} s'}',
       ),
+      // The sign-in of the live feed expired: the sync's requests renew
+      // theirs, and the feed signs in again (QA 2026-09-28 F4).
       (_, _, WakeLinkState.unauthorized) => (
-        SyncHealth.error,
-        'The server refused the sign-in of the live feed',
+        SyncHealth.online,
+        'Live updates are off for now: the sign-in expired — signing in '
+            'again; other devices\' changes arrive at the next sync',
       ),
       (_, _, WakeLinkState.connecting) => (
         SyncHealth.online,

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:docs_example/config/router/coordinator.dart';
+import 'package:docs_example/core/lost_focus_keys.dart';
 import 'package:docs_example/features/search/views/search_view.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -12,7 +13,8 @@ import 'package:flutter/widgets.dart';
 /// takes `/` for that field instead.
 ///
 /// It sits over the whole app, as the devtools' shortcut does: the keys
-/// come up to here through every focused widget.
+/// come up to here through every focused widget — and while no widget has
+/// the focus, they are heard all the same ([LostFocusKeys]).
 final class SearchShortcuts extends StatelessWidget {
   const new({super.key, required this.coordinator, required this.child});
 
@@ -29,19 +31,33 @@ final class SearchShortcuts extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => Shortcuts(
-    shortcuts: {
-      for (final key in toggleKeys) key: const ToggleSearchIntent(),
-      slash: const OpenSearchIntent(),
-    },
-    child: Actions(
-      actions: {
-        ToggleSearchIntent: _ToggleSearchAction(coordinator),
-        OpenSearchIntent: _OpenSearchAction(coordinator),
+  Widget build(BuildContext context) {
+    final toggle = _ToggleSearchAction(coordinator);
+    final open = _OpenSearchAction(coordinator);
+    // While the focus is nowhere — the page lost the browser's focus — the
+    // same keys, heard without it.
+    return LostFocusKeys(
+      bindings: {
+        for (final key in toggleKeys)
+          key: () => toggle.invoke(const ToggleSearchIntent()),
+        slash: () {
+          if (open.isEnabled(const OpenSearchIntent())) {
+            open.invoke(const OpenSearchIntent());
+          }
+        },
       },
-      child: child,
-    ),
-  );
+      child: Shortcuts(
+        shortcuts: {
+          for (final key in toggleKeys) key: const ToggleSearchIntent(),
+          slash: const OpenSearchIntent(),
+        },
+        child: Actions(
+          actions: {ToggleSearchIntent: toggle, OpenSearchIntent: open},
+          child: child,
+        ),
+      ),
+    );
+  }
 }
 
 /// A route whose page has a search field of its own — the log: `/`

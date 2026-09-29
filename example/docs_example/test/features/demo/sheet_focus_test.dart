@@ -1,5 +1,6 @@
 import 'dart:ui';
 
+import 'package:docs_example/core/lost_focus_keys.dart';
 import 'package:docs_example/features/search/views/search_view.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
 import 'package:flutter/material.dart';
@@ -115,6 +116,59 @@ void main() {
     pageLosesFocus(tester);
     await app.settle(tester);
     await tester.pump(const Duration(seconds: 1));
+
+    await altW(tester, app);
+    expect(app.location.path, '/app/todos');
+
+    await app.close(tester);
+  });
+
+  // QA 2026-09-28 F23: the page lost the browser's focus — a click on an
+  // empty part of it — and the focus is parked on the root scope, where no
+  // shortcut hears a key.
+  testWidgets('the page lost the focus: Alt+W still closes the tab and ⌘K '
+      'still opens the search, with no click first', (tester) async {
+    final (app, id, _) = await todoTab(tester);
+    pageLosesFocus(tester);
+    await app.settle(tester);
+    expect(LostFocusKeys.focusLost, isTrue);
+
+    await commandK(tester, app);
+    expect(app.coordinator.root.activeRoute, isA<SearchRoute>());
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await app.settle(tester);
+    await tester.pump(const Duration(seconds: 1));
+    expect(app.location.path, '/app/todos/$id');
+
+    pageLosesFocus(tester);
+    await app.settle(tester);
+    expect(LostFocusKeys.focusLost, isTrue);
+    await altW(tester, app);
+    expect(app.location.path, '/app/todos');
+
+    await app.close(tester);
+  });
+
+  // QA 2026-09-28 F6 + F23: opened by its URL, the sheet has the keyboard;
+  // Esc closes it, and the window's keys work at once.
+  testWidgets('a sheet opened by its URL: Esc closes it, and Alt+W closes '
+      'the tab at once', (tester) async {
+    final (app, id, _) = await todoTab(tester);
+    await TestApp.drive(
+      tester,
+      app.coordinator.routerDelegate.setNewRoutePath(
+        Uri.parse('/app/todos/$id/edit'),
+      ),
+    );
+    await app.settle(tester);
+    expect(app.location.path, '/app/todos/$id/edit');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    pageLosesFocus(tester);
+    await app.settle(tester);
+    await tester.pump(const Duration(seconds: 1));
+    expect(app.location.path, '/app/todos/$id');
 
     await altW(tester, app);
     expect(app.location.path, '/app/todos');

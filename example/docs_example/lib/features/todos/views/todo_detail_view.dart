@@ -194,6 +194,10 @@ class _TodoPage extends StatelessWidget {
               AppListRow(
                 leading: Checkbox(
                   value: todo.completed,
+                  // Its name to a screen reader, which read it as an empty
+                  // checkbox (QA 2026-09-28 F7): checked or not says the
+                  // rest.
+                  semanticLabel: 'Done',
                   onChanged: (_) =>
                       unawaited(context.read<TodoCubit>().toggle(todo)),
                 ),

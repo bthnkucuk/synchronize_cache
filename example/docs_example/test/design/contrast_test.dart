@@ -36,6 +36,22 @@ void main() {
         }
       });
 
+      // QA 2026-09-28 F12: a sticker's content is printed in the sticker's
+      // print — the light theme's inks — in both themes.
+      test("a sticker card's text reads on the armed card's fill: its ink, "
+          'its muted ink and the negative text of the sticker print', () {
+        final print = AppTheme.onSticker.extension<AppColors>()!;
+        final fill = c.fill(AppTone.accent);
+        _atLeast(_text, print.ink, fill, 'ink on the accent sticker');
+        _atLeast(_text, print.inkMuted, fill, 'muted ink on it');
+        _atLeast(
+          _text,
+          print.text(AppTone.negative),
+          fill,
+          'negative text on it',
+        );
+      });
+
       test('sticker ink reads on every sticker fill', () {
         for (final tone in AppTone.values) {
           _atLeast(_text, c.stickerInk, c.fill(tone), 'ink on ${tone.name}');

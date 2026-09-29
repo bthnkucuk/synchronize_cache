@@ -357,7 +357,7 @@ class _Actions extends StatelessWidget {
           tooltip: 'Clear the log',
           icon: const Icon(LucideIcons.trash2),
           onPressed: () =>
-              unawaited(DI.coordinator.push(ClearLogsDialogRoute())),
+              unawaited(DI.coordinator.push(ClearLogsDialogRoute.over(route))),
         ),
       ],
     );

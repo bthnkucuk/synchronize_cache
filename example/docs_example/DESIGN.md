@@ -38,7 +38,12 @@ Three rules decide every color:
    (`ink`, `inkMuted`) and are outlined in `ink`.
 2. **Stickers** — the tone fills, `AppColors.fill(tone)` — carry `stickerInk`
    (`#151515`) for their text, icons and outline **in both themes**. A sticker
-   is printed once and looks the same on any page.
+   is printed once and looks the same on any page: a sticker that holds
+   content of its own — a toned `AppCard`, the armed experiment — prints it
+   in the sticker's print, `AppTheme.onSticker` (the paper's inks: sticker
+   ink, muted ink 5.5:1 and the negative text 4.6:1 on the accent fill), so
+   text that names a style of the theme is never the dark page's near-white
+   ink on yellow.
 3. **Hard shadows** are `shadow`. A pastel fill never stands on the page
    without an ink outline: it is too close to the paper to be seen alone
    (lime on paper is 1.2:1).
@@ -529,8 +534,10 @@ focus, or a button that opens it — never `PopupMenuButton`, never an overlay
 of a screen's own. The one adaptive rule: **on a tablet or a desktop the menu
 opens next to what it is for; on a phone the same entries open as a sheet
 route** (`AppMenu.onSheet`: every sheet is a route, and the design routes
-nothing). The site's "App" item uses it for the demo's devices; the user pill
-will.
+nothing). The site's "App" item uses it for the demo's devices, the window's
+user pill for its users (`/app/user` on a phone) and the tab strip's "+" for
+what can be made (`/app/new` on a phone). The menu itself has no URL: what
+its items open — a sheet, a dialog — are routes.
 
 - **The surface**: a sheet with the 2 px ink outline, radius 6 and the deep
   hard shadow (`shadowLg`), 220–320 wide, next to its trigger — at a rail's
@@ -547,8 +554,19 @@ will.
 - **Keyboard** (the WAI-ARIA menu pattern, from `base_menu`, which draws
   nothing itself): opened by the keyboard, the first item has the focus;
   ↑/↓ move, Home/End jump, Enter or Space picks, Esc and Tab close; closing
-  gives the focus back to what had it — the trigger. A screen reader hears a
+  gives the focus back to what had it — the trigger. Esc closes an open menu
+  wherever the focus is, also one a pointer opened. A screen reader hears a
   menu of menu items, and the trigger's long-press action.
+- **A trigger that opens it on a tap** (`AppMenu.builder` — the user pill,
+  the "+"): a tap, Enter or Space opens it (the keys on its first item) and
+  a second tap closes it; a long-press on a touch screen opens it too, so
+  such a trigger's tooltip is for the mouse only
+  (`TooltipTriggerMode.manual`). It says itself what it is — one node, a
+  button — and the menu adds no action of its own to it.
+- **The order of a section's own**: a menu of what can be made puts the kind
+  of the section on screen first (the "+" on the Notes tab: "New note",
+  "New todo", "New device"), so the keyboard's Enter, Enter makes one; a tap
+  still opens the menu — it never makes something by itself.
 - **Its sheet** (`AppMenuSheetList`): the same entries as the rows of an
   `AppSheetLayout` — `AppListRow`s, the selected one marked, the destructive
   one in the negative ink; a pick closes the sheet, then does what it says.
@@ -565,7 +583,9 @@ will.
   others lie on the strip's wash. Selecting a tab moves nothing.
 - **Closing**: the × shows on hover and on the active tab with a pointer, on
   every closable tab on a touch screen; a middle click and Delete close too,
-  and a screen reader gets a "Close tab" action. Closing the active tab
+  and a screen reader gets a "Close tab" action — and, where the × shows, a
+  button of its own ("Close Todo 42"), since on the web the accessibility
+  tree is what a click lands on. Closing the active tab
   activates its right-hand neighbour, or the left one when it was the last;
   when that one is pinned, the tab it was opened from, if it is still open
   (a todo opened from the search goes back to the search), else its section.
@@ -573,8 +593,8 @@ will.
   asks before it closes, with a dialog route.
 - **Overflow**: the strip scrolls sideways — drag, mouse wheel, keyboard —
   with a fade on each side that has more, and scrolls the active tab into
-  view, clear of the fade, whenever it changes. The actions at its end (`+`,
-  "New todo") never scroll.
+  view, clear of the fade, whenever it changes. The actions at its end (the
+  `+`, a menu of what can be made: "New…") never scroll.
 - **Keyboard**: the strip is one stop in the tab order, the active tab;
   ←/→, Home and End move between the tabs, Enter or Space selects, Delete
   closes. `shortcutHint` puts the chord that closes the active tab in its ×
@@ -599,6 +619,14 @@ will.
 - **`AppWindowBottomBar`**: the same items on a phone, in a row under the
   body over a 2 px ink rule — at most five; the selected icon on the yellow
   sticker, the most urgent count on its corner, the name under it.
+- **A group as one entry** (`AppSidebarSection.barEntry`,
+  `AppWindowBottomBar.ofSections`): a group that would take the bar past
+  five is one entry — its title and an icon of its own — which opens a
+  sheet route listing the group's items (an `AppMenuSheetList`, the one
+  on screen checked). The entry is selected while one of its items is, and
+  carries their counts. The demo's "Look inside" (Lab, Sync log, and a
+  section that joins them later) is one: `/app/inside`. The sidebar and
+  the rail list the items themselves.
 - A screen reader hears an item once: its name, its counts in words ("Todos,
   1 conflict, 3 waiting to be sent"), and whether it is selected.
 
@@ -622,7 +650,8 @@ Every component is in `DesignGallery`; states are listed as they appear.
 - **Cards** (`AppCard`) — a sheet with an outline and a 4 px shadow. States:
   plain; interactive (`onTap`: sinks onto its shadow while pressed, focus
   ring, a button to a screen reader); toned (`tone:` — a sticker, e.g. an
-  armed experiment in `accent`); flat (`raised: false` — outline only, for
+  armed experiment in `accent`, its content in the sticker's print in both
+  themes); flat (`raised: false` — outline only, for
   cards inside cards and dense lists). Material `Card` looks the same through
   the theme.
 - **List rows** (`AppListRow`) — rows lie on the page: no outline, no shadow,
@@ -752,7 +781,10 @@ Every component is in `DesignGallery`; states are listed as they appear.
   pink, types caution, comments muted, meta negative), all ≥ 4.5:1; long lines
   scroll sideways with a scrollbar, nothing wraps; selectable. Unknown
   languages (mermaid, text) show as plain text.
-- **Docs Markdown** (`AppMarkdownStyle`) — `prose` paragraphs; h1
+- **Docs Markdown** (`AppMarkdownStyle`) — `prose` paragraphs, which flow
+  to the column: a line break in the source is CommonMark's soft break, a
+  space (two spaces or a backslash at a line's end make a hard one; code
+  keeps its lines); h1
   `headlineLarge` with an ink rule under it, h2 `headlineSmall` with a hairline
   rule and 24 of space above, h3 `titleLarge`, h4–h6 titles; inline code in
   mono on the wash; links in the link blue, underlined; bullets are small ink
@@ -846,11 +878,19 @@ Every component is in `DesignGallery`; states are listed as they appear.
   tables above; asserted in `test/design/contrast_test.dart`). Color is never
   the only signal: every state also has an icon and words.
 - **Focus**: every control shows a 3 px focus-blue ring (`AppColors.focus`) —
-  buttons, chips, cards, rows, the pill. Nothing removes it. The palette
-  keeps the focus while it is open (Tab and Shift+Tab go round inside it,
-  Esc closes it wherever the focus is); a sheet, a dialog or the palette
-  that closes gives the focus back to what opened it (`AppFocusReturn`), so
-  the keys — ⌘K, Alt+W — work at once, with no click first.
+  buttons, chips, cards, rows, the pill. Nothing removes it. **A route over
+  the page keeps the keyboard while it is on top** — every sheet, dialog and
+  the palette (`AppRouteFocusTrap`, built into `AppSheetRoute`, the dialog
+  route and `AppPaletteRoute`): the focus is in it from its first frame,
+  whether a tap pushed it or a link or a refresh brought it; Tab and
+  Shift+Tab go round inside it (a closed loop — on the web a route would
+  otherwise let the browser walk the page under the barrier); Esc closes it
+  wherever the focus is in it (a dialog that is not dismissible waits for
+  its answer); the page beneath never takes the focus back while it is
+  there. Once it closes it gives the focus back to what opened it
+  (`AppFocusReturn`), so the keys — ⌘K, Alt+W — work at once, with no click
+  first; and a page whose focus is lost altogether (the browser's focus left
+  it) still answers the site's keys (`LostFocusKeys` in the app).
 - **Targets**: 44 px minimum for everything tappable (`AppTokens.minTarget`;
   Material's padded tap target makes buttons 48). Small visuals like chips keep
   their size and take a 44 px hit area.

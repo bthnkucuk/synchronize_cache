@@ -6,6 +6,7 @@ import 'package:docs_example/config/router/sticky_query.dart';
 import 'package:docs_example/config/router/tabs_path.dart';
 import 'package:docs_example/core/device.dart';
 import 'package:docs_example/core/message/message.dart';
+import 'package:docs_example/core/message/message_sink.dart';
 import 'package:docs_example/features/demo/cubit/demo_drafts.dart';
 import 'package:docs_example/features/demo/cubit/demo_window_cubit.dart';
 import 'package:flutter/foundation.dart';
@@ -59,6 +60,11 @@ final class DemoWindow {
   /// is closed.
   final messages = DemoMessages();
 
+  /// Whether a conflict of this window's device waits for an answer — asked
+  /// only in the window the reader is in; the switcher marks a window out
+  /// of sight that waits ("Needs you"), as its own pill does.
+  final needsYou = ValueNotifier<bool>(false);
+
   /// The device's id: `A`, `B`…
   String get id => device.id;
 
@@ -74,6 +80,7 @@ final class DemoWindow {
     await chrome.close();
     await drafts.close();
     await messages.close();
+    needsYou.dispose();
     if (!paths) return;
     stack.dispose();
     tabs.dispose();
@@ -253,6 +260,7 @@ final class DemoWindows extends ChangeNotifier {
     final open = byId(device.id);
     if (open != null) return open;
     if (full) return null;
+    _closedIds.remove(device.id);
     final window = DemoWindow._(
       device: device,
       page: device == page,
@@ -305,15 +313,38 @@ final class DemoWindows extends ChangeNotifier {
   /// `device=` one focused: what a link, a refresh or the browser's back
   /// brings. A URL that names no device names the page's own. A URL never
   /// closes a window, and never opens more than [max].
+  ///
+  /// A device whose window was closed on this page comes back when the
+  /// browser goes back to an entry that had it — an undo of the close —
+  /// and says so ([WindowReopenedMessage]): it used to come back without a
+  /// word (multi-window review 2026-09-29). Closing it by the URL
+  /// instead would drop its tabs and drafts on a back.
   void follow(Uri uri) {
     final query = uri.queryParameters;
     final named = Device.tryParse(query['device']) ?? page;
-    final window = open(named);
+    final reopened = <Device>[];
+    DemoWindow? openNamed(Device device) {
+      final wasClosed =
+          byId(device.id) == null && _closedIds.contains(device.id);
+      final window = open(device);
+      if (window != null && wasClosed) {
+        _closedIds.remove(device.id);
+        reopened.add(device);
+      }
+      return window;
+    }
+
+    final window = openNamed(named);
     for (final raw in (query['devices'] ?? '').split(',')) {
-      if (Device.tryParse(raw) case final other?) open(other);
+      if (Device.tryParse(raw) case final other?) openNamed(other);
     }
     if (window != null) _focus(window);
+    if (reopened.isNotEmpty) WindowReopenedMessage(reopened).send();
   }
+
+  /// The devices whose window was closed on this page, and not opened
+  /// again since.
+  final Set<String> _closedIds = {};
 
   /// Makes [window] the one the reader is in — a tap on it, the keyboard
   /// in it: the address bar says its route from now on, in place of the
@@ -347,6 +378,7 @@ final class DemoWindows extends ChangeNotifier {
     if (!window.isOpen || _windows.length < 2) return false;
     await _coordinator.runNavigationTransaction(() {
       final index = _windows.indexOf(window);
+      _closedIds.add(window.id);
       _windows.remove(window);
       _recent.remove(window);
       _unfollow(window);
@@ -412,4 +444,21 @@ final class DemoWindows extends ChangeNotifier {
     }
     super.dispose();
   }
+}
+
+/// A device whose window was closed came back with the page the browser
+/// went back (or forward) to: it had that window open.
+final class WindowReopenedMessage extends Message with HasToastDetail {
+  new(List<Device> devices)
+    : super(
+        '${devices.map((device) => device.label).join(' and ')} '
+        'opened again',
+        importance: MessageImportance.info,
+        code: 'window-reopened',
+      );
+
+  @override
+  String get detail =>
+      'The page the browser went back to had its window open. Its close '
+      'button closes it again.';
 }

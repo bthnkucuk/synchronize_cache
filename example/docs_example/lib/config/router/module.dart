@@ -113,6 +113,17 @@ enum DemoRouteId implements RouteId {
   /// The devices on the page — the site's "App" item's menu, as a sheet on
   /// a phone.
   devices,
+
+  /// What the tab strip's "+" makes — a todo, a note, a device — as a
+  /// sheet on a phone.
+  newItem,
+
+  /// "Close Device B?" — asked before a window with unsaved edits closes.
+  deviceClose,
+
+  /// The "Look inside" sections — the lab, the sync log — as a sheet: one
+  /// entry of a phone's bottom bar.
+  lookInside,
 }
 
 /// `/logs`, a line of it as a sheet (`/logs/:id`), the confirm that
@@ -351,6 +362,9 @@ final class AppRouteModule extends RouteModule<AppRoute>
           DemoRouteId.layout,
         ),
         (DemoRouteId.devices, '/app/devices', DemoRouteId.layout),
+        (DemoRouteId.newItem, '/app/new', DemoRouteId.layout),
+        (DemoRouteId.deviceClose, '/app/devices/:id/close', DemoRouteId.layout),
+        (DemoRouteId.lookInside, '/app/inside', DemoRouteId.layout),
       ])
         RouteManifestRoute<RouteId>(id: id, path: path, parentId: parent),
     ],
@@ -547,6 +561,14 @@ final class AppRouteModule extends RouteModule<AppRoute>
         (_) => demo_part.CasePreferencesSheetRoute(),
       ),
       _inDemo(DemoRouteId.devices, (_) => demo_part.DevicesSheetRoute()),
+      _inDemo(DemoRouteId.newItem, (_) => demo_part.NewSheetRoute()),
+      _inDemo(DemoRouteId.lookInside, (_) => demo_part.LookInsideSheetRoute()),
+      _inDemo(
+        DemoRouteId.deviceClose,
+        (match) => demo_part.CloseDeviceDialogRoute(
+          deviceId: match.pathParameters['id']!,
+        ),
+      ),
       _inDemo(DemoRouteId.syncLog, (_) => demo_part.SyncLogTab()),
       _inDemo(
         DemoRouteId.syncRun,
@@ -566,7 +588,11 @@ final class AppRouteModule extends RouteModule<AppRoute>
           queries: match.uri.queryParameters,
         ),
       ),
-      _inLogs(LogsRouteId.clear, (_) => logs_part.ClearLogsDialogRoute()),
+      _inLogs(
+        LogsRouteId.clear,
+        (match) =>
+            logs_part.ClearLogsDialogRoute(queries: match.uri.queryParameters),
+      ),
       _inLogs(
         LogsRouteId.filters,
         (match) =>

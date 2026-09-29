@@ -17,16 +17,30 @@ import 'package:flutter/material.dart';
 ///
 /// The dialog empties the log itself once it is closed: its URL can be
 /// opened by a link or a refresh, where nobody waits for the answer.
+///
+/// Its URL carries the log's queries, as every route over the log does: a
+/// refresh on it rebuilds the log as it was filtered under it (QA
+/// 2026-09-28 F5: `/logs/clear` dropped them, and the log under the
+/// dialog came back unfiltered).
 final class ClearLogsDialogRoute extends AppRoute
     with StackedRoute, RouteDialog {
+  new({this.queries = const {}});
+
+  /// Over the log [page]: the page's queries, as its URL says them.
+  factory over(LogsRoute page) => ClearLogsDialogRoute(queries: page.queries);
+
+  /// The log's queries under the dialog — not its identity, as a line's
+  /// sheet's are not.
+  final Map<String, String> queries;
+
   @override
   String get dialogName => 'ClearLogsDialog';
 
   @override
-  AppRoute get parent => LogsRoute();
+  AppRoute get parent => LogsRoute(queries: queries);
 
   @override
-  Uri toUri() => appLocation(LogsRouteId.clear);
+  Uri toUri() => appLocation(LogsRouteId.clear, query: queries);
 
   /// Closes the dialog with `true`, then empties the log.
   Future<void> confirm(AppCoordinator coordinator) async {

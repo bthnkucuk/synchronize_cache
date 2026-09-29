@@ -134,11 +134,52 @@ final class AppCoordinator extends BaseCoordinator<AppRoute> with AppDevtools {
   DefaultTransitionStrategy get transitionStrategy =>
       DefaultTransitionStrategy.none;
 
+  /// zenrouter's, but for a report made before the first page is shown
+  /// ([AppRouteInformationProvider]).
+  @override
+  RouteInformationProvider get routeInformationProvider =>
+      _routeInformationProvider;
+  late final _routeInformationProvider = AppRouteInformationProvider(
+    coordinator: this,
+  );
+
   /// The demo's windows stop following the router, then the router goes —
   /// with every window's paths, which it lists.
   @override
   void dispose() {
     module.windows.dispose();
     super.dispose();
+  }
+}
+
+/// zenrouter's route information provider — the address bar and the
+/// browser's history — which does not report a page that is not there yet.
+///
+/// The router reports the coordinator's URL after each of its
+/// notifications, and the coordinator notifies while it starts, before the
+/// first page — the one the browser's URL names — is on screen. Its URL is
+/// `/` then, which is no page, and Flutter pushed it as a history entry of
+/// its own, since it differs from the address bar's: every load — a link,
+/// a typed URL, a refresh — added one entry, the page's own replaced it a
+/// moment later, and the first Back stayed on the page (QA 2026-09-28 F3).
+/// A report made while nothing is on screen is dropped; the first page's —
+/// a traverse to the URL the browser has already — takes the load's entry.
+final class AppRouteInformationProvider
+    extends CoordinatorRouteInformationProvider {
+  new({required super.coordinator});
+
+  /// Whether a page is on screen: the coordinator has committed a
+  /// navigation, or has a route on its root stack.
+  bool get _showsAPage =>
+      coordinator.lastNavigationCommit != null ||
+      coordinator.root.stack.isNotEmpty;
+
+  @override
+  void routerReportsNewRouteInformation(
+    RouteInformation routeInformation, {
+    RouteInformationReportingType type = RouteInformationReportingType.none,
+  }) {
+    if (!_showsAPage) return;
+    super.routerReportsNewRouteInformation(routeInformation, type: type);
   }
 }

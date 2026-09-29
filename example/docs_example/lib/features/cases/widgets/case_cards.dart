@@ -403,10 +403,14 @@ Widget? runnableCase(BuildContext context, SyncCase sync, Session session) {
       sync: sync,
       session: session,
       value: line(
-        'The engine pulls at most 500 rows a page (SyncConfig.pageSize): '
-        '${counted(CasesCubit.manyRows, 'tag')} are three pages. For P2, arm '
-        'the cut first: the first Get changes stops after a page, and the '
-        'second goes on from its cursor.',
+        'The demo pulls ${CasesCubit.pageSize} rows a page '
+        '(SyncConfig.pageSize — the engine\'s default is 500; the demo\'s '
+        'is small so that its rows show the pages): '
+        '${counted(CasesCubit.manyRows, 'tag')} are '
+        '${CasesCubit.manyRows ~/ CasesCubit.pageSize} pages. For P2, arm '
+        'the cut first: it fails the tags\' pull after its first page — as '
+        'often as the transport tries — so the first Get changes fails '
+        'after one page, and the second goes on from its cursor.',
       ),
       controls: [
         caseButton(

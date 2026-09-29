@@ -34,46 +34,51 @@ final class ExperimentCard extends StatelessWidget {
   final bool armed;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => AppCard(
+    tone: armed ? AppTone.accent : null,
+    // The styles are read inside the card: armed, it is a sticker, printed
+    // in the sticker's print in both themes — styles read outside it carry
+    // the dark page's near-white ink onto the yellow (QA 2026-09-28 F12).
+    child: Builder(builder: _content),
+  );
+
+  Widget _content(BuildContext context) {
     final theme = Theme.of(context);
     final colors = AppColors.of(context);
-    return AppCard(
-      tone: armed ? AppTone.accent : null,
-      child: Column(
-        crossAxisAlignment: .start,
-        children: [
-          Row(
-            children: [
-              AppStamp(number.toString().padLeft(2, '0')),
+    return Column(
+      crossAxisAlignment: .start,
+      children: [
+        Row(
+          children: [
+            AppStamp(number.toString().padLeft(2, '0')),
+            const SizedBox(width: AppTokens.spaceSm),
+            Expanded(child: Text(title, style: theme.textTheme.titleMedium)),
+            if (armed) ...[
               const SizedBox(width: AppTokens.spaceSm),
-              Expanded(child: Text(title, style: theme.textTheme.titleMedium)),
-              if (armed) ...[
-                const SizedBox(width: AppTokens.spaceSm),
-                const AppStamp(
-                  'Armed',
-                  tone: AppTone.negative,
-                  icon: LucideIcons.zap,
-                ),
-              ],
+              const AppStamp(
+                'Armed',
+                tone: AppTone.negative,
+                icon: LucideIcons.zap,
+              ),
             ],
-          ),
-          const SizedBox(height: AppTokens.spaceSmPlus),
-          _Line(label: 'Do this', text: doThis, icon: LucideIcons.pointer),
-          _Line(
-            label: 'You should see',
-            text: youShouldSee,
-            icon: LucideIcons.eye,
-          ),
-          _Line(
-            label: 'What must not happen',
-            text: mustNotHappen,
-            icon: LucideIcons.ban,
-            color: colors.text(AppTone.negative),
-          ),
-          const SizedBox(height: AppTokens.spaceSm),
-          control,
-        ],
-      ),
+          ],
+        ),
+        const SizedBox(height: AppTokens.spaceSmPlus),
+        _Line(label: 'Do this', text: doThis, icon: LucideIcons.pointer),
+        _Line(
+          label: 'You should see',
+          text: youShouldSee,
+          icon: LucideIcons.eye,
+        ),
+        _Line(
+          label: 'What must not happen',
+          text: mustNotHappen,
+          icon: LucideIcons.ban,
+          color: colors.text(AppTone.negative),
+        ),
+        const SizedBox(height: AppTokens.spaceSm),
+        control,
+      ],
     );
   }
 }

@@ -386,6 +386,7 @@ class _TitleBar extends StatelessWidget {
           // The name lets a double click through to the bar.
           child: IgnorePointer(
             child: Semantics(
+              container: true,
               header: true,
               child: Text(
                 title,

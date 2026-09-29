@@ -162,7 +162,8 @@ final class FakeBackend {
       }
     }
     if (segments.length == 1 && request.method == 'GET') {
-      if (_useUp(caller, 'fail_lists', lists: true) case final status?) {
+      if (_useUp(caller, 'fail_lists', lists: true, kind: kind)
+          case final status?) {
         return _json({'error': 'simulated $status'}, status);
       }
     }
@@ -285,6 +286,7 @@ final class FakeBackend {
             'status': body['status'] ?? 503,
             'requests': body['requests'] ?? 1,
             'after': body['after'] ?? 0,
+            if (body['kind'] != null) 'kind': body['kind'],
           };
         }
         return _json({'message': 'armed'});
@@ -383,16 +385,20 @@ final class FakeBackend {
   /// Uses up one request of [caller]'s [hook], when it is armed — for
   /// [id], if the hook names a record; of [target], if it names one — and
   /// returns its status. With [lists], the hook's `after` lists go through
-  /// first (`fail_lists`).
+  /// first (`fail_lists`) — of [kind] only, when the hook names one, as
+  /// the backend counts them.
   int? _useUp(
     String caller,
     String hook, {
     String? id,
     String? target,
     bool lists = false,
+    String? kind,
   }) {
     if (lists) {
       final slot = armed[caller]?[hook];
+      final only = slot?['kind'];
+      if (only != null && only != kind) return null;
       final after = slot?['after'] as int? ?? 0;
       if (slot != null && after > 0) {
         slot['after'] = after - 1;

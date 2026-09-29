@@ -94,6 +94,150 @@ void main() {
     expect(pulled, unorderedEquals(['todos', 'notes']));
   });
 
+  // QA 2026-09-28 F4: a token the backend does not know any more was
+  // retried for ever, with backoff and silently — 23 refusals in 11 minutes.
+  group('a refused sign-in (4401)', () {
+    late String current;
+    late List<String?> rejected;
+    late List<FakeFeedChannel> sockets;
+    late List<Uri> addresses;
+    late LiveUpdates feed;
+
+    setUp(() {
+      current = 'stale';
+      rejected = [];
+      sockets = [];
+      addresses = [];
+      feed = LiveUpdates(
+        backendUrl: Uri.parse('http://localhost:8080'),
+        kinds: const {'todos'},
+        onChanged: (kind) async => pulled.add(kind),
+        log: log,
+        token: () async => current,
+        renewToken: (was) async {
+          rejected.add(was);
+          current = 'fresh';
+          return true;
+        },
+        connect: (url) {
+          addresses.add(url);
+          final socket = FakeFeedChannel();
+          sockets.add(socket);
+          return socket;
+        },
+        debounce: const Duration(milliseconds: 10),
+      );
+    });
+
+    tearDown(() => feed.close());
+
+    Future<void> waitFor(bool Function() done) async {
+      for (var i = 0; i < 100 && !done(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(done(), isTrue);
+    }
+
+    test('signs in again and reconnects at once with the new token — well '
+        'before the listener\'s backoff — and the status says why', () async {
+      await feed.setEnabled(enabled: true);
+      await waitFor(() => addresses.isNotEmpty);
+      expect(addresses.single.queryParameters['token'], 'stale');
+
+      final clock = Stopwatch()..start();
+      sockets.single.refuse();
+      await waitFor(() => sockets.length == 2);
+      expect(clock.elapsed, lessThan(const Duration(milliseconds: 500)));
+      expect(rejected, ['stale'], reason: 'the token the handshake carried');
+      expect(addresses.last.queryParameters['token'], 'fresh');
+      expect(
+        lines(),
+        contains('Live updates: the sign-in expired — signing in again'),
+      );
+
+      sockets.last.emit(jsonEncode({'type': 'hello', 'clients': 1}));
+      await waitFor(() => feed.value.state == LiveUpdatesState.connected);
+    });
+
+    test('refused again right after: no second renewal — the listener\'s '
+        'backoff tries, and the status says the sign-in expired', () async {
+      await feed.setEnabled(enabled: true);
+      await waitFor(() => addresses.isNotEmpty);
+      sockets.single.refuse();
+      await waitFor(() => sockets.length == 2);
+
+      sockets.last.refuse();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(rejected, hasLength(1));
+      expect(sockets, hasLength(2), reason: 'no reconnection at once');
+      expect(feed.value.state, LiveUpdatesState.refused);
+      expect(feed.value.description, contains('the sign-in expired'));
+    });
+  });
+
+  // QA 2026-09-28 F11: the server sends a change to every app of its
+  // user, the writer's included: each push cost a pull of its own row and a
+  // "Live update — 1 received" told as a change "elsewhere".
+  test("this device's own write coming back wakes nothing; a later version "
+      'of it, or another record, does', () async {
+    await connect();
+    Future<void> frame(String id, String at) async {
+      channel.emit(
+        jsonEncode({'type': 'changed', 'kind': 'todos', 'id': id, 'at': at}),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+    }
+
+    live.noteOwnWrite(
+      'todos',
+      'mine',
+      version: DateTime.parse('2026-09-29T10:00:00.000Z'),
+    );
+    await frame('mine', '2026-09-29T10:00:00.000Z');
+    expect(pulled, isEmpty, reason: 'its own write');
+    expect(
+      lines(),
+      contains("Woken by this device's own change of todos: nothing to pull"),
+    );
+
+    await frame('mine', '2026-09-29T10:00:05.000Z');
+    expect(pulled, ['todos'], reason: 'changed elsewhere since');
+    pulled.clear();
+
+    await frame('theirs', '2026-09-29T10:00:06.000Z');
+    expect(pulled, ['todos'], reason: 'another record');
+    pulled.clear();
+
+    // A delete is answered with nothing: taken for its own for a moment.
+    live.noteOwnWrite('todos', 'deleted');
+    await frame('deleted', '2026-09-29T10:00:07.000Z');
+    expect(pulled, isEmpty);
+  });
+
+  test('a frame that names this device as the writer wakes nothing', () async {
+    await live.close();
+    live = LiveUpdates(
+      backendUrl: Uri.parse('http://localhost:8080'),
+      kinds: const {'todos', 'notes'},
+      onChanged: (kind) async => pulled.add(kind),
+      log: log,
+      device: 'A',
+      connect: (_) => channel,
+      debounce: const Duration(milliseconds: 10),
+    );
+    await connect();
+    channel.emit(
+      jsonEncode({
+        'type': 'changed',
+        'kind': 'todos',
+        'id': 'todo-1',
+        'device': 'A',
+      }),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(pulled, isEmpty);
+  });
+
   test('a changed frame pulls that kind and logs why', () async {
     await connect();
     channel.emit(
@@ -107,7 +251,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 40));
 
     expect(pulled, ['todos']);
-    expect(lines(), contains('Woken by the server: todos changed elsewhere'));
+    expect(lines(), contains('Woken by the server: todos changed'));
   });
 
   // App review 2026-09-28 #9: the feed pulled the kinds one after the

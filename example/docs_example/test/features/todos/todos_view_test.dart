@@ -235,13 +235,19 @@ void main() {
     await app.close(tester);
   });
 
-  testWidgets('"New todo" — the list\'s button and the strip\'s + — opens '
-      'the new-todo sheet over the window; saved, the todo is on the list', (
-    tester,
-  ) async {
+  testWidgets('"New todo" — the list\'s button and the strip\'s + menu — '
+      'opens the new-todo sheet over the window; saved, the todo is on the '
+      'list', (tester) async {
     final (app, session) = await open(tester);
 
-    await tester.tap(find.byTooltip('New todo'));
+    await tester.tap(find.byTooltip('New…'));
+    await app.settle(tester);
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(AppMenu.surfaceKey),
+        matching: find.text('New todo'),
+      ),
+    );
     await app.settle(tester);
     expect(app.location.path, '/app/todos/new');
     expect(app.coordinator.module.demoPath.stack, [

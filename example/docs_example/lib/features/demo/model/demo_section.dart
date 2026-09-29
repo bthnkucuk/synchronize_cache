@@ -5,12 +5,35 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 /// tools that look inside it.
 enum DemoSectionGroup {
   demo('Demo'),
-  inside('Look inside');
+  inside('Look inside', icon: LucideIcons.telescope);
 
-  const new(this.title);
+  const new(this.title, {this.icon});
 
   /// The group's title over its sections in the sidebar.
   final String title;
+
+  /// On a phone, a group with an icon is one entry of the window's bottom
+  /// bar — its [title] and this icon — which opens a sheet of its sections
+  /// (`/app/inside`): the bar keeps to five entries however many sections
+  /// the group gets. Without one, each of its sections is an entry.
+  final IconData? icon;
+
+  /// What the bottom bar reports when the group's entry is picked.
+  String get id => 'group-$name';
+
+  /// Its sections, in the navigation's order.
+  List<DemoSection> get sections => [
+    for (final section in DemoSection.values)
+      if (section.group == this) section,
+  ];
+
+  /// The group [id] names, or null.
+  static DemoSectionGroup? byId(String id) {
+    for (final group in values) {
+      if (group.id == id) return group;
+    }
+    return null;
+  }
 }
 
 /// A section of the demo: a pinned tab of its window, an entry of its

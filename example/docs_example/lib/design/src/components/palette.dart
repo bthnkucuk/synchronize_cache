@@ -4,6 +4,7 @@ import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/components/masthead_action.dart';
 import 'package:docs_example/design/src/components/pending.dart';
 import 'package:docs_example/design/src/focus_return.dart';
+import 'package:docs_example/design/src/focus_trap.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/over_page.dart';
 import 'package:docs_example/design/src/tokens.dart';
@@ -468,7 +469,7 @@ class AppPalettePage<T> extends Page<T> {
 /// does not move while it comes and goes.
 ///
 /// It is modal for the keyboard too: the focus stays in the palette while
-/// it is open ([_PaletteFocusTrap]) — Tab and Shift+Tab go round inside it,
+/// it is open ([AppRouteFocusTrap]) — Tab and Shift+Tab go round inside it,
 /// and Esc, wherever the focus is in it, reaches the route — and once it
 /// has closed, the focus is back where it was when it opened
 /// ([AppFocusReturn]); while it closes, a toast waits ([AppOverPage]).
@@ -524,8 +525,9 @@ class AppPaletteRoute<T> extends PageRoute<T>
     BuildContext context,
     Animation<double> animation,
     Animation<double> secondaryAnimation,
-  ) => _PaletteFocusTrap(
+  ) => AppRouteFocusTrap(
     route: this,
+    debugLabel: 'AppPalette',
     child: _PalettePlace(
       child: switch (settings) {
         final AppPalettePage<T> page => page.child,
@@ -557,63 +559,4 @@ class AppPaletteRoute<T> extends PageRoute<T>
       ),
     );
   }
-}
-
-/// Keeps the keyboard's focus in a palette while its route is the one on
-/// top.
-///
-/// The palette sits in a focus scope of its own, a closed loop: Tab and
-/// Shift+Tab go round inside it and never reach the page beneath. And when
-/// something beneath takes the focus anyway — Flutter hands a navigator's
-/// enclosing scope the focus a moment after a route is added to it, so a
-/// section of the site that adds a page while the palette covers it pulls
-/// the focus under the scrim, where Esc no longer reaches the palette — the
-/// palette takes it back. Focus outside the palette's navigator (the
-/// browser's own, a debug overlay) is left alone, and so is the focus
-/// while the palette is on its way out.
-class _PaletteFocusTrap extends StatefulWidget {
-  const new({required this.route, required this.child});
-
-  final ModalRoute<Object?> route;
-  final Widget child;
-
-  @override
-  State<_PaletteFocusTrap> createState() => _PaletteFocusTrapState();
-}
-
-class _PaletteFocusTrapState extends State<_PaletteFocusTrap> {
-  final _scope = FocusScopeNode(debugLabel: 'AppPalette');
-
-  @override
-  void initState() {
-    super.initState();
-    FocusManager.instance.addListener(_keepFocus);
-  }
-
-  void _keepFocus() {
-    final route = widget.route;
-    if (!route.isCurrent || !route.isActive) return;
-    final status = route.animation?.status;
-    if (status == AnimationStatus.reverse ||
-        status == AnimationStatus.dismissed) {
-      return;
-    }
-    final focus = FocusManager.instance.primaryFocus;
-    final beneath = route.navigator?.focusNode;
-    if (focus == null || beneath == null) return;
-    if (focus == _scope || focus.ancestors.contains(_scope)) return;
-    if (!focus.ancestors.contains(beneath)) return;
-    _scope.requestFocus();
-  }
-
-  @override
-  void dispose() {
-    FocusManager.instance.removeListener(_keepFocus);
-    _scope.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) =>
-      FocusScope(node: _scope, child: widget.child);
 }

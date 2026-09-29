@@ -31,7 +31,11 @@ final class DocsToc extends StatelessWidget {
         child: Column(
           crossAxisAlignment: .stretch,
           children: [
+            // A heading node of its own: without `container` its flags went
+            // up to the node around the docs page, and a screen reader's
+            // heading "ON THIS PAGE" held the whole page (QA 2026-09-28 F2).
             Semantics(
+              container: true,
               header: true,
               headingLevel: 2,
               child: Text(

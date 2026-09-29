@@ -150,4 +150,48 @@ void main() {
 
     await app.close(tester);
   });
+
+  testWidgets('the confirm reads her outbox first and names what would be '
+      'lost — "1 new todo, 1 edited todo" — and follows it: once they are '
+      'sent, everything reached the server', (tester) async {
+    final app = TestApp(bundle: bundle, signedIn: 'alice');
+    await app.pump(
+      tester,
+      location: '/app/users/alice/forget',
+      seed: (session) async {
+        // Airplane mode: nothing leaves the device.
+        session.sync.network.online = false;
+        final sent = await session.todos.create(title: 'Sent before');
+        // As if it had been sent: none of it waits any more.
+        await session.db.delete(session.db.syncOutbox).go();
+        await session.todos.update(sent, title: 'Edited, never sent');
+        await session.todos.create(title: 'Never sent');
+      },
+    );
+    final lost = find.byKey(const ValueKey('forget-unsent'));
+    expect(lost, findsOneWidget);
+    expect(
+      find.descendant(
+        of: lost,
+        matching: find.textContaining('1 new todo, 1 edited todo.'),
+      ),
+      findsOneWidget,
+    );
+    expect(inDialog(find.textContaining('never sent is lost')), findsNothing);
+
+    // Sent meanwhile — the dialog open — nothing is lost any more.
+    final session = app.session.value.session!;
+    session.sync.network.online = true;
+    await TestApp.drive(tester, session.sync.service.sendNow());
+    await app.settle(tester);
+    expect(lost, findsNothing);
+    expect(
+      inDialog(find.textContaining('Everything changed here reached the')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
 }

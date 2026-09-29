@@ -192,8 +192,23 @@ class _AppMenuState extends State<AppMenu> {
   @override
   void dispose() {
     if (identical(_controller._state, this)) _controller._state = null;
+    HardwareKeyboard.instance.removeHandler(_escape);
     _surfaceFocus.dispose();
     super.dispose();
+  }
+
+  /// While the menu is open, Esc closes it wherever the keyboard's focus is
+  /// — also when a pointer opened it, and the focus stayed on the page.
+  void _opened() => HardwareKeyboard.instance.addHandler(_escape);
+
+  bool _escape(KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.escape ||
+        !_menu.isOpen) {
+      return false;
+    }
+    _menu.close();
+    return true;
   }
 
   void _open({Rect? at, bool focusFirst = false, FocusNode? returnFocus}) {
@@ -248,6 +263,7 @@ class _AppMenuState extends State<AppMenu> {
   /// when it was in the menu, or nowhere; a click on something else keeps
   /// it there.
   void _closed() {
+    HardwareKeyboard.instance.removeHandler(_escape);
     final back = _returnFocus;
     _returnFocus = null;
     if (back == null) return;
@@ -301,6 +317,10 @@ class _AppMenuState extends State<AppMenu> {
         },
         child: GestureDetector(
           behavior: HitTestBehavior.translucent,
+          // A trigger the menu builds opens it on a tap, and says so
+          // itself: a long-press action beside its tap would only make a
+          // screen reader's node of it a node of its row.
+          excludeFromSemantics: widget.builder != null,
           onSecondaryTapUp: (_) => _open(),
           onLongPress: () => _open(),
           child: content,
@@ -310,6 +330,7 @@ class _AppMenuState extends State<AppMenu> {
 
     return BaseMenu(
       controller: _menu,
+      onOpen: _opened,
       onClose: _closed,
       semanticProperties: SemanticsProperties(
         scopesRoute: true,

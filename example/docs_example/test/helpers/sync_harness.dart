@@ -7,6 +7,8 @@ import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
 import 'package:docs_example/features/sync/cubit/network_switch.dart';
 import 'package:docs_example/features/sync/cubit/sync_log.dart';
 import 'package:docs_example/features/sync/cubit/sync_service.dart';
+import 'package:docs_example/features/sync/data/session_sync.dart';
+import 'package:docs_example/features/sync/data/sync_leadership.dart';
 import 'package:docs_example/features/sync/data/sync_settings.dart';
 import 'package:docs_example/features/sync_log/cubit/sync_run_log.dart';
 import 'package:docs_example/features/sync_log/data/sync_run_store.dart';
@@ -50,6 +52,7 @@ final class TestSync {
     WebSocketChannel Function(Uri url)? connectLiveFeed,
     this.device,
     DateTime Function()? clock,
+    SyncLeadership? leadership,
   }) {
     conflicts = ConflictHandler(log: log);
     final device = this.device;
@@ -65,7 +68,10 @@ final class TestSync {
           'notes': rowReaderOf(db, noteSyncTable(db)),
           ...caseRowReaders(db),
         }),
-        onFact: runs!.recordWire,
+        onFact: (fact) {
+          runs!.recordWire(fact);
+          SessionSync.tellFeed(fact, sync.live);
+        },
       );
     }
     sync = SyncService(
@@ -85,9 +91,11 @@ final class TestSync {
       requestTimeout: const Duration(seconds: 2),
       extraTables: device == null ? const [] : caseSyncTables(db),
       extraConflictConfigs: device == null ? const {} : caseConflictConfigs,
+      leadership: leadership,
     );
     runs
       ?..follow(sync.events)
+      ..followCalls(sync.calls)
       ..followLines(log);
   }
 

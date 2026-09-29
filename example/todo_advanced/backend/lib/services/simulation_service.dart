@@ -262,22 +262,34 @@ class SimulationService {
   /// Lets [user]'s next [after] list requests through, then fails the next
   /// [count] with [status]: a connection that drops in the middle of a long
   /// download.
+  ///
+  /// With [kind] only the list requests of that kind count and fail — a
+  /// sync pulls every kind at once, and the cut must land on the kind's own
+  /// next page, not on whichever request happens to come second. A [count]
+  /// at least the client's attempts per request (its transport retries a
+  /// `503` by itself) fails the pull instead of being retried away.
   void failListsAfter({
     required String user,
     required int after,
     int count = 1,
     int status = 503,
+    String? kind,
   }) {
     _of(user)
       ..listsBeforeFailing = after
       ..failingLists = count
-      ..listFailureStatus = status;
+      ..listFailureStatus = status
+      ..failingListKind = kind;
   }
 
-  /// The status [user]'s current list request must fail with, or `null`.
-  int? takeListFailure({required String user}) {
+  /// The status [user]'s current list request of [kind] must fail with, or
+  /// `null`. A request of another kind than the armed one is let through
+  /// and not counted.
+  int? takeListFailure({required String user, String? kind}) {
     final armed = _armed[user];
     if (armed == null || armed.failingLists <= 0) return null;
+    final only = armed.failingListKind;
+    if (only != null && only != kind) return null;
     if (armed.listsBeforeFailing > 0) {
       armed.listsBeforeFailing--;
       return null;
@@ -555,6 +567,7 @@ final class _Armed {
   int failingLists = 0;
   int listsBeforeFailing = 0;
   int listFailureStatus = 503;
+  String? failingListKind;
 
   /// The armed slots, each under the name of its hook and in the shape of
   /// the body that arms it — so what was posted is what comes back, minus
@@ -587,6 +600,7 @@ final class _Armed {
         'after': listsBeforeFailing,
         'requests': failingLists,
         'status': listFailureStatus,
+        'kind': ?failingListKind,
       },
     if (failingAttachments > 0)
       'fail_attachments': {

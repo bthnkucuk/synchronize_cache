@@ -21,6 +21,17 @@ final class FakeFeedChannel implements WebSocketChannel {
   /// Drops the connection from the server's side.
   void drop() => _incoming.close();
 
+  /// Closes the connection from the server's side with [code]: `4401`, the
+  /// backend's "Sign in first" — a token it does not know.
+  void refuse({int code = 4401, String reason = 'Sign in first'}) {
+    _closeCode = code;
+    _closeReason = reason;
+    unawaited(_incoming.close());
+  }
+
+  int? _closeCode;
+  String? _closeReason;
+
   @override
   Stream<dynamic> get stream => _incoming.stream;
 
@@ -31,10 +42,10 @@ final class FakeFeedChannel implements WebSocketChannel {
   Future<void> get ready => Future.value();
 
   @override
-  int? get closeCode => null;
+  int? get closeCode => _closeCode;
 
   @override
-  String? get closeReason => null;
+  String? get closeReason => _closeReason;
 
   @override
   String? get protocol => null;

@@ -109,6 +109,7 @@ export 'src/components/window_row.dart'
         AppWindowSwitcher,
         AppWindowSwitcherItem;
 export 'src/dialog.dart' show AppDialog, AppDialogPage;
+export 'src/focus_trap.dart' show AppRouteFocusTrap;
 export 'src/hard_shadow.dart'
     show AppDecorations, AppHardShadowBorder, AppHardShadowInputBorder;
 export 'src/navigation.dart'
