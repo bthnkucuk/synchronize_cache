@@ -7,7 +7,6 @@ import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
 import 'package:docs_example/features/sync/cubit/network_switch.dart';
 import 'package:docs_example/features/sync/cubit/sync_log.dart';
 import 'package:docs_example/features/sync/cubit/sync_service.dart';
-import 'package:docs_example/features/sync/data/session_sync.dart';
 import 'package:docs_example/features/sync/data/sync_leadership.dart';
 import 'package:docs_example/features/sync/data/sync_settings.dart';
 import 'package:docs_example/features/sync_log/cubit/sync_run_log.dart';
@@ -68,10 +67,7 @@ final class TestSync {
           'notes': rowReaderOf(db, noteSyncTable(db)),
           ...caseRowReaders(db),
         }),
-        onFact: (fact) {
-          runs!.recordWire(fact);
-          SessionSync.tellFeed(fact, sync.live);
-        },
+        onFact: (fact) => runs!.recordWire(fact),
       );
     }
     sync = SyncService(
@@ -86,6 +82,7 @@ final class TestSync {
       network: network,
       settings: settings ? SyncSettings(db) : null,
       userId: userId,
+      device: device,
       liveUpdates: connectLiveFeed != null,
       connectLiveFeed: connectLiveFeed,
       requestTimeout: const Duration(seconds: 2),

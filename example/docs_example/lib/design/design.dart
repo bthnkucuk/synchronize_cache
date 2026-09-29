@@ -122,6 +122,7 @@ export 'src/navigation.dart'
         AppMasthead,
         AppNavRail;
 export 'src/over_page.dart' show AppOverPage;
+export 'src/page_focus.dart' show AppPageFocus;
 export 'src/scroll_behavior.dart' show AppScrollBehavior;
 export 'src/sheet.dart'
     show AppSheet, AppSheetLayout, AppSheetPage, AppSheetRoute, AppSheetSurface;

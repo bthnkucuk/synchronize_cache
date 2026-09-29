@@ -1,3 +1,6 @@
+import 'dart:ui' show ViewFocusEvent, ViewFocusState;
+
+import 'package:docs_example/design/src/page_focus.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
@@ -23,6 +26,19 @@ import 'package:flutter/widgets.dart';
 ///   back. Focus outside the route's navigator — the site's masthead, the
 ///   palette over everything, the browser's own — is left alone after the
 ///   opening, and so is the focus while the route is on its way out.
+/// - **Lost inside the page, it comes back** (QA round 3, N13, N19). With
+///   the accessibility tree on, a click focuses the element under the
+///   pointer; when that element goes — the page's Edit button, covered by
+///   the sheet it opened — the browser puts its focus on the page's body,
+///   the Flutter view loses it, and Flutter parks its own on the root
+///   scope, where no key is heard: Esc did nothing, typing went nowhere.
+///   While the route is on top and the page still has the browser's focus
+///   ([AppPageFocus]), a focus that is nowhere comes back to the node in the
+///   route that had it last, else to the route. Getting it makes the view
+///   ask the browser for the focus; when the browser gives it, the view
+///   hands it to the first node of the page, and the route takes it back
+///   once more. A focus the reader took elsewhere — the address bar,
+///   another window — stays there.
 ///
 /// Where the focus goes once the route is gone is [AppFocusReturn]'s.
 class AppRouteFocusTrap extends StatefulWidget {
@@ -42,7 +58,8 @@ class AppRouteFocusTrap extends StatefulWidget {
   State<AppRouteFocusTrap> createState() => _AppRouteFocusTrapState();
 }
 
-class _AppRouteFocusTrapState extends State<AppRouteFocusTrap> {
+class _AppRouteFocusTrapState extends State<AppRouteFocusTrap>
+    with WidgetsBindingObserver {
   late final FocusScopeNode _scope = FocusScopeNode(
     debugLabel: widget.debugLabel ?? 'AppRouteFocusTrap',
     // The default of a scope, and said so: Tab never leaves the route.
@@ -53,10 +70,19 @@ class _AppRouteFocusTrapState extends State<AppRouteFocusTrap> {
   /// Whether the route has taken the focus since it opened.
   bool _opened = false;
 
+  /// The node in the route that had the focus last.
+  FocusNode? _last;
+
+  /// Whether the route took the focus back from nowhere, and the view has
+  /// not been focused again since: the view's own handler then gives the
+  /// first node of the page the focus, and the route takes it back.
+  bool _tookBack = false;
+
   @override
   void initState() {
     super.initState();
     FocusManager.instance.addListener(_keepFocus);
+    WidgetsBinding.instance.addObserver(this);
     SchedulerBinding.instance.addPostFrameCallback((_) => _open());
   }
 
@@ -88,21 +114,63 @@ class _AppRouteFocusTrapState extends State<AppRouteFocusTrap> {
   }
 
   /// The focus went beneath the route, in its own navigator — the page it
-  /// covers took it, or the route's own scope around this one: it comes
-  /// back.
+  /// covers took it, or the route's own scope around this one — or
+  /// nowhere, while the page kept the browser's focus: it comes back.
   void _keepFocus() {
-    if (!_opened || !_onTop || _hasFocus) return;
+    if (!_opened || !_onTop) return;
     final focus = FocusManager.instance.primaryFocus;
+    if (_hasFocus) {
+      if (focus != _scope) _last = focus;
+      return;
+    }
+    if (_nowhere(focus)) {
+      if (!AppPageFocus.has) return;
+      _tookBack = true;
+      _takeBack();
+      return;
+    }
     final beneath = widget.route.navigator?.focusNode;
     if (focus == null || beneath == null) return;
-    if (focus == beneath || focus.ancestors.contains(beneath)) {
+    if (focus == beneath || focus.ancestors.contains(beneath)) _takeBack();
+  }
+
+  /// Whether [focus] is where no key is heard on its way to the route: no
+  /// node, the root scope, or a scope the route is in — the view's, the
+  /// navigator's — parked on.
+  bool _nowhere(FocusNode? focus) =>
+      focus == null ||
+      focus == FocusManager.instance.rootScope ||
+      (focus is FocusScopeNode && _scope.ancestors.contains(focus));
+
+  /// Gives the focus to the node in the route that had it last, or to the
+  /// route.
+  void _takeBack() {
+    final last = _last;
+    if (last != null &&
+        last.context != null &&
+        last.canRequestFocus &&
+        last.ancestors.contains(_scope)) {
+      last.requestFocus();
+    } else {
       _scope.requestFocus();
     }
+  }
+
+  /// The view has the browser's focus again, and its own handler — called
+  /// before this one — gave it to the first node of the page: after the
+  /// route took the focus back from nowhere, it takes it once more.
+  @override
+  void didChangeViewFocus(ViewFocusEvent event) {
+    if (event.state != ViewFocusState.focused || !_tookBack) return;
+    _tookBack = false;
+    if (!_opened || !_onTop) return;
+    _takeBack();
   }
 
   @override
   void dispose() {
     FocusManager.instance.removeListener(_keepFocus);
+    WidgetsBinding.instance.removeObserver(this);
     _scope.dispose();
     super.dispose();
   }

@@ -1,3 +1,4 @@
+import 'package:docs_example/database/connection.dart';
 import 'package:docs_example/database/database.drift.dart';
 import 'package:docs_example/database/database.steps.dart';
 import 'package:docs_example/database/tables/app_settings.dart';
@@ -7,9 +8,7 @@ import 'package:docs_example/database/tables/notes.dart';
 import 'package:docs_example/database/tables/search_lab.dart';
 import 'package:docs_example/database/tables/sync_log.dart';
 import 'package:docs_example/database/tables/todos.dart';
-import 'package:docs_example/database/web_options.dart';
 import 'package:drift/drift.dart';
-import 'package:drift_flutter/drift_flutter.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:search_engine/search_engine.dart';
 
@@ -82,7 +81,7 @@ class AppDatabase extends $AppDatabase
     required String name,
     QueryInterceptor? interceptor,
   }) {
-    final connection = driftDatabase(name: name, web: webDatabaseOptions);
+    final connection = openDatabaseConnection(name);
     return AppDatabase(
       interceptor == null ? connection : connection.interceptWith(interceptor),
     );

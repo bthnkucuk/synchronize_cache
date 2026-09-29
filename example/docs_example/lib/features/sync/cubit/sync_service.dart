@@ -18,6 +18,7 @@ import 'package:docs_example/features/sync/failures/sync_message.dart';
 import 'package:docs_example/features/sync/model/auto_sync.dart';
 import 'package:docs_example/features/sync/model/failure_reason.dart';
 import 'package:docs_example/features/sync/model/last_sync.dart';
+import 'package:docs_example/features/sync/model/lead_news.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter/foundation.dart' show immutable, listEquals;
 import 'package:http/http.dart' as http;
@@ -59,6 +60,7 @@ final class SyncServiceState {
     this.message,
     this.running = const [],
     this.follower = false,
+    this.lead,
   });
 
   final SyncActivity activity;
@@ -102,6 +104,11 @@ final class SyncServiceState {
   /// (`SyncLeadership`; QA 2026-09-28 SD-1).
   final bool follower;
 
+  /// What the lead tab told this one, while it follows: how its last run
+  /// went and where its live feed stands — what this tab's panel shows,
+  /// "in the other tab" (QA round 3's N20, N21).
+  final LeadNews? lead;
+
   /// Whether a run is doing something: the buttons wait for it. A run that
   /// only waits for the user's decision ([SyncActivity.waiting]) holds
   /// nothing up.
@@ -122,6 +129,7 @@ final class SyncServiceState {
     Value<Message?> message = const Value.absent(),
     List<String>? running,
     bool? follower,
+    Value<LeadNews?> lead = const Value.absent(),
   }) => SyncServiceState(
     activity: activity ?? this.activity,
     progress: progress ?? this.progress,
@@ -136,6 +144,7 @@ final class SyncServiceState {
     message: message.present ? message.value : this.message,
     running: running ?? this.running,
     follower: follower ?? this.follower,
+    lead: lead.present ? lead.value : this.lead,
   );
 
   @override
@@ -152,7 +161,8 @@ final class SyncServiceState {
           other.pushOnChange == pushOnChange &&
           other.message == message &&
           listEquals(other.running, running) &&
-          other.follower == follower;
+          other.follower == follower &&
+          other.lead == lead;
 
   @override
   int get hashCode => Object.hash(
@@ -167,6 +177,7 @@ final class SyncServiceState {
     message,
     Object.hashAll(running),
     follower,
+    lead,
   );
 
   @override
@@ -307,7 +318,8 @@ final class SyncService extends CubitSignal<SyncServiceState> {
       onChanged: (kind) => _pullBecauseServerSaidSo({kind}),
       // After connecting: the same pull, named for what it is — nothing
       // may have changed (QA 2026-09-28 F8).
-      onCatchUp: (kind) => _pullBecauseServerSaidSo({kind}, what: catchUpRun),
+      // One call of every kind: one run in the log (QA round 3's N4).
+      onCatchUp: (kinds) => _pullBecauseServerSaidSo(kinds, what: catchUpRun),
       log: _log,
       // The feed is signed in with the token every request carries.
       token: () async {
@@ -443,6 +455,11 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   /// The calls of this service's own that are in flight.
   final List<_Call> _calls = [];
 
+  /// The resolutions forced onto the server since the call of their kind
+  /// last ended, by kind — what [LastSyncSummary.forced] counts: a kind's
+  /// pushes run one at a time, so what a kind's call finds here is its own.
+  final Map<String, int> _forcedSent = {};
+
   /// How the last run that ended went: [SyncActivity.idle] or
   /// [SyncActivity.failed] — what the state says once nothing runs.
   SyncActivity _outcome = SyncActivity.idle;
@@ -466,6 +483,10 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   /// Whether this tab runs the sync, and the channel to the one that does.
   final SyncLeadership _leadership;
   StreamSubscription<String>? _askedSubscription;
+  StreamSubscription<String>? _toldSubscription;
+
+  /// Stops telling the tabs that follow of the live feed's changes.
+  void Function()? _stopTellingLive;
 
   /// A tab that follows: the outbox's count last seen, and the ask for a
   /// send that waits for its debounce.
@@ -514,6 +535,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
         .listen((count) => _emitState(value.copyWith(stuck: count)));
 
     _askedSubscription = _leadership.asked.listen(_onAsked);
+    _toldSubscription = _leadership.told.listen(_onTold);
     if (_leadership.leads.value) {
       await _lead();
       return;
@@ -534,6 +556,8 @@ final class SyncService extends CubitSignal<SyncServiceState> {
       'Another tab of this device runs the sync: this one asks it to send',
     );
     _leadership.leads.addListener(_leadsChanged);
+    // How the lead tab's sync stands, for this tab's panel: it tells.
+    _leadership.ask(_askNews);
   }
 
   /// This device's settings for this user: automatic sync, "send right
@@ -571,6 +595,26 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     // show what it had.
     if (!settings.liveUpdates) unawaited(_pullAtStart());
     unawaited(_askAgainAboutUnanswered());
+    // The tabs that follow show how this one's sync stands: told now, and
+    // whenever its live feed or its last run changes.
+    _stopTellingLive?.call();
+    _stopTellingLive = live.state.subscribe((_) => _tell());
+  }
+
+  /// Tells the tabs that follow how this tab's sync stands — its last run,
+  /// its live feed — while it leads (QA round 3's N20, N21).
+  void _tell() {
+    if (_closed || !_started || !_leadership.leads.value) return;
+    _leadership.tell(
+      LeadNews(lastSync: value.lastSync, live: live.value).encode(),
+    );
+  }
+
+  /// What the lead tab told, while this one follows.
+  void _onTold(String text) {
+    if (_closed || _leadership.leads.value) return;
+    final news = LeadNews.decode(text);
+    if (news != null) _emitState(value.copyWith(lead: Value(news)));
   }
 
   /// The tab that ran the sync went: this one leads now.
@@ -579,6 +623,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     _leadership.leads.removeListener(_leadsChanged);
     _askToSend?.cancel();
     _log.add('This tab runs the sync now: the tab that ran it went');
+    _emitState(value.copyWith(lead: const Value(null)));
     unawaited(_lead());
   }
 
@@ -598,6 +643,9 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   /// What a tab that follows asks for when its switches changed.
   static const _askSettings = 'settings';
 
+  /// What a tab that follows asks for when it opens: the lead tab's news.
+  static const _askNews = 'news';
+
   /// What another tab of this device asked this one — the lead — to run.
   void _onAsked(String what) {
     if (_closed || !_leadership.leads.value) return;
@@ -610,6 +658,8 @@ final class SyncService extends CubitSignal<SyncServiceState> {
         );
       case _askSettings:
         unawaited(_applySettingsOfAnotherTab());
+      case _askNews:
+        _tell();
       case syncRun:
         unawaited(quietly(_run(what, announce: false)));
       case sendNowRun:
@@ -972,12 +1022,17 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     int stuckOps, {
     required bool announce,
   }) {
+    var forced = 0;
+    for (final kind in call.kinds) {
+      forced += _forcedSent.remove(kind) ?? 0;
+    }
     final summary = LastSyncSummary(
       what: call.what,
       at: _now(),
       stats: stats,
       stuckOps: stuckOps,
       firstError: firstError == null ? null : describeFailure(firstError),
+      forced: forced,
     );
     _end(call);
     _outcome = SyncActivity.idle;
@@ -996,9 +1051,13 @@ final class SyncService extends CubitSignal<SyncServiceState> {
         running: _without(call.what),
       ),
     );
+    _tell();
   }
 
   void _failAndEmit(_Call call, Object error, {required bool announce}) {
+    for (final kind in call.kinds) {
+      _forcedSent.remove(kind);
+    }
     _end(call);
     _outcome = SyncActivity.failed;
     _log.add(
@@ -1312,6 +1371,11 @@ final class SyncService extends CubitSignal<SyncServiceState> {
           level: SyncLogLevel.warning,
         );
       case ConflictResolvedEvent(:final conflict, :final resolution):
+        // This device's version or a merge is forced onto the server, and
+        // the event comes once the server took it: sent.
+        if (resolution is AcceptClient || resolution is AcceptMerged) {
+          _forcedSent.update(conflict.kind, (n) => n + 1, ifAbsent: () => 1);
+        }
         _log.add(
           'Resolved: ${conflict.kind}/${conflict.entityId} -> '
           '${_resolutionWords(resolution)}',
@@ -1385,6 +1449,8 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     _askToSend?.cancel();
     _leadership.leads.removeListener(_leadsChanged);
     unawaited(_askedSubscription?.cancel());
+    unawaited(_toldSubscription?.cancel());
+    _stopTellingLive?.call();
     _stopFollowingNetwork();
     _stopFollowingConflicts();
     await live.close();

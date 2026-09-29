@@ -5,6 +5,7 @@ import 'package:dart_frog_web_socket/dart_frog_web_socket.dart';
 import 'package:todo_advanced_backend/auth/authentication.dart';
 import 'package:todo_advanced_backend/auth/user_directory.dart';
 import 'package:todo_advanced_backend/services/change_hub.dart';
+import 'package:todo_advanced_backend/services/simulation_service.dart';
 
 /// The close code of a feed that is not signed in: in the 4000–4999 range
 /// an application may use, and the one a wake listener reads as "refused" —
@@ -42,10 +43,12 @@ Future<Response> onRequest(RequestContext context) async {
       request.uri.queryParameters['token'] ??
       bearerToken(request.headers['authorization']);
   final userId = context.read<UserDirectory>().userOf(token);
+  // `POST /simulate/refuse_feed`: refused as if the token were unknown.
+  final refused = userId != null && _refusedBySimulation(context, userId);
 
   final handler = webSocketHandler(
     (channel, protocol) {
-      if (userId == null) {
+      if (userId == null || refused) {
         unawaited(
           channel.sink.close(
             unauthorizedCloseCode,
@@ -73,4 +76,15 @@ Future<Response> onRequest(RequestContext context) async {
   );
 
   return handler(context);
+}
+
+/// Whether `POST /simulate/refuse_feed` armed a refusal of [userId]'s feed —
+/// used up by this handshake. A server without the simulations refuses
+/// nothing.
+bool _refusedBySimulation(RequestContext context, String userId) {
+  try {
+    return context.read<SimulationService>().takeFeedRefusal(user: userId);
+  } on StateError {
+    return false;
+  }
 }

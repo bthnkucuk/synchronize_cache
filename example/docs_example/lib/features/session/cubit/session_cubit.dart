@@ -160,6 +160,16 @@ final class SessionCubit extends CubitSignal<SessionState> {
     return _serialized(() => _switchTo(userId));
   }
 
+  /// Closes the session and opens it again: the same user, the same data
+  /// on this device — a sign-in anew, without a reload. What experiment 15
+  /// does while a slow sync runs: a session closes under a run. It signed
+  /// another demo user in (alice), whose data is not the reader's to touch
+  /// (QA round 3).
+  Future<void> signInAgain() => _serialized(() async {
+    final userId = value.session?.userId;
+    if (userId != null) await _switchTo(userId, again: true);
+  });
+
   /// Closes the session and tells the server the token is done with. The
   /// user's data stays on the device for their next sign-in — unsent changes
   /// included.
@@ -189,8 +199,10 @@ final class SessionCubit extends CubitSignal<SessionState> {
     log(LogTopic.session, '$userId forgotten on ${device.label}');
   });
 
-  Future<void> _switchTo(String userId) async {
-    if (value.session?.userId == userId) return;
+  /// Opens [userId]'s session in place of the one open — nothing to do
+  /// when it is theirs already, unless [again].
+  Future<void> _switchTo(String userId, {bool again = false}) async {
+    if (!again && value.session?.userId == userId) return;
     // One state takes the old session away and says whose data is opening,
     // so the screens never see the old user and the new one at once.
     await _closeSession(opening: userId);

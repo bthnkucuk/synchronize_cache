@@ -408,6 +408,49 @@ void main() {
       expect(byName['priority']!.why, startsWith('not changed here, but'));
     });
 
+    // QA round 3's N22: two windows made the same edit, and the conflict
+    // was told as one — "the other device's version kept" — though nothing
+    // differed. The engine settles it by itself now and says so
+    // (`ConflictResolvedEvent.alreadyOnServer`, package round C).
+    test('the same edit made on both sides settles itself, and is told as '
+        'already on the server: nothing was sent, nobody was asked', () async {
+      final todo = await todos.create(title: 'Buy milk');
+      await firstSync();
+      await backend.client.post(
+        backendUrl.replace(path: '/simulate/prioritize'),
+        headers: {'Authorization': authorization, 'X-Device-Id': 'LAB'},
+        body: jsonEncode({'id': todo.id, 'priority': 1}),
+      );
+      await todos.update((await todos.getById(todo.id))!, priority: 1);
+
+      await harness.sync.sendNow();
+      final run = await latest();
+
+      expect(harness.conflicts.value.current, isNull, reason: 'no question');
+      final op = run.operations.single;
+      expect(op.alreadyOnServer, isTrue);
+      expect(op.forced, isFalse);
+      final story = storyOf(op, run);
+      expect(story.headline, 'Already on the server');
+      expect(story.verdict, 'Same');
+      expect(
+        story.sentences.join(' '),
+        contains('The server already had this change; nothing was sent'),
+      );
+      expect(story.sentences.join(' '), isNot(contains('version kept')));
+      final priority = story.fields.singleWhere(
+        (field) => field.name == 'priority',
+      );
+      expect(priority.winner, FieldWinner.same);
+      expect(run.counts.sent, 0);
+
+      // Kept in the log as it was told.
+      final again = SyncRunLog(device: 'A', store: SyncRunStore(db));
+      addTearDown(again.close);
+      await again.load();
+      expect(again.value.runs.first.operations.single.alreadyOnServer, isTrue);
+    });
+
     test('the notes merge by themselves: the title from here, the body from '
         'the other device', () async {
       final note = await notes.create(title: 'Groceries', body: 'Milk');
@@ -439,6 +482,11 @@ void main() {
       expect(op.forced, isTrue);
       expect(run.counts.sent, 1);
       expect(runCounts(run), startsWith('1 sent'));
+      // QA round 3's N16: and so say the panel's "Last:", the toast and the
+      // log's line of the same run — they said "0 sent".
+      final last = harness.sync.value.lastSync!;
+      expect(last.headline, startsWith('Send now — 1 sent,'));
+      expect(harness.lines, contains(startsWith('Send now — 1 sent,')));
     });
   });
 

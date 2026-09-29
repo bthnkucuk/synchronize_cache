@@ -20,7 +20,8 @@ import 'package:drift/drift.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 
 /// `labels` — a name, a colour and a note that change on their own: an
-/// edit sends only the fields it changed.
+/// edit queues the fields it changed (`changedFields`); the request carries
+/// the whole row, and the fields tell a merge which are this device's.
 @UseRowClass(Label, generateInsertable: true)
 class Labels extends Table with SyncColumns {
   TextColumn get id => text()();

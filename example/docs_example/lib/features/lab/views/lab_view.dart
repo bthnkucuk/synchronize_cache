@@ -21,7 +21,6 @@ import 'package:docs_example/features/lab/views/users_lab_view.dart';
 import 'package:docs_example/features/lab/widgets/experiment_card.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/data/session.dart';
-import 'package:docs_example/features/session/model/user_names.dart';
 import 'package:docs_example/features/sync/cubit/sync_service.dart';
 import 'package:docs_example/features/sync/views/item_sync_sheet_view.dart';
 import 'package:docs_example/features/tables/views/tables_view.dart';
@@ -59,14 +58,10 @@ final class LabScope extends StatelessWidget {
   final Session session;
   final Widget child;
 
-  /// Another user than the one signed in, for experiment 15.
-  String get _anotherUser =>
-      demoUsers.firstWhere((user) => user != session.userId);
-
   @override
   Widget build(BuildContext context) => BlocSignalProvider<LabCubit>(
     create: (context) {
-      // The window's own device: the switch is its, wherever the reader is
+      // The window's own device: the sign-in is its, wherever the reader is
       // by the time the slow sync lets it happen.
       final sessions = DeviceScope.read(context).session;
       return LabCubit(
@@ -75,7 +70,7 @@ final class LabScope extends StatelessWidget {
         network: session.sync.network,
         todos: session.todos,
         notes: session.notes,
-        switchUser: () => sessions.signIn(_anotherUser),
+        signInAgain: sessions.signInAgain,
       );
     },
     child: BlocSignalListener<LabCubit, LabState>(
@@ -487,14 +482,16 @@ abstract final class _Experiments {
         title: 'Sign-in expired (401)',
         doThis:
             'Arm it, then edit something and press Send now a few times. '
-            'Or "Expire the sign-in": the server forgets this device\'s '
-            'token, as a restart of the server does.',
+            'Or, with live updates on, "Refuse the live feed": the server '
+            'refuses the feed\'s next connection as it refuses a sign-in it '
+            'forgot (4401) — its other answers are as always — and the feed '
+            'is dropped, so it connects again.',
         youShouldSee:
             'The chip says "Waiting to retry" and the reason reads "Your '
-            'sign-in has expired". After "Expire the sign-in", with live '
-            'updates on, the sync panel says the sign-in expired and is '
-            'connected again within a second; Send now signs in again and '
-            'goes.',
+            'sign-in has expired". After "Refuse the live feed", a second '
+            'later the sync log says the server refused the sign-in, then '
+            '"the sign-in expired — signing in again", and "Live updates '
+            'connected" at once — not after another wait.',
         mustNotHappen:
             'The item must never become stuck: an expired token is the '
             'session\'s problem, not the item\'s. Live updates must not stay '
@@ -506,7 +503,7 @@ abstract final class _Experiments {
               outlined(lab.stopFailingWrites, 'Disarm')
             else
               tonal(() => lab.failWrites(401), 'Arm 6 failing writes (401)'),
-            outlined(lab.expireSignIn, 'Expire the sign-in'),
+            outlined(lab.refuseFeed, 'Refuse the live feed'),
           ],
         ),
       ),
@@ -772,20 +769,25 @@ abstract final class _Experiments {
       ExperimentCard(
         key: const ValueKey('experiment 15'),
         number: 15,
-        title: 'Switch user while a slow sync runs',
+        title: 'Sign in again while a slow sync runs',
         doThis:
             'Press the button: the server is slowed down, a todo is made, a '
-            'sync starts, and another user signs in while it runs.',
+            'sync starts, and you are signed in again while it runs — your '
+            'session closes and opens anew, the same user.',
         youShouldSee:
-            'The switch waits for the sync under way — about six seconds, the '
-            'server\'s time — and then shows the other user\'s data; the '
-            'todo reached the server as the first user\'s. Switch back to '
-            'see it.',
+            'The new session waits for the sync under way — about six '
+            'seconds, the server\'s time — and then opens with the todo in '
+            'the list; the todo reached the server once.',
         mustNotHappen:
-            'Waiting half a minute; the other user seeing the todo; the '
-            'todo lost.',
+            'Waiting half a minute; the todo lost, or sent twice; another '
+            'user signed in.',
         control: LabButtons(
-          children: [tonal(lab.switchDuringSlowRun, 'Sync slowly and switch')],
+          children: [
+            tonal(
+              lab.signInAgainDuringSlowRun,
+              'Sync slowly and sign in again',
+            ),
+          ],
         ),
       ),
       ExperimentCard(

@@ -61,10 +61,13 @@ final class LookInsideSheetRoute extends AppRoute
     ];
   }
 
-  /// What a section shows, in a line.
+  /// What a section shows, in a line — every section of the group has
+  /// one (Tables had none: QA round 3's N26).
   static String? _hintOf(DemoSection section) => switch (section) {
     DemoSection.lab => 'Experiments that break the sync on purpose',
     DemoSection.syncLog => 'Every run: what was sent, what came back',
+    DemoSection.tables =>
+      'Every synced table, row by row: here and on the server',
     _ => null,
   };
 

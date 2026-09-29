@@ -87,16 +87,17 @@ final class LabState {
 /// not what a page remembers having asked for: syncs use the slots up,
 /// another tab of the same user may arm or disarm them, and a reload
 /// forgets whatever a page knew. So the state is read again after every
-/// button and after every sync that finished.
+/// button, and once the syncs that were running have finished.
 final class LabCubit extends CubitSignal<LabState> {
-  /// [switchUser] signs another user in on this device — experiment 15.
+  /// [signInAgain] closes the session and opens it again, the same user —
+  /// experiment 15.
   new({
     required this._actions,
     required this._sync,
     required this._network,
     required this._todos,
     required this._notes,
-    this._switchUser,
+    this._signInAgain,
     DateTime Function()? clock,
   }) : _now = clock ?? DateTime.now,
        super(
@@ -108,10 +109,17 @@ final class LabCubit extends CubitSignal<LabState> {
        ) {
     _seenSync = _sync.value.lastSync;
     _stopSync = _sync.state.subscribe((state) {
-      // A sync that finished may have used an armed slot up.
-      if (identical(state.lastSync, _seenSync)) return;
-      _seenSync = state.lastSync;
-      unawaited(refresh());
+      // A sync that finished may have used an armed slot up: what is armed
+      // is read again once no sync runs any more — once for a burst of
+      // them, a live update of every kind (QA round 3's N14).
+      if (!identical(state.lastSync, _seenSync)) {
+        _seenSync = state.lastSync;
+        _syncEnded = true;
+      }
+      if (_syncEnded && !state.isSyncing) {
+        _syncEnded = false;
+        unawaited(refresh());
+      }
     });
     _stopNetwork = _network.state.subscribe((online) {
       if (!isClosed) emit(value.copyWith(online: online));
@@ -124,7 +132,7 @@ final class LabCubit extends CubitSignal<LabState> {
   final NetworkSwitch _network;
   final TodoRepository _todos;
   final NoteRepository _notes;
-  final Future<void> Function()? _switchUser;
+  final Future<void> Function()? _signInAgain;
   final DateTime Function() _now;
 
   /// How many todos another device writes for experiment 16.
@@ -136,15 +144,40 @@ final class LabCubit extends CubitSignal<LabState> {
   late final void Function() _stopNetwork;
   LastSyncSummary? _seenSync;
 
+  /// Whether a sync ended since what is armed was read last.
+  bool _syncEnded = false;
+
+  /// The read of what is armed under way, and whether one more was asked
+  /// for since it started.
+  Future<void>? _reading;
+  bool _readAgain = false;
+
   /// Reads what the server has armed; a server that cannot be asked leaves
   /// the stamps as they were.
-  Future<void> refresh() async {
-    try {
-      final armed = await _actions.armed();
-      if (!isClosed) emit(value.copyWith(armed: armed));
-    } on Object {
-      // The stamps keep what they last knew.
+  ///
+  /// Asked while a read is under way, it reads once more after it — once,
+  /// however often it was asked: syncs that finish in a burst are one read
+  /// and one after it, not one each (QA round 3's N14: nine
+  /// `GET /simulate/state` at once after a catch-up, one per kind). What it
+  /// returns completes when the stamps say what the server said last.
+  Future<void> refresh() {
+    if (_reading case final reading?) {
+      _readAgain = true;
+      return reading;
     }
+    return _reading = _readUntilCurrent().whenComplete(() => _reading = null);
+  }
+
+  Future<void> _readUntilCurrent() async {
+    do {
+      _readAgain = false;
+      try {
+        final armed = await _actions.armed();
+        if (!isClosed) emit(value.copyWith(armed: armed));
+      } on Object {
+        // The stamps keep what they last knew.
+      }
+    } while (_readAgain && !isClosed);
   }
 
   /// Switches this device's network on or off — experiment 1. Only this
@@ -168,20 +201,23 @@ final class LabCubit extends CubitSignal<LabState> {
     done: 'Disarmed: writes go through again',
   );
 
-  /// Makes the server forget this device's sign-in, and drops the live
-  /// feed, which comes back with the stale token — experiment 2's second
-  /// half: the feed is refused (`4401`), signs in again and is back at once;
-  /// the next send is answered `401`, signs in again and goes.
-  Future<void> expireSignIn() => _act(
-    'Expiring the sign-in',
+  /// Makes the server refuse the live feed's next handshake (`4401`, as a
+  /// token it forgot), and drops the feed so that it connects again —
+  /// experiment 2's second half: refused, it signs in again and is back at
+  /// once, not after its backoff (QA round 2's F4, round 3's N12).
+  Future<void> refuseFeed() => _act(
+    'Refusing the live feed',
     () async {
-      await _actions.forgetToken();
+      await _actions.refuseFeed();
       _sync.live.dropConnection();
     },
-    done: 'The server forgot this sign-in',
-    next:
-        'With live updates on, the sync panel says the sign-in expired, then '
-        'connected again; press Send now: signed in again, sent.',
+    done: 'The server refuses the live feed\'s next handshake',
+    next: _sync.live.enabled
+        ? 'The live feed reconnects in a second and is refused: the sync '
+              'panel says the sign-in expired, signs in again and is '
+              'connected at once — the log says each step.'
+        : 'Live updates are off: switch them on in the sync panel, and the '
+              'first handshake is refused.',
   );
 
   /// Makes the next request take six seconds — experiment 8.
@@ -436,18 +472,23 @@ final class LabCubit extends CubitSignal<LabState> {
     );
   }
 
-  /// Slows the server down, starts a sync and switches to another user
-  /// while it runs — experiment 15.
-  Future<void> switchDuringSlowRun() async {
-    final switchUser = _switchUser;
-    if (switchUser == null) return;
-    await _act('Switching during a slow sync', () async {
+  /// Slows the server down, starts a sync and signs the reader in again
+  /// while it runs — experiment 15: the session closes under the run, and
+  /// opens anew for the same user.
+  Future<void> signInAgainDuringSlowRun() async {
+    final signInAgain = _signInAgain;
+    if (signInAgain == null) return;
+    await _act('Signing in again during a slow sync', () async {
       await _actions.delayNextRequest();
       await _todos.create(title: 'On its way ${_clockTime()}');
-      unawaited(_sync.sync().then<void>((_) {}, onError: (Object _) {}));
+      // Unannounced: its toast would land over the session that follows,
+      // about a run of the one that went.
+      unawaited(
+        _sync.sync(announce: false).then<void>((_) {}, onError: (Object _) {}),
+      );
       await Future<void>.delayed(const Duration(milliseconds: 300));
-      await switchUser();
-    }, done: 'Switched while a sync was under way');
+      await signInAgain();
+    }, done: 'Signed in again while a sync was under way');
   }
 
   /// Another device writes [manyRows] todos — experiment 16.
@@ -543,12 +584,39 @@ final class LabCubit extends CubitSignal<LabState> {
     try {
       await action();
       message = LabDoneMessage(done, next: next);
+    } on NotOnServer catch (missing) {
+      message = await _notOnServer(missing);
     } on Object catch (error) {
       message = LabFailedMessage(what, error);
     }
     if (isClosed) return;
     emit(value.copyWith(busy: false).withMessage(message));
     await refresh();
+  }
+
+  /// What to say when the other device found no [missing] record on the
+  /// server: this device's copy looks synced, and nothing on screen said
+  /// the server lacked it (QA round 3's N27). A change sent from here puts
+  /// it there again — the server takes a record it does not have.
+  Future<Message> _notOnServer(NotOnServer missing) async {
+    String? title;
+    try {
+      title =
+          (await _todos.getById(missing.id))?.title ??
+          (await _notes.getById(missing.id))?.title;
+    } on Object {
+      // Named without its title, then.
+    }
+    return LabNeedsMessage(
+      title == null
+          ? 'The server does not have it'
+          : 'The server does not have “$title”',
+      detail:
+          'This device kept it from before the server started again, or it '
+          'was deleted there: the other device can only change what the '
+          'server has. Edit it here and press Send now — the server takes '
+          'it again — then try once more.',
+    );
   }
 
   Future<Todo?> _firstTodo() async {

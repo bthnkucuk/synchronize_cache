@@ -677,6 +677,9 @@ OperationStory _conflictStory(SyncRunOperation op, SyncRun run) {
   final self = run.device;
   final who = deviceName(op.fromDevice, self: self);
   final noun = nounOfKind(op.kind);
+  if (op.alreadyOnServer && op.outcome == SyncOpOutcome.resolved) {
+    return _alreadyOnServerStory(op, who, noun);
+  }
   final server = op.server ?? const {};
   final changed = _changedOf(op);
   final strategy = op.strategy;
@@ -730,6 +733,49 @@ OperationStory _conflictStory(SyncRunOperation op, SyncRun run) {
     from: who,
     sentences: [intro, ...decided],
     fields: _conflictFields(op, run, who),
+  );
+}
+
+/// A conflict that settled itself: the server had what [op] would send
+/// already — the same edit made on both sides, or a delete of a row
+/// deleted there too (`ConflictResolvedEvent.alreadyOnServer`). Nothing was
+/// sent and nobody was asked; told as the same on both sides, not as the
+/// other device's version kept (QA round 3's N22).
+OperationStory _alreadyOnServerStory(
+  SyncRunOperation op,
+  String who,
+  String noun,
+) {
+  final sent = op.sent ?? const {};
+  final server = op.server ?? const {};
+  final changed = _changedOf(op);
+  return OperationStory(
+    headline: 'Already on the server',
+    verdict: 'Same',
+    mood: StoryMood.quiet,
+    from: who,
+    sentences: [
+      if (op.isDelete)
+        'This device\'s delete met the server\'s tombstone: $who had deleted '
+            'this $noun too.'
+      else
+        'This device\'s edit of ${_list(changed.map(fieldName).toList())} '
+            'met a newer version on the server: $who had made the same '
+            'change.',
+      'The server already had this change; nothing was sent, and nobody '
+          'was asked — the row is now the server\'s version.',
+    ],
+    fields: [
+      for (final field in changed)
+        FieldStory(
+          name: fieldName(field),
+          here: showValue(sent[field]),
+          server: showValue(server[field]),
+          result: showValue(server[field]),
+          winner: FieldWinner.same,
+          why: 'the same on both sides',
+        ),
+    ],
   );
 }
 

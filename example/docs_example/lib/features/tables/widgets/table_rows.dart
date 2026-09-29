@@ -77,6 +77,7 @@ final class TableRowView extends StatelessWidget {
     this.deleted = false,
     this.editHere = 'Change here',
     this.editElsewhere = 'Change elsewhere',
+    this.givenUp = false,
   });
 
   final RowKey rowKey;
@@ -102,6 +103,10 @@ final class TableRowView extends StatelessWidget {
   final String? editHere;
   final String? editElsewhere;
 
+  /// Whether this row's edit was given up here, and the row is still what
+  /// was typed: the server holds another version.
+  final bool givenUp;
+
   @override
   Widget build(BuildContext context) {
     final cubit = context.read<TablesCubit>();
@@ -122,6 +127,8 @@ final class TableRowView extends StatelessWidget {
       deleted: deleted,
       status: kind == FeatureKinds.readings
           ? _ReadingChip(entry: state.entry, wire: state.wire)
+          : givenUp
+          ? const _GivenUpChip()
           : _SessionChip(store: store, kind: kind, id: id),
       meta: [
         Text('updated ${clockTime(updatedAt)}'),
@@ -129,7 +136,7 @@ final class TableRowView extends StatelessWidget {
         ...extraMeta,
       ],
       notes: [
-        if (state.peek case final peek?)
+        if (state.peek case final peek? when peek.isAbout(json))
           PeekNote(kind: kind, peek: peek, here: json),
         if (state.last case final last?
             when isTold(last.run.operations[last.index], last.run))
@@ -152,7 +159,7 @@ final class TableRowView extends StatelessWidget {
           ),
         TextButton.icon(
           style: AppButtonStyles.compact(context),
-          onPressed: () => unawaited(cubit.peek(rowKey)),
+          onPressed: () => unawaited(cubit.peek(rowKey, here: json)),
           icon: const Icon(LucideIcons.serverCog),
           label: const Text('Ask the server'),
         ),
@@ -213,6 +220,24 @@ class _SessionChip extends StatelessWidget {
         dense: true,
       );
     },
+  );
+}
+
+/// A row whose edit was given up here (`/app/tables/purge`): nothing waits
+/// to be sent, and yet the server holds another version — "Synced" would
+/// say the opposite of the peek (QA round 3's N9).
+class _GivenUpChip extends StatelessWidget {
+  const new();
+
+  @override
+  Widget build(BuildContext context) => const AppStatusChip(
+    kind: AppStatusKind.offline,
+    label: 'Given up here',
+    tooltip:
+        'Its edit was given up unsent: this device keeps what was typed, and '
+        'the server holds another version — until a pull brings the '
+        "server's next one, or a full resync.",
+    dense: true,
   );
 }
 

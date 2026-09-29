@@ -5,8 +5,7 @@ import 'package:docs_example/database/database.dart';
 import 'package:docs_example/design/design.dart' show groupDigits;
 import 'package:docs_example/features/lab/data/scenarios/recording_client.dart';
 import 'package:docs_example/features/lab/data/scenarios/scenario.dart';
-import 'package:docs_example/features/lab/data/scenarios/sync_scenarios.dart'
-    show wipeScenarioDatabase;
+import 'package:docs_example/features/lab/data/scenarios/scratch_reset.dart';
 import 'package:docs_example/features/lab/data/scenarios/user_lab.dart';
 import 'package:docs_example/features/lab/data/scenarios/user_scenarios.dart'
     show UserLabOpener, openUserLab;
@@ -125,10 +124,13 @@ List<Scenario> searchScenariosWith({UserLabOpener openLab = openUserLab}) => [
     id: 'SR-1',
     title: 'A kind that cannot be searched is named, and the others answer',
     expectation:
-        'With the notes\' index damaged behind SQLite\'s back, a search '
-        'still answers from the todos, names the notes in failedKinds — '
-        'and the search tab\'s status line says they were left out — and '
-        'the next pass builds the notes again.',
+        'With the notes\' index of this run\'s user made to look damaged by '
+        'the engine\'s own seam (simulateDamage — no index table touched, '
+        'nobody else\'s concerned), a search still answers from the todos '
+        'and names the notes in failedKinds (the search tab\'s status line '
+        'says they were left out), the engine reports the damage once, and '
+        'the next pass builds the notes again. Every other user\'s index in '
+        'the scratch database is left as it was.',
     run: _failedKindIsNamed,
   ),
   Scenario(
@@ -191,22 +193,21 @@ List<Scenario> searchScenariosWith({UserLabOpener openLab = openUserLab}) => [
   ),
 ];
 
-/// Empties every row the search scenarios write.
+/// Empties the scratch database before every run of a search scenario:
+/// every row — the notes and todos S3 and S5 push and pull like any sync
+/// scenario, the outbox, the cursors, the lab's articles, quotes and
+/// messages — and the search index itself, of every user a run ever made
+/// up here ([resetScratchDatabase]).
 ///
-/// The index itself is not touched here: `_start` clears it through the
-/// engine and backfills from whatever these tables hold afterwards, so
-/// emptying them is all this has to do.
-///
-/// The sync wipe is part of this because S3 and S5 push rows to the server
-/// and pull them back like any other sync scenario.
+/// The index used to be left to `_start`, which clears the shared documents
+/// and the run's own user through the engine. Every *other* user's tables
+/// stayed, and every run's engine opens them all again on `start()`: once
+/// one of them was damaged (QA round 3's N1 — SR-1 emptied the notes'
+/// postings of every user, not only its own), every scenario after it
+/// crashed on another run's table, and so did every run of the list after
+/// that. Dropped with the rest, nothing of a run reaches the next one.
 Future<void> wipeSearchScenarioDatabase(AppDatabase db) async {
-  await wipeScenarioDatabase(db);
-  await db.transaction(() async {
-    await db.delete(db.articleSections).go();
-    await db.delete(db.articles).go();
-    await db.delete(db.quotes).go();
-    await db.delete(db.messages).go();
-  });
+  await resetScratchDatabase(db);
 }
 
 // ---------------------------------------------------------------------------
@@ -811,12 +812,14 @@ SearchEngine<AppDatabase> _engine(
   required Duration config,
   List<SearchSource> Function(AppDatabase db)? tables,
   http.Client? client,
+  int? minQueryLength,
 }) {
   final owned = client ?? _signedIn(ctx);
   return SearchEngine<AppDatabase>(
     db: ctx.db,
     config: appSearchConfig.copyWith(
       indexDebounce: config,
+      minQueryLength: minQueryLength,
       // A failed document is due again at the next pass instead of in
       // minutes: a scenario that waits for a backoff is a scenario nobody
       // runs twice.
@@ -913,6 +916,16 @@ final class _EventLog {
   /// The documents the engine could not index.
   List<DocumentFailedEvent> get failures =>
       _events.whereType<DocumentFailedEvent>().toList();
+
+  /// The kinds a search found damaged, as the engine reported them.
+  List<String?> get damagedKinds => [
+    for (final event in _events.whereType<IndexingErrorEvent>()) event.kind,
+  ];
+
+  /// The kinds of every rebuild the engine started.
+  List<Set<String>> get rebuiltKinds => [
+    for (final event in _events.whereType<RebuildStarted>()) event.kinds,
+  ];
 
   /// Batches reported so far.
   int get batches => _events.whereType<IndexingProgress>().length;
@@ -1046,30 +1059,34 @@ String _ms(Duration duration) =>
 // ---------------------------------------------------------------------------
 
 Future<ScenarioOutcome> _failedKindIsNamed(ScenarioContext ctx) async {
+  // The engine's own seam for damage (`simulateDamage`, package round C):
+  // the notes' index of this run's user behaves as a table SQLite found
+  // damaged — left out and named, reported, built again by the next pass —
+  // and no table is touched, nobody else's concerned. SR-1 used to empty
+  // FTS5's shadow tables with SQL: `LIKE 'global_search__notes__%_data'`,
+  // every scenario user's notes index in the scratch database, repaired for
+  // its own user only, and every scenario after it crashed on another run's
+  // table (QA round 3, N1).
   final search = _engine(ctx, config: _quiet);
+  final seen = _EventLog(search);
   try {
+    final bystanders = await _indexTablesOfOthers(ctx);
     final todo = await _putTodo(ctx, title: 'Buy a lantern');
     final note = await _putNote(ctx, title: 'Lantern repair notes');
     await _start(ctx, search);
     await search.indexNow();
     const query = SearchQuery(text: 'lantern');
     final before = await search.search(query);
+    final tables = await _indexTables(ctx);
+    // What the engine said so far — the first pass built every kind — is
+    // not what the damage causes.
+    await Future<void>.delayed(Duration.zero);
+    final earlier = (
+      damaged: seen.damagedKinds.length,
+      rebuilt: seen.rebuiltKinds.length,
+    );
 
-    // What damage looks like from the outside: the table that holds the
-    // notes' postings, emptied behind SQLite's back.
-    final damaged = [
-      for (final row
-          in await ctx.db
-              .customSelect(
-                "SELECT name FROM sqlite_master WHERE type = 'table' AND name "
-                r"LIKE 'global\_search\_\_notes\_\_%\_data' ESCAPE '\'",
-              )
-              .get())
-        row.read<String>('name'),
-    ];
-    for (final table in damaged) {
-      await ctx.db.customStatement('DELETE FROM "$table"');
-    }
+    search.simulateDamage('notes');
     final during = await search.search(query);
     final line = searchStatusLine(
       AppSearchState(
@@ -1077,34 +1094,86 @@ Future<ScenarioOutcome> _failedKindIsNamed(ScenarioContext ctx) async {
         results: PagedResults(first: during),
       ),
     );
+    final whileDamaged = await _indexTables(ctx);
     final repair = await search.indexNow();
     final after = await search.search(query);
-    final error = '${during.failedKinds['notes'] ?? ''}';
+    final untouched = await _indexTablesOfOthers(ctx);
+    // The engine's events reach their listeners a turn later.
+    await Future<void>.delayed(Duration.zero);
+    final reported = seen.damagedKinds.skip(earlier.damaged).toList();
+    final rebuilt = {
+      for (final kinds in seen.rebuiltKinds.skip(earlier.rebuilt)) ...kinds,
+    };
+    final error = during.failedKinds['notes'];
+    final sameTables =
+        tables.length == whileDamaged.length &&
+        tables.containsAll(whileDamaged);
 
     final evidence =
-        'Before: ${before.total} hits (${before.totalsByKind}). With the '
-        'notes\' postings emptied (${damaged.length} table): failedKinds '
+        'Before: ${before.total} hits (${before.totalsByKind}). The notes '
+        'made to look damaged (simulateDamage): failedKinds '
         '${during.failedKinds.keys.toList()} '
-        '(${error.contains('malformed') ? '“database disk image is malformed”' : error}), '
-        '${during.total} hit(s) from ${during.totalsByKind.keys.toList()}; '
-        'the search tab says “$line”. The next pass (${repair.indexed} '
-        'indexed): failedKinds ${after.failedKinds.keys.toList()}, '
-        '${after.total} hits.';
+        '(${error?.runtimeType ?? 'nothing'}), ${during.total} hit(s) from '
+        '${during.totalsByKind.keys.toList()}; the search tab says “$line”; '
+        'reported once: ${reported.toList()}; '
+        '${sameTables ? 'no index table touched (${tables.length} before, '
+                  '${whileDamaged.length} while damaged)' : 'the index tables changed: $tables → $whileDamaged'}. '
+        'The next pass (${repair.indexed} indexed) built again: '
+        '${rebuilt.toList()}: failedKinds ${after.failedKinds.keys.toList()}, '
+        '${after.total} hits. Index tables of other users: '
+        '${bystanders.length} before, ${untouched.length} after, '
+        '${bystanders.difference(untouched).isEmpty ? 'none of them touched' : 'changed'}.';
     return before.total == 2 &&
-            damaged.isNotEmpty &&
+            error is SimulatedIndexDamage &&
             during.failedKinds.keys.toList().join() == 'notes' &&
             during.hits.map((hit) => hit.id).toList().join() == todo &&
             line.contains('Notes left out') &&
+            reported.length == 1 &&
+            reported.single == 'notes' &&
+            sameTables &&
+            rebuilt.contains('notes') &&
             after.failedKinds.isEmpty &&
-            after.hits.map((hit) => hit.id).toSet().containsAll({todo, note})
+            after.hits.map((hit) => hit.id).toSet().containsAll({todo, note}) &&
+            bystanders.length == untouched.length &&
+            bystanders.difference(untouched).isEmpty
         ? ScenarioOutcome.pass(evidence)
         : ScenarioOutcome.fail(
-            'A damaged kind took the others with it, went unnamed, or was not '
-            'built again. $evidence',
+            'A damaged kind took the others with it, went unnamed or '
+            "unreported, was not built again, or a table — another user's — "
+            'changed. $evidence',
           );
   } finally {
+    await seen.cancel();
     search.dispose();
   }
+}
+
+/// Every document table of the search index in the scratch database: the
+/// engine's FTS5 tables (their shadow tables go with them).
+Future<Set<String>> _indexTables(ScenarioContext ctx) async {
+  final rows = await ctx.db
+      .customSelect(
+        "SELECT name FROM sqlite_master WHERE type = 'table' "
+        r"AND name LIKE 'global\_search\_\_%' ESCAPE '\' "
+        "AND sql LIKE 'CREATE VIRTUAL TABLE%'",
+      )
+      .get();
+  return {for (final row in rows) row.read<String>('name')};
+}
+
+/// The document tables of the search index that belong to neither the
+/// run's user nor everybody (`__shared__`) — another user's, which a
+/// scenario must leave alone: the engine names a user's tables with the
+/// bytes of the id in hex (`__u<hex>__`).
+Future<Set<String>> _indexTablesOfOthers(ScenarioContext ctx) async {
+  final own = [
+    for (final byte in utf8.encode(ctx.user))
+      byte.toRadixString(16).padLeft(2, '0'),
+  ].join();
+  return {
+    for (final name in await _indexTables(ctx))
+      if (name.contains('__u') && !name.contains('__u${own}__')) name,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1188,11 +1257,12 @@ Future<ScenarioOutcome> _switchMidIndex(UserLab lab) async {
 
 Future<ScenarioOutcome> _shortQueries(ScenarioContext ctx) async {
   final app = _engine(ctx, config: _quiet);
-  final fallback = SearchEngine<AppDatabase>(
-    db: ctx.db,
-    config: appSearchConfig.copyWith(indexDebounce: _quiet, minQueryLength: 2),
-    tables: [ctx.db.todos],
-  );
+  // The same tables as the app's engine, and started only once that one is
+  // gone: one engine per database. An engine registered with fewer kinds
+  // drops the tables of the others when it starts — every user's
+  // (`reconcile`), which on a scratch database with a damaged table of an
+  // earlier run was QA round 3's "SQL logic error" of SR-3.
+  final fallback = _engine(ctx, config: _quiet, minQueryLength: 2);
   try {
     final alpha = await _putTodo(ctx, title: 'r3 alpha');
     final beta = await _putTodo(ctx, title: 'r3 beta');
@@ -1209,6 +1279,7 @@ Future<ScenarioOutcome> _shortQueries(ScenarioContext ctx) async {
         results: PagedResults(first: short),
       ),
     );
+    await app.stop();
     await fallback.start(userId: ctx.user);
     final answered = await fallback.search(query);
     final found = {for (final hit in answered.hits) hit.id};

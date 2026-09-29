@@ -17,6 +17,7 @@ import 'package:docs_example/features/sync/cubit/live_updates.dart';
 import 'package:docs_example/features/sync/cubit/remote_changes.dart';
 import 'package:docs_example/features/sync/cubit/sync_service.dart';
 import 'package:docs_example/features/sync/model/auto_sync.dart';
+import 'package:docs_example/features/sync/model/last_sync.dart';
 import 'package:docs_example/features/sync/views/sync_discard_dialog_view.dart';
 import 'package:docs_example/features/sync_log/model/run_story.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
@@ -106,7 +107,17 @@ final class SyncPanelView extends StatelessWidget {
                 builder: (context, run) {
                   final now = context.value<ClockCubit, DateTime>();
                   final remaining = sync.timeUntilNextAutoSync(now);
-                  final last = state.lastSync;
+                  // A tab that follows runs nothing and opens no feed: its
+                  // panel shows the lead tab's, as that tab tells it (QA
+                  // round 3's N20, N21).
+                  final lead = state.follower ? state.lead : null;
+                  final (last, lastElsewhere) = newestRun(
+                    state.lastSync,
+                    lead?.lastSync,
+                  );
+                  final liveElsewhere = lead?.live != null;
+                  final shownLive = lead?.live ?? live;
+                  final elsewhere = liveElsewhere ? ' — in the other tab' : '';
                   final busy = run.busy;
                   // The button whose run shows, with its progress in place.
                   Widget icon(String what, IconData icon) => AppButtonProgress(
@@ -122,7 +133,7 @@ final class SyncPanelView extends StatelessWidget {
                     body: Column(
                       crossAxisAlignment: .stretch,
                       children: [
-                        _LiveLine(live: live),
+                        _LiveLine(live: shownLive, elsewhere: elsewhere),
                         // Two tabs of this device: the other one sends
                         // (QA 2026-09-28 SD-1).
                         if (state.follower) ...[
@@ -146,7 +157,8 @@ final class SyncPanelView extends StatelessWidget {
                                 ? 'Syncing…'
                                 : last == null
                                 ? 'No sync yet on this device'
-                                : 'Last: ${last.headline} at ${_time(last.at)}'
+                                : '${lastElsewhere ? 'Last, in the other tab' : 'Last'}: '
+                                      '${last.headline} at ${_time(last.at)}'
                                       '${last.firstError == null ? '' : ' — '
                                                 '${last.firstError!.words}'}',
                             style: AppTypography.of(context).data,
@@ -223,14 +235,15 @@ final class SyncPanelView extends StatelessWidget {
                         ),
                         SwitchListTile(
                           contentPadding: EdgeInsets.zero,
-                          value: live.enabled,
+                          value: shownLive.enabled,
                           onChanged: (enabled) =>
                               unawaited(sync.setLiveUpdates(enabled: enabled)),
                           title: const Text('Live updates'),
                           subtitle: Text(
-                            live.enabled
-                                ? "${live.description}. Another device's "
-                                      'change arrives within a second.'
+                            shownLive.enabled
+                                ? '${shownLive.description}$elsewhere. '
+                                      "Another device's change arrives "
+                                      'within a second.'
                                 : "Off — another device's change arrives at "
                                       'the next automatic sync or Get changes.',
                           ),
@@ -408,11 +421,24 @@ final class RemoteChangeLine extends StatelessWidget {
   }
 }
 
-/// The live feed's state in a line, with its lamp.
+/// The newer of [here] — this tab's last run — and [lead] — the lead
+/// tab's, as it told it — and whether it is the lead tab's.
+(LastSyncSummary?, bool) newestRun(
+  LastSyncSummary? here,
+  LastSyncSummary? lead,
+) {
+  if (lead == null) return (here, false);
+  if (here == null || lead.at.isAfter(here.at)) return (lead, true);
+  return (here, false);
+}
+
+/// The live feed's state in a line, with its lamp — [elsewhere] says whose
+/// it is when it is another tab's.
 class _LiveLine extends StatelessWidget {
-  const new({required this.live});
+  const new({required this.live, this.elsewhere = ''});
 
   final LiveUpdatesStatus live;
+  final String elsewhere;
 
   @override
   Widget build(BuildContext context) {
@@ -430,7 +456,7 @@ class _LiveLine extends StatelessWidget {
         const SizedBox(width: AppTokens.spaceSm),
         Expanded(
           child: Text(
-            live.description,
+            '${live.description}$elsewhere',
             style: Theme.of(context).textTheme.bodyMedium
                 ?.copyWith(color: colors.text(tone)),
           ),

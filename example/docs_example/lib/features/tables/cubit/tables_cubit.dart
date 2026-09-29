@@ -18,6 +18,7 @@ import 'package:docs_example/features/sync_log/model/sync_run.dart';
 import 'package:docs_example/features/tables/data/feature_repository.dart';
 import 'package:docs_example/features/tables/data/feature_sync.dart';
 import 'package:docs_example/features/tables/data/readings_sync.dart';
+import 'package:docs_example/features/tables/model/row_words.dart';
 import 'package:docs_example/features/tables/model/table_catalogue.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
@@ -48,7 +49,7 @@ enum PeekState {
 /// on demand.
 @immutable
 final class Peek {
-  const new(this.state, {this.record, this.error, this.at});
+  const new(this.state, {this.record, this.error, this.at, this.here});
 
   final PeekState state;
 
@@ -61,13 +62,32 @@ final class Peek {
   /// When it was read.
   final DateTime? at;
 
+  /// The row as this device had it when the server was asked; `null` when
+  /// the asker did not say.
+  final Map<String, Object?>? here;
+
+  /// Whether the peek is still about [row]: the row has not changed since
+  /// the server was asked. Once it has — a sync settled a conflict, a
+  /// change arrived — what the server held then is no longer what it holds,
+  /// and the peek goes (QA round 3's N7: after the conflict the row read
+  /// "team", and the peek above it still said the server had "home").
+  bool isAbout(Map<String, Object?> row) {
+    final here = this.here;
+    return here == null || _encode(here) == _encode(row);
+  }
+
+  static String _encode(Map<String, Object?> json) =>
+      jsonEncode(json, toEncodable: (value) => '$value');
+
   @override
   bool operator ==(Object other) =>
       other is Peek &&
       other.state == state &&
       mapEquals(other.record, record) &&
       other.error == error &&
-      other.at == at;
+      other.at == at &&
+      (other.here == null) == (here == null) &&
+      (here == null || _encode(other.here!) == _encode(here!));
 
   @override
   int get hashCode =>
@@ -95,6 +115,7 @@ final class TablesState {
     this.read = const {},
     this.peeks = const {},
     this.lastRuns = const {},
+    this.givenUp = const {},
     this.wire = const ReadingsWire(),
     this.lastSend,
     this.skew = Duration.zero,
@@ -119,6 +140,10 @@ final class TablesState {
 
   final Map<RowKey, Peek> peeks;
   final Map<RowKey, LastRun> lastRuns;
+
+  /// The labels whose edit was given up here, with the version each row was
+  /// left at (`FeatureRepository.watchGivenUpLabels`).
+  final Map<String, DateTime> givenUp;
 
   /// Where the readings' send under way stands.
   final ReadingsWire wire;
@@ -147,6 +172,7 @@ final class TablesState {
     Set<String>? read,
     Map<RowKey, Peek>? peeks,
     Map<RowKey, LastRun>? lastRuns,
+    Map<String, DateTime>? givenUp,
     ReadingsWire? wire,
     ReadingsSend? lastSend,
     Duration? skew,
@@ -163,6 +189,7 @@ final class TablesState {
     read: read ?? this.read,
     peeks: peeks ?? this.peeks,
     lastRuns: lastRuns ?? this.lastRuns,
+    givenUp: givenUp ?? this.givenUp,
     wire: wire ?? this.wire,
     lastSend: lastSend ?? this.lastSend,
     skew: skew ?? this.skew,
@@ -182,12 +209,19 @@ final class TablesState {
     read: read,
     peeks: peeks,
     lastRuns: lastRuns,
+    givenUp: givenUp,
     wire: wire,
     lastSend: lastSend,
     skew: skew,
     busy: busy,
     message: message,
   );
+
+  /// Whether the edit of the label [id], last written at [version], was
+  /// given up here and the row is still that version: this device holds
+  /// what was typed, the server another version.
+  bool gaveUp(String id, DateTime version) =>
+      givenUp[id]?.isAtSameMomentAs(version) ?? false;
 
   /// The row [key]'s last run, when the log has one.
   LastRun? lastRunOf(RowKey key) => lastRuns[key];
@@ -207,6 +241,7 @@ final class TablesState {
           setEquals(other.read, read) &&
           mapEquals(other.peeks, peeks) &&
           mapEquals(other.lastRuns, lastRuns) &&
+          mapEquals(other.givenUp, givenUp) &&
           other.wire == wire &&
           identical(other.lastSend, lastSend) &&
           other.skew == skew &&
@@ -228,6 +263,7 @@ final class TablesState {
       peeks.entries.map((e) => Object.hash(e.key, e.value)),
     ),
     lastRuns.length,
+    givenUp.length,
     wire,
     lastSend,
     skew,
@@ -322,6 +358,11 @@ final class TablesCubit extends CubitSignal<TablesState> {
             ),
           ),
     );
+    _subscriptions.add(
+      features.watchGivenUpLabels().listen(
+        (givenUp) => _emit(value.copyWith(givenUp: givenUp)),
+      ),
+    );
     _stopFollowingRuns = runs.state.subscribe(_indexRuns);
     readingsSync.wire.addListener(_wireChanged);
   }
@@ -408,17 +449,19 @@ final class TablesCubit extends CubitSignal<TablesState> {
     ];
   }
 
+  /// The newest run that did something to each row — the run its note
+  /// tells, when it is worth telling ([isTold]); a run that touched it and
+  /// changed nothing is skipped ([changedTheRow]).
   void _indexRuns(SyncRunLogState state) {
     final shown = {for (final table in shownTables) table.kind}
       ..add(FeatureKinds.checklistItems);
     final last = <RowKey, LastRun>{};
     for (final run in state.runs) {
       for (final (index, op) in run.operations.indexed) {
-        if (!shown.contains(op.kind)) continue;
-        last.putIfAbsent((
-          op.kind,
-          op.entityId,
-        ), () => (run: run, index: index));
+        final key = (op.kind, op.entityId);
+        if (!shown.contains(op.kind) || last.containsKey(key)) continue;
+        if (!changedTheRow(op, run)) continue;
+        last[key] = (run: run, index: index);
       }
     }
     _emit(value.copyWith(lastRuns: last));
@@ -430,13 +473,17 @@ final class TablesCubit extends CubitSignal<TablesState> {
 
   /// Reads what the server holds for [key] — through the session's client,
   /// with the user's token and the device's network switch — and writes
-  /// nothing.
-  Future<void> peek(RowKey key) async {
+  /// nothing. [here] is the row as this device has it now: the peek is
+  /// shown while the row stays so ([Peek.isAbout]).
+  Future<void> peek(RowKey key, {Map<String, Object?>? here}) async {
     if (isClosed) return;
     final (kind, id) = key;
     _emit(
       value.copyWith(
-        peeks: {...value.peeks, key: const Peek(PeekState.loading)},
+        peeks: {
+          ...value.peeks,
+          key: Peek(PeekState.loading, here: here),
+        },
       ),
     );
     Peek peek;
@@ -449,12 +496,17 @@ final class TablesCubit extends CubitSignal<TablesState> {
           PeekState.found,
           record: (jsonDecode(response.body) as Map).cast<String, Object?>(),
           at: DateTime.now(),
+          here: here,
         ),
-        404 => Peek(PeekState.missing, at: DateTime.now()),
-        final status => Peek(PeekState.failed, error: 'HTTP $status'),
+        404 => Peek(PeekState.missing, at: DateTime.now(), here: here),
+        final status => Peek(
+          PeekState.failed,
+          error: 'HTTP $status',
+          here: here,
+        ),
       };
     } on Object catch (error) {
-      peek = Peek(PeekState.failed, error: '$error');
+      peek = Peek(PeekState.failed, error: '$error', here: here);
     }
     _emit(value.copyWith(peeks: {...value.peeks, key: peek}));
   }
@@ -711,13 +763,31 @@ final class TablesCubit extends CubitSignal<TablesState> {
     ReadingsSend? send;
     try {
       send = await readingsSync.send();
-      message = send.error == null
-          ? LabDoneMessage('Readings sent', next: send.summary)
-          : LabFailedMessage('Sending the readings', send.error!);
+      message = readingsMessage(send);
     } on Object catch (error) {
       message = LabFailedMessage('Sending the readings', error);
     }
     _emit(value.copyWith(busy: false, lastSend: send).withMessage(message));
+  }
+
+  /// What a send of the readings says: sent; sent in part, the rest
+  /// refused — by the server, one reading at a time, which is no failure of
+  /// the send (QA round 3's N11: "did not work — HTTP error 400" for 20 of
+  /// 22 delivered); or failed, with why.
+  static Message readingsMessage(ReadingsSend send) {
+    final refused = send.rejected.length;
+    if (refused > 0) {
+      final total = send.sent + refused;
+      return LabPartlyMessage(
+        '${send.sent} of $total ${total == 1 ? 'reading' : 'readings'} sent '
+        '— $refused refused',
+        detail: send.summary,
+      );
+    }
+    final error = send.error;
+    return error == null
+        ? LabDoneMessage('Readings sent', next: send.summary)
+        : LabFailedMessage('Sending the readings', error);
   }
 
   /// The server answers the next write of the readings with `429` and

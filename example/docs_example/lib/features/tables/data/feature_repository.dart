@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:docs_example/database/database.dart';
+import 'package:docs_example/database/settings_store.dart';
 import 'package:docs_example/features/tables/data/feature_sync.dart';
 import 'package:drift/drift.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
@@ -7,8 +10,9 @@ import 'package:uuid/uuid.dart';
 /// The signed-in user's rows of the feature tables — labels, checklists with
 /// their items, readings — written here first and queued for the server in
 /// the same transaction, like the todos (`TodoRepository`). What each write
-/// queues is the point of its table: a label's edit names only the fields
-/// it changed, a checklist's delete takes its items along, a reading is
+/// queues is the point of its table: a label's edit names the fields it
+/// changed (the request still carries the whole row), a checklist's delete
+/// takes its items along, a reading is
 /// queued without waking the session's engine (an engine of its own sends
 /// the readings in batches, `ReadingsSync`).
 final class FeatureRepository {
@@ -119,10 +123,10 @@ final class FeatureRepository {
   /// The label edits queued [olderThan] ago or longer and never sent,
   /// oldest first, each with its label's name — what [purgeLabelEdits]
   /// would drop.
-  Future<List<StaleEdit>> staleLabelEdits({
-    Duration olderThan = staleAfter,
-  }) async {
-    final cut = _now().subtract(olderThan);
+  Future<List<StaleEdit>> staleLabelEdits({Duration olderThan = staleAfter}) =>
+      _staleLabelEdits(_now().subtract(olderThan));
+
+  Future<List<StaleEdit>> _staleLabelEdits(DateTime cut) async {
     final entries = await _db.getOutboxEntries(
       kinds: const {FeatureKinds.labels},
     );
@@ -139,13 +143,76 @@ final class FeatureRepository {
 
   /// Gives up on the label edits [staleLabelEdits] names: they leave the
   /// outbox, and nothing else changes — the rows keep what was typed, the
-  /// server never gets it. `OutboxService.purgeOlderThan` for one kind: the
-  /// package's purges the old operations of every kind. Returns how many
-  /// went.
+  /// server never gets it. Returns how many went.
+  ///
+  /// Each label given up is remembered with the version its row was left
+  /// at ([watchGivenUpLabels]): its chip says "Given up here" while the row
+  /// is that version — the server holds another — instead of "Synced" (QA
+  /// round 3's N9). A pull that brings the server's next version, or a full
+  /// resync, replaces the row, and the chip is the session's again.
+  ///
+  /// The package purges them by their age, of the labels alone
+  /// (`purgeOutboxOlderThan(threshold, kinds:)`, package round C) — every
+  /// other kind's queue waits as it was; it took an ack of the operations
+  /// listed before. They are still read first, to be remembered.
   Future<int> purgeLabelEdits({Duration olderThan = staleAfter}) async {
-    final stale = await staleLabelEdits(olderThan: olderThan);
-    await _db.ackOutbox([for (final edit in stale) edit.entry.opId]);
-    return stale.length;
+    final cut = _now().subtract(olderThan);
+    final stale = await _staleLabelEdits(cut);
+    final gone = await _db.purgeOutboxOlderThan(
+      cut,
+      kinds: const {FeatureKinds.labels},
+    );
+    await _rememberGivenUp({for (final edit in stale) edit.entry.entityId});
+    return gone;
+  }
+
+  /// Where the label edits given up on this device are kept: the user's own
+  /// settings, by label id, the version each row was left at.
+  static const givenUpKey = 'tables.labels.given_up';
+
+  /// The labels whose edit was given up here, each with the version its row
+  /// was left at ([purgeLabelEdits]) — a row that has moved on since is the
+  /// server's again.
+  Stream<Map<String, DateTime>> watchGivenUpLabels() =>
+      (_db.select(_db.appSettings)..where((s) => s.key.equals(givenUpKey)))
+          .watchSingleOrNull()
+          .map((row) => _givenUpOf(row?.value));
+
+  Future<void> _rememberGivenUp(Set<String> ids) async {
+    if (ids.isEmpty) return;
+    final store = SettingsStore(_db, _db.appSettings);
+    final labels = {
+      for (final label in await _db.select(_db.labels).get())
+        label.id: label.updatedAt,
+    };
+    final kept = {
+      // The rows that moved on since they were given up are the server's.
+      for (final MapEntry(:key, :value) in _givenUpOf(
+        await store.read(givenUpKey),
+      ).entries)
+        if (labels[key]?.isAtSameMomentAs(value) ?? false) key: value,
+      for (final id in ids) id: ?labels[id],
+    };
+    await store.write(
+      givenUpKey,
+      jsonEncode({
+        for (final MapEntry(:key, :value) in kept.entries)
+          key: value.toUtc().toIso8601String(),
+      }),
+    );
+  }
+
+  static Map<String, DateTime> _givenUpOf(String? json) {
+    if (json == null) return const {};
+    try {
+      return {
+        for (final MapEntry(:key, :value)
+            in (jsonDecode(json) as Map).cast<String, Object?>().entries)
+          key: ?DateTime.tryParse('$value'),
+      };
+    } on FormatException {
+      return const {};
+    }
   }
 
   Future<Label?> _label(String id) =>
@@ -155,10 +222,22 @@ final class FeatureRepository {
 
   /// Every checklist of this device with its items, deleted ones included:
   /// the checklists by title, the items by position.
+  ///
+  /// Read again when either table changes: a pull that brings an item alone
+  /// — a tick from another device — writes `checklist_items` only, and a
+  /// stream of the checklists would not have seen it (QA round 3's N10: the
+  /// item stayed drawn unticked, "THIS DEVICE", until a reload).
   Stream<List<ChecklistWithItems>> watchChecklists() {
     final lists = _db.select(_db.checklists)
       ..orderBy([(c) => OrderingTerm(expression: c.title)]);
-    return lists.watch().asyncMap((checklists) async {
+    final either = _db
+        .customSelect(
+          'SELECT 1',
+          readsFrom: {_db.checklists, _db.checklistItems},
+        )
+        .watch();
+    return either.asyncMap((_) async {
+      final checklists = await lists.get();
       final items =
           await (_db.select(_db.checklistItems)..orderBy([
                 (i) => OrderingTerm(expression: i.checklistId),

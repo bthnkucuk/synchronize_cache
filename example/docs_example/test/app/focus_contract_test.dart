@@ -27,6 +27,7 @@ import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
 
 import '../helpers/docs_bundle.dart';
 import '../helpers/test_app.dart';
+import '../helpers/web_a11y.dart';
 
 /// The focus contract of every sheet and dialog route (QA 2026-09-28 UI-2:
 /// F6, F22, F23), for every one the manifest has, opened both ways — by a
@@ -41,6 +42,12 @@ import '../helpers/test_app.dart';
 /// - once it is gone — the element with the browser's focus went with it —
 ///   the focus is back: on the control that opened it, or in the page;
 ///   the demo's close chord hears the keys again, and ⌘K opens the search.
+///
+/// Every route twice more with the accessibility tree on (QA round 3, N13,
+/// N18, N19 — the app's tests had the tree off), driven the way a browser
+/// drives the app then ([WebA11y]): the opener has the browser's focus, the
+/// element with it goes when the route covers it or closes, and the view
+/// loses the focus with it.
 void main() {
   late DocsTestBundle bundle;
   setUpAll(() => bundle = DocsTestBundle.load());
@@ -81,6 +88,10 @@ void main() {
       '/app/lab/cases',
     ),
     DemoRouteId.tablesPurge: ('/app/tables/purge', '/app/tables'),
+    DemoRouteId.syncLabReset: ('/app/lab/sync/reset', '/app/lab/sync'),
+    DemoRouteId.searchLabReset: ('/app/lab/search/reset', '/app/lab/search'),
+    DemoRouteId.usersLabReset: ('/app/lab/users/reset', '/app/lab/users'),
+    DemoRouteId.tablesReset: ('/app/tables/reset', '/app/tables'),
     DemoRouteId.devices: ('/app/devices', '/app/todos'),
     DemoRouteId.newItem: ('/app/new', '/app/todos'),
     DemoRouteId.lookInside: ('/app/inside', '/app/lab'),
@@ -165,12 +176,21 @@ void main() {
     _ => throw ArgumentError('no page known at $parent'),
   };
 
-  /// A control of [page] the keyboard can reach, focused: the opener.
+  /// A control of [page] the keyboard can reach and the reader sees,
+  /// focused: the opener.
+  ///
+  /// Only one on the screen: a lazy list builds a few items past its end
+  /// and drops them a frame or a few later — the docs page's footer card
+  /// came and went that way, and a test that took it for the opener found
+  /// it gone when the route closed, as timing had it.
   Future<FocusNode> focusOpenerIn(WidgetTester tester, Finder page) async {
     final pageElement = tester.element(page.first);
+    final screen =
+        Offset.zero & tester.view.physicalSize / tester.view.devicePixelRatio;
     for (final node in FocusManager.instance.rootScope.traversalDescendants) {
       final context = node.context;
       if (context == null || node is FocusScopeNode) continue;
+      if (!screen.overlaps(node.rect)) continue;
       var inside = false;
       context.visitAncestorElements((element) {
         inside = identical(element, pageElement);
@@ -195,6 +215,10 @@ void main() {
         ),
       );
 
+  /// The browser with the accessibility tree on, while a test of the tree
+  /// on runs.
+  WebA11y? web;
+
   Future<void> press(
     WidgetTester tester,
     LogicalKeyboardKey key, {
@@ -204,6 +228,21 @@ void main() {
     await tester.sendKeyEvent(key);
     if (holding != null) await tester.sendKeyUpEvent(holding);
     await tester.pump();
+    web?.follow();
+    await tester.pump();
+  }
+
+  /// Lets [app] settle — and, with the tree on, the browser follow it
+  /// frame by frame, as it does.
+  Future<void> settle(WidgetTester tester, TestApp app) async {
+    final browser = web;
+    if (browser == null) {
+      await app.settle(tester);
+      await tester.pump(const Duration(seconds: 1));
+      return;
+    }
+    await browser.settle(frames: 10, step: const Duration(milliseconds: 50));
+    await browser.settle(frames: 2, step: const Duration(milliseconds: 500));
   }
 
   /// The contract, from the moment [name] is open until it is gone.
@@ -237,15 +276,16 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
     if (!dismissible) {
-      await app.settle(tester);
+      await settle(tester, app);
       expect(trapOf(name), findsOneWidget, reason: 'only an answer closes it');
       expect(focusIn(name), isTrue);
       unawaited(app.coordinator.pop());
       await tester.pump();
     }
-    pageLosesFocus(tester);
-    await app.settle(tester);
-    await tester.pump(const Duration(seconds: 1));
+    // With the tree off the element with the browser's focus is the page's
+    // own, and goes with the route; with it on, the browser model says so.
+    if (web == null) pageLosesFocus(tester);
+    await settle(tester, app);
     expect(trapOf(name), findsNothing, reason: 'Esc closed $name');
 
     // The focus is back — where a key is heard.
@@ -267,11 +307,10 @@ void main() {
       LogicalKeyboardKey.keyK,
       holding: LogicalKeyboardKey.metaLeft,
     );
-    await app.settle(tester);
+    await settle(tester, app);
     expect(app.coordinator.root.activeRoute, isA<SearchRoute>());
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await app.settle(tester);
-    await tester.pump(const Duration(seconds: 1));
+    await settle(tester, app);
     expect(app.coordinator.root.activeRoute, isNot(isA<SearchRoute>()));
   }
 
@@ -289,47 +328,63 @@ void main() {
       if (liesOver != routes.containsKey(route.id)) wrong.add(url);
     }
     expect(wrong, isEmpty);
-    expect(routes, hasLength(33));
+    expect(routes, hasLength(37));
   });
 
-  for (final MapEntry(key: id, value: (url, parent)) in routes.entries) {
-    testWidgets('$url by its URL', (tester) async {
-      final app = TestApp(bundle: bundle, signedIn: 'alice');
-      await app.pump(tester, location: url, seed: seed);
-      final route = (await app.coordinator.parseRouteFromUri(Uri.parse(url)))!;
+  for (final tree in [false, true]) {
+    final on = tree ? ', the accessibility tree on' : '';
+    for (final MapEntry(key: id, value: (url, parent)) in routes.entries) {
+      testWidgets('$url by its URL$on', (tester) async {
+        web = tree ? WebA11y(tester) : null;
+        final app = TestApp(bundle: bundle, signedIn: 'alice');
+        await app.pump(tester, location: url, seed: seed);
+        await web?.settle(frames: 4);
+        final route = (await app.coordinator.parseRouteFromUri(
+          Uri.parse(url),
+        ))!;
 
-      await expectContract(
-        tester,
-        app,
-        name: nameOf(route),
-        dismissible: dismissibleOf(route),
-      );
-      expect(tester.takeException(), isNull, reason: '$id');
+        await expectContract(
+          tester,
+          app,
+          name: nameOf(route),
+          dismissible: dismissibleOf(route),
+        );
+        expect(tester.takeException(), isNull, reason: '$id');
 
-      await app.close(tester);
-    });
+        await app.close(tester);
+        web?.dispose();
+        web = null;
+      });
 
-    testWidgets('$url by a tap on $parent', (tester) async {
-      final app = TestApp(bundle: bundle, signedIn: 'alice');
-      await app.pump(tester, location: parent, seed: seed);
-      final opener = await focusOpenerIn(tester, pageAt(parent));
+      testWidgets('$url by a tap on $parent$on', (tester) async {
+        web = tree ? WebA11y(tester) : null;
+        final app = TestApp(bundle: bundle, signedIn: 'alice');
+        await app.pump(tester, location: parent, seed: seed);
+        await web?.settle(frames: 4);
+        final opener = await focusOpenerIn(tester, pageAt(parent));
+        // With the tree on the opener's element has the browser's focus.
+        web?.follow();
 
-      final route = (await app.coordinator.parseRouteFromUri(Uri.parse(url)))!;
-      // What the control that opens it does.
-      unawaited(app.coordinator.push(route));
-      await app.settle(tester);
-      await tester.pump(const Duration(seconds: 1));
+        final route = (await app.coordinator.parseRouteFromUri(
+          Uri.parse(url),
+        ))!;
+        // What the control that opens it does.
+        unawaited(app.coordinator.push(route));
+        await settle(tester, app);
 
-      await expectContract(
-        tester,
-        app,
-        name: nameOf(route),
-        dismissible: dismissibleOf(route),
-        opener: opener,
-      );
-      expect(tester.takeException(), isNull, reason: '$id');
+        await expectContract(
+          tester,
+          app,
+          name: nameOf(route),
+          dismissible: dismissibleOf(route),
+          opener: opener,
+        );
+        expect(tester.takeException(), isNull, reason: '$id');
 
-      await app.close(tester);
-    });
+        await app.close(tester);
+        web?.dispose();
+        web = null;
+      });
+    }
   }
 }

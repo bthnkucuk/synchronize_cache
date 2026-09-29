@@ -1,8 +1,10 @@
 import 'dart:async';
 
 import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
+import 'package:docs_example/config/di.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/lab/cubit/scenarios_cubit.dart';
+import 'package:docs_example/features/lab/views/scenario_reset_dialog_view.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -33,8 +35,10 @@ abstract final class ScenarioRows {
   }
 }
 
-/// How many passed, failed and are not run yet, "Run all", and whom the
-/// run under way is made up as — or the last one was.
+/// How many passed, failed and are not run yet, "Run all", the way to
+/// reset the list's scratch database (a dialog route: "Reset the scratch
+/// database…", off while a scenario runs), and whom the run under way is
+/// made up as — or the last one was.
 ///
 /// A run is a transient state: "Run all" shows its own work in place
 /// ([AppBusyButton]), and the line under the summary is always there,
@@ -72,6 +76,18 @@ class _Summary extends StatelessWidget {
                 label: const Text('Run all scenarios'),
               ),
             ),
+            if (ScenarioList.named(runner.name) case final list?)
+              OutlinedButton.icon(
+                onPressed: state.busy
+                    ? null
+                    : () => unawaited(
+                        DI.coordinator.push(
+                          ScenarioResetDialogRoute(list: list),
+                        ),
+                      ),
+                icon: const Icon(LucideIcons.eraser),
+                label: const Text('Reset the scratch database…'),
+              ),
             Text(
               'Summary: ${state.passed} passed, ${state.failed} failed, '
               '${total - state.outcomes.length} not run',

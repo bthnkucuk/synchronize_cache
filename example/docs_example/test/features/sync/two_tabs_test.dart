@@ -1,9 +1,13 @@
+import 'dart:convert';
+
 import 'package:docs_example/database/database.dart';
+import 'package:docs_example/features/sync/cubit/live_updates.dart';
 import 'package:docs_example/features/sync/data/sync_settings.dart';
 import 'package:docs_example/features/todos/data/todo_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/fake_backend.dart';
+import '../../helpers/fake_feed_channel.dart';
 import '../../helpers/fake_leadership.dart';
 import '../../helpers/sync_harness.dart';
 import '../../helpers/test_database.dart';
@@ -119,6 +123,31 @@ void main() {
     expect(backend.records['todos/${todo.id}']!['title'], 'Changed in tab 2');
   });
 
+  // QA round 3's N20: a follower's panel said "No sync yet on this
+  // device" while the lead tab had run 250 runs of the sync.
+  test('the tab that follows hears how the lead tab\'s last run went — '
+      'also one it joins late', () async {
+    await lead.sync.sendNow();
+    await until(() => follows.sync.value.lead?.lastSync?.what == 'Send now');
+    expect(
+      follows.sync.value.lead!.lastSync!.headline,
+      lead.sync.value.lastSync!.headline,
+    );
+    expect(follows.sync.value.lastSync, isNull, reason: 'it ran nothing');
+
+    // A third tab, opened now, asks and hears it at once.
+    final third = TestSync(
+      db,
+      backend,
+      authorization: await signIn(backend, 'alice'),
+      settings: true,
+      leadership: tabs.member(),
+    );
+    addTearDown(third.close);
+    await third.sync.start();
+    await until(() => third.sync.value.lead?.lastSync?.what == 'Send now');
+  });
+
   test(
     'when the lead tab goes, the other one leads: it sends by itself',
     () async {
@@ -132,4 +161,71 @@ void main() {
       expect(follows.sync.value.lastSync?.what, 'Send now');
     },
   );
+
+  // QA round 3's N21: a follower's panel said "Live updates: off" with the
+  // switch off, while the user's setting was on and the lead tab's feed
+  // was connected.
+  group('with live updates on in the lead tab', () {
+    late FakeBackend backend;
+    late AppDatabase db;
+    late FakeLeadershipGroup tabs;
+    late TestSync lead;
+    late TestSync follows;
+    final sockets = <FakeFeedChannel>[];
+
+    setUp(() async {
+      backend = FakeBackend();
+      db = createTestDatabase();
+      tabs = FakeLeadershipGroup();
+      final authorization = await signIn(backend, 'alice');
+      TestSync tab() => TestSync(
+        db,
+        backend,
+        authorization: authorization,
+        settings: true,
+        leadership: tabs.member(),
+        connectLiveFeed: (_) {
+          final socket = FakeFeedChannel();
+          sockets.add(socket);
+          return socket;
+        },
+      );
+      lead = tab();
+      follows = tab();
+      await lead.sync.start();
+      await follows.sync.start();
+      await until(() => sockets.isNotEmpty);
+      sockets.single.emit(jsonEncode({'type': 'hello', 'clients': 1}));
+      await until(
+        () => lead.sync.live.value.state == LiveUpdatesState.connected,
+      );
+    });
+
+    tearDown(() async {
+      await follows.close();
+      await lead.close();
+      await db.close();
+      sockets.clear();
+    });
+
+    test('the tab that follows opens no feed, and hears the lead tab\'s: on, '
+        'connected', () async {
+      await until(
+        () =>
+            follows.sync.value.lead?.live?.state == LiveUpdatesState.connected,
+      );
+      expect(sockets, hasLength(1), reason: 'the lead tab\'s feed only');
+      expect(follows.sync.live.value.enabled, isFalse);
+      expect(follows.sync.value.lead!.live!.enabled, isTrue);
+
+      // Switched off in the tab that follows: the lead tab follows the
+      // setting, and says so.
+      await follows.sync.setLiveUpdates(enabled: false);
+      await until(
+        () =>
+            lead.sync.live.value.state == LiveUpdatesState.off &&
+            follows.sync.value.lead?.live?.enabled == false,
+      );
+    });
+  });
 }

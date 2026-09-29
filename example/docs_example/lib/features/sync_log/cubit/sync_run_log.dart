@@ -447,8 +447,20 @@ final class SyncRunLog extends CubitSignal<SyncRunLogState> {
         :final conflict,
         :final resolution,
         :final resultData,
+        :final alreadyOnServer,
       ):
         final merge = resolution is AcceptMerged ? resolution.mergeInfo : null;
+        // The record is headed with what the row holds now: the version
+        // kept — the server's for serverWins and a dropped operation, the
+        // merge, or this device's. It was headed with what this device had
+        // sent, the value the conflict dropped (QA round 3's N5: "office"
+        // over a row that read "team").
+        final kept =
+            resultData ??
+            (resolution is DiscardOperation ? conflict.serverData : null);
+        // A conflict whose operation would send what the server has already
+        // settles itself — `alreadyOnServer` (package round C, QA round 3's
+        // N22) — and is told as that, not as the other device's version kept.
         _update(
           conflict.kind,
           _pushKey(conflict.kind, conflict.entityId, conflict.opId),
@@ -459,6 +471,8 @@ final class SyncRunLog extends CubitSignal<SyncRunLogState> {
             result: SyncRunOperation.cut(resultData),
             mergedLocal: merge?.localFields,
             mergedServer: merge?.serverFields,
+            title: _titleOf(kept),
+            alreadyOnServer: alreadyOnServer ? true : null,
           ),
         );
       case ConflictUnresolvedEvent(:final conflict, :final reason):

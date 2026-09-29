@@ -1,4 +1,5 @@
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/model/demo_section.dart';
 import 'package:docs_example/features/demo/views/look_inside_sheet_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -64,6 +65,21 @@ void main() {
     await app.settle(tester);
     expect(app.location.path, '/app/lab');
     expect(tester.takeException(), isNull);
+
+    await app.close(tester);
+  });
+
+  testWidgets('every section of the group says in a line what it shows — '
+      'Tables too (QA round 3\'s N26: it had no line)', (tester) async {
+    final app = TestApp(bundle: bundle, signedIn: 'alice');
+    await app.pump(tester, location: '/app/inside', screen: TestScreen.phone);
+
+    for (final section in DemoSectionGroup.inside.sections) {
+      final shown = tester.widget<AppListRow>(row(section.label));
+      expect(shown.subtitle, isA<Text>(), reason: section.label);
+      expect((shown.subtitle! as Text).data, isNotEmpty, reason: section.label);
+    }
+    expect(row('Tables'), findsOneWidget);
 
     await app.close(tester);
   });

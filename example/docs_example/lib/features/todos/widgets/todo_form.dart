@@ -43,7 +43,8 @@ final class TodoFormSheet extends StatelessWidget {
       builder: (context, saving) => AppSheetLayout(
         title: form.editing ? 'Edit todo' : 'New todo',
         subtitle: form.editing
-            ? 'Only the fields you change are sent.'
+            ? 'Saved here first, then sent whole — the fields you change '
+                  'mark what is yours if another device changed it too.'
             : 'Saved on this device first, then sent.',
         body: const TodoFormFields(),
         actions: [

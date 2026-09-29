@@ -22,6 +22,7 @@ import 'package:docs_example/features/session/data/auth_client.dart';
 import 'package:docs_example/features/session/data/device_settings.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/shell/site_navigation.dart';
+import 'package:docs_example/features/sync/data/sync_leadership.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -66,6 +67,7 @@ final class TestApp {
     this.signedInOn = const {},
     ThemeMode themeMode = ThemeMode.light,
     this.meta,
+    SyncLeadership Function(String name)? leadership,
   }) {
     deviceDb = DeviceDatabase(NativeDatabase.memory());
     settings = DeviceSettings(deviceDb);
@@ -77,6 +79,9 @@ final class TestApp {
       openDatabase: (_) => AppDatabase(NativeDatabase.memory()),
       client: backend.client,
       liveUpdates: false,
+      // A test's other tabs of the device (`FakeLeadershipGroup`); this one
+      // leads when none is given.
+      leadership: leadership,
     );
     docs = DocsLibrary(docsSource ?? AssetDocsSource(bundle: bundle));
     theme = ThemeModeCubit(

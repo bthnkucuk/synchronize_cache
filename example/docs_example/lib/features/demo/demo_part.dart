@@ -51,6 +51,8 @@ export 'package:docs_example/features/demo/views/new_sheet_view.dart'
 export 'package:docs_example/features/lab/views/lab_new_item_sheet_view.dart'
     show LabNewItemSheetRoute;
 export 'package:docs_example/features/lab/views/lab_view.dart' show LabTab;
+export 'package:docs_example/features/lab/views/scenario_reset_dialog_view.dart'
+    show ScenarioList, ScenarioResetDialogRoute;
 export 'package:docs_example/features/lab/views/search_lab_view.dart'
     show SearchLabRoute;
 export 'package:docs_example/features/lab/views/sync_lab_view.dart'

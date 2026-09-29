@@ -89,7 +89,6 @@ final class SessionSync {
       onFact: (fact) {
         runs.recordWire(fact);
         remoteChanges.record(fact);
-        tellFeed(fact, service.live);
       },
     );
     conflicts = ConflictHandler(log: log);
@@ -126,20 +125,6 @@ final class SessionSync {
       conflicts: conflicts,
       events: service.events,
     );
-  }
-
-  /// Tells the live feed of a write of this device the server took
-  /// ([fact]): its `changed` frame comes back to this device too, and must
-  /// wake nothing (QA 2026-09-28 F11).
-  static void tellFeed(WireFact fact, LiveUpdates live) {
-    if (fact case PushFact(status: final status?)
-        when status >= 200 && status < 300) {
-      live.noteOwnWrite(
-        fact.kind,
-        fact.entityId,
-        version: DateTime.tryParse('${fact.response?['updated_at']}'),
-      );
-    }
   }
 
   final AppDatabase _db;

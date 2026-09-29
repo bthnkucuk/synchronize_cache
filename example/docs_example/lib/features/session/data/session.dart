@@ -4,6 +4,7 @@ import 'package:docs_example/database/database.dart';
 import 'package:docs_example/features/cases/data/case_repository.dart';
 import 'package:docs_example/features/lab/cubit/search_lab_runner.dart';
 import 'package:docs_example/features/lab/data/lab_actions.dart';
+import 'package:docs_example/features/lab/data/scenarios/scenario_scratch.dart';
 import 'package:docs_example/features/lab/data/search_lab_data.dart';
 import 'package:docs_example/features/notes/data/note_repository.dart';
 import 'package:docs_example/features/search/data/app_search.dart';
@@ -128,6 +129,7 @@ final class Session {
     required this.labActions,
     required this.sync,
     required this.downloads,
+    required this.scratch,
     required this._client,
   });
 
@@ -216,6 +218,7 @@ final class Session {
       ),
       sync: sync,
       downloads: downloads,
+      scratch: ScenarioScratch(environment.openDatabase),
       client: client,
     );
     try {
@@ -278,6 +281,10 @@ final class Session {
   /// device's network switch.
   final http.Client downloads;
 
+  /// The scratch databases the lab's scenario lists run on — opened the
+  /// first time a list's page asks, closed with the session.
+  final ScenarioScratch scratch;
+
   final http.Client _client;
 
   /// How long [close] waits for the search index to let go.
@@ -295,6 +302,8 @@ final class Session {
     _closed = true;
     // A generator run stops after the batch it is writing.
     await labRunner.close();
+    // After the scenario or the reset that holds one now.
+    await scratch.close();
     await sync.close();
     // The pass under way stops at its next batch, and its content callbacks
     // are not waited for. Bounded all the same — a sign-out or a switch of

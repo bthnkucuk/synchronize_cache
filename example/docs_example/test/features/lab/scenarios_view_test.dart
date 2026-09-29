@@ -84,6 +84,16 @@ void main() {
         ),
       ),
     );
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('scenario K1-4')),
+      300,
+      scrollable: find
+          .descendant(
+            of: find.byType(SyncLabView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
     expect(row(tester, 'K1-4').state, AppResultState.notRun);
 
     await app.close(tester);

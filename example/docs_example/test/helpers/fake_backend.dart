@@ -23,7 +23,8 @@ import 'package:http/testing.dart';
 /// answers at once), `fail_attachments`, `fail_lists`, and the other
 /// device's `prioritize`, `edit_note`, `attach`, `edit` (any kind) and
 /// `seed` (many records at once); `throttle` (`429` with `Retry-After`),
-/// `purge_tombstones` (the caller's deletes forgotten).
+/// `purge_tombstones` (the caller's deletes forgotten), `refuse_feed` (the
+/// feed's next handshakes: [takeFeedRefusal]).
 /// `POST /batch` answers its operations one by one, as the backend does.
 ///
 /// Every record says which device wrote it (`device_id`): the request's
@@ -443,6 +444,14 @@ final class FakeBackend {
           return gone;
         });
         return _json({'purged': purged});
+      case 'refuse_feed':
+        final handshakes = body['handshakes'] as int? ?? 1;
+        if (handshakes == 0) {
+          slots.remove(hook);
+        } else {
+          slots[hook] = {'handshakes': handshakes};
+        }
+        return _json({'message': 'armed', 'handshakes': handshakes});
       case 'throttle':
         if (body['requests'] == 0) {
           slots.remove(hook);
@@ -585,6 +594,22 @@ final class FakeBackend {
 
   /// Uses up one request of [caller]'s [hook], as [_useUp] does, and
   /// returns the slot it came from.
+  /// Whether [user]'s live feed handshake is to be refused
+  /// (`/simulate/refuse_feed`), using up one — what the backend's `/ws`
+  /// asks; a test's feed stands in for the socket.
+  bool takeFeedRefusal(String user) {
+    final slots = armed[user];
+    final slot = slots?['refuse_feed'];
+    if (slots == null || slot == null) return false;
+    final left = (slot['handshakes']! as int) - 1;
+    if (left <= 0) {
+      slots.remove('refuse_feed');
+    } else {
+      slot['handshakes'] = left;
+    }
+    return true;
+  }
+
   Map<String, Object?>? _take(
     String caller,
     String hook, {

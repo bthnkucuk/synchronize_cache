@@ -259,13 +259,22 @@ final class CasesCubit extends CubitSignal<CasesState> {
     await _cases.setPage(progress.page + 10);
   }, done: 'Ten pages read here');
 
-  /// The other device turns 25 pages on the server.
+  /// The other device turns 25 pages on the server — from the server's
+  /// page, all it knows: the pages read here and not sent yet are this
+  /// device's alone. It turned them from this device's row, and the story
+  /// read `here: 10 server: 35`, a page nobody else had (QA round 3's N2);
+  /// C6's "+2 elsewhere" reads the server's slots first the same way.
   Future<void> readElsewhere() => _act(
     'Turning pages elsewhere',
     () async {
       final progress = await _cases.ensureProgress();
+      final server = await _actions.fetch(CaseKinds.progress, progress.id);
+      final page = switch (server?['page']) {
+        final num page => page.toInt(),
+        _ => 0,
+      };
       await _actions.editElsewhere(CaseKinds.progress, progress.id, {
-        'page': (progress.page + 25).clamp(0, progress.pages),
+        'page': (page + 25).clamp(0, progress.pages),
       });
     },
     done: 'Another device turned 25 pages',

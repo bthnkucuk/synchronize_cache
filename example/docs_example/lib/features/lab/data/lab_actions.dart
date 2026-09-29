@@ -55,6 +55,21 @@ final class ArmedSimulations {
   String toString() => 'ArmedSimulations($slots)';
 }
 
+/// The server has no record [id] for the other device to change: this
+/// device holds one the server does not — kept from before the server
+/// started again (the dev backend forgets everything when it does), or
+/// deleted there. The hook answered `404` (QA round 3's N27: the toast was
+/// the raw "Bad state: /simulate/prioritize failed: 404 …").
+final class NotOnServer implements Exception {
+  const new(this.id);
+
+  /// The record this device has and the server does not.
+  final String id;
+
+  @override
+  String toString() => 'The server has no record "$id"';
+}
+
 /// What the Sync lab does *to the server*, as if it were another device of
 /// the signed-in user — todo_advanced's `LabActions`.
 ///
@@ -103,19 +118,17 @@ final class LabActions {
   Future<void> stopFailingWrites() =>
       _post('/simulate/fail_writes', {'status': 503, 'requests': 0});
 
-  /// Makes the server forget this session's sign-in (`POST /auth/logout`
-  /// with its token), as a restart of the server does: the sync's next
-  /// request is answered `401` and signs in again, and the live feed's next
-  /// handshake is refused (`4401`) and signs in again.
-  Future<void> forgetToken() async {
-    final response = await _client.post(
-      backendUrl.resolve('/auth/logout'),
-      headers: _as,
-    );
-    if (response.statusCode >= 300) {
-      throw StateError('/auth/logout failed: ${response.statusCode}');
-    }
-  }
+  /// Makes the server refuse this user's next [handshakes] live-feed
+  /// connections with `4401`, as it refuses a token it forgot — while the
+  /// token stays good for everything else (`POST /simulate/refuse_feed`).
+  ///
+  /// Only the feed can notice it, so only the feed's own reading of a
+  /// refusal — sign in again, connect at once — can make it good (QA round
+  /// 3's N12). The server that forgot the sign-in itself (`/auth/logout`)
+  /// could not show that: the lab's own next request met the `401` first,
+  /// and signed in again before the feed was ever refused.
+  Future<void> refuseFeed({int handshakes = 1}) =>
+      _post('/simulate/refuse_feed', {'handshakes': handshakes});
 
   /// Makes the next request answer only after [milliseconds].
   Future<void> delayNextRequest({int milliseconds = 6000}) =>
@@ -152,8 +165,11 @@ final class LabActions {
   /// The text is stored on the server; the note only learns the *address*
   /// of it, at the next pull. Downloading it is the search engine's
   /// `content` callback — which is the whole reason this button exists.
-  Future<void> attachToNote(String id, {required String text}) =>
-      _post('/simulate/attach', {'id': id, 'text': text, 'user': user});
+  Future<void> attachToNote(String id, {required String text}) => _post(
+    '/simulate/attach',
+    {'id': id, 'text': text, 'user': user},
+    record: id,
+  );
 
   /// Makes the next [requests] attachment downloads fail with [status].
   ///
@@ -182,6 +198,7 @@ final class LabActions {
   Future<void> editTodoElsewhere(String id, {int priority = 1}) => _post(
     '/simulate/prioritize',
     {'id': id, 'priority': priority, 'user': user},
+    record: id,
   );
 
   /// Another device edits a note. Only the fields given change.
@@ -191,7 +208,7 @@ final class LabActions {
         'title': ?title,
         'body': ?body,
         'user': user,
-      });
+      }, record: id);
 
   /// Another device changes [fields] of the record [id] of a kind of the
   /// conflict-strategy cases (`/simulate/edit`) — only those.
@@ -204,7 +221,7 @@ final class LabActions {
     'id': id,
     'fields': fields,
     'user': user,
-  });
+  }, record: id);
 
   /// Another device writes [count] records of a case kind at once
   /// (`/simulate/seed`): ids `{prefix}-1` … `{prefix}-{count}`.
@@ -328,7 +345,13 @@ final class LabActions {
     }
   }
 
-  Future<void> _post(String path, Map<String, Object?> body) async {
+  /// Posts [body] to the hook [path]. For a hook that changes the record
+  /// [record], a `404` says the server has no such record: [NotOnServer].
+  Future<void> _post(
+    String path,
+    Map<String, Object?> body, {
+    String? record,
+  }) async {
     final response = await _send(
       () => _client.post(
         backendUrl.resolve(path),
@@ -336,6 +359,9 @@ final class LabActions {
         body: jsonEncode(body),
       ),
     );
+    if (record != null && response.statusCode == 404) {
+      throw NotOnServer(record);
+    }
     if (response.statusCode >= 300) {
       throw StateError('$path failed: ${response.statusCode} ${response.body}');
     }

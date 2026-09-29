@@ -218,8 +218,9 @@ const shownTables = <ShownTable>[
     group: TableGroup.writing,
     badges: ['changedFields', 'autoPreserve', 'purge'],
     sentence:
-        'A name, a colour and a note that change on their own: an edit sends '
-        'only the fields it changed.',
+        'A name, a colour and a note that change on their own: an edit queues '
+        'the fields it changed — the request still carries the whole row, and '
+        'the changed fields tell a merge which of them are this device\'s.',
     features: [
       TableFeature(
         'Partial updates',

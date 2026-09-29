@@ -66,6 +66,17 @@ bool isTold(SyncRunOperation op, SyncRun run) => switch (op.outcome) {
   _ => false,
 };
 
+/// Whether [op] did something to its row: a pull that brought the version
+/// the row already showed ("Already as the server has it" — a full resync,
+/// a page read again — or a tombstone of a row deleted here already) did
+/// nothing, and must not take the place of the run that did (QA round 3's
+/// N6: the conflict's story of a tag gave way to "GET CHANGES — Already as
+/// the server has it"). Everything else did: a send, a conflict, a change
+/// that arrived.
+bool changedTheRow(SyncRunOperation op, SyncRun run) =>
+    op.outcome != SyncOpOutcome.received ||
+    storyOf(op, run).mood != StoryMood.quiet;
+
 /// What the last sync did to a row, in a line per field that changed hands:
 /// `name: the server's “team” kept; yours “office” dropped`.
 List<String> outcomeLines(OperationStory story) => [

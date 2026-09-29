@@ -1,5 +1,6 @@
 import 'dart:ui' show ViewFocusEvent, ViewFocusState;
 
+import 'package:docs_example/design/src/page_focus.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
@@ -27,6 +28,16 @@ import 'package:flutter/widgets.dart';
 ///
 /// A focus that is somewhere real — the reader clicked a field while the
 /// route was on its way out, another route opened — is left where it is.
+///
+/// With the accessibility tree on, the element with the browser's focus is
+/// one of the route's own even when Flutter already gave its focus back —
+/// a click focuses the element under the pointer, and the route's elements
+/// leave the page a frame after the route: the view then loses the focus
+/// and Flutter parks it on the root scope (QA round 3, N18: after Esc on
+/// the delete dialog and on `/logs/clear` the focus was the page's body).
+/// So for a few frames after the route is gone, a view that loses the focus
+/// while the page keeps the browser's ([AppPageFocus]) gives it back to the
+/// same node.
 mixin AppFocusReturn<T> on ModalRoute<T> {
   FocusNode? _returnTo;
   FocusNode? _fallback;
@@ -44,7 +55,14 @@ mixin AppFocusReturn<T> on ModalRoute<T> {
     final target = _usable(_returnTo) ? _returnTo : _fallback;
     _returnTo = null;
     _fallback = null;
-    if (_usable(target) && _lost(around: target!)) _FocusReturn(target).run();
+    if (_usable(target)) {
+      final back = _FocusReturn(target!);
+      if (_lost(around: target)) {
+        back.run();
+      } else {
+        back.watch();
+      }
+    }
     super.dispose();
   }
 }
@@ -65,24 +83,45 @@ bool _lost({required FocusNode around}) {
       (focus == around || around.ancestors.contains(focus));
 }
 
-/// Gives [_node] the focus, and gives it back once more when the view,
-/// getting the browser's focus again because of it, hands the focus to the
-/// first node of the page — for the rest of this frame and the next.
+/// Gives [_node] the focus ([run]) — or only watches ([watch]) — and, for
+/// the rest of this frame and the next few, gives it back when the view
+/// loses the browser's focus inside the page, or gets it again and hands it
+/// to the first node of the page.
 final class _FocusReturn with WidgetsBindingObserver {
   new(this._node);
 
   final FocusNode _node;
-  var _framesLeft = 2;
+
+  /// How long it watches: the route's elements leave the page in a frame
+  /// after the route, and the browser says so in the one after that.
+  static const _frames = 4;
+  var _framesLeft = _frames;
+  var _watching = false;
+
+  /// Whether it gave [_node] the focus, and the view may get the browser's
+  /// focus again because of it.
+  var _asked = false;
 
   void run() {
-    WidgetsBinding.instance.addObserver(this);
+    _start();
+    _asked = true;
     _node.requestFocus();
+  }
+
+  /// Watches only: the focus is where it belongs now.
+  void watch() => _start();
+
+  void _start() {
+    if (!_watching) WidgetsBinding.instance.addObserver(this);
+    _watching = true;
+    _framesLeft = _frames;
     SchedulerBinding.instance
       ..addPostFrameCallback(_countFrame)
       ..ensureVisualUpdate();
   }
 
   void _countFrame(Duration _) {
+    if (!_watching) return;
     if (--_framesLeft > 0) {
       SchedulerBinding.instance
         ..addPostFrameCallback(_countFrame)
@@ -92,14 +131,29 @@ final class _FocusReturn with WidgetsBindingObserver {
     _stop();
   }
 
-  void _stop() => WidgetsBinding.instance.removeObserver(this);
+  void _stop() {
+    if (!_watching) return;
+    _watching = false;
+    WidgetsBinding.instance.removeObserver(this);
+  }
 
-  /// Called after the view's own handler, which asked for the first node of
-  /// the page: this request is the later one, and the one that counts.
+  /// Called after the view's own handler. Focused again: that handler asked
+  /// for the first node of the page, and this request is the later one, the
+  /// one that counts. Unfocused while the page keeps the browser's focus:
+  /// the element that had it went with the route — the node takes the focus
+  /// again, the view asks the browser for it, and the focused case follows.
   @override
   void didChangeViewFocus(ViewFocusEvent event) {
-    if (event.state != ViewFocusState.focused) return;
-    _stop();
-    if (_usable(_node)) _node.requestFocus();
+    switch (event.state) {
+      case ViewFocusState.focused:
+        if (!_asked) return;
+        _stop();
+        if (_usable(_node)) _node.requestFocus();
+      case ViewFocusState.unfocused:
+        if (!AppPageFocus.has || !_usable(_node)) return;
+        _start();
+        _asked = true;
+        _node.requestFocus();
+    }
   }
 }

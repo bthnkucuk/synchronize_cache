@@ -23,25 +23,32 @@ final class SyncRunStore {
     return [for (final row in rows) ?_decode(row.body)];
   }
 
-  /// Writes [run] — a new one, or a newer state of one — and keeps the
-  /// latest [keep], in one transaction.
-  Future<void> save(SyncRun run, {required int keep}) =>
-      _db.transaction(() async {
-        await _db
-            .into(_db.syncLogRuns)
-            .insertOnConflictUpdate(
-              SyncLogRunsCompanion.insert(
-                id: run.id,
-                startedAt: run.startedAt.toUtc(),
-                body: jsonEncode(run.toJson(), toEncodable: _encodable),
-              ),
-            );
-        await _db.customStatement(
-          'DELETE FROM sync_log WHERE id NOT IN '
-          '(SELECT id FROM sync_log ORDER BY started_at DESC LIMIT ?)',
-          [keep],
+  /// Writes [run] — a new one, or a newer state of one — then keeps the
+  /// latest [keep].
+  ///
+  /// Two statements, not a transaction: in a browser whose database lives
+  /// in IndexedDB, drift writes a statement outside a transaction to
+  /// IndexedDB before it answers, and a transaction only once a later
+  /// statement outside one comes — so the last run a page saved in a
+  /// transaction was gone after a reload (QA round 3's N3; `DurableCommits`
+  /// says why). The trim needs no transaction: a run left over by a page
+  /// that went between the two goes with the next save.
+  Future<void> save(SyncRun run, {required int keep}) async {
+    await _db
+        .into(_db.syncLogRuns)
+        .insertOnConflictUpdate(
+          SyncLogRunsCompanion.insert(
+            id: run.id,
+            startedAt: run.startedAt.toUtc(),
+            body: jsonEncode(run.toJson(), toEncodable: _encodable),
+          ),
         );
-      });
+    await _db.customStatement(
+      'DELETE FROM sync_log WHERE id NOT IN '
+      '(SELECT id FROM sync_log ORDER BY started_at DESC LIMIT ?)',
+      [keep],
+    );
+  }
 
   /// Forgets every run.
   Future<void> clear() => _db.delete(_db.syncLogRuns).go();
