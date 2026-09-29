@@ -64,7 +64,7 @@ final class SyncLabRoute extends AppRoute
 
 /// Behaviours the sync stack must guarantee, each checked against the real
 /// engine — and, where a server is involved, the demo's backend — and each
-/// shown with its evidence: todo_advanced's "Sync scenarios".
+/// shown with its evidence: the earlier demo's "Sync scenarios".
 final class const SyncLabView({required final SyncLabRoute route, super.key})
     extends StatelessWidget {
   @override

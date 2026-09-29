@@ -579,7 +579,7 @@ const syncCases = <SyncCase>[
     log:
         'A pull with deletions: "Deleted by the Lab\'s other device", the '
         'checklist and each item.',
-    code: 'example/todo_advanced/backend/lib/api/features_api.dart',
+    code: 'example/backend/lib/api/features_api.dart',
   ),
   SyncCase(
     id: 'R4',
@@ -625,7 +625,7 @@ const syncCases = <SyncCase>[
     log:
         'The Get changes run receives nothing; the full resync\'s run reads '
         'every kind again.',
-    code: 'example/todo_advanced/backend/lib/services/simulation_service.dart',
+    code: 'example/backend/lib/services/simulation_service.dart',
   ),
   // --- Transport
   SyncCase(

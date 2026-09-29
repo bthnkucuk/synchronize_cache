@@ -885,7 +885,7 @@ Every component is in `DesignGallery`; states are listed as they appear.
   menu (right-click, long-press, the menu key), a button that opens one, and
   the sheet's body.
 
-### todo_advanced's screens in these parts
+### The demo's screens in these parts
 
 | Screen part | Build it with |
 |---|---|

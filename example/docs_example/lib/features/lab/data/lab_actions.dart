@@ -71,7 +71,7 @@ final class NotOnServer implements Exception {
 }
 
 /// What the Sync lab does *to the server*, as if it were another device of
-/// the signed-in user — todo_advanced's `LabActions`.
+/// the signed-in user — the earlier demo's `LabActions`.
 ///
 /// It goes through the session's own client — the user's token, renewed
 /// after a `401` — and not through the device's network switch: the lab's

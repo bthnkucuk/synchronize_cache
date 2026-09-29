@@ -19,7 +19,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 const _uuid = Uuid();
 
 /// A device of its own for the user scenarios, with users of its own —
-/// todo_advanced's `UserLab`, over the app's [SessionCubit].
+/// the earlier demo's `UserLab`, over the app's [SessionCubit].
 ///
 /// Switching goes through the app's [SessionCubit] and [Session] — the same
 /// close, open and sign-in the user sheet sets off — but on the scenario

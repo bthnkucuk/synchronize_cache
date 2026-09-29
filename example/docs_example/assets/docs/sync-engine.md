@@ -1070,7 +1070,7 @@ moment. Several users in one database would therefore share both:
   full resync — and switching back would need another one.
 
 **Give every user a database of their own on each device.** Name it after the
-device and the user — the example app uses `todo_advanced_<device>_<user>` —
+device and the user — the example app uses `docs_example_<device>_<user>` —
 and treat a switch as closing one database and opening another:
 
 ```dart
@@ -1090,7 +1090,7 @@ Future<void> closeUser(
 }
 
 SyncEngine<AppDatabase> openUser(String userId, Credentials credentials) {
-  final db = AppDatabase.open(name: 'todo_advanced_${deviceId}_$userId');
+  final db = AppDatabase.open(name: 'docs_example_${deviceId}_$userId');
   return SyncEngine<AppDatabase>(
     db: db,
     transport: RestTransport(

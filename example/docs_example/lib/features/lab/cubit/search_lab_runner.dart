@@ -115,7 +115,7 @@ final class SearchLabRun {
 }
 
 /// Runs the Search lab's generator, and is the only thing that does —
-/// todo_advanced's `SearchLabRunner`, as a cubit.
+/// the earlier demo's `SearchLabRunner`, as a cubit.
 ///
 /// The search tab offers the sizes in a bar above the results and the
 /// Search lab offers them with their explanation; both drive this one

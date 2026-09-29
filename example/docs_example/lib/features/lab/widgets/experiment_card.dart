@@ -2,7 +2,7 @@ import 'package:docs_example/design/design.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-/// One experiment of the lab — todo_advanced's `ExperimentCard` on the
+/// One experiment of the lab — the earlier demo's `ExperimentCard` on the
 /// design's card.
 ///
 /// Every card says the same four things, in the same order, so the reader

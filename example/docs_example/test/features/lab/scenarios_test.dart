@@ -19,7 +19,7 @@ import '../../helpers/probe_findings.dart';
 import '../../helpers/scenario_database.dart';
 import '../../helpers/test_database.dart';
 
-/// The lab's scenarios, ported from todo_advanced, run the way the lab runs
+/// The lab's scenarios, ported from the earlier demo, run the way the lab runs
 /// them: the ones that need nothing but a database, and the user scenarios
 /// against the backend in memory — the others need the real backend's
 /// `/simulate/*` hooks, and are proven against it by hand.

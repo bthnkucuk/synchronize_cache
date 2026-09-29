@@ -15,7 +15,7 @@ import '../../helpers/test_app.dart';
 /// The search tab against a real index: what a user types, what comes back,
 /// what the chips do to it — and all of it in the URL, which is the one
 /// source of the search: a link or a refresh shows the same results, the
-/// browser's back brings a search back. Ported from todo_advanced's
+/// browser's back brings a search back. Ported from the earlier demo's
 /// `search_screen_widget_test.dart`.
 void main() {
   late DocsTestBundle bundle;

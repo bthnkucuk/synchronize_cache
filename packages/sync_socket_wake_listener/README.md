@@ -135,7 +135,7 @@ for (const ws of rooms.get(userId) ?? []) {
 }
 ```
 
-The example backend's `GET /ws` (`example/todo_advanced/backend/routes/ws.dart`)
+The example backend's `GET /ws` (`example/backend/routes/ws.dart`)
 speaks this frame format: `{"type": "hello", "clients": 2}` when an app
 connects, then `{"type": "changed", "kind": "todos", "id": "…", "device": "B", …}`
 for a write — `device` is the `X-Device-Id` of the request that stored it.

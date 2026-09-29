@@ -1,6 +1,7 @@
 /// What a build is configured with: its `--dart-define`s, read once.
 abstract final class Env {
-  /// The backend of the demo app: the todo_advanced example's server.
+  /// The backend of the demo app: the repository's demo server,
+  /// `example/backend`.
   ///
   /// `--dart-define=BACKEND_URL=https://api.example.com` points a build
   /// somewhere else. Only `/app/**` talks to it — the landing page and the

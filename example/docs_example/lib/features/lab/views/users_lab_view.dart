@@ -63,7 +63,7 @@ final class UsersLabRoute extends AppRoute
 
 /// What users must be able to rely on when they share a device, each
 /// checked by switching between made-up users through the app's own
-/// session switch, against the demo's backend: todo_advanced's "User
+/// session switch, against the demo's backend: the earlier demo's "User
 /// scenarios".
 final class const UsersLabView({required final UsersLabRoute route, super.key})
     extends StatelessWidget {

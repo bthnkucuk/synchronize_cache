@@ -13,7 +13,7 @@ import '../../helpers/test_app.dart';
 /// The sync log tab: the session's runs, newest first — a row each, which
 /// opens the run's sheet — and every line the sync wrote behind "Every
 /// line". "Clear" forgets both, "Sync now" runs a sync, and the window says
-/// how it went. Ported from todo_advanced's sync log screen.
+/// how it went. Ported from the earlier demo's sync log screen.
 void main() {
   late DocsTestBundle bundle;
   setUpAll(() => bundle = DocsTestBundle.load());

@@ -14,7 +14,7 @@ import '../../helpers/test_app.dart';
 /// The lab tab: eighteen experiments driven by hand, and the three pages that
 /// check by themselves. The ARMED stamps show what the server has armed for
 /// the user — `GET /simulate/state` — not what the page remembers asking
-/// for. Ported from todo_advanced's `lab_screen_widget_test.dart`.
+/// for. Ported from the earlier demo's `lab_screen_widget_test.dart`.
 void main() {
   late DocsTestBundle bundle;
   setUpAll(() => bundle = DocsTestBundle.load());

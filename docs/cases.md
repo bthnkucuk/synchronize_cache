@@ -402,7 +402,7 @@ its rows one by one.
   and its items are tombstones; **Restore**, **Send now**; scenario R3.
 - **The sync log shows:** a pull with deletions: "Deleted by the Lab's other device", the checklist
   and each item.
-- **Code:** `example/todo_advanced/backend/lib/api/features_api.dart`.
+- **Code:** `example/backend/lib/api/features_api.dart`.
 
 ### R4 a first pull after many deletions
 
@@ -425,7 +425,7 @@ its rows one by one.
   it goes. Scenario R5.
 - **The sync log shows:** the Get changes run receives nothing; the full resync's run reads every
   kind again.
-- **Code:** `example/todo_advanced/backend/lib/services/simulation_service.dart`.
+- **Code:** `example/backend/lib/services/simulation_service.dart`.
 
 ## Transport
 

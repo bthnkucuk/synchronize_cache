@@ -12,6 +12,8 @@ include: package:flutter_lints/flutter.yaml
 analyzer:
   exclude:
     - build/**
+    # Vendored third-party code (base_menu) is analyzed by its own lints.
+    - vendor/**
     - ios/**
     - web/**
     - android/**

@@ -5,7 +5,7 @@ import 'package:search_engine/search_engine.dart';
 /// `SearchQuery.limit` counts per kind, so a query that matches fifty
 /// thousand rows answers with twenty of each. This is what turns those pages
 /// into one list without losing what the first page said about the totals.
-/// Ported from todo_advanced's `paged_results_test.dart`, with the page
+/// Ported from the earlier demo's `paged_results_test.dart`, with the page
 /// count the search tab's `page=` is read against.
 void main() {
   SearchHit hit(String kind, String id, {DateTime? at}) => SearchHit(

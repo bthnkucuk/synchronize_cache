@@ -49,7 +49,7 @@ final class ScenariosState {
 }
 
 /// Runs a list of behaviour checks against the demo's backend — one at a
-/// time — and keeps the evidence of each: todo_advanced's
+/// time — and keeps the evidence of each: the earlier demo's
 /// `ScenariosScreen` state, as a cubit.
 ///
 /// Every outcome is also written to the log ([log]) — `[scenario] P3 FAIL
