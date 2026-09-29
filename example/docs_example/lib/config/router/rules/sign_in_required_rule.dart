@@ -22,7 +22,7 @@ mixin RequiresSignIn on AppRoute {}
 /// the web build downloads the first time the demo opens: a screen of the
 /// demo exists only once that part is loaded, so the rule starts the demo
 /// — nothing to do by then — and the demo answers
-/// (`AppRouteModule.signInRequired`).
+/// (`DemoHost.signInRequired`).
 final class SignInRequiredRule extends RedirectRule<AppRoute> {
   const new();
 
@@ -34,7 +34,7 @@ final class SignInRequiredRule extends RedirectRule<AppRoute> {
     if (route is! RequiresSignIn) {
       return const RedirectResult.continueRedirect();
     }
-    return coordinator.module.signInRequired(route);
+    return coordinator.module.demo.signInRequired(route);
   }
 
   /// Where the sign-in should lead back to: [route]'s URL without the

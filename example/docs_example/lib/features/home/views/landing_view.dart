@@ -97,7 +97,7 @@ final class const LandingView({super.key}) extends StatelessWidget {
       _LandingSection.hero => _Hero(
         size: size,
         onQuickStart: () => _openDoc('quick-start'),
-        onDemo: () => unawaited(DI.coordinator.openLink(DemoIndexRoute())),
+        onDemo: () => unawaited(DI.site.openLink(DemoIndexRoute())),
         onSearch: () =>
             unawaited(DI.coordinator.pushOrMoveToTop(SearchRoute.reopen())),
       ),

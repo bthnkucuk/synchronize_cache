@@ -5,8 +5,8 @@ import 'package:flutter/widgets.dart';
 /// ire's `TalkerRouterObserverX`, the one navigator observer of the
 /// coordinator.
 ///
-/// Screens are logged by their URL instead: the coordinator writes each
-/// navigation it commits ([logNavigation]), which is what a website's log
+/// Screens are logged by their URL instead: each navigation the coordinator
+/// commits is written ([logNavigations]), which is what a website's log
 /// wants to say and what a navigator cannot see — a page of zenrouter's
 /// default transitions has no name.
 final class TalkerRouterObserverX extends NavigatorObserver {

@@ -20,6 +20,7 @@ import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/data/auth_client.dart';
 import 'package:docs_example/features/session/data/device_settings.dart';
 import 'package:docs_example/features/session/data/session.dart';
+import 'package:docs_example/features/shell/site_navigation.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -245,6 +246,9 @@ final class TestApp {
 
   /// Where the app is, as the address bar shows it.
   Uri get location => coordinator.currentUri;
+
+  /// How the site's own navigation opens things: its sections, its links.
+  SiteNavigation get site => DI.site;
 
   /// Takes the app down: the widget tree, then the router, then the
   /// session and the databases — in the zone they were used in — and

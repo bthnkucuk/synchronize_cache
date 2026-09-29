@@ -1,5 +1,8 @@
+import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/coordinator.dart';
+import 'package:docs_example/config/router/devtools.dart';
 import 'package:docs_example/config/router/module.dart';
+import 'package:docs_example/features/shell/site_navigation.dart';
 import 'package:docs_example/features/shell/widgets/theme_mode_button.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -262,20 +265,17 @@ void main() {
     });
   });
 
-  test('the quick actions are fresh routes while the panel is open, and a '
-      'list built once while it is closed', () {
+  test('the quick actions are fresh routes at every read, one per URL: '
+      'the panel pushes the instance it is given, and a query route '
+      'disposes its notifier when it is popped', () {
     final coordinator = AppCoordinator();
     addTearDown(coordinator.dispose);
-    // Closed: the launcher counts the actions' problems at every rebuild.
-    expect(coordinator.debugRoutes, same(coordinator.debugRoutes));
-    // Open: the panel pushes the instance it is given, and a query route
-    // disposes its notifier when it is popped — a second push needs a new
-    // one.
-    coordinator.toggleDebugOverlay();
     final first = coordinator.debugRoutes;
     final second = coordinator.debugRoutes;
-    expect(first, isNot(same(second)));
+    // Every part is loaded in the tests, as in a native build.
+    expect(first, hasLength(AppDevtools.quickActions.length));
     for (var i = 0; i < first.length; i++) {
+      expect(first[i], second[i]);
       expect(first[i], isNot(same(second[i])));
     }
   });
@@ -319,7 +319,7 @@ String _stacks(AppCoordinator coordinator) {
         : '${route.runtimeType}(${props.join(', ')})';
   }
 
-  final section = coordinator.section;
+  final section = DI.site.section;
   final path = switch (section) {
     AppSection.home => coordinator.module.homePath,
     AppSection.docs => coordinator.module.docsPath,

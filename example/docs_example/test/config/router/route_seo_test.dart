@@ -7,6 +7,7 @@ import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/core/deferred_part.dart';
+import 'package:docs_example/features/demo/views/demo_layout.dart';
 import 'package:docs_example/features/docs/data/docs_library.dart';
 import 'package:docs_example/features/docs/data/docs_source.dart';
 import 'package:docs_example/features/docs/views/docs_index_view.dart';
@@ -252,6 +253,7 @@ void main() {
       final seo = PartFailedRoute(
         uri: Uri.parse('/app/todos'),
         failure: PartLoadFailure(AppRouteModule.demoPart, 'offline'),
+        layout: DemoLayout,
       ).seo;
       expect(seo.title, 'Download failed · offline_first_sync_drift');
       expect(seo.description, startsWith('The demo could not be downloaded.'));

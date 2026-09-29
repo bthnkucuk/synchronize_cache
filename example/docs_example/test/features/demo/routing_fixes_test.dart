@@ -1,5 +1,4 @@
 import 'package:docs_example/config/router/app_route.dart';
-import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/home/views/landing_view.dart';
 import 'package:docs_example/features/home/views/not_found_view.dart';
@@ -9,6 +8,7 @@ import 'package:docs_example/features/search/views/search_item_sheet_view.dart';
 import 'package:docs_example/features/search/views/search_tab_view.dart';
 import 'package:docs_example/features/session/views/another_user_sheet_view.dart';
 import 'package:docs_example/features/session/views/forget_user_dialog_view.dart';
+import 'package:docs_example/features/shell/site_navigation.dart';
 import 'package:docs_example/features/todos/views/todo_delete_dialog_view.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
 import 'package:docs_example/features/todos/views/todo_edit_sheet_view.dart';
@@ -183,11 +183,11 @@ void main() {
     await app.pump(tester, location: '/nowhere');
     expect(app.coordinator.activePath.activeRoute, isA<NotFoundRoute>());
 
-    await TestApp.drive(tester, app.coordinator.openSection(AppSection.docs));
+    await TestApp.drive(tester, app.site.openSection(AppSection.docs));
     await app.settle(tester);
     expect(app.location.path, '/docs');
 
-    await TestApp.drive(tester, app.coordinator.openSection(AppSection.home));
+    await TestApp.drive(tester, app.site.openSection(AppSection.home));
     await app.settle(tester);
     expect(app.location.path, '/');
     expect(app.coordinator.activePath.activeRoute, isA<LandingRoute>());

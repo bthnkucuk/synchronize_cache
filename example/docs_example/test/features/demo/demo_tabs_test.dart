@@ -1,6 +1,5 @@
 import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/app_route.dart';
-import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/cubit/demo_drafts.dart';
 import 'package:docs_example/features/demo/views/close_tab_dialog_view.dart';
@@ -13,6 +12,7 @@ import 'package:docs_example/features/notes/views/notes_view.dart';
 import 'package:docs_example/features/session/views/another_user_sheet_view.dart';
 import 'package:docs_example/features/session/views/forget_user_dialog_view.dart';
 import 'package:docs_example/features/session/views/user_sheet_view.dart';
+import 'package:docs_example/features/shell/site_navigation.dart';
 import 'package:docs_example/features/shell/views/site_shell_view.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
@@ -100,7 +100,7 @@ void main() {
     expect(tester.view.physicalSize.width, 390);
     expect(find.byType(AppBottomBar), findsOneWidget);
 
-    await TestApp.drive(tester, app.coordinator.openSection(AppSection.demo));
+    await TestApp.drive(tester, app.site.openSection(AppSection.demo));
     await app.settle(tester);
     expect(app.location.path, '/app/todos');
     expect(find.byType(AppWindowBottomBar), findsOneWidget);
@@ -310,9 +310,9 @@ void main() {
       'the tabs opened stay', (tester) async {
     final app = TestApp(bundle: bundle, signedIn: 'alice');
     await app.pump(tester, location: '/app/notes/7', screen: TestScreen.phone);
-    expect(app.coordinator.section, AppSection.demo);
+    expect(app.site.section, AppSection.demo);
 
-    await TestApp.drive(tester, app.coordinator.openSection(AppSection.demo));
+    await TestApp.drive(tester, app.site.openSection(AppSection.demo));
     await app.settle(tester);
     expect(app.location.path, '/app/todos');
     expect(app.coordinator.module.demoPath.stack, [isA<DemoTabsLayout>()]);
@@ -326,7 +326,7 @@ void main() {
       'tabs opened before stay', (tester) async {
     final app = TestApp(bundle: bundle, signedIn: 'alice');
     await app.pump(tester, location: '/app/notes/7', screen: TestScreen.phone);
-    await TestApp.drive(tester, app.coordinator.openSection(AppSection.home));
+    await TestApp.drive(tester, app.site.openSection(AppSection.home));
     await app.settle(tester);
     expect(app.location.path, '/');
 
@@ -617,7 +617,7 @@ void main() {
     ) async {
       final app = TestApp(bundle: bundle, signedIn: 'alice');
       await app.pump(tester, location: '/docs/testing');
-      await TestApp.drive(tester, app.coordinator.openSection(AppSection.demo));
+      await TestApp.drive(tester, app.site.openSection(AppSection.demo));
       await app.settle(tester);
       expect(app.location.path, '/app/todos');
       DI.demoWindow.setMaximized(true);

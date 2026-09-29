@@ -91,7 +91,7 @@ void main() {
       await coordinator.parseRouteFromUri(Uri.parse('/logs/abc')),
       isA<LogEntrySheetRoute>().having((r) => r.id, 'id', 'abc'),
     );
-    expect(const AppLocations().logsFilters(), Uri.parse('/logs/filters'));
+    expect(appLocation(LogsRouteId.filters), Uri.parse('/logs/filters'));
   });
 
   test('carries the sticky query into its URL', () {

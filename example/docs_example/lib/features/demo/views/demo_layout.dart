@@ -11,7 +11,7 @@ import 'package:zenrouter/zenrouter.dart';
 // and the manifest name them, and a route of the demo resolves its layout
 // by type. Everything they show is the demo's part — module.dart's
 // `demo_part` — which the web build downloads the first time a URL of
-// `/app` is opened; they reach it through the route module.
+// `/app` is opened; they reach it through the demo's host (`DemoHost`).
 
 /// The demo section of the site: its stack — the sign-in, or the demo's
 /// window ([DemoTabsLayout]) with the sheets and dialogs over it — kept in
@@ -30,14 +30,14 @@ final class DemoLayout extends AppRoute with RouteLayout<AppRoute> {
   /// there is nothing to keep in step.
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) {
-    final module = coordinator.module;
+    final demo = coordinator.module.demo;
     return Stack(
       fit: StackFit.passthrough,
       children: [
         buildPath(coordinator),
         ListenableBuilder(
-          listenable: module.demoStarted,
-          builder: (context, _) => module.demoFollower(),
+          listenable: demo,
+          builder: (context, _) => demo.follower(),
         ),
       ],
     );
@@ -60,7 +60,7 @@ final class DemoTabsLayout extends AppRoute with RouteLayout<AppRoute> {
 
   @override
   Widget build(covariant AppCoordinator coordinator, BuildContext context) =>
-      coordinator.module.demoWindow(buildPath(coordinator));
+      coordinator.module.demo.window(buildPath(coordinator));
 }
 
 /// `/app`: the demo starts at its first tab — a redirect-only route, whose

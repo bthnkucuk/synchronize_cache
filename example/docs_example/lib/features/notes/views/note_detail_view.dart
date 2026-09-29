@@ -49,7 +49,8 @@ final class NoteDetailRoute extends AppRoute
       session.notes.watchById(id).map((note) => note?.title);
 
   @override
-  Uri get closeLocation => AppCoordinator.location.noteClose(id);
+  Uri get closeLocation =>
+      appLocation(DemoRouteId.noteClose, pathParameters: {'id': id});
 
   @override
   Uri toUri() => appLocation(DemoRouteId.note, pathParameters: {'id': id});

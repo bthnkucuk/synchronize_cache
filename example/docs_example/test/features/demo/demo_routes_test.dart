@@ -23,6 +23,8 @@ import 'package:docs_example/features/todos/views/todos_view.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zenrouter/zenrouter.dart';
 
+import '../../helpers/demo_window.dart';
+
 /// The demo's routes on their own: the tabs of the tabs' layout, and the
 /// pages, the sheet and the dialog over them — each with the tab it lies
 /// over when it is opened from its URL.
@@ -31,7 +33,7 @@ void main() {
   setUp(() async {
     coordinator = AppCoordinator();
     // The sections are pinned when the demo starts.
-    await coordinator.module.startDemo();
+    await coordinator.module.demo.start();
   });
   tearDown(() => coordinator.dispose());
 

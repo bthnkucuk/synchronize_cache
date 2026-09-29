@@ -15,12 +15,14 @@ import 'package:docs_example/database/device_search.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/cubit/demo_drafts.dart';
 import 'package:docs_example/features/demo/cubit/demo_window_cubit.dart';
+import 'package:docs_example/features/demo/demo_host.dart';
 import 'package:docs_example/features/docs/cubit/docs_index.dart';
 import 'package:docs_example/features/docs/data/docs_library.dart';
 import 'package:docs_example/features/docs/data/docs_source.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
 import 'package:docs_example/features/logs/data/log_store.dart';
 import 'package:docs_example/features/session/data/device_settings.dart';
+import 'package:docs_example/features/shell/site_navigation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:get_it/get_it.dart';
 
@@ -79,9 +81,11 @@ DeviceSearch deviceSearch(DeviceDatabase db, DocsLibrary docs) => DeviceSearch(
 );
 
 /// Registers the app's services — and, last, the coordinator, whose routes
-/// and rules read them, and what keeps the document's title and head in
-/// step with the page on screen ([RouteSeoSync]; its tags go to [meta],
-/// the document's head in a browser by default). Tests call this with
+/// and rules read them, with what follows it: the site's navigation
+/// ([SiteNavigation]), the log of navigations, and what keeps the
+/// document's title and head in step with the page on screen
+/// ([RouteSeoSync]; its tags go to [meta], the document's head in a
+/// browser by default). Tests call this with
 /// in-memory databases and a backend that lives in memory.
 void registerDependencies({
   required Device device,
@@ -110,6 +114,11 @@ void registerDependencies({
     ..registerSingleton<DemoWindowCubit>(DemoWindowCubit())
     ..registerSingleton<DemoDrafts>(DemoDrafts())
     ..registerSingleton<AppCoordinator>(AppCoordinator());
+  // What follows the coordinator: the site's navigation (the section on
+  // screen, where the demo's window goes back to), the log of navigations,
+  // and the document's title and head.
+  DI.registerSingleton<SiteNavigation>(SiteNavigation(DI.coordinator));
+  logNavigations(DI.coordinator);
   DI.registerSingleton<RouteSeoSync>(
     RouteSeoSync(coordinator: DI.coordinator, sink: meta ?? platformMetaSink())
       ..start(),
@@ -129,7 +138,7 @@ void registerDependencies({
 /// way, and signs in whoever was signed in when it last ran at startup, as
 /// it always did.
 Future<void> loadEveryPart() => Future.wait([
-  DI.coordinator.module.startDemo(),
+  DI.coordinator.module.demo.start(),
   for (final part in [
     AppRouteModule.logsPart,
     AppRouteModule.designPart,
@@ -174,7 +183,7 @@ Future<void> closeDependencies() async {
     DI<LogStoreObserver>().detach(DI.logs);
   }
   await DI.logs.close();
-  await AppRouteModule.closeDemo();
+  await DemoHost.close();
   await DI.docsIndex.close();
   DI.search.dispose();
   await DI.themeMode.close();
@@ -185,6 +194,7 @@ Future<void> closeDependencies() async {
   await DI.unregister<RouteSeoSync>();
   DI<LeaveGuard>().dispose();
   await DI.unregister<LeaveGuard>();
+  await DI.unregister<SiteNavigation>();
   await DI.unregister<AppCoordinator>();
   await DI.unregister<DemoDrafts>();
   await DI.unregister<DemoWindowCubit>();
@@ -201,6 +211,7 @@ Future<void> closeDependencies() async {
 /// The app's services by name — ire's `GetItX`.
 extension GetItX on GetIt {
   AppCoordinator get coordinator => get<AppCoordinator>();
+  SiteNavigation get site => get<SiteNavigation>();
   Talker get talker => get<Talker>();
   Device get device => get<Device>();
   DeviceSettings get settings => get<DeviceSettings>();

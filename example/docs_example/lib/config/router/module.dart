@@ -5,7 +5,7 @@ import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/config/router/sticky_query.dart';
 import 'package:docs_example/config/router/tabs_path.dart';
 import 'package:docs_example/core/deferred_part.dart';
-import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/demo/demo_host.dart';
 import 'package:docs_example/features/demo/demo_part.dart'
     deferred as demo_part;
 import 'package:docs_example/features/demo/views/demo_layout.dart';
@@ -20,8 +20,8 @@ import 'package:docs_example/features/logs/logs_part.dart'
     deferred as logs_part;
 import 'package:docs_example/features/logs/views/logs_layout.dart';
 import 'package:docs_example/features/search/views/search_view.dart';
+import 'package:docs_example/features/shell/views/part_failed_view.dart';
 import 'package:docs_example/features/shell/views/site_shell_view.dart';
-import 'package:flutter/widgets.dart';
 import 'package:zenrouter/zenrouter.dart';
 
 /// The id of a route or a layout in the app's manifest.
@@ -119,15 +119,6 @@ enum LogsRouteId implements RouteId {
   filters,
   download,
 }
-
-/// The demo's sections, pinned in its window's tab strip in this order.
-const demoTabIds = [
-  DemoRouteId.todos,
-  DemoRouteId.notes,
-  DemoRouteId.search,
-  DemoRouteId.lab,
-  DemoRouteId.syncLog,
-];
 
 /// The app's route module — ire's `module.dart`: every URL the app answers
 /// with the route it builds, and the stacks the site's sections and the
@@ -392,7 +383,8 @@ final class AppRouteModule extends RouteModule<AppRoute>
   ///
   /// A route of a part is bound through [_inDemo], [_inLogs] and
   /// [_inDesign]: a [RouteBinding.deferred] that loads the part — and starts
-  /// the demo — before the route is made.
+  /// the demo — before the route is made, or makes the page that says the
+  /// part did not arrive ([PartFailedRoute]).
   @override
   late final routeBindings = manifest.bind<AppRoute>(
     bindings: [
@@ -591,26 +583,45 @@ final class AppRouteModule extends RouteModule<AppRoute>
       if (_inParts[binding.id] case (final part, _)) binding.id: part,
   };
 
-  /// A route of the demo: the demo starts ([startDemo]) before it is made.
+  /// A route of the demo: the demo starts ([DemoHost.start]) before it is
+  /// made.
   RouteBinding<RouteId, AppRoute> _inDemo(RouteId id, _RouteFactory create) =>
-      _inPart(id, demoPart, startDemo, create);
+      _inPart(id, demoPart, demo.start, DemoLayout, create);
 
   /// A route of the log's page: its part loads before it is made.
   RouteBinding<RouteId, AppRoute> _inLogs(RouteId id, _RouteFactory create) =>
-      _inPart(id, logsPart, logsPart.load, create);
+      _inPart(id, logsPart, logsPart.load, LogsLayout, create);
 
-  /// A route of the design gallery: its part loads before it is made.
+  /// A route of the design gallery, in the home section: its part loads
+  /// before it is made.
   RouteBinding<RouteId, AppRoute> _inDesign(RouteId id, _RouteFactory create) =>
-      _inPart(id, designPart, designPart.load, create);
+      _inPart(id, designPart, designPart.load, HomeLayout, create);
 
+  /// [create], bound with zenrouter's [RouteBinding.deferred]: [load] brings
+  /// the part first. A part that does not arrive is no error of the
+  /// router's: the binding makes the page that says so ([PartFailedRoute])
+  /// at the URL asked for, in [section] — the layout of the section that
+  /// URL opens in.
   RouteBinding<RouteId, AppRoute> _inPart(
     RouteId id,
     DeferredPart part,
     Future<void> Function() load,
+    Type section,
     _RouteFactory create,
   ) {
     _inParts[id] = (part, create);
-    return RouteBinding.deferred(id: id, loadLibrary: load, create: create);
+    return RouteBinding.deferred(
+      id: id,
+      loadLibrary: () => load().onError<PartLoadFailure>((_, _) {}),
+      create: (match) => switch (part.state) {
+        PartFailed(:final failure) => PartFailedRoute(
+          uri: match.uri,
+          failure: failure,
+          layout: section,
+        ),
+        _ => create(match),
+      },
+    );
   }
 
   /// The route [uri] names, made at once — what state restoration asks for,
@@ -628,94 +639,13 @@ final class AppRouteModule extends RouteModule<AppRoute>
     return part.isLoaded ? create(match) : null;
   }
 
-  /// Whether the demo has started in this app: its part is loaded and its
-  /// window has its sections. The demo's layout listens, to put what keeps
-  /// the demo's screens and the session in step beside its navigator.
-  final demoStarted = ValueNotifier<bool>(false);
-
-  Future<void>? _starting;
-
-  /// Loads the demo's part and starts the demo in this app — once: what
-  /// every URL of `/app` and every screen of the demo waits for. Throws a
-  /// [PartLoadFailure] when the part does not arrive; the next call tries
-  /// again.
-  Future<void> startDemo() =>
-      demoStarted.value ? Future<void>.value() : _starting ??= _startDemo();
-
-  Future<void> _startDemo() async {
-    try {
-      await demoPart.load();
-    } on Object {
-      _starting = null;
-      rethrow;
-    }
-    demo_part.start(this);
-    demoStarted.value = true;
-  }
-
-  /// Beside the demo's navigator ([DemoLayout]): what keeps the demo's
-  /// screens and the session in step, once the demo has started.
-  Widget demoFollower() =>
-      demoStarted.value ? demo_part.follower() : const SizedBox.shrink();
-
-  /// The demo's window around [tabs] ([DemoTabsLayout]) — on screen only
-  /// once a tab of the demo is, and so once the demo has started. A demo
-  /// that starts within the design's delay is simply there; the loading
-  /// stamp only says a download that lasts ([AppPending]).
-  Widget demoWindow(Widget tabs) => ListenableBuilder(
-    listenable: demoStarted,
-    builder: (context, _) {
-      final started = demoStarted.value;
-      if (!started) {
-        unawaited(startDemo().then((_) {}, onError: (Object _) {}));
-      }
-      return AppPending(
-        pending: !started,
-        label: 'Loading the demo',
-        builder: (_) => demo_part.window(tabs),
-      );
-    },
-  );
-
-  /// The answer of the app-wide `SignInRequiredRule` for [route], a screen
-  /// of the demo: the demo's session gives it, once the demo has started.
-  Future<RedirectResult<AppRoute>> signInRequired(AppRoute route) async {
-    await startDemo();
-    return demo_part.signInRequired(route);
-  }
-
-  /// The answer of the app-wide `AlreadySignedInRule` for [route], the
-  /// demo's sign-in.
-  Future<RedirectResult<AppRoute>> alreadySignedIn(AppRoute route) async {
-    await startDemo();
-    return demo_part.alreadySignedIn(coordinator as AppCoordinator, route);
-  }
-
-  /// Ends the demo's session — the app is going away. Nothing to end when
-  /// the demo was never loaded.
-  static Future<void> closeDemo() async {
-    if (demoPart.isLoaded) await demo_part.close();
-  }
-
-  /// The section of the site [uri] opens in; `null` for a URL no pattern
-  /// matches.
-  static AppSection? sectionOf(Uri uri) {
-    RouteId? id = manifest.match(uri)?.id;
-    while (id != null) {
-      switch (id) {
-        case HomeRouteId.layout:
-          return AppSection.home;
-        case DocsRouteId.layout:
-          return AppSection.docs;
-        case DemoRouteId.layout:
-          return AppSection.demo;
-        case LogsRouteId.layout:
-          return AppSection.logs;
-      }
-      id = manifest[id]?.parentId;
-    }
-    return null;
-  }
+  /// The demo in this app ([DemoHost]): every binding of the demo starts
+  /// it before its route is made, and it gets the demo's side once the
+  /// demo's part is there.
+  late final demo = DemoHost(demoTabs, () async {
+    await demoPart.load();
+    return demo_part.entry;
+  });
 
   /// The indexed and branched paths want the Flutter coordinator.
   AppCoordinator get _app => coordinator as AppCoordinator;
@@ -746,7 +676,7 @@ final class AppRouteModule extends RouteModule<AppRoute>
   /// the only item tab goes back to its section.
   ///
   /// The sections are the demo's routes, pinned when the demo starts
-  /// ([startDemo]): until then the window has no tabs.
+  /// ([DemoHost.start]): until then the window has no tabs.
   late final TabsPath<AppRoute> demoTabs = TabsPath<AppRoute>.createWith(
     coordinator: _app,
     label: 'demo-tabs',
@@ -795,140 +725,6 @@ Uri appLocation(
   queryParameters: {...query, ...StickyQuery.values},
   fragment: anchor == null || anchor.isEmpty ? null : anchor,
 );
-
-/// Typed URLs of the app, without building a route: `AppCoordinator.location`.
-final class AppLocations {
-  const new();
-
-  Uri get landing => appLocation(HomeRouteId.landing);
-
-  Uri get design => appLocation(DesignRouteId.gallery);
-
-  Uri get designSheet => appLocation(DesignRouteId.sheet);
-
-  Uri get designSort => appLocation(DesignRouteId.sort);
-
-  Uri get designDiscard => appLocation(DesignRouteId.discard);
-
-  Uri get docs => appLocation(DocsRouteId.overview);
-
-  Uri docsPage(String slug, {String? anchor}) => appLocation(
-    DocsRouteId.page,
-    pathParameters: {'slug': slug},
-    anchor: anchor,
-  );
-
-  Uri docsContents(String slug) =>
-      appLocation(DocsRouteId.contents, pathParameters: {'slug': slug});
-
-  /// The site's search palette, searching for [text].
-  Uri siteSearch({String text = ''}) => appLocation(
-    SearchRouteId.search,
-    query: {if (text.isNotEmpty) 'q': text},
-  );
-
-  Uri get demo => appLocation(DemoRouteId.root);
-
-  Uri signIn({String? next}) =>
-      appLocation(DemoRouteId.signIn, query: {'next': ?next});
-
-  Uri get user => appLocation(DemoRouteId.user);
-
-  Uri get anotherUser => appLocation(DemoRouteId.anotherUser);
-
-  Uri forgetUser(String userId) =>
-      appLocation(DemoRouteId.forgetUser, pathParameters: {'id': userId});
-
-  Uri get todos => appLocation(DemoRouteId.todos);
-
-  Uri todo(String id) =>
-      appLocation(DemoRouteId.todo, pathParameters: {'id': id});
-
-  Uri get todoNew => appLocation(DemoRouteId.todoNew);
-
-  Uri todoEdit(String id) =>
-      appLocation(DemoRouteId.todoEdit, pathParameters: {'id': id});
-
-  Uri todoConflict(String id) =>
-      appLocation(DemoRouteId.todoConflict, pathParameters: {'id': id});
-
-  Uri todoSync(String id) =>
-      appLocation(DemoRouteId.todoSync, pathParameters: {'id': id});
-
-  Uri todoDelete(String id) =>
-      appLocation(DemoRouteId.todoDelete, pathParameters: {'id': id});
-
-  Uri todoClose(String id) =>
-      appLocation(DemoRouteId.todoClose, pathParameters: {'id': id});
-
-  Uri get syncPanel => appLocation(DemoRouteId.syncPanel);
-
-  Uri get syncDiscard => appLocation(DemoRouteId.syncDiscard);
-
-  Uri get notes => appLocation(DemoRouteId.notes);
-
-  Uri note(String id) =>
-      appLocation(DemoRouteId.note, pathParameters: {'id': id});
-
-  Uri get noteNew => appLocation(DemoRouteId.noteNew);
-
-  Uri noteEdit(String id) =>
-      appLocation(DemoRouteId.noteEdit, pathParameters: {'id': id});
-
-  Uri noteDelete(String id) =>
-      appLocation(DemoRouteId.noteDelete, pathParameters: {'id': id});
-
-  Uri noteSync(String id) =>
-      appLocation(DemoRouteId.noteSync, pathParameters: {'id': id});
-
-  Uri noteClose(String id) =>
-      appLocation(DemoRouteId.noteClose, pathParameters: {'id': id});
-
-  Uri get search => appLocation(DemoRouteId.search);
-
-  Uri searchItem(String kind, String id) => appLocation(
-    DemoRouteId.searchItem,
-    pathParameters: {'kind': kind, 'id': id},
-  );
-
-  Uri get lab => appLocation(DemoRouteId.lab);
-
-  Uri get syncLab => appLocation(DemoRouteId.syncLab);
-
-  Uri get searchLab => appLocation(DemoRouteId.searchLab);
-
-  Uri get labNewItem => appLocation(DemoRouteId.labNewItem);
-
-  Uri get usersLab => appLocation(DemoRouteId.usersLab);
-
-  Uri get casesLab => appLocation(DemoRouteId.casesLab);
-
-  Uri get casePreferences => appLocation(DemoRouteId.casePreferences);
-
-  Uri get syncLog => appLocation(DemoRouteId.syncLog);
-
-  /// One run of the sync log, on record [op] (1-based) when given.
-  Uri syncRun(String id, {int? op}) => appLocation(
-    DemoRouteId.syncRun,
-    pathParameters: {'runId': id},
-    query: {if (op != null && op > 1) 'op': '$op'},
-  );
-
-  Uri get logs => appLocation(LogsRouteId.logs);
-
-  Uri logEntry(String id) =>
-      appLocation(LogsRouteId.entry, pathParameters: {'id': id});
-
-  Uri get clearLogs => appLocation(LogsRouteId.clear);
-
-  /// The log's filters, over a log of [queries].
-  Uri logsFilters({Map<String, String> queries = const {}}) =>
-      appLocation(LogsRouteId.filters, query: queries);
-
-  /// The log's download format picker, over a log of [queries].
-  Uri logsDownload({Map<String, String> queries = const {}}) =>
-      appLocation(LogsRouteId.download, query: queries);
-}
 
 /// What a binding makes a route with.
 typedef _RouteFactory = AppRoute Function(RouteManifestMatch<Object> match);

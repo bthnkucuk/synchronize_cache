@@ -1,6 +1,6 @@
 import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
 import 'package:docs_example/config/di.dart';
-import 'package:docs_example/config/router/devtools_shortcut.dart';
+import 'package:docs_example/config/router/devtools.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/route_seo.dart';
 import 'package:docs_example/config/theme/theme_mode_cubit.dart';

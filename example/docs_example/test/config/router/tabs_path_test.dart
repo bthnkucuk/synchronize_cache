@@ -17,6 +17,8 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zenrouter/zenrouter.dart';
 
+import '../../helpers/demo_window.dart';
+
 /// The decision behind the demo's tabs, proven: a manifest layout declared
 /// `.stack()` is bound at run time to a path of the app's own kind — a
 /// [TabsPath] — which zenrouter's coordinator, builder table, devtools and
@@ -32,7 +34,7 @@ void main() {
   setUp(() async {
     coordinator = AppCoordinator();
     tabs = coordinator.module.demoTabs;
-    await coordinator.module.startDemo();
+    await coordinator.module.demo.start();
   });
   tearDown(() => coordinator.dispose());
 
@@ -45,13 +47,13 @@ void main() {
     final window = fresh.module.demoTabs;
     expect(window.stack, isEmpty);
     expect(window.activeRoute, isNull);
-    expect(fresh.module.demoStarted.value, isFalse);
+    expect(fresh.module.demo.started, isFalse);
 
     // A restored tab may be there first: the sections go before it, and it
     // stays the active one.
     await window.navigate(TodoDetailRoute(id: '42'));
-    await fresh.module.startDemo();
-    expect(fresh.module.demoStarted.value, isTrue);
+    await fresh.module.demo.start();
+    expect(fresh.module.demo.started, isTrue);
     expect(window.pinned, pinned);
     expect(window.opened, [TodoDetailRoute(id: '42')]);
     expect(window.activeRoute, TodoDetailRoute(id: '42'));
@@ -184,7 +186,7 @@ void main() {
       addTearDown(fresh.dispose);
       final window = fresh.module.demoTabs;
       await window.navigate(NoteDetailRoute(id: '9'));
-      await fresh.module.startDemo();
+      await fresh.module.demo.start();
       await window.navigate(LabTab());
       await window.navigate(NoteDetailRoute(id: '9'));
       expect(window.close(NoteDetailRoute(id: '9')), isTrue);
@@ -247,7 +249,7 @@ void main() {
 
       final other = AppCoordinator();
       addTearDown(other.dispose);
-      await other.module.startDemo();
+      await other.module.demo.start();
       final restored = other.module.demoTabs;
       restored.restore(restored.deserialize(saved));
       expect(restored.stack, tabs.stack);
@@ -279,7 +281,7 @@ void main() {
       // its first frame.
       final next = AppCoordinator();
       addTearDown(next.dispose);
-      await next.module.startDemo();
+      await next.module.demo.start();
       current = next;
       await tester.restartAndRestore();
 
@@ -321,7 +323,7 @@ void main() {
 
       final next = AppCoordinator();
       addTearDown(next.dispose);
-      await next.module.startDemo();
+      await next.module.demo.start();
       current = next;
       await tester.restartAndRestore();
 

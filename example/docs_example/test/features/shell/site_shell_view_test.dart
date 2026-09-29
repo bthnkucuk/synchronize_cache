@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:docs_example/config/di.dart';
-import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/design/views/design_sheet_view.dart';
@@ -9,6 +8,7 @@ import 'package:docs_example/features/design/views/design_view.dart';
 import 'package:docs_example/features/docs/views/docs_index_view.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
 import 'package:docs_example/features/docs/views/docs_view.dart';
+import 'package:docs_example/features/shell/site_navigation.dart';
 import 'package:docs_example/features/shell/views/site_shell_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -72,7 +72,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
       }
-      unawaited(app.coordinator.openSection(AppSection.demo));
+      unawaited(app.site.openSection(AppSection.demo));
       for (var i = 0; i < 30; i++) {
         await tester.pump(const Duration(milliseconds: 20));
         expect(tester.takeException(), isNull, reason: 'frame $i');
@@ -166,7 +166,7 @@ void main() {
       expect(find.byType(AppBottomBar), findsNothing);
 
       DI.demoWindow.setMaximized(false);
-      await TestApp.drive(tester, app.coordinator.openSection(AppSection.home));
+      await TestApp.drive(tester, app.site.openSection(AppSection.home));
       await app.settle(tester);
       expect(tester.takeException(), isNull);
       expect(find.byType(AppBottomBar), findsOneWidget);

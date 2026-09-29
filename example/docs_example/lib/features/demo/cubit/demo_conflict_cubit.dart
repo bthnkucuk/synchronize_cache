@@ -1,6 +1,6 @@
 import 'package:bloc_signals/bloc_signals.dart';
 import 'package:docs_example/config/router/coordinator.dart';
-import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
+import 'package:docs_example/features/demo/views/demo_layout.dart';
 import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
 import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
 import 'package:docs_example/features/todos/views/todo_conflict_dialog_view.dart';
@@ -40,7 +40,7 @@ final class DemoConflictCubit extends CubitSignal<ConflictInfo?> {
     final current = _conflicts.value.current;
     final demo = _coordinator.module.demoPath.stack;
     final onScreen =
-        _coordinator.section == AppSection.demo &&
+        _coordinator.module.sections.activeRoute is DemoLayout &&
         demo.any((route) => route is DemoTabsLayout);
     final asking = demo.any((route) => route is TodoConflictDialogRoute);
     final free = switch (demo.lastOrNull) {

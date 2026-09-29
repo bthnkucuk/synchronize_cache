@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:docs_example/config/router/coordinator.dart';
+import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/notes/views/notes_view.dart';
@@ -37,7 +38,7 @@ void main() {
     final coordinator = AppCoordinator();
     addTearDown(coordinator.dispose);
     expect(UserSheetRoute().toUri().toString(), '/app/user');
-    expect(AppCoordinator.location.user.toString(), '/app/user');
+    expect(appLocation(DemoRouteId.user).toString(), '/app/user');
     expect(
       await coordinator.parseRouteFromUri(Uri.parse('/app/user')),
       UserSheetRoute(),
