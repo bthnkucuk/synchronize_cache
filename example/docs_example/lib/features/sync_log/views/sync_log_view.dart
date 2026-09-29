@@ -20,6 +20,7 @@ import 'package:docs_example/features/sync_log/cubit/sync_run_log.dart';
 import 'package:docs_example/features/sync_log/views/sync_run_sheet_view.dart';
 import 'package:docs_example/features/sync_log/widgets/sync_log_row.dart';
 import 'package:docs_example/features/sync_log/widgets/sync_run_row.dart';
+import 'package:docs_example/features/tables/views/tables_view.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
@@ -240,26 +241,36 @@ class _Header extends StatelessWidget {
               ),
       ),
       const SizedBox(height: AppTokens.spaceSm),
-      Align(
-        alignment: AlignmentDirectional.centerStart,
-        child: SegmentedButton<SyncLogShown>(
-          showSelectedIcon: false,
-          segments: const [
-            ButtonSegment(
-              value: SyncLogShown.runs,
-              icon: Icon(LucideIcons.history),
-              label: Text('Runs'),
-            ),
-            ButtonSegment(
-              value: SyncLogShown.lines,
-              icon: Icon(LucideIcons.list),
-              label: Text('Every line'),
-            ),
-          ],
-          selected: {shown},
-          onSelectionChanged: (picked) =>
-              context.read<ValueCubit<SyncLogShown>>().set(picked.first),
-        ),
+      Wrap(
+        spacing: AppTokens.spaceMd,
+        runSpacing: AppTokens.spaceSm,
+        crossAxisAlignment: .center,
+        children: [
+          SegmentedButton<SyncLogShown>(
+            showSelectedIcon: false,
+            segments: const [
+              ButtonSegment(
+                value: SyncLogShown.runs,
+                icon: Icon(LucideIcons.history),
+                label: Text('Runs'),
+              ),
+              ButtonSegment(
+                value: SyncLogShown.lines,
+                icon: Icon(LucideIcons.list),
+                label: Text('Every line'),
+              ),
+            ],
+            selected: {shown},
+            onSelectionChanged: (picked) =>
+                context.read<ValueCubit<SyncLogShown>>().set(picked.first),
+          ),
+          // What the runs change, table by table: the rows themselves.
+          OutlinedButton.icon(
+            onPressed: () => unawaited(TablesTab.open()),
+            icon: const Icon(LucideIcons.table2),
+            label: const Text('Tables'),
+          ),
+        ],
       ),
     ],
   );

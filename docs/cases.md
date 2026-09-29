@@ -38,6 +38,22 @@ and the server keeps from the request's `X-Device-Id` — a tombstone, the devic
 page says "changed by device B", "meanwhile the Lab's other device had deleted this todo". The Lab's
 buttons act as another device of yours, `LAB`; a change of the server's own is `SERVER`.
 
+## Tables
+
+Every table these cases change is on the **Tables** page (`/app/tables`, from the Sync log's header, a
+card of the Lab, and every case card that touches a table — "See the table"), row by row, grouped by
+what it shows: **Conflicts** (`tags`, `preferences`, `progress`, `counters`), **Relations**
+(`checklists` and their `checklist_items`), **Transport** (`readings`), **Writing** (`labels`). A row
+says what it holds, when it was written and by which device, and — with the item's chip — whether it
+waits to be sent. **Ask the server** shows what the server holds for it (a `GET`, read only, through
+the session's client, with the user's token and the device's network switch) and whether it is what
+this device has. The two buttons under a row change it here — through its table's repository, queued
+and sent like a todo — or as the Lab's other device does on the server (`/simulate/edit`, stamped
+`LAB`), so a conflict of each strategy can be made without leaving the page; after the sync, a row the
+sync did something to says what, in the sync log's words ("name: the server's “team” kept; yours
+“office” dropped"), with **See the run**. `?table=readings` opens the page at that table, and
+`?run=all` runs its scenarios (R1–R3, T1–T3).
+
 ## Conflicts
 
 The demo syncs six kinds with one engine, and each settles a conflict its own way
@@ -253,6 +269,20 @@ to change.
 - **The sync log shows:** "forced onto the server (X-Force-Update, key …:force:…)".
 - **Code:** `example/docs_example/lib/features/sync_log/data/sync_wire.dart`.
 
+### W9 giving up on edits never sent
+
+- **Feature:** the edits that waited unsent too long are dropped from the outbox — the rows keep
+  them, the server never gets them. Not routine cleanup: a queue that grew for a week holds a week of
+  changes; a change the server keeps refusing is `dropStuckOperations`' (W7).
+- **API:** `OutboxService.purgeOlderThan` (`SyncDatabaseMixin.purgeOutboxOlderThan`) — for every
+  kind; the demo gives up on one kind's alone (`getOutboxEntries` + `ackOutbox`).
+- **Table / flow:** `labels` (`name`, `colour`, `note`).
+- **Run it:** `/app/tables?table=labels`: an edit that waited a minute, then **Give up on edits older
+  than a minute…** — a dialog (`/app/tables/purge`) names each edit that goes; scenario W9.
+- **The sync log shows:** nothing — nothing is sent; the label keeps its chip's "Synced" while the
+  server still has the older value (**Ask the server**).
+- **Code:** `example/docs_example/lib/features/tables/data/feature_repository.dart`.
+
 ## Pulling
 
 ### P1 many rows arrive page by page
@@ -313,6 +343,116 @@ to change.
 - **The sync log shows:** "This device still had a change of it queued: the pull wrote … over the
   row here".
 - **Code:** `example/docs_example/lib/features/sync_log/data/sync_wire.dart`.
+
+## Relations
+
+`checklists` and their `checklist_items`: the items reference their checklist with a foreign key
+(`ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED`; the app's database turns `PRAGMA foreign_keys`
+on) and are keyed on their place in it, `(checklist_id, position)`. The key is checked when a
+transaction commits: the engine pulls every kind at once, and a page of items that commits before its
+checklists is refused whole — its cursor stays, and the next sync reads it again — rather than losing
+its rows one by one.
+
+### R1 a pulled update keeps the children
+
+- **Feature:** a row pulled over the one that is there is an upsert of it, never a delete and an
+  insert: with foreign keys on, the delete would take the row's children along.
+- **API:** the pull's `insertAllOnConflictUpdate`; `PRAGMA foreign_keys`; `REFERENCES … ON DELETE
+  CASCADE`.
+- **Table / flow:** `checklists` (`title`), `checklist_items` (`checklist_id`, `position`, `title`,
+  `done`).
+- **Run it:** `/app/tables?table=checklists`: **Add a checklist**, **Send now**, **Rename
+  elsewhere**, **Get changes** — the three items stay. Scenario R1 measures the rowid, and what
+  `INSERT OR REPLACE` would have done.
+- **The sync log shows:** a Get changes run with the checklist received, "changed by the Lab's other
+  device"; nothing of its items.
+- **Code:** `example/docs_example/lib/database/tables/features.dart`.
+
+### R2 a key of two columns
+
+- **Feature:** a table keyed on two columns carries the id the server keys it on in its `id` column,
+  and the engine finds a row by that column.
+- **API:** `SyncableTable.entityIdColumn`.
+- **Table / flow:** `checklist_items`, keyed on `(checklist_id, position)`; its `id` is
+  `<checklist>:<position>`.
+- **Run it:** `/app/tables?table=checklists`: tick an item here, tick another elsewhere, **Send
+  now**, **Get changes**; scenario R2.
+- **The sync log shows:** the item's page names it `checklist_items/<checklist>:<position>`.
+- **Code:** `example/docs_example/lib/features/tables/data/feature_sync.dart`.
+
+### R3 a delete that takes the children along
+
+- **Feature:** deleting a checklist tombstones its items on the server; one pull brings every
+  tombstone, and a restore writes them back over their tombstones.
+- **API:** tombstones (`deleted_at`, `includeDeleted`); the backend's cascade
+  (`tombstoneChecklistItems`).
+- **Run it:** `/app/tables?table=checklists`: **Delete elsewhere**, **Get changes** — the checklist
+  and its items are tombstones; **Restore**, **Send now**; scenario R3.
+- **The sync log shows:** a pull with deletions: "Deleted by the Lab's other device", the checklist
+  and each item.
+- **Code:** `example/todo_advanced/backend/lib/api/features_api.dart`.
+
+### R4 a first pull after many deletions
+
+- **Feature:** a device that pulls a kind for the first time lists the live rows alone: the
+  tombstones of rows it never had are hidden (and, once package round B lands, not stored at all).
+- **API:** tombstones (`deleted_at`, `includeDeleted`); the lists' `deleted_at` filter.
+- **Run it:** `/app/tables?table=checklists`, the page's scenarios: R4 — another device writes 100
+  checklists and deletes 90; a device of its own pulls them for the first time.
+- **The sync log shows:** "R4 PASS — … received 100 rows: 10 live, 90 tombstone(s) …; a list shows
+  10."
+- **Code:** `example/docs_example/lib/features/lab/data/scenarios/table_scenarios.dart`.
+
+### R5 a tombstone the server purged
+
+- **Feature:** a delete whose tombstone the server forgot before this device pulled never arrives:
+  the row stays here, live, until a full resync that clears the tables.
+- **API:** `SyncService.fullResync(clearData: true)`; the backend's `/simulate/purge_tombstones`.
+- **Run it:** `/app/tables?table=checklists`: **Delete elsewhere**, **The server forgets its
+  tombstones**, **Get changes** — the checklist stays; **Full resync, every table cleared first** —
+  it goes. Scenario R5.
+- **The sync log shows:** the Get changes run receives nothing; the full resync's run reads every
+  kind again.
+- **Code:** `example/todo_advanced/backend/lib/services/simulation_service.dart`.
+
+## Transport
+
+`readings`: measurements, written once. Batch push and push concurrency are settings of the
+transport, and an engine has one transport: the readings have an engine of their own, made for a send
+over the same database with `RestTransport(enableBatch: true, pushConcurrency: 2, batchSize: 25)`.
+The session's engine does not know the kind, and the readings are queued without waking it, so it
+never sends them one by one. That engine only sends: a pull could run into the full-resync gate,
+whose markers are the database's.
+
+### T1 batch push
+
+- **Feature:** the queued operations go out as `POST /batch` requests; the server answers each
+  operation on its own, so a refused one is refused alone.
+- **API:** `RestTransport(enableBatch: true, batchSize:)`; the backend's `POST /batch`.
+- **Run it:** `/app/tables?table=readings`: **Add 20, two out of range**, **Send the readings** —
+  one request; the two refused rows say "Refused 1 of 5". Scenario T1.
+- **The sync log shows:** nothing — the readings are not the session's engine's; the table's "The
+  last send" counts the requests and the operations.
+- **Code:** `example/docs_example/lib/features/tables/data/readings_sync.dart`.
+
+### T2 push concurrency
+
+- **Feature:** batch requests — or single ones — go out a few at a time, never more than
+  `pushConcurrency` in flight.
+- **API:** `RestTransport(pushConcurrency:)`.
+- **Run it:** `/app/tables?table=readings`, scenario T2: sixty readings, batches of ten.
+- **The sync log shows:** "at most 2 at a time" in the table's last send.
+- **Code:** `example/docs_example/lib/features/tables/data/readings_sync.dart`.
+
+### T3 Retry-After
+
+- **Feature:** a `429` or a `503` that says how long to wait is sent again after that long — clamped
+  to `backoffMin`…`backoffMax` — not after the transport's own backoff.
+- **API:** `RestTransport` (`Retry-After` in seconds or as an HTTP date); `/simulate/throttle`.
+- **Run it:** `/app/tables?table=readings`: **Answer the next send 429**, **Send the readings** —
+  their chips say "Retrying at …"; scenario T3.
+- **The sync log shows:** "1 answered 429, waited 2.00 s" in the table's last send.
+- **Code:** `example/docs_example/lib/features/tables/data/readings_sync.dart`.
 
 ## Live updates
 
@@ -383,9 +523,36 @@ to change.
 - **Feature:** every user has a database of their own on each device: a switch costs no pull, and
   one user's queued changes wait for them.
 - **API:** one `SyncEngine` per user database.
-- **Run it:** `/app/lab/users`, scenarios U1–U5.
+- **Run it:** `/app/lab/users`, scenarios U1–U12, SD-2 and SD-3 (`?run=all` runs them from a link).
 - **The sync log shows:** each user's log is their own.
 - **Code:** `example/docs_example/lib/features/session/data/session.dart`.
+
+The Users lab's scenarios switch between users made up for the run, through the app's own session
+switch, on a device of their own (`SCENARIO`; the two-device ones add `SCENARIO2`) — nothing of the
+signed-in user's is touched, and a run forgets its users. Each prints what it counted:
+
+- U1 — another user's rows are neither listed nor found, even after a pull.
+- U2 — a change made offline waits for its own user: another user's sync never sends it.
+- U3 — switching back costs no pull: the user's database was kept.
+- U4 — a token the server forgot: the refused request is sent again with a renewed one, in the same
+  sync; no attempt is charged.
+- U5 — an attachment is as private as its note: another user gets 404, and his index never has it.
+- U6 — a switch during a slow sync waits for that run and no longer.
+- SD-2 — forgetting a user with changes never sent: they are counted first ("1 new todo, 1 edited
+  todo" — what the forget dialog has to name); the server is unchanged; the database is gone.
+- SD-3 — signing out while a slow push fails (503 twice): no request for the change afterwards, none
+  under the next user's token; back as the first user, it is still queued and goes out.
+- U7 — a token that expires while an edit form is open: one sign-in renews it, the form keeps its
+  draft, and the saved edit goes out with the new token.
+- U8 — one user on two devices changes the same tag and tally: serverWins keeps the first device's
+  tag, merge keeps both counts; after a pull both devices agree.
+- U9 — switching A → B → A with live updates on: three sockets opened, two closed; no request with
+  a closed session's token.
+- U10 — forgetting a user while their slow sync runs: the run ends, nothing is sent with their token
+  afterwards, the database is gone.
+- U11 — a renewal on one device leaves the other device's token alone: 401s on the first only.
+- U12 — forgotten on one device, the user's data stays on the other and on the server; signing in
+  again brings it back with one pull.
 
 ## Search
 
@@ -421,19 +588,40 @@ to change.
 - **Run it:** `/app/search`: `#destek sunucu`; `sehir`.
 - **Code:** `example/docs_example/lib/features/search/cubit/search_cubit.dart`.
 
-## Not here yet
+The Search lab's scenarios (`/app/lab/search`, or `?run=all`) run each on a scratch database of its
+own, as a user made up for it; each prints what it measured:
+
+- S1 — a row pulled with an older timestamp is still indexed, by a pass nobody asked for.
+- S2 — one row the app cannot read is reported alone; the rest of its batch is indexed.
+- S3 — an attachment that fails to download twice (503) costs no retry, and its text arrives.
+- S4 — editing an article's section re-indexes the article.
+- S5 — a delete made on another device takes the hit away with the pull.
+- S6 — a thousand generated items: the marker word's hit count is exactly right.
+- S7 — searching keeps answering while the index is rebuilt.
+- S8 — the channels come from the data, and a `#tag` narrows the search.
+- SR-1 — a kind whose index is damaged is left out and named (`SearchResults.failedKinds`; the
+  search tab's status line: "Notes left out: their index is being repaired"); the others answer, and
+  the next pass builds it again.
+- SR-2 — a user switch at 30 % of a 10,000-row pass: the next user's index has none of the first's
+  documents; back, the first user's pass goes on from where it was cut, not from zero.
+- SR-3 — queries shorter than a trigram: with the app's setting (three letters) "r3" is not run —
+  "Type at least 3 characters"; the package's `LIKE` fallback (`minQueryLength: 2`) finds "r3 alpha"
+  and "r3 beta" from the titles. The app leaves the fallback off on purpose: it reads other columns and
+  folds nothing.
+- S9 — Turkish letters and accents fold both ways: "ışık", "isik", "ISIK" find "Işık" and "isik";
+  "istanbul" finds "İstanbul"; "creme brulee" finds "Crème brûlée".
+- S10 — rows written while the index is rebuilt: the rebuild takes some, the next pass the rest —
+  the documents equal the items, the marker's count is exact.
+- S11 — a watched search answers again when an attachment's text arrives after the query was typed.
+- S12 — 10,000 hits paged 50 at a time: twenty pages, each under 50 ms, no id twice.
+
 
 ### X1 what has no case yet
 
 | Feature | API | Why there is no case |
 |---|---|---|
-| Batch push, push concurrency | `RestTransport(enableBatch:, pushConcurrency:)` | the example backend has no `/batch` |
-| `Retry-After` | the transport's backoff | the example backend never sends it |
 | socket.io wakes | `SocketWakeListener(...)` | the example backend speaks plain WebSocket |
 | Lifecycle and network handlers | `AppLifecycleSyncHandler`, `NetworkSyncHandler` | the demo drives its engine through its own service |
-| Composite keys, foreign-key children | `SyncableTable.entityIdColumn`, the pull's upsert | a schema of their own |
-| Giving up on old edits | `OutboxService.purgeOlderThan` | destructive |
-| Kinds that failed to search, short queries | `SearchResults.failedKinds`, `SearchConfig.minQueryLength` | not shown yet |
 | `412` / `428`, `If-Match` | `RestTransport(sendIfMatch:)` | the example backend compares `_baseUpdatedAt` |
 
 ## Probes

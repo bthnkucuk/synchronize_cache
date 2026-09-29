@@ -38,6 +38,8 @@ import 'package:docs_example/features/sync/views/sync_discard_dialog_view.dart';
 import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
 import 'package:docs_example/features/sync_log/views/sync_log_view.dart';
 import 'package:docs_example/features/sync_log/views/sync_run_sheet_view.dart';
+import 'package:docs_example/features/tables/views/tables_purge_dialog_view.dart';
+import 'package:docs_example/features/tables/views/tables_view.dart';
 import 'package:docs_example/features/todos/views/todo_conflict_dialog_view.dart';
 import 'package:docs_example/features/todos/views/todo_delete_dialog_view.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
@@ -262,6 +264,16 @@ final demoPartRoutes = <RouteId, PartRoute>{
   DemoRouteId.devices: (
     url: '/app/devices',
     route: DevicesSheetRoute(),
+    signedIn: true,
+  ),
+  DemoRouteId.tables: (
+    url: '/app/tables?table=tags',
+    route: TablesTab(queries: const {'table': 'tags'}),
+    signedIn: true,
+  ),
+  DemoRouteId.tablesPurge: (
+    url: '/app/tables/purge',
+    route: TablesPurgeDialogRoute(),
     signedIn: true,
   ),
   DemoRouteId.syncRun: (

@@ -3,7 +3,16 @@ import 'package:todo_advanced_backend/repositories/sync_repository.dart';
 
 /// The kinds of the conflict-strategy cases, as the routes serve them:
 /// `/tags`, `/preferences`, `/progress`, `/counters`.
-const caseKinds = ['tags', 'preferences', 'progress', 'counters'];
+const strategyKinds = ['tags', 'preferences', 'progress', 'counters'];
+
+/// The kinds of the tables of the features that had no table of their own
+/// in the demo: `/labels` (partial updates), `/checklists` and
+/// `/checklist_items` (a parent and its children — a delete of the parent
+/// tombstones them), `/readings` (sent in batches, `POST /batch`).
+const featureKinds = ['labels', 'checklists', 'checklist_items', 'readings'];
+
+/// Every kind whose records are generic [CaseRecord]s.
+const caseKinds = [...strategyKinds, ...featureKinds];
 
 /// The records of one case kind — the same sync contract as `todos`.
 class CaseRecordRepository extends SyncRepository<CaseRecord> {
@@ -14,7 +23,7 @@ class CaseRecordRepository extends SyncRepository<CaseRecord> {
       );
 }
 
-/// Every case kind's records, by kind.
+/// Every generic kind's records ([caseKinds]), by kind.
 class CaseRecords {
   CaseRecords({RecordChanged? onChanged})
     : _byKind = {

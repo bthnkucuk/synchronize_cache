@@ -2,14 +2,23 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:docs_example/database/database.dart';
+import 'package:docs_example/design/design.dart' show groupDigits;
 import 'package:docs_example/features/lab/data/scenarios/recording_client.dart';
 import 'package:docs_example/features/lab/data/scenarios/scenario.dart';
 import 'package:docs_example/features/lab/data/scenarios/sync_scenarios.dart'
     show wipeScenarioDatabase;
+import 'package:docs_example/features/lab/data/scenarios/user_lab.dart';
+import 'package:docs_example/features/lab/data/scenarios/user_scenarios.dart'
+    show UserLabOpener, openUserLab;
 import 'package:docs_example/features/lab/data/search_lab_data.dart';
 import 'package:docs_example/features/notes/data/note_sync.dart';
+import 'package:docs_example/features/search/cubit/search_cubit.dart'
+    show AppSearchState;
 import 'package:docs_example/features/search/data/app_search.dart';
 import 'package:docs_example/features/search/data/attachment_text.dart';
+import 'package:docs_example/features/search/model/app_search_query.dart';
+import 'package:docs_example/features/search/model/paged_results.dart';
+import 'package:docs_example/features/search/model/search_status.dart';
 import 'package:docs_example/features/session/data/auth_client.dart';
 import 'package:docs_example/features/session/data/authorized_client.dart';
 import 'package:docs_example/features/session/data/user_credentials.dart';
@@ -34,7 +43,11 @@ const _bulkItems = 1000;
 /// driven by an `updated_at` cursor misses a row that arrives with an older
 /// timestamp (K1-16), and an index that builds its documents in one loop
 /// loses everything behind the first row it cannot read (K1-17).
-final List<Scenario> searchScenarios = [
+final List<Scenario> searchScenarios = searchScenariosWith();
+
+/// [searchScenarios], with SR-2's scenario device opened by [openLab] — the
+/// platform's storage by default, a test's own directory in a test.
+List<Scenario> searchScenariosWith({UserLabOpener openLab = openUserLab}) => [
   const Scenario(
     id: 'S1',
     title: 'A row pulled with an older timestamp is still searchable',
@@ -105,6 +118,76 @@ final List<Scenario> searchScenarios = [
         'messages; and "#duyurular sunucu" parses to the word "sunucu" in '
         '#duyurular, which finds the messages of that channel alone.',
     run: _channelsComeFromTheData,
+  ),
+  // QA round 2, Part 2 "Search engine" (SR-1 – SR-3), and the labs round's
+  // (S9 – S12).
+  const Scenario(
+    id: 'SR-1',
+    title: 'A kind that cannot be searched is named, and the others answer',
+    expectation:
+        'With the notes\' index damaged behind SQLite\'s back, a search '
+        'still answers from the todos, names the notes in failedKinds — '
+        'and the search tab\'s status line says they were left out — and '
+        'the next pass builds the notes again.',
+    run: _failedKindIsNamed,
+  ),
+  Scenario(
+    id: 'SR-2',
+    title: 'A user switch in the middle of a 10,000-row index pass',
+    expectation:
+        'alice has 10,000 notes being indexed; at about 30 % bob signs in. '
+        'His index holds none of her documents; back as alice, her pass '
+        'goes on from where it was cut — not from zero — and all 10,000 '
+        'are found.',
+    run: (ctx) => _switchMidIndex(openLab(ctx)),
+  ),
+  const Scenario(
+    id: 'SR-3',
+    title: 'Queries shorter than a trigram',
+    expectation:
+        'With the app\'s setting (three letters at least) "r3" is not run '
+        '— too short, no hit, and the status line says so. The package\'s '
+        'fallback for shorter words (minQueryLength 2) answers it from the '
+        'titles: "r3 alpha" and "r3 beta", and no other.',
+    run: _shortQueries,
+  ),
+  const Scenario(
+    id: 'S9',
+    title: 'Turkish letters and accents fold both ways',
+    expectation:
+        '"ışık", "isik" and "ISIK" find the same two notes — one written '
+        '"Işık", one "isik"; "istanbul" finds "İstanbul"; "creme brulee" '
+        'and "brûlée" find "Crème brûlée".',
+    run: _turkishFolding,
+  ),
+  const Scenario(
+    id: 'S10',
+    title: 'Rows written while the index is rebuilt are not lost',
+    expectation:
+        'While a rebuild of every kind runs, 200 more items are written: '
+        'when it is over and the next pass has run, the marker word finds '
+        'exactly the items that carry it — the first thousand and the new '
+        'ones — and the index is up to date.',
+    run: _writesDuringARebuild,
+  ),
+  const Scenario(
+    id: 'S11',
+    title: 'A hit that arrives after the query was typed',
+    expectation:
+        'A search watched for a word only an attachment holds answers '
+        'nothing; once the pull brings the note\'s attachment and the pass '
+        'downloads its text, the same watch answers again, with the note — '
+        'nobody typed the query again.',
+    run: _hitArrivesWhileWatching,
+  ),
+  const Scenario(
+    id: 'S12',
+    title: 'Paging through 10,000 hits',
+    expectation:
+        '10,000 messages mention one word. Twenty pages of 50 — what "Show '
+        'more" asks for — each answer in under 50 ms, and none repeats an '
+        'id of another.',
+    run: _pagingThroughManyHits,
   ),
 ];
 
@@ -957,3 +1040,458 @@ Future<void> _simulate(
 
 String _ms(Duration duration) =>
     '${(duration.inMicroseconds / 1000).round()} ms';
+
+// ---------------------------------------------------------------------------
+// SR-1
+// ---------------------------------------------------------------------------
+
+Future<ScenarioOutcome> _failedKindIsNamed(ScenarioContext ctx) async {
+  final search = _engine(ctx, config: _quiet);
+  try {
+    final todo = await _putTodo(ctx, title: 'Buy a lantern');
+    final note = await _putNote(ctx, title: 'Lantern repair notes');
+    await _start(ctx, search);
+    await search.indexNow();
+    const query = SearchQuery(text: 'lantern');
+    final before = await search.search(query);
+
+    // What damage looks like from the outside: the table that holds the
+    // notes' postings, emptied behind SQLite's back.
+    final damaged = [
+      for (final row
+          in await ctx.db
+              .customSelect(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name "
+                r"LIKE 'global\_search\_\_notes\_\_%\_data' ESCAPE '\'",
+              )
+              .get())
+        row.read<String>('name'),
+    ];
+    for (final table in damaged) {
+      await ctx.db.customStatement('DELETE FROM "$table"');
+    }
+    final during = await search.search(query);
+    final line = searchStatusLine(
+      AppSearchState(
+        query: const AppSearchQuery(text: 'lantern'),
+        results: PagedResults(first: during),
+      ),
+    );
+    final repair = await search.indexNow();
+    final after = await search.search(query);
+    final error = '${during.failedKinds['notes'] ?? ''}';
+
+    final evidence =
+        'Before: ${before.total} hits (${before.totalsByKind}). With the '
+        'notes\' postings emptied (${damaged.length} table): failedKinds '
+        '${during.failedKinds.keys.toList()} '
+        '(${error.contains('malformed') ? '“database disk image is malformed”' : error}), '
+        '${during.total} hit(s) from ${during.totalsByKind.keys.toList()}; '
+        'the search tab says “$line”. The next pass (${repair.indexed} '
+        'indexed): failedKinds ${after.failedKinds.keys.toList()}, '
+        '${after.total} hits.';
+    return before.total == 2 &&
+            damaged.isNotEmpty &&
+            during.failedKinds.keys.toList().join() == 'notes' &&
+            during.hits.map((hit) => hit.id).toList().join() == todo &&
+            line.contains('Notes left out') &&
+            after.failedKinds.isEmpty &&
+            after.hits.map((hit) => hit.id).toSet().containsAll({todo, note})
+        ? ScenarioOutcome.pass(evidence)
+        : ScenarioOutcome.fail(
+            'A damaged kind took the others with it, went unnamed, or was not '
+            'built again. $evidence',
+          );
+  } finally {
+    search.dispose();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// SR-2
+// ---------------------------------------------------------------------------
+
+/// How many notes SR-2 has indexed.
+const _sr2Rows = 10000;
+
+Future<ScenarioOutcome> _switchMidIndex(UserLab lab) async {
+  try {
+    final alice = lab.newUser('alice');
+    final bob = lab.newUser('bob');
+    var session = await lab.switchTo(alice);
+    final marker = 'zanbak${_uuid.v4().substring(0, 6)}';
+
+    // What a big pull writes: her rows, straight into the table — the
+    // engine's triggers queue them, and a pass starts by itself.
+    final at = DateTime.now().toUtc();
+    final progress = Completer<IndexingProgress>();
+    final listening = session.search.events.listen((event) {
+      if (event is IndexingProgress &&
+          event.total >= _sr2Rows &&
+          event.progress >= 0.3 &&
+          !progress.isCompleted) {
+        progress.complete(event);
+      }
+    });
+    await session.db.batch(
+      (batch) => batch.insertAll(session.db.notes, [
+        for (var i = 0; i < _sr2Rows; i++)
+          Note(
+            id: 'sr2-$i',
+            userId: alice,
+            title: 'Note $i about $marker',
+            updatedAt: at,
+          ).toInsertable(),
+      ]),
+    );
+    final cut = await progress.future.timeout(
+      const Duration(seconds: 60),
+      onTimeout: () => const IndexingProgress(0, 0),
+    );
+    await listening.cancel();
+
+    session = await lab.switchTo(bob);
+    final bobs = await session.search.search(SearchQuery(text: marker));
+
+    session = await lab.switchTo(alice);
+    final resumed = await session.search.indexNow();
+    final hers = await session.search.search(SearchQuery(text: marker));
+    final state = await session.search.watchIndexState().first;
+
+    final evidence =
+        'alice wrote ${groupDigits(_sr2Rows)} notes with “$marker”; the pass '
+        'was at ${groupDigits(cut.done)} of ${groupDigits(cut.total)} '
+        '(${(cut.progress * 100).round()} %) when bob signed in. bob\'s '
+        'search for it: ${bobs.total} hit(s). Back as alice the pass went '
+        'on: ${groupDigits(resumed.indexed)} indexed — not the '
+        '${groupDigits(_sr2Rows)} again — and the word finds '
+        '${groupDigits(hers.total)}; the index is $state.';
+    return cut.total >= _sr2Rows &&
+            cut.done < _sr2Rows &&
+            bobs.total == 0 &&
+            resumed.indexed < _sr2Rows &&
+            hers.total == _sr2Rows &&
+            state.isUpToDate
+        ? ScenarioOutcome.pass(evidence)
+        : ScenarioOutcome.fail(
+            'The switch mixed the users\' indexes, or her pass started over '
+            'or stayed half built. $evidence',
+          );
+  } finally {
+    await lab.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// SR-3
+// ---------------------------------------------------------------------------
+
+Future<ScenarioOutcome> _shortQueries(ScenarioContext ctx) async {
+  final app = _engine(ctx, config: _quiet);
+  final fallback = SearchEngine<AppDatabase>(
+    db: ctx.db,
+    config: appSearchConfig.copyWith(indexDebounce: _quiet, minQueryLength: 2),
+    tables: [ctx.db.todos],
+  );
+  try {
+    final alpha = await _putTodo(ctx, title: 'r3 alpha');
+    final beta = await _putTodo(ctx, title: 'r3 beta');
+    final gamma = await _putTodo(ctx, title: 'r4 gamma');
+    final titles = {alpha: 'r3 alpha', beta: 'r3 beta', gamma: 'r4 gamma'};
+    await _start(ctx, app);
+    await app.indexNow();
+
+    const query = SearchQuery(text: 'r3');
+    final short = await app.search(query);
+    final line = searchStatusLine(
+      AppSearchState(
+        query: const AppSearchQuery(text: 'r3'),
+        results: PagedResults(first: short),
+      ),
+    );
+    await fallback.start(userId: ctx.user);
+    final answered = await fallback.search(query);
+    final found = {for (final hit in answered.hits) hit.id};
+
+    final evidence =
+        'The app\'s setting (minQueryLength ${appSearchConfig.minQueryLength}): '
+        '"r3" too short: ${short.tooShort}, ${short.total} hit(s); the status '
+        'line says “$line”. With minQueryLength 2 the fallback answered: '
+        '${answered.total} hit(s) (usedFallback ${answered.usedFallback}) — '
+        '${[for (final hit in answered.hits) '“${titles[hit.id]}”'].join(', ')}.';
+    return short.tooShort &&
+            short.total == 0 &&
+            line == 'Type at least 3 characters' &&
+            answered.usedFallback &&
+            found.length == 2 &&
+            found.containsAll({alpha, beta})
+        ? ScenarioOutcome.pass(evidence)
+        : ScenarioOutcome.fail(
+            'A short query was run where it must not be, or the fallback '
+            'answered another question. $evidence',
+          );
+  } finally {
+    fallback.dispose();
+    app.dispose();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// S9
+// ---------------------------------------------------------------------------
+
+Future<ScenarioOutcome> _turkishFolding(ScenarioContext ctx) async {
+  final search = _engine(ctx, config: _quiet);
+  try {
+    final light = await _putNote(ctx, title: 'Işık ve ılık süt');
+    final ascii = await _putNote(ctx, title: 'isik lambasi tamiri');
+    final city = await _putNote(ctx, title: 'İstanbul\'da yağmur');
+    final dessert = await _putNote(ctx, title: 'Crème brûlée tarifi');
+    await _start(ctx, search);
+    await search.indexNow();
+
+    final expected = <String, Set<String>>{
+      'ışık': {light, ascii},
+      'isik': {light, ascii},
+      'ISIK': {light, ascii},
+      'istanbul': {city},
+      'İSTANBUL': {city},
+      'creme brulee': {dessert},
+      'brûlée': {dessert},
+    };
+    final seen = <String, Set<String>>{
+      for (final query in expected.keys)
+        query: (await _hits(search, query)).toSet(),
+    };
+    String name(String id) => {
+      light: 'Işık',
+      ascii: 'isik',
+      city: 'İstanbul',
+      dessert: 'brûlée',
+    }[id]!;
+    final wrong = [
+      for (final MapEntry(key: query, value: ids) in expected.entries)
+        if (!_setEquals(ids, seen[query]!)) query,
+    ];
+
+    final evidence = [
+      for (final MapEntry(key: query, value: ids) in seen.entries)
+        '"$query" → ${ids.isEmpty ? 'nothing' : ids.map(name).join(' + ')}',
+    ].join('; ');
+    return wrong.isEmpty
+        ? ScenarioOutcome.pass(evidence)
+        : ScenarioOutcome.fail(
+            'Not folded as the app promises: ${wrong.join(', ')}. $evidence',
+          );
+  } finally {
+    search.dispose();
+  }
+}
+
+bool _setEquals(Set<String> a, Set<String> b) =>
+    a.length == b.length && a.containsAll(b);
+
+// ---------------------------------------------------------------------------
+// S10
+// ---------------------------------------------------------------------------
+
+Future<ScenarioOutcome> _writesDuringARebuild(ScenarioContext ctx) async {
+  final search = _engine(ctx, config: _quiet);
+  try {
+    final data = SearchLabData(ctx.db);
+    final first = await data.generate(count: _bulkItems, seed: 3);
+    await _start(ctx, search);
+    await search.indexNow();
+
+    final rebuild = search.rebuild();
+    var written = 0;
+    var markers = 0;
+    for (var batch = 0; batch < 4; batch++) {
+      final more = await data.generate(count: 50, seed: 10 + batch);
+      written += more.items;
+      markers += more.markers;
+    }
+    final rebuilt = await rebuild;
+    final after = await search.indexNow();
+    final hits = (await search.search(
+      const SearchQuery(text: markerWord, limit: 1),
+    )).total;
+    final state = await search.watchIndexState().first;
+
+    final evidence =
+        '${first.items} items indexed, ${first.markers} carrying '
+        '“$markerWord”; while the rebuild ran, $written more were written '
+        'in 4 batches ($markers carrying it). The rebuild wrote '
+        '${rebuilt.indexed} documents, the pass after it '
+        '${after.indexed}: the index holds ${state.documents} documents for '
+        '${first.items + written} items, ${state.queued} queued; '
+        '“$markerWord” finds $hits of ${first.markers + markers}.';
+    return state.documents == first.items + written &&
+            state.isUpToDate &&
+            hits == first.markers + markers
+        ? ScenarioOutcome.pass(evidence)
+        : ScenarioOutcome.fail(
+            'A row written during the rebuild is missing, or counted twice. '
+            '$evidence',
+          );
+  } finally {
+    search.dispose();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// S11
+// ---------------------------------------------------------------------------
+
+Future<ScenarioOutcome> _hitArrivesWhileWatching(ScenarioContext ctx) async {
+  final client = _signedIn(ctx);
+  final sync = _syncEngine(ctx, client);
+  final search = _engine(ctx, config: _live, client: client);
+  StreamSubscription<SearchResults>? watching;
+  try {
+    final marker = 'kiraz${_uuid.v4().substring(0, 6)}';
+    final id = await _createNote(ctx, title: 'Harbour inspection minutes');
+    await sync.sync();
+    await _start(ctx, search);
+    await search.indexNow();
+
+    // The query is typed: a watch of it answers, and again whenever the
+    // index changes.
+    final answers = <int>[];
+    final arrived = Completer<Duration>();
+    final clock = Stopwatch();
+    watching = search.watch(SearchQuery(text: marker)).listen((results) {
+      answers.add(results.total);
+      if (results.hits.any((hit) => hit.id == id) && !arrived.isCompleted) {
+        arrived.complete(clock.elapsed);
+      }
+    });
+    for (var i = 0; i < 50 && answers.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+
+    await _simulate(ctx, 'attach', {
+      'id': id,
+      'user': ctx.user,
+      'text': 'The minutes mention $marker at the east pier.',
+    });
+    clock.start();
+    // The note learns the address of its attachment; nothing tells the
+    // index, nor the watch.
+    await sync.sync(pushKinds: const {});
+    final after = await arrived.future.timeout(
+      const Duration(seconds: 10),
+      onTimeout: () => Duration.zero,
+    );
+
+    final evidence =
+        'The watch of “$marker” answered $answers so far. The pull brought '
+        'the note\'s attachment address; ${after == Duration.zero ? 'no answer with the note came within 10 s' : '${after.inMilliseconds} ms after it the same watch answered with the note'} '
+        '— the query was not typed again.';
+    return answers.isNotEmpty &&
+            answers.first == 0 &&
+            after > Duration.zero &&
+            answers.last == 1
+        ? ScenarioOutcome.pass(evidence)
+        : ScenarioOutcome.fail(
+            'The hit only comes when the query is typed again. $evidence',
+          );
+  } finally {
+    await watching?.cancel();
+    search.dispose();
+    sync.dispose();
+    client.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// S12
+// ---------------------------------------------------------------------------
+
+/// How many messages S12 pages through.
+const _s12Rows = 10000;
+
+/// What a page may take at most.
+const _s12Budget = Duration(milliseconds: 50);
+
+Future<ScenarioOutcome> _pagingThroughManyHits(ScenarioContext ctx) async {
+  final search = _engine(ctx, config: _quiet);
+  try {
+    final at = DateTime.utc(2026, 9, 29, 9);
+    await ctx.db.batch(
+      (batch) => batch.insertAll(ctx.db.messages, [
+        for (var i = 0; i < _s12Rows; i++)
+          MessagesCompanion.insert(
+            id: 'scenario-s12-$i',
+            sender: 'Ops',
+            body: 'sunucu yanıt vermiyor, deneme $i',
+            channel: 'destek',
+            updatedAt: at.add(Duration(seconds: i)),
+          ),
+      ]),
+    );
+    await _start(ctx, search);
+    await search.indexNow();
+
+    const size = 50;
+    const pages = 20;
+    final times = <Duration>[];
+    final ids = <String>{};
+    var repeated = 0;
+    var total = 0;
+    for (var page = 0; page < pages; page++) {
+      final watch = Stopwatch()..start();
+      final results = await search.search(
+        SearchQuery(
+          text: 'sunucu',
+          kinds: const {'messages'},
+          limit: size,
+          offset: page * size,
+        ),
+      );
+      watch.stop();
+      times.add(watch.elapsed);
+      total = results.total;
+      for (final hit in results.hits) {
+        if (!ids.add(hit.id)) repeated++;
+      }
+    }
+    final sorted = [...times]..sort();
+    final slowest = sorted.last;
+    final median = sorted[sorted.length ~/ 2];
+
+    final evidence =
+        '${groupDigits(_s12Rows)} messages mention “sunucu”: total '
+        '${groupDigits(total)}. $pages pages of $size: ${groupDigits(ids.length)} '
+        'ids, $repeated repeated; per page the slowest took ${_ms(slowest)}, '
+        'the median ${_ms(median)} (the budget: ${_ms(_s12Budget)}).';
+    return total == _s12Rows &&
+            ids.length == pages * size &&
+            repeated == 0 &&
+            slowest < _s12Budget
+        ? ScenarioOutcome.pass(evidence)
+        : ScenarioOutcome.fail(
+            'A page was slow, or repeated what another had shown. $evidence',
+          );
+  } finally {
+    search.dispose();
+  }
+}
+
+/// Writes a todo the way a pull writes one: straight into the table, the
+/// scenario's user's.
+Future<String> _putTodo(ScenarioContext ctx, {required String title}) async {
+  final id = 'scenario-${_uuid.v4()}';
+  await ctx.db
+      .into(ctx.db.todos)
+      .insert(
+        Todo(
+          id: id,
+          userId: ctx.user,
+          title: title,
+          updatedAt: DateTime.now().toUtc(),
+        ).toInsertable(),
+        mode: InsertMode.insertOrReplace,
+      );
+  return id;
+}

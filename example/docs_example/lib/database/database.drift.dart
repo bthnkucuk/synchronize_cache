@@ -15,6 +15,7 @@ import 'package:docs_example/database/tables/notes.drift.dart' as i10;
 import 'package:docs_example/database/tables/search_lab.drift.dart' as i11;
 import 'package:docs_example/database/tables/sync_log.drift.dart' as i12;
 import 'package:docs_example/database/tables/cases.drift.dart' as i13;
+import 'package:docs_example/database/tables/features.drift.dart' as i14;
 
 abstract class $AppDatabase extends i0.GeneratedDatabase {
   $AppDatabase(i0.QueryExecutor e) : super(e);
@@ -41,6 +42,12 @@ abstract class $AppDatabase extends i0.GeneratedDatabase {
   late final i13.$PreferencesTable preferences = i13.$PreferencesTable(this);
   late final i13.$ProgressTable progress = i13.$ProgressTable(this);
   late final i13.$CountersTable counters = i13.$CountersTable(this);
+  late final i14.$LabelsTable labels = i14.$LabelsTable(this);
+  late final i14.$ChecklistsTable checklists = i14.$ChecklistsTable(this);
+  late final i14.$ChecklistItemsTable checklistItems = i14.$ChecklistItemsTable(
+    this,
+  );
+  late final i14.$ReadingsTable readings = i14.$ReadingsTable(this);
   @override
   Iterable<i0.TableInfo<i0.Table, Object?>> get allTables =>
       allSchemaEntities.whereType<i0.TableInfo<i0.Table, Object?>>();
@@ -71,11 +78,28 @@ abstract class $AppDatabase extends i0.GeneratedDatabase {
     preferences,
     progress,
     counters,
+    labels,
+    checklists,
+    checklistItems,
+    readings,
     i11.idxArticlesUpdatedAt,
     i11.idxArticleSectionsArticle,
     i11.idxMessagesChannel,
     i12.idxSyncLogStartedAt,
   ];
+  @override
+  i0.StreamQueryUpdateRules get streamUpdateRules =>
+      const i0.StreamQueryUpdateRules([
+        i0.WritePropagation(
+          on: i0.TableUpdateQuery.onTableName(
+            'checklists',
+            limitUpdateKind: i0.UpdateKind.delete,
+          ),
+          result: [
+            i0.TableUpdate('checklist_items', kind: i0.UpdateKind.delete),
+          ],
+        ),
+      ]);
   @override
   i0.DriftDatabaseOptions get options =>
       const i0.DriftDatabaseOptions(storeDateTimeAsText: true);
@@ -122,4 +146,12 @@ class $AppDatabaseManager {
       i13.$$ProgressTableTableManager(_db, _db.progress);
   i13.$$CountersTableTableManager get counters =>
       i13.$$CountersTableTableManager(_db, _db.counters);
+  i14.$$LabelsTableTableManager get labels =>
+      i14.$$LabelsTableTableManager(_db, _db.labels);
+  i14.$$ChecklistsTableTableManager get checklists =>
+      i14.$$ChecklistsTableTableManager(_db, _db.checklists);
+  i14.$$ChecklistItemsTableTableManager get checklistItems =>
+      i14.$$ChecklistItemsTableTableManager(_db, _db.checklistItems);
+  i14.$$ReadingsTableTableManager get readings =>
+      i14.$$ReadingsTableTableManager(_db, _db.readings);
 }

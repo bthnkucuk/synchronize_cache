@@ -80,13 +80,26 @@ void main() {
       find.text('Cases — every feature, one runnable example'),
       findsOneWidget,
     );
+    // The pages come after the cases, the two-devices and the tables cards:
+    // the list builds them as they scroll in.
     for (final title in ['Sync scenarios', 'Search lab', 'Users lab']) {
+      await tester.scrollUntilVisible(
+        find.text(title, skipOffstage: false),
+        300,
+        scrollable: find
+            .descendant(
+              of: find.byType(LabView),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await app.settle(tester);
       expect(find.text(title), findsOneWidget, reason: title);
     }
     // The experiments come after the cases card and the pages: the list
     // builds their header as it scrolls in.
     await tester.scrollUntilVisible(
-      find.text('Experiments'),
+      find.text('Experiments', skipOffstage: false),
       300,
       scrollable: find
           .descendant(
@@ -108,7 +121,7 @@ void main() {
     expect(card('Two tabs of this device'), findsOneWidget);
     // Back up to the pages.
     await tester.scrollUntilVisible(
-      find.text('Search lab'),
+      find.text('Search lab', skipOffstage: false),
       -300,
       scrollable: find
           .descendant(

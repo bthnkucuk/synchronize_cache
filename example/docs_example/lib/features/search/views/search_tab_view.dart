@@ -15,9 +15,9 @@ import 'package:docs_example/features/lab/widgets/lab_generator_bar.dart';
 import 'package:docs_example/features/notes/views/note_detail_view.dart';
 import 'package:docs_example/features/search/cubit/search_cubit.dart';
 import 'package:docs_example/features/search/cubit/search_field_cubit.dart';
-import 'package:docs_example/features/search/data/app_search.dart';
 import 'package:docs_example/features/search/model/app_search_query.dart';
 import 'package:docs_example/features/search/model/search_kind.dart';
+import 'package:docs_example/features/search/model/search_status.dart';
 import 'package:docs_example/features/search/views/search_item_sheet_view.dart';
 import 'package:docs_example/features/search/widgets/search_hit_row.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
@@ -430,47 +430,15 @@ class _Status extends StatelessWidget {
     builder: _line,
   );
 
-  Widget _line(BuildContext context, AppSearchState state) {
-    final colors = AppColors.of(context);
-    final results = state.results;
-    final String line;
-    if (state.query.text.trim().isEmpty) {
-      line = 'Type to search';
-    } else if (state.error != null) {
-      line = 'The search failed';
-    } else if (results == null || state.searching) {
-      line = 'Searching…';
-    } else if (results.tooShort) {
-      line = 'Type at least $minQueryLength characters';
-    } else {
-      final total = results.total;
-      final failed = results.failedKinds.map(SearchKind.labelOf).toList();
-      line =
-          '${groupDigits(total)} ${total == 1 ? 'result' : 'results'} · '
-          '${(results.took.inMicroseconds / 1000).toStringAsFixed(1)} ms'
-          // What is on screen, because a limit that counts per kind means
-          // "51,024 results", and twenty rows would otherwise look like a
-          // bug.
-          '${total == results.shown ? '' : ' · showing ${groupDigits(results.shown)}'}'
-          // A kind whose index could not be read is not in the results:
-          // saying nothing would make "no notes" look like an answer.
-          '${failed.isEmpty ? '' : ' · ${failed.join(', ')} left out: their '
-                    'index is being repaired'}';
-    }
-    return Semantics(
-      liveRegion: true,
-      child: Text(
-        line,
-        style: AppTypography.of(context).data.copyWith(color: colors.ink),
-      ),
-    );
-  }
+  Widget _line(BuildContext context, AppSearchState state) => Semantics(
+    liveRegion: true,
+    child: Text(
+      searchStatusLine(state),
+      style: AppTypography.of(context).data
+          .copyWith(color: AppColors.of(context).ink),
+    ),
+  );
 }
-
-/// The shortest word the index can match: a query whose words are all
-/// shorter is not run at all — the engine says so with
-/// `SearchResults.tooShort`, without touching the database.
-int get minQueryLength => appSearchConfig.minQueryLength;
 
 /// What the list shows when there is nothing to list.
 ///

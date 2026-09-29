@@ -1,14 +1,17 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:docs_example/database/database.dart' show Reading;
 import 'package:docs_example/features/cases/data/case_sync.dart';
+import 'package:docs_example/features/tables/data/feature_sync.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 /// The example backend (`example/todo_advanced/backend`) in memory, as far
 /// as the tests need it: sign-in, sign-out, `401` without a valid token, the
-/// attachments, and the sync API of `todos`, `notes` and the cases' kinds
-/// (`CaseKinds.all`) — pull with
+/// attachments, and the sync API of `todos`, `notes`, the cases' kinds
+/// (`CaseKinds.all`) and the feature tables' (`FeatureKinds.all`: a
+/// checklist's delete tombstones its items) — pull with
 /// `updatedSince` / `limit` / `pageToken`, upsert and delete with the
 /// `_baseUpdatedAt` version check (`409` with the `current` record), the
 /// force headers, tombstones. Every record belongs to the user whose token
@@ -19,7 +22,9 @@ import 'package:http/testing.dart';
 /// (every write, or one record's), `delay` (armed and used up, but the fake
 /// answers at once), `fail_attachments`, `fail_lists`, and the other
 /// device's `prioritize`, `edit_note`, `attach`, `edit` (any kind) and
-/// `seed` (many records at once).
+/// `seed` (many records at once); `throttle` (`429` with `Retry-After`),
+/// `purge_tombstones` (the caller's deletes forgotten).
+/// `POST /batch` answers its operations one by one, as the backend does.
 ///
 /// Every record says which device wrote it (`device_id`): the request's
 /// `X-Device-Id`, else the body's `device_id`; a tombstone the device that
@@ -147,6 +152,9 @@ final class FakeBackend {
         headers: {'content-type': 'text/plain; charset=utf-8'},
       );
     }
+    if (path == '/batch' && request.method == 'POST') {
+      return _batch(caller, request);
+    }
     if (!_kinds.contains(segments.first)) {
       return _json({'error': 'not found'}, 404);
     }
@@ -157,6 +165,7 @@ final class FakeBackend {
     }
     if (segments.length == 2 &&
         (request.method == 'PUT' || request.method == 'DELETE')) {
+      if (_throttle(caller, {kind}) case final wait?) return _tooMany(wait);
       if (_useUp(caller, 'fail_writes', id: segments[1]) case final status?) {
         return _json({'error': 'simulated failure'}, status);
       }
@@ -220,6 +229,9 @@ final class FakeBackend {
     http.Request request,
   ) {
     final body = jsonDecode(request.body) as Map<String, Object?>;
+    if (_refused(kind, body) case final why?) {
+      return _json({'error': why}, 400);
+    }
     final base = DateTime.tryParse('${body.remove('_baseUpdatedAt')}');
     final current = records['$kind/$id'];
     if (current != null && current['user_id'] != caller) {
@@ -258,15 +270,132 @@ final class FakeBackend {
     if (!force && base != null && !_versionOf(current).isAtSameMomentAs(base)) {
       return _json({'error': 'conflict', 'current': current}, 409);
     }
+    _tombstone(kind, current, device: _deviceOf(request, current['device_id']));
+    return http.Response('', 204);
+  }
+
+  /// [current] of [kind], deleted by [device]; a checklist's items with it.
+  void _tombstone(
+    String kind,
+    Map<String, Object?> current, {
+    required String? device,
+  }) {
     final now = _tick().toIso8601String();
-    records['$kind/$id'] = {
+    records['$kind/${current['id']}'] = {
       ...current,
       'updated_at': now,
       'deleted_at': now,
-      'device_id': _deviceOf(request, current['device_id']),
+      'device_id': device,
     };
-    return http.Response('', 204);
+    if (kind != FeatureKinds.checklists) return;
+    for (final MapEntry(:key, :value) in records.entries.toList()) {
+      if (key.startsWith('${FeatureKinds.checklistItems}/') &&
+          value['user_id'] == current['user_id'] &&
+          value['checklist_id'] == current['id'] &&
+          value['deleted_at'] == null) {
+        _tombstone(FeatureKinds.checklistItems, value, device: device);
+      }
+    }
   }
+
+  /// `POST /batch`: every operation answered on its own, in order — the
+  /// version check, `fail_writes` for the one it names — or the whole
+  /// request refused by an armed `throttle`.
+  http.Response _batch(String caller, http.Request request) {
+    final ops = [
+      for (final op
+          in (jsonDecode(request.body) as Map<String, dynamic>)['ops'] as List)
+        (op as Map).cast<String, Object?>(),
+    ];
+    if (_throttle(caller, {for (final op in ops) '${op['kind']}'})
+        case final wait?) {
+      return _tooMany(wait);
+    }
+    final device = _deviceOf(request, null);
+    Map<String, Object?> answer(Map<String, Object?> op) {
+      final (opId, kind, id) = (op['opId'], '${op['kind']}', '${op['id']}');
+      if (!_kinds.contains(kind)) {
+        return {'opId': opId, 'statusCode': 404};
+      }
+      if (_useUp(caller, 'fail_writes', id: id) case final status?) {
+        return {
+          'opId': opId,
+          'statusCode': status,
+          'error': {'error': 'simulated $status'},
+        };
+      }
+      final current = records['$kind/$id'];
+      if (current != null && current['user_id'] != caller) {
+        return {'opId': opId, 'statusCode': 404};
+      }
+      final base = DateTime.tryParse('${op['baseUpdatedAt']}');
+      if (current != null &&
+          base != null &&
+          !_versionOf(current).isAtSameMomentAs(base)) {
+        return {
+          'opId': opId,
+          'statusCode': 409,
+          'error': {'error': 'conflict', 'current': current},
+        };
+      }
+      if (op['type'] == 'delete') {
+        if (current == null) return {'opId': opId, 'statusCode': 404};
+        _tombstone(
+          kind,
+          current,
+          device: device ?? current['device_id'] as String?,
+        );
+        return {'opId': opId, 'statusCode': 200};
+      }
+      final payload = (op['payload']! as Map).cast<String, Object?>();
+      if (_refused(kind, payload) case final why?) {
+        return {
+          'opId': opId,
+          'statusCode': 400,
+          'error': {'error': why},
+        };
+      }
+      final stored = {
+        ...payload..remove('deleted_at_local'),
+        'id': id,
+        'user_id': caller,
+        'device_id': device ?? payload['device_id'],
+        'updated_at': _tick().toIso8601String(),
+        'deleted_at': null,
+      };
+      records['$kind/$id'] = stored;
+      return {'opId': opId, 'statusCode': 200, 'data': stored};
+    }
+
+    return _json({
+      'results': [for (final op in ops) answer(op)],
+    });
+  }
+
+  /// Why the backend's checks refuse [body] of [kind], or `null`: only the
+  /// readings' range is checked here — what a test of the batch needs.
+  static String? _refused(String kind, Map<String, Object?> body) {
+    final value = body['value'];
+    if (kind == FeatureKinds.readings &&
+        (value is! num || value < Reading.lowest || value > Reading.highest)) {
+      return 'value must be between -100 and 100';
+    }
+    return null;
+  }
+
+  /// The `Retry-After` of an armed `throttle` for a write of [kinds].
+  int? _throttle(String caller, Set<String> kinds) {
+    final slot = armed[caller]?['throttle'];
+    if (slot == null) return null;
+    if (slot['kind'] != null && !kinds.contains(slot['kind'])) return null;
+    return _take(caller, 'throttle')?['retryAfter'] as int? ?? 2;
+  }
+
+  static http.Response _tooMany(int wait) => http.Response(
+    jsonEncode({'error': 'Too many requests: try again in $wait s'}),
+    429,
+    headers: {'content-type': 'application/json', 'retry-after': '$wait'},
+  );
 
   http.Response _simulate(String hook, String caller, http.Request request) {
     if (hook == 'state' && request.method == 'GET') {
@@ -296,6 +425,30 @@ final class FakeBackend {
             'status': body['status'],
             'requests': body['requests'] ?? 1,
             if (body['id'] != null) 'id': body['id'],
+          };
+        }
+        return _json({'message': 'armed'});
+      case 'purge_tombstones':
+        final kind = body['kind'] as String?;
+        final purged = <String, int>{};
+        records.removeWhere((key, record) {
+          final recordKind = key.split('/').first;
+          final gone =
+              record['user_id'] == caller &&
+              record['deleted_at'] != null &&
+              (kind == null || recordKind == kind);
+          if (gone) purged[recordKind] = (purged[recordKind] ?? 0) + 1;
+          return gone;
+        });
+        return _json({'purged': purged});
+      case 'throttle':
+        if (body['requests'] == 0) {
+          slots.remove(hook);
+        } else {
+          slots[hook] = {
+            'requests': body['requests'] ?? 1,
+            'retryAfter': body['retryAfter'] ?? 2,
+            'kind': ?body['kind'],
           };
         }
         return _json({'message': 'armed'});
@@ -340,12 +493,21 @@ final class FakeBackend {
         final count = body['count']! as int;
         final template = (body['fields'] as Map?)?.cast<String, Object?>();
         final prefix = body['prefix'] as String? ?? 'seed';
+        final named = switch (kind) {
+          'progress' || 'checklists' || 'checklist_items' => 'title',
+          'readings' => 'sensor',
+          _ => 'name',
+        };
         for (var i = 1; i <= count; i++) {
           final id = '$prefix-$i';
           records['$kind/$id'] = {
             ...?template,
             'id': id,
-            'name': '${template?['name'] ?? prefix} $i',
+            named: '${template?[named] ?? prefix} $i',
+            if (kind == 'checklist_items') 'position': i,
+            if (kind == 'readings') 'value': template?['value'] ?? i,
+            if (kind == 'readings')
+              'taken_at': template?['taken_at'] ?? _clock.toIso8601String(),
             'user_id': caller,
             'device_id': _deviceOf(request, body['device']) ?? 'SERVER',
             'updated_at': _tick().toIso8601String(),
@@ -404,7 +566,12 @@ final class FakeBackend {
   }
 
   /// The kinds the fake serves.
-  static const _kinds = {'todos', 'notes', ...CaseKinds.all};
+  static const _kinds = {
+    'todos',
+    'notes',
+    ...CaseKinds.all,
+    ...FeatureKinds.all,
+  };
 
   /// The device [request] comes from: its `X-Device-Id`, else [named].
   static String? _deviceOf(http.BaseRequest request, Object? named) =>

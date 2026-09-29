@@ -186,8 +186,9 @@ void main() {
   test('the scope it opens: the kinds it syncs and indexes', () async {
     final alice = await open('alice');
 
-    // The todos, the notes, and the kinds of the conflict-strategy cases —
-    // one engine, one table each.
+    // The todos, the notes, the kinds of the conflict-strategy cases and
+    // of the feature tables — one engine, one table each (the readings have
+    // an engine of their own, `ReadingsSync`).
     expect(alice.sync.kinds, {
       'todos',
       'notes',
@@ -195,12 +196,23 @@ void main() {
       'preferences',
       'progress',
       'counters',
+      'labels',
+      'checklists',
+      'checklist_items',
     });
     expect(alice.sync.todoTable.kind, 'todos');
     expect(alice.sync.noteTable.kind, 'notes');
     expect(
       [for (final table in alice.sync.caseTables) table.kind],
-      ['tags', 'preferences', 'progress', 'counters'],
+      [
+        'tags',
+        'preferences',
+        'progress',
+        'counters',
+        'labels',
+        'checklists',
+        'checklist_items',
+      ],
     );
     expect(alice.sync.device, 'B');
     expect(alice.sync.userId, 'alice');

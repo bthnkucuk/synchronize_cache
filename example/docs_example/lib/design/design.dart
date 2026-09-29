@@ -101,6 +101,8 @@ export 'src/components/status.dart'
         AppStatusPill;
 export 'src/components/sync_diagram.dart' show AppSyncDiagram, AppSyncScene;
 export 'src/components/tab_strip.dart' show AppTab, AppTabStrip;
+export 'src/components/table_section.dart'
+    show AppTableNote, AppTableRow, AppTableSection;
 export 'src/components/window.dart' show AppWindow;
 export 'src/components/window_row.dart'
     show

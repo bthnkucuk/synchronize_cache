@@ -5,6 +5,7 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/cases/cubit/cases_cubit.dart';
 import 'package:docs_example/features/cases/data/case_catalogue.dart';
+import 'package:docs_example/features/cases/data/case_sync.dart';
 import 'package:docs_example/features/cases/views/case_preferences_sheet_view.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/docs/model/doc_page.dart';
@@ -20,6 +21,8 @@ import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
 import 'package:docs_example/features/sync_log/cubit/sync_run_log.dart';
 import 'package:docs_example/features/sync_log/views/sync_run_sheet_view.dart';
+import 'package:docs_example/features/tables/model/table_catalogue.dart';
+import 'package:docs_example/features/tables/views/tables_view.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -49,6 +52,33 @@ Widget caseButton(
 Future<void> openCaseDocs(SyncCase sync) => DI.site.openLink(
   DocsPageRoute(slug: 'cases', anchor: HeadingSlugger.slugOf(sync.heading)),
 );
+
+/// The table of the Tables page the case [id] runs on, or `null` for a
+/// case that touches none of them.
+String? tableOfCase(String id) => switch (id) {
+  'C3' || 'P1' || 'P2' || 'L2' => CaseKinds.tags,
+  'C4' => CaseKinds.preferences,
+  'C5' => CaseKinds.progress,
+  'C6' => CaseKinds.counters,
+  _ => [
+    for (final table in shownTables)
+      if (table.caseIds.contains(id)) table.kind,
+  ].firstOrNull,
+};
+
+/// "See the table": the Tables page, at the table [sync] runs on; nothing
+/// for a case that touches none.
+Widget? seeTheTable(SyncCase sync) {
+  final table = tableOfCase(sync.id);
+  // A case that runs on the Tables page has its place's link already.
+  if (table == null || sync.place == CasePlace.tables) return null;
+  return TextButton.icon(
+    key: ValueKey('see ${sync.id}'),
+    onPressed: () => unawaited(TablesTab.open(table: table)),
+    icon: const Icon(LucideIcons.table2),
+    label: Text('See the table · $table'),
+  );
+}
 
 /// A case that runs on the Cases page: what it shows, its current value,
 /// its buttons, what the sync log will say — and the way to the last run,
@@ -126,6 +156,7 @@ final class CaseCard extends StatelessWidget {
             spacing: AppTokens.spaceSm,
             children: [
               LastRunButton(session: session),
+              ?seeTheTable(sync),
               TextButton.icon(
                 onPressed: () => unawaited(openCaseDocs(sync)),
                 icon: const Icon(LucideIcons.bookOpen),
@@ -198,6 +229,10 @@ final class CaseRow extends StatelessWidget {
           'Sync panel',
           () => DI.coordinator.push(SyncPanelSheetRoute()),
         ),
+        CasePlace.tables => (
+          'Tables · ${sync.at}',
+          () => TablesTab.open(table: sync.at),
+        ),
         CasePlace.here || CasePlace.nowhere => null,
       };
 
@@ -249,6 +284,7 @@ final class CaseRow extends StatelessWidget {
                   icon: const Icon(LucideIcons.arrowUpRight),
                   label: Text(place.$1),
                 ),
+              ?seeTheTable(sync),
               TextButton.icon(
                 onPressed: () => unawaited(openCaseDocs(sync)),
                 icon: const Icon(LucideIcons.bookOpen),

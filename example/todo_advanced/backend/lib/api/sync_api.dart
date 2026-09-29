@@ -130,7 +130,21 @@ class SyncApi<T extends SyncRecord> {
   }
 
   /// Handles `GET`, `PUT` and `DELETE` on `/{kind}/{id}`.
+  ///
+  /// [id] is the path's segment as the router hands it over — still
+  /// percent-encoded: `L1%3A1` for `L1:1`, a composite key's id. It is
+  /// decoded here ([pathId]), so the id in the path is the id the client
+  /// keys the row on; a malformed one is refused with `400`.
   Future<Response> entity(Request request, String id) async {
+    final decoded = pathId(id);
+    if (decoded == null) {
+      return Response(
+        statusCode: 400,
+        body: jsonEncode({'error': 'Malformed id in the path: $id'}),
+        headers: _jsonHeaders,
+      );
+    }
+    id = decoded;
     return switch (request.method) {
       HttpMethod.get => _read(id),
       HttpMethod.put => await _update(request, id),
@@ -356,4 +370,17 @@ class SyncApi<T extends SyncRecord> {
     Request request,
     Map<String, dynamic> json,
   ) => {...json, 'device_id': deviceOf(request, json['device_id'])};
+}
+
+/// The id of a `/{kind}/{id}` path segment, percent-decoded — Dart Frog's
+/// router hands the segment over as the request's path has it — or `null`
+/// when the encoding is malformed.
+String? pathId(String segment) {
+  try {
+    return Uri.decodeComponent(segment);
+  } on ArgumentError {
+    return null;
+  } on FormatException {
+    return null;
+  }
 }

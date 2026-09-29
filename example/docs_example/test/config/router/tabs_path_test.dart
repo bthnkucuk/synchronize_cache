@@ -80,6 +80,7 @@ void main() {
         DemoRouteId.searchLab,
         DemoRouteId.usersLab,
         DemoRouteId.casesLab,
+        DemoRouteId.tables,
       });
     });
 

@@ -206,6 +206,25 @@ final class LabActions {
     {'after': after, 'requests': requests, 'status': 503},
   );
 
+  /// Makes the server answer the next [requests] writes of [kind] — a
+  /// batch that carries one of it included — with `429 Too Many Requests`
+  /// and `Retry-After: [retryAfter]` seconds (`/simulate/throttle`).
+  Future<void> throttleWrites({
+    String? kind,
+    int retryAfter = 2,
+    int requests = 1,
+  }) => _post('/simulate/throttle', {
+    'requests': requests,
+    'retryAfter': retryAfter,
+    'kind': ?kind,
+  });
+
+  /// The server forgets this user's tombstones of [kind] — of every kind
+  /// when `null` — as a server that keeps deletes only so long does
+  /// (`/simulate/purge_tombstones`).
+  Future<void> purgeTombstones({String? kind}) =>
+      _post('/simulate/purge_tombstones', {'kind': ?kind});
+
   /// The record [id] of [kind] as the server has it, or `null` when it has
   /// none.
   Future<Map<String, Object?>?> fetch(String kind, String id) async {

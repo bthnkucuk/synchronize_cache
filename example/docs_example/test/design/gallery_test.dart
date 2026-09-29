@@ -14,6 +14,7 @@ const _sections = [
   'Chips, sync states, stamps',
   'Cards',
   'Lists',
+  'Tables',
   'Callouts and choices',
   'Pager',
   'Scenario results',

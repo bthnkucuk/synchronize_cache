@@ -43,6 +43,8 @@ import 'package:docs_example/features/sync/views/sync_discard_dialog_view.dart';
 import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
 import 'package:docs_example/features/sync_log/views/sync_log_view.dart';
 import 'package:docs_example/features/sync_log/views/sync_run_sheet_view.dart';
+import 'package:docs_example/features/tables/views/tables_purge_dialog_view.dart';
+import 'package:docs_example/features/tables/views/tables_view.dart';
 import 'package:docs_example/features/todos/views/todo_conflict_dialog_view.dart';
 import 'package:docs_example/features/todos/views/todo_delete_dialog_view.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
@@ -67,7 +69,7 @@ void main() {
   group('the manifest', () {
     test('is composed of one fragment per feature, and validates', () {
       final manifest = AppRouteModule.manifest;
-      expect(manifest.routes, hasLength(49));
+      expect(manifest.routes, hasLength(51));
       expect(manifest.layouts, hasLength(6));
       // The composed codec scopes each id by its fragment: the graph goes
       // through JSON and comes back the same.
@@ -213,6 +215,11 @@ void main() {
       '/app/lab/cases': isA<CasesLabRoute>(),
       '/app/lab/cases/preferences': isA<CasePreferencesSheetRoute>(),
       '/app/sync-log': isA<SyncLogTab>(),
+      '/app/tables': isA<TablesTab>(),
+      '/app/tables/purge': isA<TablesPurgeDialogRoute>(),
+      '/app/tables?table=readings&run=T1,R1': isA<TablesTab>()
+          .having((r) => TablesTab.tableOf(r.queries), 'table', 'readings')
+          .having((r) => r.run, 'run', 'T1,R1'),
       '/app/sync-log/0192f0c4-7b1e-7cc3-9a52-1c2d3e4f5a6b':
           isA<SyncRunSheetRoute>().having(
             (r) => r.runId,
@@ -301,6 +308,7 @@ void main() {
       ),
       '/app/todos': ('/app/todos', TodosTab),
       '/app/lab/users': ('/app/lab/users', UsersLabRoute),
+      '/app/tables?table=labels': ('/app/tables?table=labels', TablesTab),
       '/logs': ('/logs', LogsRoute),
       '/logs/filters?levels=error': (
         '/logs/filters?levels=error',

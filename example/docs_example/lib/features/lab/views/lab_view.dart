@@ -24,6 +24,7 @@ import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/session/model/user_names.dart';
 import 'package:docs_example/features/sync/cubit/sync_service.dart';
 import 'package:docs_example/features/sync/views/item_sync_sheet_view.dart';
+import 'package:docs_example/features/tables/views/tables_view.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
@@ -115,6 +116,7 @@ final class const LabView({super.key}) extends StatelessWidget {
             ),
             const _Cases(),
             const _TwoDevices(),
+            const _Tables(),
             const _Automated(),
             const AppSectionHeader(
               title: 'Experiments',
@@ -275,6 +277,49 @@ class _TwoDevices extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// Every synced table, row by row — the Tables page, in a tab of its own.
+class _Tables extends StatelessWidget {
+  const new();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return AppCard(
+      onTap: () => unawaited(TablesTab.open()),
+      semanticLabel: 'Open the tables',
+      child: Row(
+        crossAxisAlignment: .start,
+        children: [
+          const Icon(LucideIcons.table2),
+          const SizedBox(width: AppTokens.spaceSmPlus),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: .start,
+              children: [
+                Text(
+                  'Tables — every synced table, row by row',
+                  style: theme.textTheme.titleMedium,
+                ),
+                const SizedBox(height: AppTokens.space2xs),
+                Text(
+                  'The strategy tables and the ones for the other features — '
+                  'foreign keys, batches, partial updates: each row with its '
+                  'chip, what the server holds, and what the last sync did '
+                  'to it.',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: AppColors.of(context).inkMuted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const Icon(LucideIcons.chevronRight),
+        ],
+      ),
     );
   }
 }

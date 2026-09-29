@@ -790,6 +790,27 @@ Every component is in `DesignGallery`; states are listed as they appear.
   (`AppAnimatedBody`). The page on screen is the caller's — a route's query
   in the app (`?op=`), so a link or a refresh opens it. A screen reader hears
   one control that increases and decreases: "Operation, 2 of 4".
+- **Table sections** (`AppTableSection`, `AppTableRow`, `AppTableNote`) — a
+  table of the device's database, row by row: the demo's Tables page. A
+  section is a raised sheet (it holds buttons) with a wash head under a 2 px
+  ink rule: the table's name in mono bold, its row count in `data` style,
+  its badges as stamps (a strategy in pink with the merge icon, a feature in
+  yellow), one sentence, then each feature it shows as a line with its name
+  in bold, then the table's own buttons (compact, wrapping). Its rows lie
+  under the head with hairlines between; a table without rows says so in a
+  sentence. A row is at least 44 tall: an optional leading (a checkbox, a
+  colour), the value as the title (struck through and muted when deleted),
+  its version and its device under it in `data` style and stamps, and the
+  sync chip at the end of the title's line — at most half of it, so a long
+  chip ellipsizes rather than pushing the title off a phone. Under the row
+  come its notes and its buttons. A child row hangs `spaceLg` further in per
+  level (a checklist's items). A note is the wash with a 4 px bar in its
+  tone's text colour at its start (ink for neutral): its label in the
+  eyebrow's capitals ("THE SERVER, AT 14:03:12", "SEND NOW · 14:03:20"),
+  the text in `bodySmall` ink, an action at its end ("See the run"). A peek
+  that takes the pending delay shows the loading stamp in the note's place
+  (`AppPending`); the section's edge follows a note that comes or goes
+  (`AppAnimatedBody`).
 - **Choices** (`AppChoiceCard`) — one of a few options with what it holds:
   "LOCAL" / "SERVER" in the merge editor, a user on the sign-in screen.
   Selected is the yellow sticker with a checked square and a 2 px shadow;
@@ -837,6 +858,7 @@ Every component is in `DesignGallery`; states are listed as they appear.
 | Scenario runners | A summary line, a "Run all" `FilledButton`, then `AppResultRow`s. |
 | Search | The search `TextField`, kinds as `ChoiceChip`s, sort as a `SegmentedButton`, channels as `FilterChip`s, the result line in `data` style, hits as `AppListRow` with `AppSearchMark`, groups under dense `AppSectionHeader`s with their counts. |
 | Sign-in | `AppLogo`, a `headlineSmall` question, the users as `AppChoiceCard`s ("data on this device" as the value), "Another name" `TextField`, "Sign in" `FilledButton`; a failure as a negative `AppCallout`. |
+| Tables | `/app/tables`, an item tab of the "Look inside" part (its section the Sync log). The groups (Conflicts, Relations, Transport, Writing) as `AppSectionHeader`s with a subtitle; a table each as an `AppTableSection` (badges: its strategy or its features; features: a line each with the case id); its rows as `AppTableRow`s with the item's `AppStatusChip` (the session's chips; the readings their own: "Waiting to be sent", "Retrying at 14:02:07", "Refused 1 of 5"), the device as a stamp ("THIS DEVICE", or the device's id in sky); a change here and a change elsewhere ("Rename here" / "Rename elsewhere", "+1 here" / "+2 elsewhere") and "Ask the server" as compact buttons under each row; the peek and the last run's story as `AppTableNote`s ("See the run" opens the run's sheet at that record). `?table=` opens the page at that table. |
 | Sync log | A dense `AppListRow` per run, newest first: what started it as the leading icon and the title ("Sync", "Live update", …), the counts as the subtitle, the time and how long it took in `data` style (a running run: `AppLoadingStamp`, settled), stamps for a failure and conflicts; `AppEmptyState` when empty. A `SegmentedButton` switches to every line (the level as a leading icon in its tone's text color). A run opens a sheet route: stamps and a sentence for what started it, then an `AppPager` of its records — a verdict stamp, the story in plain words, and a row per field with a winner stamp (Yours, Server, Merged, Same, Arrived) and why. |
 
 ## Accessibility

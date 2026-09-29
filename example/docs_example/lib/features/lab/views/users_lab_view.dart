@@ -96,10 +96,11 @@ final class const UsersLabView({required final UsersLabRoute route, super.key})
                     'their own here, and switching closes one and opens the '
                     'other. These scenarios switch between users made up for '
                     'the run — through the same session switch the user '
-                    'sheet uses — on a device of their own called SCENARIO, '
-                    'so nothing of ${session.userId}\'s is touched; when a '
-                    'run ends its users are forgotten and their databases '
-                    'deleted.',
+                    'sheet uses — on a device of their own called SCENARIO '
+                    '(and a second one, SCENARIO2, for the scenarios of one '
+                    'user on two devices), so nothing of '
+                    '${session.userId}\'s is touched; when a run ends its '
+                    'users are forgotten and their databases deleted.',
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),
                   ...ScenarioRows.of(context, state),
