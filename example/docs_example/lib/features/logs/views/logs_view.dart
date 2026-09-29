@@ -195,6 +195,17 @@ class _LogsPage extends StatelessWidget {
               padding: .symmetric(horizontal: gutter - AppTokens.spaceMd),
               sliver: SuperSliverList.builder(
                 itemCount: lines.length,
+                // A line keeps its row as lines arrive above it — the live
+                // log grows while a line's sheet is open — and with it the
+                // focus a click gave it, which closing the sheet gives
+                // back (QA round 4, N18).
+                findChildIndexCallback: (key) => switch (key) {
+                  ValueKey<String>(:final value) => _indexOf(
+                    lines,
+                    (line) => line.entry.id == value,
+                  ),
+                  _ => null,
+                },
                 itemBuilder: (context, index) {
                   final line = lines[index];
                   return _LogRow(
@@ -336,24 +347,24 @@ class _Actions extends StatelessWidget {
     return Row(
       mainAxisSize: .min,
       children: [
-        IconButton(
+        AppIconButton(
           tooltip: state.paused
               ? 'Paused — follow the log again'
               : 'Live — pause the list',
           icon: Icon(state.paused ? LucideIcons.play : LucideIcons.pause),
           onPressed: state.paused ? cubit.resume : cubit.pause,
         ),
-        IconButton(
+        AppIconButton(
           tooltip: 'Copy these lines',
           icon: const Icon(LucideIcons.copy),
           onPressed: () => unawaited(cubit.copyAll()),
         ),
-        IconButton(
+        AppIconButton(
           tooltip: 'Download these lines',
           icon: const Icon(LucideIcons.download),
           onPressed: () => unawaited(_download(cubit, route)),
         ),
-        IconButton(
+        AppIconButton(
           tooltip: 'Clear the log',
           icon: const Icon(LucideIcons.trash2),
           onPressed: () =>
@@ -378,7 +389,7 @@ class _Field extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final field = context.read<LogsFieldCubit>();
-    final filters = IconButton(
+    final filters = AppIconButton(
       key: const ValueKey('logs filters'),
       tooltip: changed == 0
           ? 'Filter the log — level, time, order'
@@ -407,7 +418,7 @@ class _Field extends StatelessWidget {
               mainAxisSize: .min,
               children: [
                 if (text.isNotEmpty)
-                  IconButton(
+                  AppIconButton(
                     tooltip: 'Clear the search',
                     icon: const Icon(LucideIcons.x),
                     onPressed: field.escape,
@@ -653,4 +664,10 @@ String logTime(DateTime time, {DateTime? now}) {
   return sameDay
       ? clock
       : '${time.year}-${two(time.month)}-${two(time.day)} $clock';
+}
+
+/// Where the first of [items] that [matches] is, or `null`.
+int? _indexOf<T>(List<T> items, bool Function(T) matches) {
+  final index = items.indexWhere(matches);
+  return index < 0 ? null : index;
 }

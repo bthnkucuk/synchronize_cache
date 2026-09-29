@@ -77,7 +77,7 @@ void main() {
     expect(
       tester
           .widget<IconButton>(
-            find.ancestor(
+            find.descendant(
               of: inSheet(find.byTooltip('Next operation')),
               matching: find.byType(IconButton),
             ),

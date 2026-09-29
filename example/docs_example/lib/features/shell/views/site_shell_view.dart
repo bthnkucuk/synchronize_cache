@@ -181,7 +181,7 @@ final class SiteShellView extends StatelessWidget {
               ),
               actions: [
                 if (docsActions)
-                  IconButton(
+                  AppIconButton(
                     tooltip: 'Contents',
                     icon: const Icon(LucideIcons.panelLeft),
                     onPressed: () => unawaited(_openContents(coordinator)),

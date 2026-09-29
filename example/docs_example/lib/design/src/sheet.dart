@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/components/pending.dart';
+import 'package:docs_example/design/src/components/tooltip.dart';
 import 'package:docs_example/design/src/focus_return.dart';
 import 'package:docs_example/design/src/focus_trap.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
@@ -229,9 +230,12 @@ class AppSheetRoute<T> extends StupidSimpleSheetRoute<T>
     );
     if (!dismissible) sheet = PopScope<T>(canPop: false, child: sheet);
     // The keyboard stays in the sheet while it is on top ([AppRouteFocusTrap]).
+    // A modal dialog to assistive technology, whose node takes the
+    // browser's focus as the sheet opens (QA round 4, N31).
     return AppRouteFocusTrap(
       route: this,
       debugLabel: settings.name ?? 'AppSheet',
+      asDialog: true,
       child: sheet,
     );
   }
@@ -480,7 +484,7 @@ class AppSheetLayout extends StatelessWidget {
                 ),
               ),
               if (showClose)
-                IconButton(
+                AppIconButton(
                   onPressed: () => Navigator.maybePop(context),
                   tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
                   icon: const Icon(LucideIcons.x),

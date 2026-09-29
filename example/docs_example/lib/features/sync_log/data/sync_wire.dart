@@ -99,6 +99,12 @@ final class PullFact extends WireFact {
   /// The page's rows, the first `SyncWire.maxRowsPerPage` of them.
   final List<PulledRow> rows;
 
+  /// How many of [rows] are [device]'s own changes coming back — the
+  /// device the server names as their writer (QA round 4, N29).
+  int ownRows(String? device) => device == null
+      ? 0
+      : rows.where((row) => row.row['device_id'] == device).length;
+
   /// How many rows the page had.
   final int count;
 }

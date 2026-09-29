@@ -120,15 +120,11 @@ class _AppCardState extends State<AppCard> {
             ? [AppDecorations.hardShadow(colors.shadow, depth - press)]
             : const [],
       ),
-      foregroundDecoration: _focused
-          ? BoxDecoration(
-              borderRadius: radius,
-              border: Border.all(
-                color: colors.focus,
-                width: AppTokens.focusWidth,
-              ),
-            )
-          : null,
+      foregroundDecoration: AppDecorations.focusRing(
+        colors,
+        focused: _focused,
+        radius: radius,
+      ),
       child: content,
     );
   }

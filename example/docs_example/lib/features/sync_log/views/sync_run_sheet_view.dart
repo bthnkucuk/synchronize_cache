@@ -237,11 +237,18 @@ final class RunHeader extends StatelessWidget {
               icon: LucideIcons.cloudUpload,
               tone: counts.sent > 0 ? AppTone.positive : AppTone.neutral,
             ),
+            // What arrived from elsewhere; this device's own changes that
+            // came back apart (QA round 4, N29).
             AppStamp(
-              '${counts.received} received',
+              '${counts.news} received',
               icon: LucideIcons.cloudDownload,
-              tone: counts.received > 0 ? AppTone.info : AppTone.neutral,
+              tone: counts.news > 0 ? AppTone.info : AppTone.neutral,
             ),
+            if (counts.echoes > 0)
+              AppStamp(
+                '${counted(counts.echoes, 'own change')} back',
+                icon: LucideIcons.undo2,
+              ),
             if (counts.conflicts > 0)
               AppStamp(
                 counted(counts.conflicts, 'conflict'),

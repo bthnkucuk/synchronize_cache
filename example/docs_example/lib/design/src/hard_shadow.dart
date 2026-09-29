@@ -316,4 +316,22 @@ abstract final class AppDecorations {
   /// A solid, unblurred shadow [depth] to the bottom right.
   static BoxShadow hardShadow(Color color, double depth) =>
       BoxShadow(color: color, offset: Offset(depth, depth));
+
+  /// The focus ring over a control's outline, as a foreground decoration:
+  /// [AppTokens.focusWidth] of [AppColors.focus] while [focused], nothing
+  /// drawn while not — and a decoration either way. A `Container` whose
+  /// foreground decoration came and went built one widget more or less,
+  /// and everything under it anew: the control that had just taken the
+  /// focus went with it, and the ring stayed over one that had lost it
+  /// (QA round 4, N18, N19).
+  static BoxDecoration focusRing(
+    AppColors colors, {
+    required bool focused,
+    BorderRadius? radius,
+  }) => BoxDecoration(
+    borderRadius: radius,
+    border: focused
+        ? Border.all(color: colors.focus, width: AppTokens.focusWidth)
+        : null,
+  );
 }

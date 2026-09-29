@@ -62,10 +62,11 @@ class Message {
   int get hashCode =>
       Object.hash(runtimeType, localized, message, code, importance);
 
+  /// By its [code], a name of its own: a type's name is minified in the
+  /// release build (QA round 4, N28).
   @override
   String toString() =>
-      '$runtimeType(code: $code, importance: $importance, '
-      'localized: $localized)';
+      'Message($code, importance: ${importance.name}, localized: $localized)';
 }
 
 /// A message with a second line for its toast — the design's toasts have

@@ -4,6 +4,7 @@ import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/components/highlighter.dart'
     deferred as highlighter;
 import 'package:docs_example/design/src/components/status.dart';
+import 'package:docs_example/design/src/components/tooltip.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/theme.dart';
 import 'package:docs_example/design/src/tokens.dart';
@@ -230,7 +231,7 @@ class _AppCodeBlockState extends State<AppCodeBlock> {
                         ),
                         if (widget.copyable)
                           narrow
-                              ? IconButton(
+                              ? AppIconButton(
                                   onPressed: _copy,
                                   tooltip: _copied ? 'Copied' : 'Copy',
                                   icon: Icon(

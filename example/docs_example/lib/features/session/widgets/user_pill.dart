@@ -51,7 +51,7 @@ final class UserPill extends StatelessWidget {
         label: tooltip,
         onTap: toggle,
         excludeSemantics: true,
-        child: Tooltip(
+        child: AppTooltip(
           message: tooltip,
           triggerMode: TooltipTriggerMode.manual,
           excludeFromSemantics: true,

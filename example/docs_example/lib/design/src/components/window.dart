@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/components/chrome_scroll.dart';
 import 'package:docs_example/design/src/components/masthead_action.dart';
+import 'package:docs_example/design/src/components/tooltip.dart';
 import 'package:docs_example/design/src/components/window_row.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/toast.dart';
@@ -401,31 +402,36 @@ class _TitleBar extends StatelessWidget {
       ],
     );
 
-    final buttons = Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (onNew != null)
-          _WindowButton(
-            icon: LucideIcons.plus,
-            tooltip: newTooltip,
-            tone: AppTone.info,
-            onPressed: onNew!,
-          ),
-        if (toggle != null)
-          _WindowButton(
-            icon: maximized ? LucideIcons.minimize2 : LucideIcons.maximize2,
-            tooltip: maximized ? 'Restore' : 'Maximize',
-            tone: AppTone.accent,
-            onPressed: toggle,
-          ),
-        if (onClose != null)
-          _WindowButton(
-            icon: LucideIcons.x,
-            tooltip: closeTooltip,
-            tone: AppTone.negative,
-            onPressed: onClose!,
-          ),
-      ],
+    // A moment after a window of the row went, its buttons take no tap —
+    // a pointer's or the accessibility tree's (AppWindowRow.isSettling).
+    final buttons = IgnorePointer(
+      ignoring: AppWindowRow.isSettling(context),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (onNew != null)
+            _WindowButton(
+              icon: LucideIcons.plus,
+              tooltip: newTooltip,
+              tone: AppTone.info,
+              onPressed: onNew!,
+            ),
+          if (toggle != null)
+            _WindowButton(
+              icon: maximized ? LucideIcons.minimize2 : LucideIcons.maximize2,
+              tooltip: maximized ? 'Restore' : 'Maximize',
+              tone: AppTone.accent,
+              onPressed: toggle,
+            ),
+          if (onClose != null)
+            _WindowButton(
+              icon: LucideIcons.x,
+              tooltip: closeTooltip,
+              tone: AppTone.negative,
+              onPressed: onClose!,
+            ),
+        ],
+      ),
     );
 
     final firstRow = SizedBox(
@@ -657,7 +663,7 @@ class _WindowButtonState extends State<_WindowButton> {
       container: true,
       button: true,
       label: widget.tooltip,
-      child: Tooltip(
+      child: AppTooltip(
         message: widget.tooltip,
         excludeFromSemantics: true,
         child: Material(
@@ -693,15 +699,11 @@ class _WindowButtonState extends State<_WindowButton> {
                               ),
                             ],
                     ),
-                    foregroundDecoration: _focused
-                        ? BoxDecoration(
-                            borderRadius: radius,
-                            border: Border.all(
-                              color: colors.focus,
-                              width: AppTokens.focusWidth,
-                            ),
-                          )
-                        : null,
+                    foregroundDecoration: AppDecorations.focusRing(
+                      colors,
+                      focused: _focused,
+                      radius: radius,
+                    ),
                     child: Icon(
                       widget.icon,
                       size: AppTokens.iconSm,

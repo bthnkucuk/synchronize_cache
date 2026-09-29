@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/components/chrome_scroll.dart';
+import 'package:docs_example/design/src/components/tooltip.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
@@ -110,6 +112,10 @@ class AppWindowRow extends StatefulWidget {
   /// How far the pointer moves before its spot is the row's again.
   static const _moveSlop = 4.0;
 
+  /// How long, after a window went, the windows' buttons take no tap: a
+  /// double click's second click (a system's double-click interval).
+  static const closeSettle = Duration(milliseconds: 500);
+
   /// How many windows a row [width] wide shows side by side.
   static int capacityFor(double width) {
     if (width >= AppTokens.expandedBreakpoint) return 3;
@@ -153,6 +159,18 @@ class AppWindowRow extends StatefulWidget {
           ?.focused ??
       true;
 
+  /// Whether a window of the row went a moment ago ([closeSettle]): the
+  /// windows' own buttons — close, maximize, new — take no tap meanwhile.
+  /// With the accessibility tree on, the browser turns a click into the
+  /// button's tap, which no hit test sees: the still-pointer guard never
+  /// met it, and a double click on a × closed two windows, or left the demo
+  /// with the last one (QA round 4, N23).
+  static bool isSettling(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<_AppWindowRowScope>()
+          ?.settling ??
+      false;
+
   @override
   State<AppWindowRow> createState() => _AppWindowRowState();
 }
@@ -169,13 +187,29 @@ class _AppWindowRowState extends State<AppWindowRow> {
   /// since: what slid under it is not the pointer's yet.
   Offset? _stillAt;
 
+  /// Whether a window went less than [AppWindowRow.closeSettle] ago.
+  bool _settling = false;
+  Timer? _settle;
+
   @override
   void didUpdateWidget(AppWindowRow oldWidget) {
     super.didUpdateWidget(oldWidget);
     final gone = oldWidget.items.any(
       (old) => widget.items.every((item) => item.id != old.id),
     );
-    if (gone && _pointer != null) _stillAt = _pointer;
+    if (!gone) return;
+    if (_pointer != null) _stillAt = _pointer;
+    _settling = true;
+    _settle?.cancel();
+    _settle = Timer(AppWindowRow.closeSettle, () {
+      if (mounted) setState(() => _settling = false);
+    });
+  }
+
+  @override
+  void dispose() {
+    _settle?.cancel();
+    super.dispose();
   }
 
   void _moved(PointerEvent event) {
@@ -335,6 +369,7 @@ class _AppWindowRowState extends State<AppWindowRow> {
                       )
                     : null,
                 focused: focused || !several,
+                settling: _settling,
                 child: Focus(
                   canRequestFocus: false,
                   skipTraversal: true,
@@ -419,15 +454,19 @@ class _AppWindowRowScope extends InheritedWidget {
   const new({
     required this.margin,
     required this.focused,
+    required this.settling,
     required super.child,
   });
 
   final EdgeInsets? margin;
   final bool focused;
+  final bool settling;
 
   @override
   bool updateShouldNotify(_AppWindowRowScope oldWidget) =>
-      oldWidget.margin != margin || oldWidget.focused != focused;
+      oldWidget.margin != margin ||
+      oldWidget.focused != focused ||
+      oldWidget.settling != settling;
 }
 
 /// One device of an [AppWindowSwitcher].
@@ -525,7 +564,7 @@ class AppWindowSwitcher extends StatelessWidget {
             ),
             if (onNew != null) ...[
               const SizedBox(width: AppTokens.spaceSm),
-              Tooltip(
+              AppTooltip(
                 message: newTooltip ?? newLabel,
                 excludeFromSemantics: true,
                 child: OutlinedButton.icon(
@@ -626,17 +665,13 @@ class _SwitcherDeviceState extends State<_SwitcherDevice> {
                     radius: AppTokens.radiusSm,
                     depth: pressed ? 0 : AppTokens.shadowSm,
                   ),
-                  foregroundDecoration: _focused
-                      ? BoxDecoration(
-                          borderRadius: const BorderRadius.all(
-                            Radius.circular(AppTokens.radiusSm),
-                          ),
-                          border: Border.all(
-                            color: colors.focus,
-                            width: AppTokens.focusWidth,
-                          ),
-                        )
-                      : null,
+                  foregroundDecoration: AppDecorations.focusRing(
+                    colors,
+                    focused: _focused,
+                    radius: const BorderRadius.all(
+                      Radius.circular(AppTokens.radiusSm),
+                    ),
+                  ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -655,7 +690,7 @@ class _SwitcherDeviceState extends State<_SwitcherDevice> {
                       ),
                       if (attention != null) ...[
                         const SizedBox(width: AppTokens.spaceXs),
-                        Tooltip(
+                        AppTooltip(
                           message: attention,
                           excludeFromSemantics: true,
                           child: Container(

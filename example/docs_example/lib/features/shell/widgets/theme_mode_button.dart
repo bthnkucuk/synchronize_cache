@@ -1,6 +1,7 @@
 import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
 import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/theme/theme_mode_cubit.dart';
+import 'package:docs_example/design/design.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -13,7 +14,7 @@ final class const ThemeModeButton({super.key}) extends StatelessWidget {
         bloc: DI.themeMode,
         builder: (context, mode) {
           final dark = mode == ThemeMode.dark;
-          return IconButton(
+          return AppIconButton(
             tooltip: dark
                 ? 'Theme: dark — tap for light'
                 : 'Theme: light — tap for dark',

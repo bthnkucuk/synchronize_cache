@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/components/masthead_action.dart';
 import 'package:docs_example/design/src/components/pending.dart';
+import 'package:docs_example/design/src/components/tooltip.dart';
 import 'package:docs_example/design/src/focus_return.dart';
 import 'package:docs_example/design/src/focus_trap.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
@@ -96,7 +97,7 @@ class AppSearchTrigger extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (compact) {
-      return IconButton(
+      return AppIconButton(
         tooltip: _name,
         onPressed: onPressed,
         icon: const Icon(LucideIcons.search),
@@ -109,7 +110,7 @@ class AppSearchTrigger extends StatelessWidget {
       button: true,
       label: shortcut == null ? _name : '$_name, $shortcut',
       excludeSemantics: true,
-      child: Tooltip(
+      child: AppTooltip(
         message: shortcut == null ? _name : '$_name ($shortcut)',
         child: AppMastheadFrame(
           width: width,
@@ -383,7 +384,7 @@ class AppPaletteInput extends StatelessWidget {
             keyboard
                 ? Padding(
                     padding: const .symmetric(horizontal: AppTokens.spaceSm),
-                    child: Tooltip(
+                    child: AppTooltip(
                       message: 'Close (Esc)',
                       excludeFromSemantics: true,
                       child: Semantics(
@@ -403,7 +404,7 @@ class AppPaletteInput extends StatelessWidget {
                       ),
                     ),
                   )
-                : IconButton(
+                : AppIconButton(
                     tooltip: 'Close',
                     onPressed: onClose,
                     icon: const Icon(LucideIcons.x),

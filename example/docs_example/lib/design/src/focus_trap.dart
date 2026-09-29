@@ -1,7 +1,9 @@
 import 'dart:ui' show ViewFocusEvent, ViewFocusState;
 
 import 'package:docs_example/design/src/page_focus.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/widgets.dart';
 
 /// Keeps the keyboard in a route over a page — a sheet, a dialog, the
@@ -40,6 +42,20 @@ import 'package:flutter/widgets.dart';
 ///   once more. A focus the reader took elsewhere — the address bar,
 ///   another window — stays there.
 ///
+/// - **The browser's focus comes in too** ([asDialog], a sheet: QA round 4,
+///   N31). With the accessibility tree on, the browser's focus is on an
+///   element of the page, and a click on the opener leaves it there — then,
+///   the opener covered, on the page's body. A dialog's route node gives it
+///   to the dialog's title by itself (the web engine focuses a new route's
+///   first node); a sheet's route built none, and the focus stayed on the
+///   body: a screen reader was not moved into the sheet, and its first Tab
+///   started from the top of the page. A route [asDialog] is a modal dialog
+///   to assistive technology — its own node, around this trap, a dialog —
+///   and when the route takes the focus with nothing in it chosen, that
+///   node takes it: the engine then focuses the dialog's element. Tab goes
+///   on from there to the route's first control; the node is no stop of
+///   the keyboard's own traversal.
+///
 /// Where the focus goes once the route is gone is [AppFocusReturn]'s.
 class AppRouteFocusTrap extends StatefulWidget {
   const new({
@@ -47,12 +63,24 @@ class AppRouteFocusTrap extends StatefulWidget {
     required this.route,
     required this.child,
     this.debugLabel,
+    this.asDialog = false,
   });
 
   /// The route whose content [child] is.
   final ModalRoute<Object?> route;
   final Widget child;
   final String? debugLabel;
+
+  /// Whether the trap builds the route's node — a modal dialog to a screen
+  /// reader, which takes the focus when the route takes it and nothing in
+  /// it has it — for a route that builds none of its own (a sheet). A
+  /// route that has one (a dialog) leaves it off.
+  final bool asDialog;
+
+  /// Whether a test plays a browser (`WebA11y`): a dialog's node is
+  /// focusable as on the web.
+  @visibleForTesting
+  static bool debugWeb = false;
 
   @override
   State<AppRouteFocusTrap> createState() => _AppRouteFocusTrapState();
@@ -65,6 +93,14 @@ class _AppRouteFocusTrapState extends State<AppRouteFocusTrap>
     // The default of a scope, and said so: Tab never leaves the route.
     traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
     directionalTraversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
+  );
+
+  /// What takes the focus when the route takes it and nothing in it is
+  /// chosen: the route itself — its node, when it is [asDialog] — never a
+  /// stop of Tab.
+  late final FocusNode _route = FocusNode(
+    debugLabel: '${widget.debugLabel ?? 'AppRouteFocusTrap'} (the route)',
+    skipTraversal: true,
   );
 
   /// Whether the route has taken the focus since it opened.
@@ -110,7 +146,20 @@ class _AppRouteFocusTrapState extends State<AppRouteFocusTrap>
   void _open() {
     if (_opened || !mounted) return;
     _opened = true;
-    if (_onTop && !_hasFocus) _scope.requestFocus();
+    if (!_onTop || _hasFocus) return;
+    _scope.requestFocus();
+    // A control of the route that asked for the focus (an autofocus) gets
+    // it with the scope's: the route's own node takes it only when none
+    // did, a frame later.
+    if (widget.asDialog) {
+      SchedulerBinding.instance
+        ..addPostFrameCallback((_) {
+          if (mounted && FocusManager.instance.primaryFocus == _scope) {
+            _route.requestFocus();
+          }
+        })
+        ..ensureVisualUpdate();
+    }
   }
 
   /// The focus went beneath the route, in its own navigator — the page it
@@ -151,6 +200,8 @@ class _AppRouteFocusTrapState extends State<AppRouteFocusTrap>
         last.canRequestFocus &&
         last.ancestors.contains(_scope)) {
       last.requestFocus();
+    } else if (widget.asDialog) {
+      _route.requestFocus();
     } else {
       _scope.requestFocus();
     }
@@ -171,11 +222,40 @@ class _AppRouteFocusTrapState extends State<AppRouteFocusTrap>
   void dispose() {
     FocusManager.instance.removeListener(_keepFocus);
     WidgetsBinding.instance.removeObserver(this);
+    _route.dispose();
     _scope.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) =>
-      FocusScope(node: _scope, child: widget.child);
+  Widget build(BuildContext context) {
+    final content = FocusScope(
+      node: _scope,
+      child: Focus(
+        focusNode: _route,
+        includeSemantics: false,
+        child: widget.child,
+      ),
+    );
+    if (!widget.asDialog) return content;
+    // The route's node: a modal dialog, the focus's when the route has it
+    // with nothing in it chosen. Focusable in a browser only, where the
+    // page's focus is an element's (a native screen reader moves its own
+    // focus into a new route).
+    final browser = kIsWeb || AppRouteFocusTrap.debugWeb;
+    return ListenableBuilder(
+      listenable: _route,
+      builder: (context, child) => Semantics(
+        container: true,
+        role: SemanticsRole.dialog,
+        scopesRoute: true,
+        explicitChildNodes: true,
+        focusable: browser ? true : null,
+        focused: browser ? _route.hasPrimaryFocus : null,
+        onFocus: browser ? _route.requestFocus : null,
+        child: child,
+      ),
+      child: content,
+    );
+  }
 }

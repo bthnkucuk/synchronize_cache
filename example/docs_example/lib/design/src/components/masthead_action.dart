@@ -103,15 +103,11 @@ class _AppMastheadFrameState extends State<AppMastheadFrame> {
         radius: AppTokens.radiusSm,
         depth: pressed ? 0 : AppTokens.shadowSm,
       ),
-      foregroundDecoration: _focused
-          ? BoxDecoration(
-              borderRadius: const .all(Radius.circular(AppTokens.radiusSm)),
-              border: Border.all(
-                color: colors.focus,
-                width: AppTokens.focusWidth,
-              ),
-            )
-          : null,
+      foregroundDecoration: AppDecorations.focusRing(
+        colors,
+        focused: _focused,
+        radius: const .all(Radius.circular(AppTokens.radiusSm)),
+      ),
       child: widget.child,
     );
     const slack = EdgeInsets.all(mastheadActionSlack);

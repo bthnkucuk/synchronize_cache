@@ -318,18 +318,22 @@ void main() {
       expect(app.location.toString(), '/search?q=outbox&sort=recency');
       expect(focusInPalette(), isTrue);
 
+      // Round: the field, the close key, the order chips, every result —
+      // until a stop comes again. (A result row once lost the focus the
+      // moment it took it — its ring rebuilt it, QA round 4 — and the
+      // round was three stops long.)
       final visited = <FocusNode>{};
-      for (var i = 0; i < 12; i++) {
+      var round = false;
+      for (var i = 0; i < 80 && !round; i++) {
         if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
         await tester.sendKeyEvent(LogicalKeyboardKey.tab);
         if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
         await tester.pump();
         expect(focusInPalette(), isTrue, reason: 'after ${i + 1} Tab(s)');
-        visited.add(FocusManager.instance.primaryFocus!);
+        round = !visited.add(FocusManager.instance.primaryFocus!);
       }
-      // It went round: the field, the close key, the order chips.
+      expect(round, isTrue, reason: 'it went round');
       expect(visited.length, greaterThanOrEqualTo(3));
-      expect(visited.length, lessThan(12));
 
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await app.settle(tester);

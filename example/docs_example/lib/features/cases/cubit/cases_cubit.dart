@@ -169,6 +169,11 @@ final class CasesCubit extends CubitSignal<CasesState> {
   static const pageSize = SyncService.pageSize;
 
   /// How many changes the burst case makes at once.
+  /// The fields of a tag the other device writes, besides its name: its
+  /// colour, the model's default — a tag as the app writes one (QA round 4,
+  /// N33).
+  static const _tagFields = {'color': 'yellow'};
+
   static const burst = 5;
 
   // --- Setting up
@@ -313,7 +318,12 @@ final class CasesCubit extends CubitSignal<CasesState> {
   /// cursor — so a pull cut off after one goes on where it stopped.
   Future<void> addManyElsewhere() => _act(
     'Adding the tags elsewhere',
-    () => _actions.seed(CaseKinds.tags, manyRows, prefix: 'bulk'),
+    () => _actions.seed(
+      CaseKinds.tags,
+      manyRows,
+      prefix: 'bulk',
+      fields: _tagFields,
+    ),
     done: 'Another device added ${_count(manyRows)} tags',
     next: 'Press Get changes: they arrive page by page.',
   );
@@ -346,6 +356,7 @@ final class CasesCubit extends CubitSignal<CasesState> {
       CaseKinds.tags,
       burst,
       prefix: 'burst-${DateTime.now().millisecondsSinceEpoch}',
+      fields: _tagFields,
     ),
     done: 'Another device made $burst changes at once',
     next: 'With live updates on, watch the sync log: one pull, not five.',

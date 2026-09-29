@@ -363,6 +363,12 @@ class _Readings extends StatelessWidget {
     final readings = state.readings;
     final shown = readings.take(TablesCubit.shownRows).toList();
     final send = state.lastSend;
+    // The readings the server refused wait here, not in the sync panel's
+    // count: only "Send the readings" sends them (QA round 4, N32). A
+    // refusal is a counted failure; a wait for the connection is none.
+    final refused = state.readingEntries.values
+        .where((entry) => entry.tryCount > 0)
+        .length;
     return _section(
       context,
       table,
@@ -375,6 +381,27 @@ class _Readings extends StatelessWidget {
               label: 'The last send',
               tone: send.rejected.isEmpty ? AppTone.positive : AppTone.caution,
               child: Text(send.summary),
+            ),
+          ),
+        if (refused > 0)
+          Padding(
+            padding: const .fromLTRB(
+              AppTokens.spaceMd,
+              0,
+              AppTokens.spaceMd,
+              AppTokens.spaceMd,
+            ),
+            child: AppTableNote(
+              label: '$refused refused — fix and retry',
+              tone: AppTone.caution,
+              child: Text(
+                'The server refused ${refused == 1 ? 'it' : 'them'}: '
+                '${refused == 1 ? 'it stays' : 'they stay'} queued on this '
+                'device, and only Send the readings tries again — the sync '
+                "panel's Send now does not send the readings, nor counts "
+                "them. A reading refused as out of range is refused again "
+                'until its value is fixed.',
+              ),
             ),
           ),
         for (final reading in shown)

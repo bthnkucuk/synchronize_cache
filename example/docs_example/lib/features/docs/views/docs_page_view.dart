@@ -524,7 +524,7 @@ class _LinkableHeading extends StatelessWidget {
     crossAxisAlignment: .end,
     children: [
       Expanded(child: child),
-      IconButton(
+      AppIconButton(
         tooltip: 'Link to this section',
         iconSize: AppTokens.iconSm,
         icon: const Icon(LucideIcons.hash),

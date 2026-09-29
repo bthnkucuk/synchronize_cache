@@ -588,22 +588,22 @@ class _Buttons extends StatelessWidget {
           runSpacing: AppTokens.spaceSm,
           crossAxisAlignment: .center,
           children: [
-            IconButton(
+            AppIconButton(
               onPressed: noop,
               tooltip: 'Delete',
               icon: const Icon(LucideIcons.trash2),
             ),
-            IconButton.filled(
+            AppIconButton.filled(
               onPressed: noop,
               tooltip: 'Search lab',
               icon: const Icon(LucideIcons.flaskConical),
             ),
-            IconButton.filledTonal(
+            AppIconButton.filledTonal(
               onPressed: noop,
               tooltip: 'Sync',
               icon: const Icon(LucideIcons.refreshCw),
             ),
-            IconButton.outlined(
+            AppIconButton.outlined(
               onPressed: noop,
               tooltip: 'History',
               icon: const Icon(LucideIcons.history),
@@ -815,7 +815,7 @@ class _ChipsState extends State<_Chips> {
             const AppCountSticker(count: 3),
             const AppCountSticker(count: 42, tone: AppTone.info),
             const AppCountSticker(count: 1204, tone: AppTone.conflict),
-            IconButton(
+            AppIconButton(
               tooltip: 'Filters — 2 on',
               onPressed: noop,
               icon: const AppIconBadge(
@@ -1144,7 +1144,7 @@ class _ListsState extends State<_Lists> {
               const AppStamp('Due today', tone: AppTone.caution),
             ],
           ),
-          trailing: IconButton(
+          trailing: AppIconButton(
             onPressed: noop,
             tooltip: 'Delete',
             icon: const Icon(LucideIcons.trash2),
@@ -2378,7 +2378,7 @@ class _WindowDemoState extends State<_WindowDemo> {
         onClose: (id) => setState(() => _tabs.close(id)),
         shortcutHint: '⌘W',
         actions: [
-          IconButton(
+          AppIconButton(
             tooltip: 'New todo',
             onPressed: () => setState(_tabs.add),
             icon: const Icon(LucideIcons.plus),
@@ -2404,7 +2404,7 @@ class _WindowDemoState extends State<_WindowDemo> {
           ? null
           : AppMasthead(
               title: const AppLogo(),
-              search: IconButton(
+              search: AppIconButton(
                 tooltip: 'Search the docs',
                 onPressed: () {},
                 icon: const Icon(LucideIcons.search),
@@ -2510,7 +2510,7 @@ class _TabsState extends State<_Tabs> {
                   onClose: (id) => setState(() => _tabs.close(id)),
                   shortcutHint: '⌘W',
                   actions: [
-                    IconButton(
+                    AppIconButton(
                       tooltip: 'New todo',
                       onPressed: () => setState(_tabs.add),
                       icon: const Icon(LucideIcons.plus),

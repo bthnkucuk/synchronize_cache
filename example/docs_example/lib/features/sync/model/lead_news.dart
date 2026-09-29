@@ -34,6 +34,7 @@ final class LeadNews {
         'conflictsResolved': last.stats.conflictsResolved,
         'errors': last.stats.errors,
         'forced': last.forced,
+        if (last.echoes > 0) 'echoes': last.echoes,
         'stuckOps': last.stuckOps,
         if (last.firstError case final error?)
           'firstError': {
@@ -70,6 +71,7 @@ final class LeadNews {
                   errors: last['errors'] as int? ?? 0,
                 ),
                 forced: last['forced'] as int? ?? 0,
+                echoes: last['echoes'] as int? ?? 0,
                 stuckOps: last['stuckOps'] as int? ?? 0,
                 firstError: error == null
                     ? null

@@ -33,7 +33,10 @@ void main() {
     final outcome = await runner.run(sr1);
 
     expect(outcome.passed, isTrue, reason: outcome.details);
-    expect(outcome.details, contains('SimulatedIndexDamage'));
+    // Named in words: a type's name is minified in the release build —
+    // QA read "(minified:a3o)" (round 4, N28).
+    expect(outcome.details, contains('(simulated damage)'));
+    expect(outcome.details, isNot(contains('SimulatedIndexDamage')));
     expect(
       outcome.details,
       contains('Notes left out: their index is being repaired'),

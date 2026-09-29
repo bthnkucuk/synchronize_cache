@@ -1,4 +1,5 @@
 import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/components/tooltip.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
 import 'package:flutter/material.dart';
@@ -112,7 +113,7 @@ class _AppPagerState extends State<AppPager> {
     final where = '${index + 1} of ${widget.count}';
     final bar = Row(
       children: [
-        IconButton(
+        AppIconButton(
           tooltip: 'Previous $lower',
           onPressed: index == 0 ? null : _previous,
           icon: const Icon(LucideIcons.chevronLeft),
@@ -176,7 +177,7 @@ class _AppPagerState extends State<AppPager> {
             ),
           ),
         ),
-        IconButton(
+        AppIconButton(
           tooltip: 'Next $lower',
           onPressed: index + 1 >= widget.count ? null : _next,
           icon: const Icon(LucideIcons.chevronRight),

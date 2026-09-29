@@ -224,23 +224,27 @@ String runCause(SyncRun run) {
   return '$cause: it $what, of $kinds$full.';
 }
 
-/// `2 sent · 3 received · 1 conflict · no errors`.
+/// `2 sent · 3 received · 1 conflict · no errors` — and `· 2 own changes
+/// back` after the received when some rows were this device's own changes
+/// coming back, which are no news (QA round 4, N29).
 String runCounts(SyncRun run) {
   final counts = run.counts;
+  final received = counts.news;
   return [
     '${counts.sent} sent',
     switch ((counts.deletions, counts.alreadyGone)) {
-      (0, 0) => '${counts.received} received',
+      (0, 0) => '$received received',
       (final deletions, 0) =>
-        '${counts.received} received (${counted(deletions, 'deletion')})',
+        '$received received (${counted(deletions, 'deletion')})',
       (0, final gone) =>
-        '${counts.received} received ($gone deleted before they reached '
+        '$received received ($gone deleted before they reached '
             'this device, or deleted here already)',
       (final deletions, final gone) =>
-        '${counts.received} received (${counted(deletions, 'deletion')}; '
+        '$received received (${counted(deletions, 'deletion')}; '
             '$gone deleted before they reached this device, or deleted here '
             'already)',
     },
+    if (counts.echoes > 0) '${counted(counts.echoes, 'own change')} back',
     counted(counts.conflicts, 'conflict'),
     if (counts.skipped > 0) '${counts.skipped} skipped',
     counts.errors == 0 ? 'no errors' : counted(counts.errors, 'error'),
@@ -510,8 +514,13 @@ OperationStory _pullStory(SyncRunOperation op, SyncRun run) {
     );
   }
 
+  // The fields the server's row carries: one it leaves out is none it
+  // changed. The app's model fills a missing field in (a tag's colour), so
+  // the row this device stored has it and the server's has not — a re-read
+  // of a row the Lab seeded without one read "color: yellow → (empty)"
+  // every time (QA round 4, N33).
   final changed = [
-    for (final field in _fieldsOf([before, pulled]))
+    for (final field in _fieldsOf([pulled]))
       if (!_same(before[field], pulled[field])) field,
   ];
   if (changed.isEmpty) {

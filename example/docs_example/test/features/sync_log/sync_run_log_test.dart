@@ -140,8 +140,14 @@ void main() {
     expect(run.kinds, harness.sync.kinds);
     expect(run.push && run.pull, isTrue);
     expect(run.fullResync, isNull);
-    // What it sent comes back with the pull: the server's version of it.
-    expect(runCounts(run), '1 sent · 1 received · 0 conflicts · no errors');
+    // What it sent comes back with the pull: the server's version of it —
+    // this device's own change, no news (QA round 4, N29).
+    expect(
+      runCounts(run),
+      '1 sent · 0 received · 1 own change back · 0 conflicts · no errors',
+    );
+    expect(run.counts.received, 1);
+    expect(run.counts.echoes, 1);
     final back = run.operations.singleWhere(
       (op) => op.direction == SyncOpDirection.pull,
     );

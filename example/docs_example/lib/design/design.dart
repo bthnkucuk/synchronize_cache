@@ -28,6 +28,9 @@
 ///   the frame of a screen is its layout route's, from [AppMasthead],
 ///   [AppNavRail] and [AppBottomBar];
 /// - icons are `lucide_icons_flutter`'s, nowhere `Icons.*`;
+/// - a tooltip is an [AppTooltip] and an icon button an [AppIconButton],
+///   never Flutter's `Tooltip` or `IconButton(tooltip:)`: those stay painted,
+///   and swallow Esc, once their tab goes out of sight;
 /// - what is on its way — a read, a sync, a button's work — is shown through
 ///   [AppPending], [AppSettled], [AppPendingBuilder] or [AppBusyButton] with
 ///   [AppButtonProgress], never a spinner of a screen's own; a surface whose
@@ -103,6 +106,7 @@ export 'src/components/sync_diagram.dart' show AppSyncDiagram, AppSyncScene;
 export 'src/components/tab_strip.dart' show AppTab, AppTabStrip;
 export 'src/components/table_section.dart'
     show AppTableNote, AppTableRow, AppTableSection;
+export 'src/components/tooltip.dart' show AppIconButton, AppTooltip;
 export 'src/components/window.dart' show AppWindow;
 export 'src/components/window_row.dart'
     show

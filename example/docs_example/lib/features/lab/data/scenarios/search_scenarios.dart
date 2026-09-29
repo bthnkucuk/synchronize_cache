@@ -1113,7 +1113,7 @@ Future<ScenarioOutcome> _failedKindIsNamed(ScenarioContext ctx) async {
         'Before: ${before.total} hits (${before.totalsByKind}). The notes '
         'made to look damaged (simulateDamage): failedKinds '
         '${during.failedKinds.keys.toList()} '
-        '(${error?.runtimeType ?? 'nothing'}), ${during.total} hit(s) from '
+        '(${_failureInWords(error)}), ${during.total} hit(s) from '
         '${during.totalsByKind.keys.toList()}; the search tab says “$line”; '
         'reported once: ${reported.toList()}; '
         '${sameTables ? 'no index table touched (${tables.length} before, '
@@ -1566,3 +1566,11 @@ Future<String> _putTodo(ScenarioContext ctx, {required String title}) async {
       );
   return id;
 }
+
+/// A kind's failure in words: its type's name is minified in the release
+/// build — SR-1's evidence read "(minified:a3o)" (QA round 4, N28).
+String _failureInWords(Object? error) => switch (error) {
+  null => 'nothing',
+  SimulatedIndexDamage() => 'simulated damage',
+  _ => 'another failure',
+};

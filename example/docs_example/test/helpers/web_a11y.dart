@@ -7,35 +7,62 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+/// When the browser tells the page that the element with its focus went —
+/// removed from the page with the node it stood for — if it tells at all.
+enum LossTold {
+  /// In the same turn: the element's `focusout`.
+  atOnce,
+
+  /// A turn later — the order a browser's `focusout` task may take.
+  aTurnLater,
+
+  /// Never: a removed element takes the focus with it in silence (no
+  /// `blur`, no `focusout`), and the view goes on believing it has it.
+  never,
+}
+
 /// What a browser does with the app when its accessibility tree is on —
-/// the part of it the focus contract meets (QA round 3's N13, N18, N19,
-/// where the app's own tests, with the tree off, saw nothing wrong).
+/// the part of it the focus contract meets (QA round 3's N13, N18, N19;
+/// round 4's N18, N31, where the app's own tests, with the tree off, saw
+/// nothing wrong). Modelled on the web engine's source (3.47.3,
+/// `semantics/focusable.dart`, `route.dart`, `semantics.dart`,
+/// `view_focus_binding.dart`) and Flutter's `widgets/view.dart`.
 ///
 /// With the tree on, every node of the semantics tree is an element of the
-/// page (`<flt-semantics>`), and the browser's focus is on one of them:
+/// page (`<flt-semantics>`), and the browser's focus ([domFocus]) is on one
+/// of them, or on the page's body (`null`):
 ///
 /// - **a click** focuses the element under the pointer first — a node that
 ///   can be focused sends `SemanticsAction.focus`, and the framework moves
 ///   its focus there — then clicks it: `SemanticsAction.tap` ([click]);
-/// - the browser's focus **follows the framework's** to a node the
-///   framework marks focused; a focus scope, which is no node, moves
-///   nothing: the element that had it keeps it;
-/// - a **route that opens** with no node marked focused gets its first
-///   focusable node focused by the web engine (`SemanticRouteBase`), which
-///   does not tell the framework;
+/// - the engine moves the browser's focus **only when a node's focus
+///   changes**: a focusable node the framework marks focused, which it had
+///   not told its element before (`AccessibilityFocusManager.changeFocus`
+///   remembers the last word per element; a node that leaves the tree and
+///   comes back is a new element). A node that stays focused while the
+///   browser's focus went elsewhere does not take it back, and a focus
+///   scope, which is no node, moves nothing;
+/// - **a route node that appears** (`scopesRoute`) while no node asked for
+///   the focus in that update gets its default: the first node, depth
+///   first in traversal order, that is focusable or a leaf with a label —
+///   a dialog's title (`SemanticRouteBase._setDefaultFocus`). A route
+///   without a route node (a sheet whose route builds none) gets nothing;
 /// - when **the element with the focus goes** — its node left the tree, a
-///   route covered it or closed — the browser puts the focus on the page's
-///   body: the Flutter view has lost it (`ViewFocusEvent`, unfocused), and
-///   the framework parks its focus on the root scope, where no key is heard;
-/// - when the framework **asks for the view's focus** again (a node took
-///   it while the view had none), the engine focuses the view and says so
-///   (`ViewFocusEvent`, focused, forward), and the framework's `View` hands
-///   the focus to the first node of the page.
+///   route covered it or closed — the page's body has the focus, and the
+///   view may be told it lost it ([lossTold]): `ViewFocusEvent`, unfocused,
+///   and the framework parks its focus on the root scope, where no key is
+///   heard;
+/// - when the browser's focus comes into the view while the view had none —
+///   an element focused by the engine, or the framework asking for the
+///   view's focus (a node took it while the view had none) — the view is
+///   focused (`ViewFocusEvent`, focused, forward), and the framework's
+///   `View` hands the focus to the first node of the page.
 ///
 /// [settle] pumps and then does all of that after every frame.
 final class WebA11y {
   new(this.tester) : _handle = tester.ensureSemantics() {
     AppPageFocus.debugHas = () => pageHasFocus;
+    AppRouteFocusTrap.debugWeb = true;
   }
 
   final WidgetTester tester;
@@ -45,47 +72,47 @@ final class WebA11y {
   /// on an element does, as opposed to a click in the address bar.
   bool pageHasFocus = true;
 
-  /// The node whose element has the browser's focus, if one does.
+  /// The node whose element has the browser's focus; `null`: the page's
+  /// body (`document.activeElement` is `BODY`).
   int? domFocus;
 
-  /// Whether the Flutter view has the browser's focus.
+  /// Whether the Flutter view has the browser's focus, as the engine
+  /// believes.
   bool viewFocused = true;
 
-  /// Whether the browser tells the view it lost the focus a turn after the
-  /// element went, rather than in the same one — the order a browser's
-  /// `focusout` task may take.
-  bool lossToldLater = false;
+  /// When the browser says that the element with its focus went.
+  LossTold lossTold = LossTold.atOnce;
+
+  /// Round C's name for [LossTold.aTurnLater].
+  bool get lossToldLater => lossTold == LossTold.aTurnLater;
+  set lossToldLater(bool value) =>
+      lossTold = value ? LossTold.aTurnLater : LossTold.atOnce;
 
   bool _lossPending = false;
 
+  /// The route nodes seen so far.
   final Set<int> _routes = {};
+
+  /// The engine's last word to each focusable node's element — focused or
+  /// not; forgotten when the node leaves the tree.
+  final Map<int, bool> _told = {};
 
   SemanticsOwner get _owner =>
       tester.binding.renderViews.first.owner!.semanticsOwner!;
 
   static bool _focusable(SemanticsData data) =>
-      data.flagsCollection.isFocused != Tristate.none &&
-      data.hasAction(SemanticsAction.focus);
+      data.flagsCollection.isFocused != Tristate.none;
+
+  static bool _clickFocuses(SemanticsData data) =>
+      _focusable(data) && data.hasAction(SemanticsAction.focus);
 
   static bool _focused(SemanticsData data) =>
-      data.flagsCollection.isFocused == Tristate.isTrue;
+      data.flagsCollection.isFocused == Tristate.isTrue &&
+      data.flagsCollection.isEnabled != Tristate.isFalse;
 
-  SemanticsNode? _node(int id) {
-    SemanticsNode? found;
-    bool visit(SemanticsNode node) {
-      if (node.id == id) {
-        found = node;
-        return false;
-      }
-      node.visitChildren(visit);
-      return found == null;
-    }
-
-    final root = _owner.rootSemanticsNode;
-    if (root != null) visit(root);
-    return found;
-  }
-
+  /// The nodes that are elements of the page: a node merged into its
+  /// parent (a `MergeSemantics`, a button's label) is part of the parent's
+  /// element, not one of its own.
   Iterable<SemanticsNode> _all() sync* {
     final root = _owner.rootSemanticsNode;
     if (root == null) return;
@@ -95,24 +122,69 @@ final class WebA11y {
       yield node;
       final children = <SemanticsNode>[];
       node.visitChildren((child) {
-        children.add(child);
+        if (!child.isMergedIntoParent) children.add(child);
         return true;
       });
       stack.addAll(children.reversed);
     }
   }
 
-  /// A click on [finder]: focus, then tap, as the browser sends them.
+  /// The node of [finder]'s semantics — what its element stands for.
+  int nodeOf(Finder finder) => tester.getSemantics(finder).id;
+
+  /// Whether the browser's focus is on [ancestor]'s element or on one
+  /// inside it.
+  bool domFocusIn(int ancestor) {
+    final focus = domFocus;
+    if (focus == null) return false;
+    SemanticsNode? node = _all().where((n) => n.id == focus).firstOrNull;
+    while (node != null) {
+      if (node.id == ancestor) return true;
+      node = node.parent;
+    }
+    return false;
+  }
+
+  /// The route node the browser's focus is in, the innermost; `null`: none
+  /// (the body, or a node of no route).
+  int? get domFocusRoute {
+    final focus = domFocus;
+    if (focus == null) return null;
+    SemanticsNode? node = _all().where((n) => n.id == focus).firstOrNull;
+    while (node != null) {
+      if (node.getSemanticsData().flagsCollection.scopesRoute) return node.id;
+      node = node.parent;
+    }
+    return null;
+  }
+
+  /// What a screen reader would say of the element with the browser's
+  /// focus: its label, else its tooltip; `null` for the body.
+  String? get domFocusLabel {
+    final focus = domFocus;
+    if (focus == null) return null;
+    final node = _all().where((n) => n.id == focus).firstOrNull;
+    if (node == null) return null;
+    final data = node.getSemanticsData();
+    return data.label.isNotEmpty ? data.label : data.tooltip;
+  }
+
+  /// A click on [finder]: focus, then tap, as the browser sends them — the
+  /// focus on the press, the tap on the release, a frame or more later.
   Future<void> click(Finder finder) async {
     final node = tester.getSemantics(finder);
-    if (_focusable(node.getSemanticsData())) {
+    if (_clickFocuses(node.getSemanticsData())) {
       domFocus = node.id;
       _owner.performAction(node.id, SemanticsAction.focus);
-      await tester.pump();
+      await tester.pump(frame);
+      follow();
     }
     _owner.performAction(node.id, SemanticsAction.tap);
     await settle();
   }
+
+  /// A frame of a browser.
+  static const frame = Duration(milliseconds: 16);
 
   /// A key the browser sends to the page — the framework hears it wherever
   /// the browser's focus is (the engine listens on the window).
@@ -142,6 +214,7 @@ final class WebA11y {
   void follow() {
     if (_lossPending) {
       _lossPending = false;
+      trace.add('the view is told it lost the focus');
       _viewLost();
       return;
     }
@@ -150,77 +223,108 @@ final class WebA11y {
       'dom=$domFocus view=$viewFocused primary='
       '${primary?.debugLabel ?? primary}',
     );
-    // The framework asked for the view's focus while the view had none —
-    // a node took it: the engine focuses the view, and says so.
+    // The framework asked for the view's focus while the view had none — a
+    // node took it: the engine focuses the view (nothing inside it has the
+    // focus), and says so.
     if (!viewFocused &&
         pageHasFocus &&
         primary != null &&
         primary != FocusManager.instance.rootScope) {
       trace.add('the view is focused again');
-      viewFocused = true;
-      tester.binding.handleViewFocusChanged(
-        ViewFocusEvent(
-          viewId: tester.view.viewId,
-          state: ViewFocusState.focused,
-          direction: ViewFocusDirection.forward,
-        ),
-      );
-      SchedulerBinding.instance.ensureVisualUpdate();
+      _viewFocused();
       return;
     }
     final nodes = _all().toList();
-    final focused = nodes
-        .where((node) => _focused(node.getSemanticsData()))
-        .lastOrNull;
-    // The update removes the element with the browser's focus first: the
-    // page's body has it, and the view lost it.
+    final present = {for (final node in nodes) node.id};
+
+    // The update removes the elements of the nodes that left the tree
+    // first. The one with the browser's focus leaves the page's body with
+    // it; the engine forgets the others' last word.
+    var lost = false;
     final had = domFocus;
-    if (had != null && _node(had) == null) {
+    if (had != null && !present.contains(had)) {
       trace.add('element $had went');
       domFocus = null;
-      if (viewFocused && pageHasFocus) {
-        if (lossToldLater) {
-          _lossPending = true;
-          return;
-        }
-        _viewLost();
-      }
+      lost = viewFocused && pageHasFocus;
     }
-    // Then, after the update, the engine focuses the element of the node
-    // the framework marks focused — which brings the browser's focus into
-    // the view when it had none: `focused`, forward.
-    if (focused != null && focused.id != domFocus) {
-      domFocus = focused.id;
-      if (!viewFocused && pageHasFocus) {
-        trace.add('element ${focused.id} focused: the view is focused');
-        viewFocused = true;
-        tester.binding.handleViewFocusChanged(
-          ViewFocusEvent(
-            viewId: tester.view.viewId,
-            state: ViewFocusState.focused,
-            direction: ViewFocusDirection.forward,
-          ),
-        );
-      }
-    }
-    // A route that has just opened, with nothing marked focused: its first
-    // focusable node gets the browser's focus, quietly.
+    _told.removeWhere((id, _) => !present.contains(id));
+
+    // Each focusable node's element hears whether it is focused — when
+    // that changed since the last word.
+    int? asked;
     for (final node in nodes) {
       final data = node.getSemanticsData();
-      if (data.flagsCollection.scopesRoute != true ||
-          _routes.contains(node.id)) {
+      if (!_focusable(data)) {
+        _told.remove(node.id);
         continue;
       }
-      _routes.add(node.id);
-      if (focused != null) continue;
-      final first = _firstFocusableUnder(node);
-      if (first != null) {
-        trace.add('route $first by default');
-        domFocus = first;
+      final focused = _focused(data);
+      if (_told[node.id] == focused) continue;
+      _told[node.id] = focused;
+      if (focused) asked = node.id;
+    }
+
+    // A route node that appeared, when no node asked: its default focus.
+    int? byDefault;
+    for (final node in nodes) {
+      if (!node.getSemanticsData().flagsCollection.scopesRoute) continue;
+      if (!_routes.add(node.id)) continue;
+      if (asked != null || byDefault != null) continue;
+      byDefault = _routeDefault(node);
+      if (byDefault != null) {
+        trace.add('route ${node.id}: $byDefault by default');
       }
     }
-    _routes.retainWhere((id) => nodes.any((node) => node.id == id));
+    _routes.retainWhere(present.contains);
+
+    if (lost) {
+      switch (lossTold) {
+        case LossTold.atOnce:
+          _viewLost();
+        case LossTold.aTurnLater:
+          _lossPending = true;
+        case LossTold.never:
+          trace.add('the loss goes untold');
+      }
+    }
+
+    // After the update: the element asked for — or the route's default —
+    // gets the browser's focus; coming into a view that had none, the view
+    // is focused.
+    final target = asked ?? byDefault;
+    if (target != null && target != domFocus) {
+      trace.add('element $target focused');
+      domFocus = target;
+      if (!viewFocused && pageHasFocus) _viewFocused();
+    }
   }
+
+  /// The first node under [route], depth first in traversal order, that
+  /// takes a route's default focus: focusable, or a leaf with a label.
+  int? _routeDefault(SemanticsNode route) {
+    int? found;
+    bool visit(SemanticsNode node) {
+      final data = node.getSemanticsData();
+      if (_focusable(data) ||
+          (_inOrder(node).isEmpty && data.label.trim().isNotEmpty)) {
+        found = node.id;
+        return false;
+      }
+      for (final child in _inOrder(node)) {
+        if (!visit(child)) return false;
+      }
+      return true;
+    }
+
+    for (final child in _inOrder(route)) {
+      if (!visit(child)) break;
+    }
+    return found;
+  }
+
+  static Iterable<SemanticsNode> _inOrder(SemanticsNode node) => node
+      .debugListChildrenInOrder(DebugSemanticsDumpOrder.traversalOrder)
+      .where((child) => !child.isMergedIntoParent);
 
   void _viewLost() {
     viewFocused = false;
@@ -233,23 +337,21 @@ final class WebA11y {
     );
   }
 
-  int? _firstFocusableUnder(SemanticsNode route) {
-    int? found;
-    bool visit(SemanticsNode node) {
-      if (_focusable(node.getSemanticsData())) {
-        found = node.id;
-        return false;
-      }
-      node.visitChildren(visit);
-      return found == null;
-    }
-
-    route.visitChildren(visit);
-    return found;
+  void _viewFocused() {
+    viewFocused = true;
+    tester.binding.handleViewFocusChanged(
+      ViewFocusEvent(
+        viewId: tester.view.viewId,
+        state: ViewFocusState.focused,
+        direction: ViewFocusDirection.forward,
+      ),
+    );
+    SchedulerBinding.instance.ensureVisualUpdate();
   }
 
   void dispose() {
     AppPageFocus.debugHas = null;
+    AppRouteFocusTrap.debugWeb = false;
     _handle.dispose();
   }
 }

@@ -34,12 +34,14 @@ String describe(String kind, Map<String, Object?> json) {
 }
 
 /// The fields whose values differ between [here] and [server], leaving out
-/// the sync's own — in words (`name`, `due date`).
+/// the sync's own — in words (`name`, `due date`). Only the fields the
+/// server's record carries: the app's model fills a missing one in (a tag's
+/// colour), which is no difference (QA round 4, N33).
 List<String> differingFields(
   Map<String, Object?> here,
   Map<String, Object?> server,
 ) => [
-  for (final key in {...here.keys, ...server.keys})
+  for (final key in server.keys)
     if (!_meta.contains(key) && !_same(here[key], server[key])) fieldName(key),
 ];
 

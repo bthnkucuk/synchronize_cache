@@ -468,17 +468,13 @@ class _AppMenuItemRow extends StatelessWidget {
                 Radius.circular(AppTokens.radiusSm),
               ),
             ),
-            foregroundDecoration: focused
-                ? BoxDecoration(
-                    borderRadius: const BorderRadius.all(
-                      Radius.circular(AppTokens.radiusSm),
-                    ),
-                    border: Border.all(
-                      color: colors.focus,
-                      width: AppTokens.focusWidth,
-                    ),
-                  )
-                : null,
+            foregroundDecoration: AppDecorations.focusRing(
+              colors,
+              focused: focused,
+              radius: const BorderRadius.all(
+                Radius.circular(AppTokens.radiusSm),
+              ),
+            ),
             child: Row(
               children: [
                 SizedBox(

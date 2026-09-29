@@ -67,7 +67,12 @@ final class TestSync {
           'notes': rowReaderOf(db, noteSyncTable(db)),
           ...caseRowReaders(db),
         }),
-        onFact: (fact) => runs!.recordWire(fact),
+        onFact: (fact) {
+          runs!.recordWire(fact);
+          if (fact is PullFact) {
+            sync.noteEchoes(fact.kind, fact.ownRows(device));
+          }
+        },
       );
     }
     sync = SyncService(

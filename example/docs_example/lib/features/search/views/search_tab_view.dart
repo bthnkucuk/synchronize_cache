@@ -399,7 +399,7 @@ class _SearchField extends StatelessWidget {
           prefixIcon: const Icon(LucideIcons.search),
           suffixIcon: text.isEmpty
               ? null
-              : IconButton(
+              : AppIconButton(
                   tooltip: 'Clear',
                   icon: const Icon(LucideIcons.x),
                   onPressed: field.clear,

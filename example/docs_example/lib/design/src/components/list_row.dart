@@ -1,4 +1,5 @@
 import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/material.dart';
 
@@ -161,14 +162,10 @@ class _AppListRowState extends State<AppListRow> {
                 : BorderSide.none,
           ),
         ),
-        foregroundDecoration: _focused
-            ? BoxDecoration(
-                border: Border.all(
-                  color: colors.focus,
-                  width: AppTokens.focusWidth,
-                ),
-              )
-            : null,
+        foregroundDecoration: AppDecorations.focusRing(
+          colors,
+          focused: _focused,
+        ),
         child: row,
       ),
     );

@@ -36,7 +36,7 @@ void main() {
     expect(find.text('1 of 3'), findsOneWidget);
     expect(find.text('Page 1'), findsOneWidget);
     IconButton arrow(String tooltip) => tester.widget<IconButton>(
-      find.ancestor(
+      find.descendant(
         of: find.byTooltip(tooltip),
         matching: find.byType(IconButton),
       ),

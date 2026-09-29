@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:docs_example/features/cases/data/case_catalogue.dart';
 import 'package:docs_example/features/cases/views/cases_lab_view.dart';
+import 'package:docs_example/features/sync_log/model/run_story.dart';
 import 'package:docs_example/features/sync_log/model/sync_run.dart';
 import 'package:docs_example/features/sync_log/views/sync_run_sheet_view.dart';
 import 'package:flutter/material.dart';
@@ -127,6 +128,63 @@ void main() {
       findsNothing,
       reason: 'the dropped name heads nothing',
     );
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  // QA round 4's N29 and N33 on the Cases page: after the set-up (three
+  // tags of this device's, sent), L2's burst of five pulled "8 received";
+  // and the burst's tags, seeded without a colour, read "color: yellow →
+  // (empty)" at every full resync.
+  testWidgets('L2 after the set-up: the burst writes whole tags, and the next '
+      'pull says 5 received and the set-up\'s 6 own changes back', (
+    tester,
+  ) async {
+    final app = await open(tester);
+    final session = app.session.value.session!;
+    await press(tester, app, inCases(find.text('Set up the cases')));
+
+    await press(
+      tester,
+      app,
+      inCase('L2', find.text('Another device makes 5 changes')),
+    );
+    final burst = [
+      for (final MapEntry(:key, :value) in app.backend.records.entries)
+        if (key.startsWith('tags/burst-')) value,
+    ];
+    expect(burst, hasLength(5));
+    expect(
+      burst.map((tag) => tag['color']),
+      everyElement('yellow'),
+      reason: 'a tag as the app writes one',
+    );
+
+    // Every kind's pull: the set-up's records of this device's come back
+    // with it — three tags, the preferences, the book, the tally (QA's
+    // live update pulled the tags alone: 5 and 3).
+    await TestApp.drive(tester, session.sync.service.getChanges());
+    await app.settleSync(tester);
+    final run = session.sync.runs.value.runs.first;
+    expect(run.counts.news, 5);
+    expect(run.counts.echoes, 6);
+    expect(
+      session.sync.service.value.lastSync!.headline,
+      startsWith('Get changes — 0 sent, 5 received, 6 own changes back,'),
+    );
+
+    // A full resync reads them all again, and tells no change of them.
+    await TestApp.drive(tester, session.sync.service.fullResync());
+    await app.settleSync(tester);
+    final resync = session.sync.runs.value.runs.first;
+    expect(resync.fullResync, isNotNull);
+    expect([
+      for (final op in resync.operations)
+        if (op.direction == SyncOpDirection.pull &&
+            op.entityId.startsWith('burst-'))
+          storyOf(op, resync).headline,
+    ], everyElement('Already as the server has it'));
 
     await TestApp.letToastsGo(tester);
     await app.close(tester);

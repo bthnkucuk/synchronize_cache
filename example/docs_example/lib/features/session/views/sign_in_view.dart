@@ -245,7 +245,7 @@ class _SignInForm extends StatelessWidget {
               const SizedBox(height: AppTokens.spaceSm),
               Align(
                 alignment: AlignmentDirectional.centerStart,
-                child: Tooltip(
+                child: AppTooltip(
                   message: DemoWindowsView.newTooltip(windows),
                   excludeFromSemantics: true,
                   child: OutlinedButton.icon(

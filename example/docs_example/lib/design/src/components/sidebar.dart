@@ -3,6 +3,7 @@ import 'package:docs_example/design/src/components/list_row.dart';
 import 'package:docs_example/design/src/components/section_header.dart'
     show groupDigits;
 import 'package:docs_example/design/src/components/status.dart';
+import 'package:docs_example/design/src/components/tooltip.dart';
 import 'package:docs_example/design/src/components/window.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/tokens.dart';
@@ -363,7 +364,7 @@ class _RailItemState extends State<_RailItem> {
       selected: widget.selected,
       label: item.label,
       value: counts,
-      child: Tooltip(
+      child: AppTooltip(
         message:
             item.tooltip ??
             (counts == null ? item.label : '${item.label} · $counts'),
@@ -419,7 +420,7 @@ class _CollapseToggle extends StatelessWidget {
           alignment: collapsed
               ? Alignment.center
               : AlignmentDirectional.centerStart,
-          child: IconButton(
+          child: AppIconButton(
             tooltip: collapsed ? 'Open the sidebar' : 'Collapse the sidebar',
             icon: Icon(
               collapsed
@@ -597,15 +598,11 @@ class _BarItemState extends State<_BarItem> {
                   AppTokens.borderWidth -
                   2 * AppTokens.spaceXs,
             ),
-            foregroundDecoration: _focused
-                ? BoxDecoration(
-                    borderRadius: radius,
-                    border: Border.all(
-                      color: colors.focus,
-                      width: AppTokens.focusWidth,
-                    ),
-                  )
-                : null,
+            foregroundDecoration: AppDecorations.focusRing(
+              colors,
+              focused: _focused,
+              radius: radius,
+            ),
             padding: const EdgeInsets.symmetric(vertical: AppTokens.spaceXs),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -676,15 +673,11 @@ class _IconSticker extends StatelessWidget {
               color: hovered ? colors.wash : null,
               borderRadius: radius,
             ),
-      foregroundDecoration: focused
-          ? BoxDecoration(
-              borderRadius: radius,
-              border: Border.all(
-                color: colors.focus,
-                width: AppTokens.focusWidth,
-              ),
-            )
-          : null,
+      foregroundDecoration: AppDecorations.focusRing(
+        colors,
+        focused: focused,
+        radius: radius,
+      ),
       child: Icon(
         icon,
         size: AppTokens.iconMd,
