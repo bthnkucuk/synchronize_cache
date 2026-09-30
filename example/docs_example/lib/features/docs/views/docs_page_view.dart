@@ -20,6 +20,7 @@ import 'package:docs_example/features/docs/views/docs_index_view.dart';
 import 'package:docs_example/features/docs/views/docs_view.dart';
 import 'package:docs_example/features/docs/widgets/doc_outline.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:signals_core/signals_core.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
@@ -410,9 +411,12 @@ class _DocArticleState extends State<DocArticle> {
     final folded = !AppDocsColumns.of(context).showsToc;
     const gutter = EdgeInsets.symmetric(horizontal: AppTokens.spaceXl);
     // Selection covers the text of the page: the head, the folded outline
-    // and the way to the next page are left out of it.
-    final text = CustomScrollView(
+    // and the way to the next page are left out of it. The blocks are built
+    // as they come into view; the keyboard reaches every stop of the page
+    // all the same (`AppLazyTraversal`).
+    Widget text(BuildContext _, ScrollCacheExtent? cache) => CustomScrollView(
       controller: _scroll,
+      scrollCacheExtent: cache,
       slivers: [
         SliverPadding(
           padding: gutter.copyWith(top: AppTokens.spaceLg),
@@ -469,7 +473,9 @@ class _DocArticleState extends State<DocArticle> {
     );
     return NotificationListener<ScrollNotification>(
       onNotification: _scrolled,
-      child: AppSelectionArea(child: text),
+      child: AppSelectionArea(
+        child: AppLazyTraversal(controller: _scroll, builder: text),
+      ),
     );
   }
 }

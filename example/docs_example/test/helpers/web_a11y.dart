@@ -197,6 +197,40 @@ final class WebA11y {
   /// The node of [finder]'s semantics — what its element stands for.
   int nodeOf(Finder finder) => tester.getSemantics(finder).id;
 
+  /// The node [focus] is told on: the element of the page that stands for
+  /// the stop. From the render object of the focus's widget: the first node
+  /// at or above it, as `tester.getSemantics` finds it (a control's focus
+  /// merged into its node) — or, when that one does not tell the focus, the
+  /// first focusable node below it: a control that tells its focus on a
+  /// node of its own under its `Focus` (Flutter's `Slider`). Read from the
+  /// render tree, not by a finder over the whole element tree at each stop.
+  static SemanticsNode? nodeOfFocus(FocusNode focus) {
+    final object = focus.context?.findRenderObject();
+    if (object == null) return null;
+    RenderObject? up = object;
+    var above = up.debugSemantics;
+    while (up != null && (above == null || above.isMergedIntoParent)) {
+      up = up.parent;
+      above = up?.debugSemantics;
+    }
+    if (above != null && _focusable(above.getSemanticsData())) return above;
+    SemanticsNode? below;
+    void visit(RenderObject child) {
+      if (below != null) return;
+      final node = child.debugSemantics;
+      if (node != null &&
+          !node.isMergedIntoParent &&
+          _focusable(node.getSemanticsData())) {
+        below = node;
+        return;
+      }
+      child.visitChildren(visit);
+    }
+
+    object.visitChildren(visit);
+    return below ?? above;
+  }
+
   /// Whether the browser's focus is on [ancestor]'s element or on one
   /// inside it.
   bool domFocusIn(int ancestor) {

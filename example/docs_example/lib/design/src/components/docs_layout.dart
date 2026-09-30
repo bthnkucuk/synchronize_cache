@@ -1,4 +1,5 @@
 import 'package:docs_example/design/src/colors.dart';
+import 'package:docs_example/design/src/focus_traversal.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/material.dart';
 
@@ -39,6 +40,10 @@ enum AppDocsColumns {
 /// scrolls on its own, so [sidebar], [content] and [toc] are scroll views
 /// (or contain one). It takes the whole width it is given: the docs'
 /// layout route puts it under the masthead, uncapped.
+///
+/// Each column is a region of the frame for the keyboard
+/// ([AppFocusRegion]): Tab goes through the sidebar, then the page, then
+/// the table of contents, however far each is scrolled.
 class AppDocsLayout extends StatelessWidget {
   const new({super.key, required this.content, this.sidebar, this.toc});
 
@@ -68,7 +73,13 @@ class AppDocsLayout extends StatelessWidget {
       crossAxisAlignment: .stretch,
       children: [
         if (columns.showsSidebar && sidebar != null) ...[
-          SizedBox(width: AppTokens.sidebarWidth, child: sidebar),
+          SizedBox(
+            width: AppTokens.sidebarWidth,
+            child: AppFocusRegion(
+              region: AppFrameRegion.sidebar,
+              child: sidebar!,
+            ),
+          ),
           rule,
         ],
         // Keyed: the page keeps its state while the columns around it come
@@ -78,7 +89,10 @@ class AppDocsLayout extends StatelessWidget {
         // container — the sidebar.
         Expanded(
           key: const ValueKey('content'),
-          child: Semantics(container: true, child: text),
+          child: Semantics(
+            container: true,
+            child: AppFocusRegion(region: AppFrameRegion.page, child: text),
+          ),
         ),
         if (columns.showsToc && toc != null) ...[
           VerticalDivider(
@@ -86,7 +100,10 @@ class AppDocsLayout extends StatelessWidget {
             thickness: AppTokens.hairline,
             color: colors.rule,
           ),
-          SizedBox(width: AppTokens.tocWidth, child: toc),
+          SizedBox(
+            width: AppTokens.tocWidth,
+            child: AppFocusRegion(region: AppFrameRegion.outline, child: toc!),
+          ),
         ],
       ],
     );

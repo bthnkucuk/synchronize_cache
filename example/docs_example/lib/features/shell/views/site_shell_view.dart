@@ -207,10 +207,17 @@ final class SiteShellView extends StatelessWidget {
           // A semantics container of its own: every page of a section's
           // navigator lies over a modal barrier, which drops whatever was
           // painted before it in the same container — the rail, for a screen
-          // reader, was not there at all.
+          // reader, was not there at all. The frame's region between the
+          // rail and a phone's bottom bar, for the keyboard.
           Expanded(
             key: _sectionKey,
-            child: Semantics(container: true, child: body),
+            child: Semantics(
+              container: true,
+              child: AppFocusRegion(
+                region: AppFrameRegion.section,
+                child: body,
+              ),
+            ),
           ),
         ],
       ),

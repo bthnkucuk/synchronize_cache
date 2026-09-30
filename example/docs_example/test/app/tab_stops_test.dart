@@ -102,41 +102,6 @@ void main() {
         '${focusable ? '' : ' (not focusable)'}';
   }
 
-  bool focusable(SemanticsNode node) =>
-      node.getSemanticsData().flagsCollection.isFocused != Tristate.none;
-
-  /// The node [focus] is told on: the element of the page that stands for
-  /// the stop. From the render object of the focus's widget: the first node
-  /// at or above it, as `tester.getSemantics` finds it (a control's focus
-  /// merged into its node) — or, when that one does not tell the focus, the
-  /// first focusable node below it: a control that tells its focus on a
-  /// node of its own under its `Focus` (Flutter's `Slider`). Read from the
-  /// render tree, not by a finder over the whole element tree at each stop.
-  SemanticsNode? nodeOf(FocusNode focus) {
-    final object = focus.context?.findRenderObject();
-    if (object == null) return null;
-    RenderObject? up = object;
-    var above = up.debugSemantics;
-    while (up != null && (above == null || above.isMergedIntoParent)) {
-      up = up.parent;
-      above = up?.debugSemantics;
-    }
-    if (above != null && focusable(above)) return above;
-    SemanticsNode? below;
-    void visit(RenderObject child) {
-      if (below != null) return;
-      final node = child.debugSemantics;
-      if (node != null && !node.isMergedIntoParent && focusable(node)) {
-        below = node;
-        return;
-      }
-      child.visitChildren(visit);
-    }
-
-    object.visitChildren(visit);
-    return below ?? above;
-  }
-
   /// Presses Tab until Flutter's focus comes round, and says every stop
   /// the browser's focus is not on, or that has no name.
   Future<List<String>> walk(WidgetTester tester, WebA11y web) async {
@@ -146,7 +111,7 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.tab);
       await web.settle(frames: 4, step: WebA11y.frame);
       final focus = FocusManager.instance.primaryFocus;
-      final node = focus == null ? null : nodeOf(focus);
+      final node = focus == null ? null : WebA11y.nodeOfFocus(focus);
       if (focus == null || node == null) {
         problems.add('Tab $stop: the focus on no node ($focus)');
         continue;

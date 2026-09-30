@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:docs_example/design/design.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show PlatformViewHitTestBehavior;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -51,6 +52,74 @@ void main() {
       isTrue,
       reason: 'the focus on ${FocusManager.instance.primaryFocus}',
     );
+  });
+
+  group('a platform view under the area — the element a browser lays under '
+      'selectable text for its context menu — is no Tab stop (QA round 7, '
+      'N46)', () {
+    // On the web `SelectableRegion` lays an `HtmlElementView` under its
+    // text, and Flutter wraps the platform view in a focus node of its own,
+    // made a frame or more after the area; off the web there is none. A
+    // stand-in platform view plays it here, under the area's own node.
+    Widget standIn({required bool inArea}) {
+      final text = SizedBox(
+        width: 240,
+        height: 80,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: PlatformViewLink(
+                viewType: 'stand-in',
+                onCreatePlatformView: _StandInController.new,
+                surfaceFactory: (context, controller) => PlatformViewSurface(
+                  controller: controller,
+                  gestureRecognizers: const {},
+                  hitTestBehavior: PlatformViewHitTestBehavior.transparent,
+                ),
+              ),
+            ),
+            const Text('Selectable text'),
+          ],
+        ),
+      );
+      return between(inArea ? AppSelectionArea(child: text) : text);
+    }
+
+    FocusNode focusOf(WidgetTester tester, String text) =>
+        Focus.of(tester.element(find.text(text)));
+
+    Future<FocusNode?> tabFromBefore(WidgetTester tester) async {
+      focusOf(tester, 'Before').requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      return FocusManager.instance.primaryFocus;
+    }
+
+    testWidgets('the stand-in is a Tab stop outside an area, as the web\'s '
+        'is under Flutter\'s own', (tester) async {
+      await pumpDesign(tester, standIn(inArea: false), size: desktop);
+      await tester.pump();
+      final view = Focus.of(tester.element(find.byType(PlatformViewSurface)));
+      expect(await tabFromBefore(tester), view);
+    });
+
+    testWidgets('under an `AppSelectionArea` Tab passes it by, both ways; it '
+        'can still take the focus', (tester) async {
+      await pumpDesign(tester, standIn(inArea: true), size: desktop);
+      await tester.pump();
+      await tester.pump();
+      final view = Focus.of(tester.element(find.byType(PlatformViewSurface)));
+      expect(view.skipTraversal, isTrue);
+      expect(view.canRequestFocus, isTrue);
+
+      expect(await tabFromBefore(tester), focusOf(tester, 'After'));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pump();
+      expect(FocusManager.instance.primaryFocus, focusOf(tester, 'Before'));
+    });
   });
 
   testWidgets('the pointer still selects it, and the keyboard selects all of '
@@ -121,6 +190,35 @@ void main() {
     }
     expect(found, isEmpty);
   });
+}
+
+/// A platform view that is made as soon as it is laid out.
+final class _StandInController extends PlatformViewController {
+  new(this._params);
+
+  final PlatformViewCreationParams _params;
+  bool _made = false;
+
+  @override
+  int get viewId => _params.id;
+
+  @override
+  bool get awaitingCreation => !_made;
+
+  @override
+  Future<void> create({Size? size, Offset? position}) async {
+    _made = true;
+    _params.onPlatformViewCreated(_params.id);
+  }
+
+  @override
+  Future<void> dispatchPointerEvent(PointerEvent event) async {}
+
+  @override
+  Future<void> clearFocus() async {}
+
+  @override
+  Future<void> dispose() async {}
 }
 
 /// The text of the argument list that starts at [start] in [source].
