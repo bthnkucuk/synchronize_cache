@@ -316,6 +316,16 @@ these pieces.
   routes pushed on them and what was typed.
 - A `selectedIndex` outside the destinations selects nothing (a page that is
   none of them). The rail scrolls on a short window instead of overflowing.
+- **The keyboard goes round the frame by regions** (`AppFocusRegion`,
+  `AppFrameRegion`): the masthead, the rail, the section — in a docs page
+  its sidebar, page and outline — and a phone's bottom bar, in that order
+  whatever is scrolled where; reading order inside each. `AppMasthead`,
+  `AppNavRail`, `AppBottomBar` and `AppDocsLayout`'s columns are regions by
+  themselves; the layout route puts the section's slot in
+  `AppFocusRegion(region: AppFrameRegion.section)`. One group in reading
+  order, sorted again at every press, let a list that scrolled under the
+  focus reorder the walk: at 900 px of height Tab never reached the
+  masthead, the rail or most of the sidebar (QA round 7, N48).
 - The floating action button sits bottom-right of the scaffold at every width.
 
 ### The landing page
@@ -367,7 +377,11 @@ around it come and go with the window's width.
 - **Text column**: centered, prose ≤ 720 with 32 px gutters; an eyebrow with
   the group, the page through `MarkdownWidget(config: AppMarkdownStyle.of(…),
   markdownGenerator: AppMarkdownStyle.generator())`, then previous / next as
-  two `AppCard`s. Front matter is stripped before rendering.
+  two `AppCard`s. Front matter is stripped before rendering. The blocks are
+  built as they scroll into view; the scroll view is built through
+  `AppLazyTraversal`, so Tab and Shift+Tab reach every "Link to this
+  section" and "Copy" in order all the same, and come into the page at its
+  first (last) stop.
 - **On-page TOC** (≥ 1280, scrolls on its own): "ON THIS PAGE" as an eyebrow,
   the h2 and h3 headings as text links (h3 indented 12) in `bodyMedium`,
   muted; the current section in ink with a 2 px ink bar at its start — the
@@ -992,7 +1006,30 @@ Every component is in `DesignGallery`; states are listed as they appear.
   gesture detector that only adds a menu to something says nothing but a
   long-press on that thing's node (N42). Selectable text is no Tab stop:
   `AppSelectionArea`, never Flutter's `SelectionArea` (a stop with no
-  node).
+  node) — nor is the platform view the web lays under its text for the
+  browser's context menu, which the area takes out of the Tab order as it
+  appears (QA round 7, N46: a nameless first stop on every docs page).
+  **Tab's walk** (QA round 7, N46–N50; `test/app/tab_order_test.dart` walks
+  a docs page at 1440×900 and 1440×1200 with the browser model,
+  `test/design/focus_traversal_test.dart` each piece against Flutter's
+  defaults): `AppFocusTraversal`, at the app's root, gives every group one
+  policy — the frame's regions in their order (above, "The frame"), reading
+  order inside them, over what is laid out on screen (an item a list keeps
+  alive off stage is no stop) — and **every stop a press lands on is
+  scrolled into view from whichever side it is on** (Flutter's own scrolls
+  only for a stop on the press's side: presses landed on stops above or
+  below the viewport, nothing on screen focused). A traversal group is an
+  `AppFocusRegion` or an `AppLazyTraversal`, never a `FocusTraversalGroup`
+  with Flutter's default policy, which scrolls the default way. **A lazily
+  built scroll view whose stops can lie further apart than its cache extent
+  is built through `AppLazyTraversal`** (the docs page): Flutter's traversal
+  knows only the stops that are built, and went from the few at the top of
+  an article to its footer. Tab goes round the app, a closed loop: on the
+  web it never leaves the Flutter view for the browser's own controls —
+  **and a press with nowhere else to go is still handled**: in a sheet with
+  one stop Flutter called the key not handled, and the browser's own Tab
+  walked out of the sheet onto the masthead under it, where Esc no longer
+  closed it (N51).
 - **Targets**: 44 px minimum for everything tappable (`AppTokens.minTarget`;
   Material's padded tap target makes buttons 48). Small visuals like chips keep
   their size and take a 44 px hit area.
@@ -1030,10 +1067,16 @@ MaterialApp.router(
   darkTheme: AppTheme.dark(),
   themeMode: …,
   scrollBehavior: const AppScrollBehavior(),              // scrollbars everywhere
-  builder: (context, child) => AppToastLayer(child: child!), // where toasts appear
+  builder: (context, child) => AppFocusTraversal(         // how Tab goes round
+    child: AppToastLayer(child: child!),                  // where toasts appear
+  ),
   routerConfig: …,
 );
 ```
+
+- `AppFocusTraversal` goes around everything the builder builds: the app's
+  traversal policy for every group — the navigators take it from the group
+  around them — and the closed loop Tab goes round in (Accessibility).
 
 - `ToastProvider.create` around the app is zentoast's provider;
   `AppToastLayer` uses it, or makes one when there is none. The layer must be
@@ -1071,6 +1114,10 @@ MaterialApp.router(
       `tab_stops_test`); every text is read in a node that is not a whole
       section; a text field passes `autofillHints: null`; selectable text is
       an `AppSelectionArea`.
+- [ ] At a real window's height, Tab and Shift+Tab from a fresh load go
+      through the frame's regions in order and reach every stop, each in
+      view when it has the focus (a long page: `tab_order_test`); a lazily
+      built list with stops far apart is an `AppLazyTraversal`.
 - [ ] Looked at 320, 390, 900 and 1440 wide, light and dark, and at 1.5× text:
       nothing overflows, nothing is cut without an ellipsis.
 - [ ] Every tappable thing is ≥ 44 px and shows the focus ring from the

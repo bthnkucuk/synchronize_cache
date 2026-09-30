@@ -1,6 +1,7 @@
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/components/masthead_action.dart';
 import 'package:docs_example/design/src/components/menu.dart';
+import 'package:docs_example/design/src/focus_traversal.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/material.dart';
 
@@ -193,8 +194,12 @@ class AppMasthead extends StatelessWidget implements PreferredSizeWidget {
   @override
   Size get preferredSize => const Size.fromHeight(AppTokens.appBarHeight);
 
+  // The frame's first region for the keyboard.
   @override
-  Widget build(BuildContext context) => AppBar(
+  Widget build(BuildContext context) =>
+      AppFocusRegion(region: AppFrameRegion.masthead, child: _bar);
+
+  Widget get _bar => AppBar(
     title: title,
     leading: leading,
     actionsPadding: const EdgeInsetsDirectional.only(
@@ -286,7 +291,7 @@ class _AppNavRailState extends State<AppNavRail>
         icon,
       ],
     );
-    return withMenus(
+    final rail = withMenus(
       placement: AppMenuPlacement.end,
       Row(
         mainAxisSize: .min,
@@ -323,6 +328,7 @@ class _AppNavRailState extends State<AppNavRail>
         ],
       ),
     );
+    return AppFocusRegion(region: AppFrameRegion.rail, child: rail);
   }
 }
 
@@ -400,7 +406,7 @@ class _AppBottomBarState extends State<AppBottomBar>
         child: bar,
       );
     }
-    return withMenus(
+    bar = withMenus(
       placement: AppMenuPlacement.below,
       DecoratedBox(
         decoration: BoxDecoration(
@@ -411,6 +417,7 @@ class _AppBottomBarState extends State<AppBottomBar>
         child: bar,
       ),
     );
+    return AppFocusRegion(region: AppFrameRegion.bottomBar, child: bar);
   }
 }
 

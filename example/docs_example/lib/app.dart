@@ -48,13 +48,16 @@ final class const App({super.key}) extends StatelessWidget {
           // Toasts appear under the theme, over every navigator of the app —
           // and every message sent is shown from here. Under them, the
           // stamp of a part of the app on its way. Above the router, the
-          // demo's windows come back first after a restart.
-          builder: (context, child) => DemoWindowsRestoration(
-            windows: DI.windows,
-            child: ToastChrome(
-              child: PartLoadingStamp(
-                parts: AppRouteModule.parts,
-                child: child ?? const SizedBox.shrink(),
+          // demo's windows come back first after a restart. Around it all,
+          // the way the keyboard goes round the app.
+          builder: (context, child) => AppFocusTraversal(
+            child: DemoWindowsRestoration(
+              windows: DI.windows,
+              child: ToastChrome(
+                child: PartLoadingStamp(
+                  parts: AppRouteModule.parts,
+                  child: child ?? const SizedBox.shrink(),
+                ),
               ),
             ),
           ),

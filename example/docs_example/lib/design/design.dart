@@ -10,7 +10,8 @@
 ///
 /// The frame of a screen is not a widget of this file: the router's layout
 /// routes build it — a `Scaffold` with an [AppMasthead], an [AppNavRail] or
-/// an [AppBottomBar], and the section's navigator as the body. The demo is
+/// an [AppBottomBar], and the section's navigator as the body, in an
+/// [AppFocusRegion] (the keyboard goes round the frame by regions). The demo is
 /// an app inside the site: its layout route draws it in an [AppWindow],
 /// with an [AppTabStrip], an [AppSidebar] or an [AppWindowBottomBar] — one
 /// window per device, side by side in an [AppWindowRow], with an
@@ -34,6 +35,10 @@
 ///   the page's semantics elements move — the browser's focus is lost;
 /// - a text field passes `autofillHints: null`: a field that autofills
 ///   leaves its value behind in a hidden form;
+/// - the keyboard's walk is the design's: the app's root has an
+///   [AppFocusTraversal]; a traversal group is an [AppFocusRegion] or an
+///   [AppLazyTraversal], never a `FocusTraversalGroup` with Flutter's
+///   default policy;
 /// - what is on its way — a read, a sync, a button's work — is shown through
 ///   [AppPending], [AppSettled], [AppPendingBuilder] or [AppBusyButton] with
 ///   [AppButtonProgress], never a spinner of a screen's own; a surface whose
@@ -121,8 +126,11 @@ export 'src/components/window_row.dart'
         AppWindowSwitcherItem;
 export 'src/dialog.dart' show AppDialog, AppDialogPage;
 export 'src/focus_trap.dart' show AppRouteFocusTrap;
+export 'src/focus_traversal.dart'
+    show AppFocusRegion, AppFocusTraversal, AppFrameRegion;
 export 'src/hard_shadow.dart'
     show AppDecorations, AppHardShadowBorder, AppHardShadowInputBorder;
+export 'src/lazy_traversal.dart' show AppLazyTraversal;
 export 'src/navigation.dart'
     show
         AppBottomBar,
