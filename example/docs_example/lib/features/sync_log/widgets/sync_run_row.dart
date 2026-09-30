@@ -42,10 +42,11 @@ final class SyncRunRow extends StatelessWidget {
       dense: true,
       showDivider: showDivider,
       onTap: onTap,
+      // A picture of the title beside it: read, the row said its kind twice
+      // (QA round 6, N45).
       leading: Icon(
         iconOf(run),
         color: colors.text(run.failed ? AppTone.negative : AppTone.info),
-        semanticLabel: runTitle(run),
       ),
       title: Text(runTitle(run)),
       subtitle: Text(runCounts(run)),

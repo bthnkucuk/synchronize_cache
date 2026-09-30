@@ -678,27 +678,53 @@ class _InputsState extends State<_Inputs> {
           runSpacing: AppTokens.spaceSm,
           crossAxisAlignment: .center,
           children: [
+            // Every control has a name, as a screen's would (QA round 6's
+            // tree check: a Tab stop the reader hears nothing of).
             Checkbox(
               value: _check,
+              semanticLabel: 'Done',
               onChanged: (value) => setState(() => _check = value ?? false),
             ),
-            Switch(
-              value: _switch,
-              onChanged: (value) => setState(() => _switch = value),
+            MergeSemantics(
+              child: Semantics(
+                label: 'Live updates',
+                child: Switch(
+                  value: _switch,
+                  onChanged: (value) => setState(() => _switch = value),
+                ),
+              ),
             ),
             RadioGroup<int>(
               groupValue: _radio,
               onChanged: (value) => setState(() => _radio = value ?? 0),
-              child: const Row(
+              child: Row(
                 mainAxisSize: .min,
-                children: [Radio<int>(value: 0), Radio<int>(value: 1)],
+                children: [
+                  MergeSemantics(
+                    child: Semantics(
+                      label: 'Option A',
+                      child: const Radio<int>(value: 0),
+                    ),
+                  ),
+                  MergeSemantics(
+                    child: Semantics(
+                      label: 'Option B',
+                      child: const Radio<int>(value: 1),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
         ),
-        Slider(
-          value: _slider,
-          onChanged: (value) => setState(() => _slider = value),
+        MergeSemantics(
+          child: Semantics(
+            label: 'Volume',
+            child: Slider(
+              value: _slider,
+              onChanged: (value) => setState(() => _slider = value),
+            ),
+          ),
         ),
         const SizedBox(height: AppTokens.spaceSm),
         SegmentedButton<String>(
@@ -1127,6 +1153,9 @@ class _ListsState extends State<_Lists> {
         AppListRow(
           leading: Checkbox(
             value: _done,
+            semanticLabel: _done
+                ? 'Mark “Buy oat milk” not done'
+                : 'Mark “Buy oat milk” done',
             onChanged: (value) => setState(() => _done = value ?? false),
           ),
           title: Text(
@@ -1594,10 +1623,15 @@ class _Markdown extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MarkdownBlock(
-      data: _markdownSample,
-      config: AppMarkdownStyle.of(context, onLinkTap: (_) {}),
-      generator: AppMarkdownStyle.generator(),
+    // Selectable as the docs page is — through the design's area, not
+    // markdown_widget's own, which is a Tab stop without a node.
+    return AppSelectionArea(
+      child: MarkdownBlock(
+        data: _markdownSample,
+        selectable: false,
+        config: AppMarkdownStyle.of(context, onLinkTap: (_) {}),
+        generator: AppMarkdownStyle.generator(),
+      ),
     );
   }
 }

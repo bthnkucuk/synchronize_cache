@@ -88,6 +88,7 @@ export 'src/components/result_row.dart' show AppResultRow, AppResultState;
 export 'src/components/search_mark.dart' show AppSearchMark;
 export 'src/components/section_header.dart'
     show AppSectionHeader, counted, groupDigits, nounOf;
+export 'src/components/selection_area.dart' show AppSelectionArea;
 export 'src/components/sidebar.dart'
     show
         AppSidebar,

@@ -112,6 +112,43 @@ void main() {
     expect(news?.lastSync?.headline, summary.headline);
   });
 
+  // QA round 6, N41 (CT-3): each of the full resync's rows read again said
+  // "A newer version arrived, and nothing this device shows changed — a
+  // change that was undone, or only the version moved" — nothing had
+  // arrived: the server's version was the one this device had.
+  test('CT-3: a row read again as it was says so; only a newer version with '
+      'the same content says a newer version arrived', () async {
+    await harness.sync.sync();
+    await settle();
+    await burst(2);
+    await harness.sync.getChanges();
+    await settle();
+
+    // The Lab writes one of its tags again as it was: a newer version, the
+    // same content.
+    await simulate('edit', {
+      'kind': CaseKinds.tags,
+      'id': 'burst-1',
+      'fields': {'name': 'burst 1'},
+    });
+    await harness.sync.fullResync();
+    final run = await latest();
+    expect(run.counts.readAgain, 2, reason: 'neither changed anything here');
+    OperationStory story(String id) =>
+        storyOf(run.operations.singleWhere((op) => op.entityId == id), run);
+
+    expect(story('burst-2').headline, 'Already as the server has it');
+    expect(story('burst-2').sentences, [
+      'Read again as it was: the server has not changed it since this '
+          'device last had it.',
+    ]);
+    expect(story('burst-1').headline, 'Already as the server has it');
+    expect(story('burst-1').sentences, [
+      'A newer version arrived, and nothing this device shows changed — a '
+          'change that was undone, or only the version moved.',
+    ]);
+  });
+
   test('CT-2: in one pull, a row changed elsewhere is received and one '
       'that is not is read again; this device\'s own are its own changes '
       'back', () async {

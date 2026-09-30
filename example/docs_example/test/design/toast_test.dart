@@ -84,6 +84,41 @@ void main() {
     await _finish(tester);
   });
 
+  // QA round 6's tree check (A11Y-3): the ×'s node, `excludeSemantics` over
+  // its ink well, had neither its tap nor its focus — a screen reader's
+  // activation did nothing.
+  testWidgets('the close button is one node: a button called Close, with '
+      'its tap and its focus; a screen reader\'s tap dismisses the toast', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    await pumpDesign(
+      tester,
+      _button((context) => AppToast.show(context, 'Log cleared')),
+    );
+    await _show(tester);
+    final close = find.descendant(
+      of: find.byType(AppToastCard),
+      matching: find.byIcon(LucideIcons.x),
+    );
+    expect(
+      tester.getSemantics(close),
+      matchesSemantics(
+        label: 'Close',
+        isButton: true,
+        hasTapAction: true,
+        hasFocusAction: true,
+        isFocusable: true,
+      ),
+    );
+    tester.semantics.tap(find.semantics.byLabel('Close'));
+    await tester.pump(const Duration(milliseconds: 800));
+    await tester.pump(const Duration(milliseconds: 800));
+    expect(find.text('Log cleared'), findsNothing);
+    await _finish(tester);
+    semantics.dispose();
+  });
+
   testWidgets('a toast leaves by itself after its duration', (tester) async {
     await pumpDesign(
       tester,

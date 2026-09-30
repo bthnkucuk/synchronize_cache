@@ -1,6 +1,7 @@
 import 'dart:ui';
 
 import 'package:docs_example/design/design.dart';
+import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -46,7 +47,11 @@ enum LossTold {
 ///   the focus in that update gets its default: the first node, depth
 ///   first in traversal order, that is focusable or a leaf with a label —
 ///   a dialog's title (`SemanticRouteBase._setDefaultFocus`). A route
-///   without a route node (a sheet whose route builds none) gets nothing;
+///   without a route node (a sheet whose route builds none) gets nothing,
+///   and so does a node whose role the engine takes before `scopesRoute`
+///   ([isRoute]): a menu (`SemanticMenu`) focuses nothing by itself — the
+///   first model gave its heading the focus (QA round 6: a menu opened by
+///   a click left the browser's focus on the body);
 /// - when **the element with the focus goes** — its node left the tree, a
 ///   route covered it or closed — the page's body has the focus, and the
 ///   view may be told it lost it ([lossTold]): `ViewFocusEvent`, unfocused,
@@ -130,6 +135,46 @@ final class WebA11y {
       data.flagsCollection.isFocused == Tristate.isTrue &&
       data.flagsCollection.isEnabled != Tristate.isFalse;
 
+  /// Whether the engine makes [data]'s element a route — a route, a dialog,
+  /// an alert dialog (`SemanticRouteBase`), which gives a default focus
+  /// when it appears. The engine picks a node's role from its `role` first,
+  /// then from its flags in an order where `scopesRoute` comes late
+  /// (`SemanticsObject._getEngineSemanticsRole`): a menu, a button, a text
+  /// field that scopes a route is a menu, a button, a text field.
+  static bool isRoute(SemanticsNode node) {
+    final data = node.getSemanticsData();
+    switch (data.role) {
+      case SemanticsRole.dialog || SemanticsRole.alertDialog:
+        return true;
+      // The roles the engine does not implement fall back to the flags.
+      case SemanticsRole.none ||
+          SemanticsRole.dragHandle ||
+          SemanticsRole.spinButton ||
+          SemanticsRole.comboBox ||
+          SemanticsRole.tooltip ||
+          SemanticsRole.hotKey:
+        break;
+      default:
+        return false;
+    }
+    final flags = data.flagsCollection;
+    final tappable = data.hasAction(SemanticsAction.tap);
+    final heading =
+        data.headingLevel != 0 ||
+        (flags.isHeader && data.label.isNotEmpty && !node.hasChildren);
+    return flags.scopesRoute &&
+        !heading &&
+        !flags.isTextField &&
+        !data.hasAction(SemanticsAction.increase) &&
+        !data.hasAction(SemanticsAction.decrease) &&
+        !(flags.isImage && !tappable && !flags.isButton) &&
+        flags.isChecked == CheckedState.none &&
+        flags.isToggled == Tristate.none &&
+        !flags.isLink &&
+        !flags.isButton &&
+        !flags.hasImplicitScrolling;
+  }
+
   /// The nodes that are elements of the page: a node merged into its
   /// parent (a `MergeSemantics`, a button's label) is part of the parent's
   /// element, not one of its own.
@@ -200,6 +245,34 @@ final class WebA11y {
       follow();
     }
     _owner.performAction(node.id, SemanticsAction.tap);
+    await settle();
+  }
+
+  /// A screen reader's click on [finder]: VoiceOver and NVDA activate an
+  /// element with a DOM `click` — no press, so the browser's focus stays
+  /// where it was, and the engine sends the tap alone.
+  Future<void> domClick(Finder finder) async {
+    _owner.performAction(tester.getSemantics(finder).id, SemanticsAction.tap);
+    await settle();
+  }
+
+  /// A right-click on [finder]: the press focuses its element as a click's
+  /// does; the release is a secondary tap, which the engine sends on as
+  /// pointer events — no semantics action — to the framework's gesture
+  /// detectors (a menu's trigger).
+  Future<void> rightClick(Finder finder) async {
+    final node = tester.getSemantics(finder);
+    if (_clickFocuses(node.getSemanticsData())) {
+      domFocus = node.id;
+      _owner.performAction(node.id, SemanticsAction.focus);
+      await tester.pump(frame);
+      follow();
+    }
+    await tester.tapAt(
+      tester.getCenter(finder),
+      buttons: kSecondaryButton,
+      kind: PointerDeviceKind.mouse,
+    );
     await settle();
   }
 
@@ -303,7 +376,7 @@ final class WebA11y {
     // A route node that appeared, when no node asked: its default focus.
     int? byDefault;
     for (final node in nodes) {
-      if (!node.getSemanticsData().flagsCollection.scopesRoute) continue;
+      if (!isRoute(node)) continue;
       if (!_routes.add(node.id)) continue;
       if (asked != null || byDefault != null) continue;
       byDefault = _routeDefault(node);

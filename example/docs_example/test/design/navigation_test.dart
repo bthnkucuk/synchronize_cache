@@ -1,5 +1,7 @@
 import 'package:docs_example/design/design.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -129,6 +131,84 @@ void main() {
     );
     await tester.tap(find.text('Sync lab'));
     expect(tapped, [2, 3]);
+  });
+
+  // QA round 6, N42: inside the rail's "App" a nameless 22×22 button — the
+  // icon's gesture detector, whose secondary tap made a tap action that did
+  // nothing, a node of its own beside the destination's tap.
+  testWidgets('a destination with a menu is one node, on the rail and on the '
+      'bar: its name, its tap and the menu\'s long-press — no nameless '
+      'button inside it', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final sheets = <String>[];
+    final destinations = [
+      ..._destinations.take(2),
+      AppDestination(
+        label: 'App',
+        icon: const Icon(LucideIcons.appWindow),
+        selectedIcon: const Icon(LucideIcons.appWindow),
+        menu: AppDestinationMenu(
+          label: 'Devices',
+          entries: () => [AppMenuItem(label: 'Device A', onSelected: () {})],
+          onSheet: () => sheets.add('sheet'),
+        ),
+      ),
+    ];
+    for (final (size, onPhone) in [(desktop, false), (phone, true)]) {
+      await pumpDesign(
+        tester,
+        Scaffold(
+          body: onPhone
+              ? const SizedBox.expand()
+              : Row(
+                  children: [
+                    AppNavRail(
+                      destinations: destinations,
+                      selectedIndex: 0,
+                      onDestinationSelected: (_) {},
+                    ),
+                  ],
+                ),
+          bottomNavigationBar: onPhone
+              ? AppBottomBar(
+                  destinations: destinations,
+                  selectedIndex: 0,
+                  onDestinationSelected: (_) {},
+                )
+              : null,
+        ),
+        size: size,
+        scaffold: false,
+      );
+      final app = find.semantics.byPredicate(
+        (node) => node.label.startsWith('App'),
+      );
+      expect(app, findsOne, reason: onPhone ? 'the bar' : 'the rail');
+      expect(
+        app.evaluate().single,
+        isSemantics(hasTapAction: true, hasLongPressAction: true),
+      );
+      final nameless = find.semantics.byPredicate((node) {
+        final data = node.getSemanticsData();
+        return data.hasAction(SemanticsAction.tap) &&
+            data.label.isEmpty &&
+            data.tooltip.isEmpty;
+      });
+      expect(nameless, findsNothing, reason: onPhone ? 'the bar' : 'the rail');
+
+      // The long-press of a screen reader opens the menu — its sheet on a
+      // phone.
+      tester.semantics.longPress(app);
+      await tester.pumpAndSettle();
+      if (onPhone) {
+        expect(sheets, ['sheet']);
+      } else {
+        expect(find.byKey(AppMenu.surfaceKey), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+      }
+    }
+    semantics.dispose();
   });
 
   testWidgets('an index outside the destinations selects nothing', (

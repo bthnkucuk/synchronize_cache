@@ -248,30 +248,44 @@ class AppStatusChip extends StatelessWidget {
       label: text,
       dense: dense,
     );
-    Widget chip = onTap == null
-        ? sticker
-        : _Pressable(onTap: onTap!, child: sticker);
-    if (tooltip case final tooltip?) {
-      chip = AppTooltip(
-        message: tooltip,
-        excludeFromSemantics: true,
-        child: chip,
+    final onTap = this.onTap;
+    // One node of its own to a screen reader: the words and what they mean.
+    // As an annotation of the row, a tappable chip's button spanned the
+    // chips beside it and its activation did nothing (QA 2026-09-28 F7).
+    if (onTap == null) {
+      return Semantics(
+        container: true,
+        label: text,
+        tooltip: tooltip,
+        excludeSemantics: true,
+        child: _withTooltip(sticker),
       );
     }
-    // One node of its own to a screen reader: the words, what they mean,
-    // and — tappable — a button whose tap opens what the chip opens. As an
-    // annotation of the row, the button spanned the chips beside it and its
-    // activation did nothing (QA 2026-09-28 F7).
-    return Semantics(
-      container: true,
-      button: onTap != null,
-      label: text,
-      tooltip: tooltip,
-      onTap: onTap,
-      excludeSemantics: true,
-      child: chip,
+    // Tappable, it is a button: the ink well's tap, focus action and focus
+    // merge into its one node — an element the browser's focus follows onto
+    // the chip, and back to it when what it opened closes (QA round 6, N39:
+    // excluded with what the chip draws, they left a Tab stop of Flutter's
+    // that no element stood for). What it draws is not read twice.
+    return MergeSemantics(
+      child: Semantics(
+        button: true,
+        label: text,
+        tooltip: tooltip,
+        child: _withTooltip(_Pressable(onTap: onTap, child: sticker)),
+      ),
     );
   }
+
+  /// [chip] with its sentence on hover and long press — said on the chip's
+  /// node, not a second time by the tooltip.
+  Widget _withTooltip(Widget chip) => switch (tooltip) {
+    final tooltip? => AppTooltip(
+      message: tooltip,
+      excludeFromSemantics: true,
+      child: chip,
+    ),
+    null => chip,
+  };
 }
 
 class _StickerLabel extends StatelessWidget {
@@ -372,13 +386,16 @@ class _PressableState extends State<_Pressable> {
                 right: AppTokens.shadowSm,
                 bottom: AppTokens.shadowSm,
               ),
-              child: _StickerLabel(
-                tone: label.tone,
-                icon: label.icon,
-                label: label.label,
-                dense: label.dense,
-                depth: depth,
-                focused: _focused,
+              // The chip's node says the words ([AppStatusChip]).
+              child: ExcludeSemantics(
+                child: _StickerLabel(
+                  tone: label.tone,
+                  icon: label.icon,
+                  label: label.label,
+                  dense: label.dense,
+                  depth: depth,
+                  focused: _focused,
+                ),
               ),
             ),
           ),

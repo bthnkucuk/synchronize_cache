@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/components/highlighter.dart'
     deferred as highlighter;
+import 'package:docs_example/design/src/components/selection_area.dart';
 import 'package:docs_example/design/src/components/status.dart';
 import 'package:docs_example/design/src/components/tooltip.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
@@ -166,7 +167,7 @@ class _AppCodeBlockState extends State<AppCodeBlock> {
       softWrap: false,
     );
     if (SelectionContainer.maybeOf(context) == null) {
-      code = SelectionArea(child: code);
+      code = AppSelectionArea(child: code);
     }
 
     return Container(

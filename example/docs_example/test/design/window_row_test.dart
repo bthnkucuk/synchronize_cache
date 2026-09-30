@@ -349,6 +349,10 @@ void main() {
         isButton: true,
         isSelected: false,
         hasTapAction: true,
+        // Its ink well's focus too (QA round 6's tree check): a Tab stop of
+        // Flutter's is an element the browser's focus can be on.
+        isFocusable: true,
+        hasFocusAction: true,
       ),
     );
     expect(
@@ -360,6 +364,8 @@ void main() {
         isButton: true,
         isSelected: true,
         hasTapAction: true,
+        isFocusable: true,
+        hasFocusAction: true,
       ),
     );
     await tester.tap(find.text('Device B'));

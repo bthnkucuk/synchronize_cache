@@ -40,8 +40,11 @@ class AppDestinationMenu {
 
 /// A destination's icon or label that opens the destination's menu on a
 /// right-click or a long-press. Only the icon says so to a screen reader
-/// ([semantics]): the destination stays one node — its name, its place, a
-/// tap and a long-press.
+/// ([semantics]), with a long-press and nothing else: the destination stays
+/// one node — its name, its place, a tap and a long-press. The gesture
+/// detector says nothing: its secondary tap made a tap action that did
+/// nothing, beside the destination's own — a nameless button of its own
+/// inside "App" (QA round 6, N42).
 class _MenuTrigger extends StatelessWidget {
   const new({
     super.key,
@@ -57,10 +60,10 @@ class _MenuTrigger extends StatelessWidget {
   @override
   Widget build(BuildContext context) => GestureDetector(
     behavior: HitTestBehavior.translucent,
-    excludeFromSemantics: !semantics,
+    excludeFromSemantics: true,
     onSecondaryTapUp: (_) => onOpen(),
     onLongPress: onOpen,
-    child: child,
+    child: semantics ? Semantics(onLongPress: onOpen, child: child) : child,
   );
 }
 
@@ -83,7 +86,7 @@ mixin _DestinationMenus<W extends StatefulWidget> on State<W> {
     return context == null ? null : Focus.maybeOf(context);
   }
 
-  void openMenu(int index, {bool keyboard = false}) {
+  void openMenu(int index) {
     final focus = focusOf(index);
     final box = _triggers[index]?.currentContext?.findRenderObject();
     final at =
@@ -91,8 +94,11 @@ mixin _DestinationMenus<W extends StatefulWidget> on State<W> {
         (box is RenderBox && box.hasSize
             ? box.localToGlobal(Offset.zero) & box.size
             : null);
-    _open = index;
-    menu.open(at: at, focusFirst: keyboard, returnFocus: focus);
+    // Built again with the menu's name, in the frame the menu first shows:
+    // read when the rail was built, the name was the closed state's — none
+    // (QA round 6, N43).
+    setState(() => _open = index);
+    menu.open(at: at, returnFocus: focus);
   }
 
   /// The keyboard's menu key, or Shift+F10, on a destination with a menu.
@@ -101,7 +107,7 @@ mixin _DestinationMenus<W extends StatefulWidget> on State<W> {
     for (final (index, destination) in destinations.indexed) {
       if (destination.menu == null) continue;
       if (focusOf(index)?.hasPrimaryFocus ?? false) {
-        openMenu(index, keyboard: true);
+        openMenu(index);
         return KeyEventResult.handled;
       }
     }

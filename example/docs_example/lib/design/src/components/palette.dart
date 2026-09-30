@@ -106,38 +106,47 @@ class AppSearchTrigger extends StatelessWidget {
     final colors = AppColors.of(context);
     final theme = Theme.of(context);
     final shortcut = this.shortcut;
-    return Semantics(
-      button: true,
-      label: shortcut == null ? _name : '$_name, $shortcut',
-      excludeSemantics: true,
-      child: AppTooltip(
-        message: shortcut == null ? _name : '$_name ($shortcut)',
-        child: AppMastheadFrame(
-          width: width,
-          onTap: onPressed,
-          child: Row(
-            children: [
-              Icon(
-                LucideIcons.search,
-                size: AppTokens.iconSm,
-                color: colors.inkMuted,
-              ),
-              const SizedBox(width: AppTokens.spaceSm),
-              Expanded(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: .ellipsis,
-                  style: theme.textTheme.bodyMedium?.copyWith(
+    // One node, a button with its name — and the frame's tap and focus
+    // merged into it: an element the browser's focus follows onto it (QA
+    // round 6's tree check: excluded with what it draws, they left a Tab
+    // stop of Flutter's on every desktop page that no element stood for).
+    // What it draws is not read.
+    return MergeSemantics(
+      child: Semantics(
+        button: true,
+        label: shortcut == null ? _name : '$_name, $shortcut',
+        child: AppTooltip(
+          message: shortcut == null ? _name : '$_name ($shortcut)',
+          excludeFromSemantics: true,
+          child: AppMastheadFrame(
+            width: width,
+            onTap: onPressed,
+            child: ExcludeSemantics(
+              child: Row(
+                children: [
+                  Icon(
+                    LucideIcons.search,
+                    size: AppTokens.iconSm,
                     color: colors.inkMuted,
                   ),
-                ),
+                  const SizedBox(width: AppTokens.spaceSm),
+                  Expanded(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: .ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: colors.inkMuted,
+                      ),
+                    ),
+                  ),
+                  if (shortcut != null) ...[
+                    const SizedBox(width: AppTokens.spaceSm),
+                    AppKeyHint(shortcut),
+                  ],
+                ],
               ),
-              if (shortcut != null) ...[
-                const SizedBox(width: AppTokens.spaceSm),
-                AppKeyHint(shortcut),
-              ],
-            ],
+            ),
           ),
         ),
       ),

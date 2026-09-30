@@ -113,6 +113,36 @@ void main() {
     expect(pressed, 1);
   });
 
+  // QA round 6's tree check (A11Y-3): the trigger's node, `excludeSemantics`
+  // over its frame, had neither the frame's tap nor its focus — a Tab stop
+  // of Flutter's on every desktop page that no element stood for.
+  testWidgets('the trigger is one node the browser\'s focus can be on: a '
+      'button with its name, its tap and its focus', (tester) async {
+    final semantics = tester.ensureSemantics();
+    var pressed = 0;
+    await pumpDesign(
+      tester,
+      Center(
+        child: AppSearchTrigger(onPressed: () => pressed++, shortcut: '⌘K'),
+      ),
+      size: desktop,
+    );
+    final trigger = find.bySemanticsLabel('Search the docs, ⌘K');
+    expect(
+      tester.getSemantics(trigger),
+      matchesSemantics(
+        label: 'Search the docs, ⌘K',
+        isButton: true,
+        hasTapAction: true,
+        hasFocusAction: true,
+        isFocusable: true,
+      ),
+    );
+    tester.semantics.tap(find.semantics.byLabel('Search the docs, ⌘K'));
+    expect(pressed, 1);
+    semantics.dispose();
+  });
+
   testWidgets('a compact trigger is the search icon, with its tooltip', (
     tester,
   ) async {

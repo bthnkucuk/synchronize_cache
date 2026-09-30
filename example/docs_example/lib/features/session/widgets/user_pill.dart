@@ -14,7 +14,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 /// out", "Forget …" ([UserSheetRoute.menu]) — and on a phone the same
 /// entries as the user sheet, a route ([UserSheetRoute], `/app/user`).
 ///
-/// A tap opens it; so do Enter and Space — then on its first item — ↓, a
+/// A tap opens it, on its first item; so do Enter and Space, ↓, a
 /// right-click and a long-press. ↑/↓ move, Enter picks, Esc closes, and the
 /// focus is back on the pill once it has closed. The menu itself has no
 /// URL: what its rows open — the sheet that asks for any name, the dialog

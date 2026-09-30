@@ -1,11 +1,16 @@
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/sync/cubit/sync_log.dart';
+import 'package:docs_example/features/sync/cubit/sync_service.dart';
+import 'package:docs_example/features/sync_log/model/sync_run.dart';
 import 'package:docs_example/features/sync_log/views/sync_log_view.dart';
 import 'package:docs_example/features/sync_log/widgets/sync_log_row.dart';
 import 'package:docs_example/features/sync_log/widgets/sync_run_row.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
+    show FullResyncReason, SyncTrigger;
 
+import '../../design/harness.dart' show desktop, pumpDesign;
 import '../../helpers/demo_window.dart';
 import '../../helpers/docs_bundle.dart';
 import '../../helpers/test_app.dart';
@@ -138,6 +143,39 @@ void main() {
 
     await TestApp.letToastsGo(tester);
     await app.close(tester);
+  });
+
+  // QA round 6, N45: every run's row read its kind twice — "Full resync
+  // Full resync 0 sent · 0 received · 11 read again · …": its icon carried
+  // the title as a label, beside the title.
+  testWidgets("a run's row reads its kind once", (tester) async {
+    final semantics = tester.ensureSemantics();
+    final started = DateTime.utc(2026, 9, 30, 2, 23, 31);
+    await pumpDesign(
+      tester,
+      SyncRunRow(
+        run: SyncRun(
+          id: 'run',
+          trigger: SyncTrigger.manual,
+          kinds: const {'todos'},
+          push: true,
+          pull: true,
+          fullResync: FullResyncReason.manual,
+          startedAt: started,
+          endedAt: started.add(const Duration(milliseconds: 40)),
+          device: 'A',
+        ),
+        onTap: () {},
+      ),
+      size: desktop,
+    );
+    final label = tester.getSemantics(find.byType(SyncRunRow)).label;
+    expect(
+      SyncService.fullResyncRun.allMatches(label),
+      hasLength(1),
+      reason: label,
+    );
+    semantics.dispose();
   });
 
   testWidgets('a phone at 320 wide shows the runs and the lines without an '
