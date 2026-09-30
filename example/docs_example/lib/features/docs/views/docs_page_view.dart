@@ -469,7 +469,7 @@ class _DocArticleState extends State<DocArticle> {
     );
     return NotificationListener<ScrollNotification>(
       onNotification: _scrolled,
-      child: SelectionArea(child: text),
+      child: AppSelectionArea(child: text),
     );
   }
 }

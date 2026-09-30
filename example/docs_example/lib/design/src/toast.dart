@@ -312,18 +312,22 @@ class AppToastCard extends StatelessWidget {
                   ),
                 ),
               ),
-              Semantics(
-                button: true,
-                label: MaterialLocalizations.of(context).closeButtonLabel,
-                excludeSemantics: true,
-                child: InkWell(
-                  onTap: onClose,
-                  customBorder: const RoundedRectangleBorder(
-                    borderRadius: .all(Radius.circular(AppTokens.radiusSm)),
-                  ),
-                  child: SizedBox.square(
-                    dimension: _close,
-                    child: Icon(LucideIcons.x, size: 18, color: ink),
+              // One node, a button called Close — with the ink well's tap and
+              // focus merged into it (QA round 6's tree check: excluded, they
+              // left a screen reader's activation doing nothing).
+              MergeSemantics(
+                child: Semantics(
+                  button: true,
+                  label: MaterialLocalizations.of(context).closeButtonLabel,
+                  child: InkWell(
+                    onTap: onClose,
+                    customBorder: const RoundedRectangleBorder(
+                      borderRadius: .all(Radius.circular(AppTokens.radiusSm)),
+                    ),
+                    child: SizedBox.square(
+                      dimension: _close,
+                      child: Icon(LucideIcons.x, size: 18, color: ink),
+                    ),
                   ),
                 ),
               ),

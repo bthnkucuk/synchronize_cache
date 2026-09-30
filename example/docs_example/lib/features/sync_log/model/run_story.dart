@@ -516,12 +516,17 @@ OperationStory _pullStory(SyncRunOperation op, SyncRun run) {
       mood: StoryMood.quiet,
       from: who,
       sentences: [
-        from == self
-            ? 'This is this device\'s own change coming back from the server: '
-                  'nothing it shows changed.'
-            : 'A newer version arrived, and nothing this device shows '
-                  'changed — a change that was undone, or only the version '
-                  'moved.',
+        if (from == self)
+          'This is this device\'s own change coming back from the server: '
+              'nothing it shows changed.'
+        // The version too: a full resync reads the rows nobody touched
+        // again (QA round 6, N41 — every one said a newer version arrived).
+        else if (sameVersion(pulled, before))
+          'Read again as it was: the server has not changed it since this '
+              'device last had it.'
+        else
+          'A newer version arrived, and nothing this device shows changed — '
+              'a change that was undone, or only the version moved.',
         ?queued,
       ],
     );

@@ -1,14 +1,17 @@
 import 'dart:io';
 
+import 'package:docs_example/database/tables/todos.drift.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/design/src/components/masthead_action.dart'
     show AppMastheadFrame;
 import 'package:docs_example/features/session/widgets/user_pill.dart';
 import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
+import 'package:docs_example/features/todos/model/todo.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../features/tables/tables_view_test.dart' show press, sendReadings;
 import '../helpers/docs_bundle.dart';
@@ -150,6 +153,197 @@ void main() {
             '${web.trace.where((line) => !line.startsWith('dom=')).join('\n')}',
       );
 
+      await app.close(tester);
+      web.dispose();
+    });
+  }
+
+  // N40 (P3) and N43 (P4), UI-8: a menu opened by a click, a right-click or
+  // a screen reader's activation (a DOM click: the tap alone, no press)
+  // took the browser's focus off its trigger for good — the page's elements
+  // move as the menu comes (`OverlayPortal`), the trigger's is blurred, and
+  // a menu that left Flutter's focus on the trigger changed nothing the
+  // engine would focus again: `BODY` while it was open, `BODY` or
+  // `FLUTTER-VIEW` after Esc. And the rail's devices menu had no name.
+  Finder inRail(String text) =>
+      find.descendant(of: find.byType(AppNavRail), matching: find.text(text));
+  final menus = [
+    (
+      'the user pill',
+      // The pill's node, and a widget of its chip: the chip's focus is the
+      // pill's.
+      find.descendant(
+        of: find.byType(UserPill),
+        matching: find.byType(ActionChip),
+      ),
+      find.descendant(of: find.byType(UserPill), matching: find.text('alice')),
+      'Users on Device A',
+      ['a click', 'a right-click', 'a DOM click'],
+    ),
+    (
+      'the tab strip\'s "+"',
+      find.byTooltip('New…'),
+      find.descendant(
+        of: find.byTooltip('New…'),
+        matching: find.byIcon(LucideIcons.plus),
+      ),
+      'New',
+      ['a click', 'a right-click', 'a DOM click'],
+    ),
+    (
+      'the rail\'s "App"',
+      inRail('App'),
+      inRail('App'),
+      'Devices',
+      ['a right-click', 'Shift+F10'],
+    ),
+  ];
+  for (final (name, trigger, inside, label, ways) in menus) {
+    for (final way in ways) {
+      testWidgets('N40: $name\'s menu opened by $way has the browser\'s focus '
+          'while it is open, and gives it back to $name after Esc; N43: the '
+          'menu is called "$label" (told at once, a turn later, never)', (
+        tester,
+      ) async {
+        final web = WebA11y(tester);
+        final app = TestApp(bundle: bundle, signedIn: 'alice');
+        await app.pump(tester, location: '/app/todos');
+        await frames(web, 10);
+        final problems = <String>[];
+        for (final told in LossTold.values) {
+          web.lossTold = told;
+          switch (way) {
+            case 'a click':
+              await web.click(trigger);
+            case 'a right-click':
+              await web.rightClick(trigger);
+            case 'a DOM click':
+              await web.domClick(trigger);
+            case 'Shift+F10':
+              Focus.of(tester.element(inside)).requestFocus();
+              await frames(web, 4);
+              await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+              await tester.sendKeyEvent(LogicalKeyboardKey.f10);
+              await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+          }
+          await frames(web);
+          final menu = find.semantics.byPredicate(
+            (node) => node.getSemanticsData().role == SemanticsRole.menu,
+          );
+          if (menu.evaluate().length != 1) {
+            problems.add('${told.name}: no menu opened');
+            break;
+          }
+          final menuNode = menu.evaluate().single;
+          if (menuNode.label != label) {
+            problems.add(
+              '${told.name}: the menu is called "${menuNode.label}"',
+            );
+          }
+          if (!web.domFocusIn(menuNode.id)) {
+            problems.add(
+              '${told.name}: while it is open, the browser\'s focus is on '
+              '${web.domFocusLabel ?? web.domFocus ?? 'the body'}',
+            );
+          }
+
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await frames(web, 60);
+          if (find.byKey(AppMenu.surfaceKey).evaluate().isNotEmpty) {
+            problems.add('${told.name}: Esc did not close it');
+            break;
+          }
+          final back = Focus.of(tester.element(inside));
+          if (!back.hasPrimaryFocus) {
+            problems.add(
+              '${told.name}: after Esc, Flutter\'s focus is on '
+              '${FocusManager.instance.primaryFocus}',
+            );
+          }
+          if (web.domFocus != web.nodeOf(trigger)) {
+            problems.add(
+              '${told.name}: after Esc, the browser\'s focus is on '
+              '${web.domFocusLabel ?? web.domFocus ?? 'the body'}',
+            );
+          }
+        }
+        expect(problems, isEmpty, reason: problems.join('\n'));
+
+        await app.close(tester);
+        web.dispose();
+      });
+    }
+  }
+
+  // N39 (P3): the sync chip of every todo and note row was a Tab stop the
+  // browser's focus could not follow — Flutter's ring on "Synced", the
+  // browser's focus left on the row's checkbox — and after the item's story,
+  // which the chip opens, the page had no element to give the focus back
+  // to (`FLUTTER-VIEW`): the chip's node, `excludeSemantics` over its ink
+  // well, carried none of its focus. N35's pattern (A11Y-3).
+  for (final told in LossTold.values) {
+    testWidgets('N39: Tab onto a row\'s sync chip moves the browser\'s focus '
+        'there; Enter opens the item\'s story, and Esc gives the focus back '
+        'to the chip (${told.name})', (tester) async {
+      final web = WebA11y(tester)..lossTold = told;
+      final app = TestApp(bundle: bundle, signedIn: 'alice');
+      await app.pump(
+        tester,
+        location: '/app/todos',
+        seed: (session) => session.db
+            .into(session.db.todos)
+            .insert(
+              Todo(
+                id: 'chip-todo',
+                userId: 'alice',
+                title: 'alpha',
+                updatedAt: DateTime.utc(2026, 9, 29, 10),
+              ).toInsertable(),
+            ),
+      );
+      await frames(web, 10);
+      for (var i = 0; i < 40 && !focusIn<AppStatusChip>(); i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await frames(web, 2);
+      }
+      expect(focusIn<AppStatusChip>(), isTrue, reason: 'Tab reached the chip');
+      await frames(web, 4);
+      final chip = find.byType(AppStatusChip);
+      expect(
+        web.domFocus,
+        web.nodeOf(chip),
+        reason:
+            'QA: the browser\'s focus stayed on '
+            '${web.domFocusLabel ?? 'the body'}',
+      );
+      expect(
+        tester.getSemantics(chip),
+        isSemantics(
+          isButton: true,
+          hasTapAction: true,
+          hasFocusAction: true,
+          isFocusable: true,
+          isFocused: true,
+        ),
+      );
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await frames(web);
+      expect(app.location.path, '/app/todos/chip-todo/sync');
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await frames(web, 60);
+      expect(app.location.path, '/app/todos');
+      expect(focusIn<AppStatusChip>(), isTrue, reason: 'Flutter\'s focus');
+      expect(
+        web.domFocus,
+        web.nodeOf(chip),
+        reason:
+            'back on the chip, not ${web.domFocusLabel ?? 'the body'}\n'
+            '${web.trace.where((line) => !line.startsWith('dom=')).join('\n')}',
+      );
+
+      await TestApp.letToastsGo(tester);
       await app.close(tester);
       web.dispose();
     });

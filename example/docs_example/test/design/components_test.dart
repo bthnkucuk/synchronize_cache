@@ -514,6 +514,53 @@ void main() {
       );
     });
 
+    // QA round 6, N39: the chip's node, `excludeSemantics` over its ink
+    // well, had its words and its tap and none of its focus — a Tab stop of
+    // Flutter's that no element of the page stood for.
+    testWidgets('a tappable status chip is one node the browser\'s focus can '
+        'be on: a button with its words, its sentence, its tap and its '
+        'focus; one that does nothing is its words', (tester) async {
+      final semantics = tester.ensureSemantics();
+      await pumpDesign(
+        tester,
+        const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AppStatusChip(
+              kind: AppStatusKind.synced,
+              tooltip: 'The same version here and on the server.',
+              onTap: _noop,
+            ),
+            AppStatusChip(kind: AppStatusKind.queued, label: 'Only here'),
+          ],
+        ),
+        scroll: true,
+      );
+      final tappable = find.byType(AppStatusChip).first;
+      expect(
+        tester.getSemantics(tappable),
+        matchesSemantics(
+          label: 'Synced',
+          tooltip: 'The same version here and on the server.',
+          isButton: true,
+          hasTapAction: true,
+          hasFocusAction: true,
+          isFocusable: true,
+        ),
+      );
+      Focus.of(tester.element(find.text('Synced'))).requestFocus();
+      await tester.pump();
+      expect(
+        tester.getSemantics(tappable),
+        isSemantics(label: 'Synced', isFocused: true),
+      );
+      expect(
+        tester.getSemantics(find.byType(AppStatusChip).last),
+        matchesSemantics(label: 'Only here'),
+      );
+      semantics.dispose();
+    });
+
     testWidgets('a result row says its verdict to a screen reader', (
       tester,
     ) async {

@@ -627,88 +627,99 @@ class _SwitcherDeviceState extends State<_SwitcherDevice> {
         ? 'on screen'
         : 'out of sight';
     final attention = widget.item.attention;
-    return Semantics(
-      container: true,
-      button: true,
-      selected: selected,
-      label: [widget.item.label, where, ?attention?.toLowerCase()].join(', '),
-      onTap: widget.onTap,
-      excludeSemantics: true,
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          onTap: widget.onTap,
-          onHover: (value) => setState(() => _hovered = value),
-          onFocusChange: (value) => setState(() => _focused = value),
-          onHighlightChanged: (value) => setState(() => _pressed = value),
-          overlayColor: const WidgetStatePropertyAll(Colors.transparent),
-          customBorder: const RoundedRectangleBorder(
-            borderRadius: BorderRadius.all(Radius.circular(AppTokens.radiusSm)),
-          ),
-          child: SizedBox(
-            height: AppTokens.minTarget,
-            child: Center(
-              widthFactor: 1,
-              child: Transform.translate(
-                offset: pressed
-                    ? const Offset(AppTokens.shadowSm, AppTokens.shadowSm)
-                    : Offset.zero,
-                child: Container(
-                  height: AppTokens.mastheadActionHeight - AppTokens.spaceXs,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: AppTokens.spaceSmPlus,
-                  ),
-                  decoration: AppDecorations.raised(
-                    colors,
-                    fill: fill,
-                    outline: ink,
-                    radius: AppTokens.radiusSm,
-                    depth: pressed ? 0 : AppTokens.shadowSm,
-                  ),
-                  foregroundDecoration: AppDecorations.focusRing(
-                    colors,
-                    focused: _focused,
-                    radius: const BorderRadius.all(
-                      Radius.circular(AppTokens.radiusSm),
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        widget.item.icon,
-                        size: AppTokens.iconSm,
-                        color: ink,
+    // One node, a button: its words, and the ink well's tap and focus merged
+    // into it — an element the browser's focus follows onto the device (QA
+    // round 6's tree check: excluded with what it draws, the focus left a
+    // Tab stop of Flutter's no element stood for). What it draws is not
+    // read.
+    return MergeSemantics(
+      child: Semantics(
+        button: true,
+        selected: selected,
+        label: [widget.item.label, where, ?attention?.toLowerCase()].join(', '),
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: widget.onTap,
+            onHover: (value) => setState(() => _hovered = value),
+            onFocusChange: (value) => setState(() => _focused = value),
+            onHighlightChanged: (value) => setState(() => _pressed = value),
+            overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+            customBorder: const RoundedRectangleBorder(
+              borderRadius: BorderRadius.all(
+                Radius.circular(AppTokens.radiusSm),
+              ),
+            ),
+            child: ExcludeSemantics(
+              child: SizedBox(
+                height: AppTokens.minTarget,
+                child: Center(
+                  widthFactor: 1,
+                  child: Transform.translate(
+                    offset: pressed
+                        ? const Offset(AppTokens.shadowSm, AppTokens.shadowSm)
+                        : Offset.zero,
+                    child: Container(
+                      height:
+                          AppTokens.mastheadActionHeight - AppTokens.spaceXs,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppTokens.spaceSmPlus,
                       ),
-                      const SizedBox(width: AppTokens.spaceXs),
-                      Text(
-                        widget.item.label,
-                        maxLines: 1,
-                        softWrap: false,
-                        style: AppTypography.of(context).chip
-                            .copyWith(color: ink),
+                      decoration: AppDecorations.raised(
+                        colors,
+                        fill: fill,
+                        outline: ink,
+                        radius: AppTokens.radiusSm,
+                        depth: pressed ? 0 : AppTokens.shadowSm,
                       ),
-                      if (attention != null) ...[
-                        const SizedBox(width: AppTokens.spaceXs),
-                        AppTooltip(
-                          message: attention,
-                          excludeFromSemantics: true,
-                          child: Container(
-                            key: const ValueKey<String>('app-window-attention'),
-                            padding: const EdgeInsets.all(2),
-                            decoration: AppDecorations.sticker(
-                              colors,
-                              AppTone.conflict,
-                            ),
-                            child: Icon(
-                              LucideIcons.gitMerge,
-                              size: 12,
-                              color: colors.stickerInk,
-                            ),
-                          ),
+                      foregroundDecoration: AppDecorations.focusRing(
+                        colors,
+                        focused: _focused,
+                        radius: const BorderRadius.all(
+                          Radius.circular(AppTokens.radiusSm),
                         ),
-                      ],
-                    ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            widget.item.icon,
+                            size: AppTokens.iconSm,
+                            color: ink,
+                          ),
+                          const SizedBox(width: AppTokens.spaceXs),
+                          Text(
+                            widget.item.label,
+                            maxLines: 1,
+                            softWrap: false,
+                            style: AppTypography.of(context).chip
+                                .copyWith(color: ink),
+                          ),
+                          if (attention != null) ...[
+                            const SizedBox(width: AppTokens.spaceXs),
+                            AppTooltip(
+                              message: attention,
+                              excludeFromSemantics: true,
+                              child: Container(
+                                key: const ValueKey<String>(
+                                  'app-window-attention',
+                                ),
+                                padding: const EdgeInsets.all(2),
+                                decoration: AppDecorations.sticker(
+                                  colors,
+                                  AppTone.conflict,
+                                ),
+                                child: Icon(
+                                  LucideIcons.gitMerge,
+                                  size: 12,
+                                  color: colors.stickerInk,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),

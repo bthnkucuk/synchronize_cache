@@ -73,13 +73,12 @@ class AppMenuController {
   /// Whether the anchored menu is open.
   bool get isOpen => _state?._menu.isOpen ?? false;
 
-  /// Opens the menu — anchored on a wide screen, its sheet on a phone
-  /// ([AppMenu.showsSheet]). [at] is the global rectangle it opens next to,
-  /// when that is not the menu's child: a rail's item. [focusFirst] puts
-  /// the keyboard on its first item, for a keyboard that opened it;
-  /// closing it gives the focus back to [returnFocus], or to what had it.
-  void open({Rect? at, bool focusFirst = false, FocusNode? returnFocus}) =>
-      _state?._open(at: at, focusFirst: focusFirst, returnFocus: returnFocus);
+  /// Opens the menu — anchored on a wide screen, on its first item, or its
+  /// sheet on a phone ([AppMenu.showsSheet]). [at] is the global rectangle
+  /// it opens next to, when that is not the menu's child: a rail's item.
+  /// Closing it gives the focus back to [returnFocus], or to what had it.
+  void open({Rect? at, FocusNode? returnFocus}) =>
+      _state?._open(at: at, returnFocus: returnFocus);
 
   /// Closes the anchored menu.
   void close() => _state?._menu.close();
@@ -97,10 +96,12 @@ class AppMenuController {
 ///
 /// The menu is a sheet with the ink outline and the deep hard shadow; its
 /// items are dense rows — icon, label, a check or a hint — the wash under
-/// the pointer, the focus ring under the keyboard. ↑ and ↓ move, Home and
+/// the pointer, the focus ring under the keyboard. It opens on its first
+/// item however it opens — a key, a click, a right-click, a screen reader's
+/// activation — as the WAI-ARIA menu button does. ↑ and ↓ move, Home and
 /// End jump, Enter or Space picks, Esc and a tap outside close; closing
-/// gives the focus back. A screen reader hears a menu of menu items
-/// (base_menu: the WAI-ARIA menu pattern).
+/// gives the focus back to the trigger. A screen reader hears a menu of
+/// menu items (base_menu: the WAI-ARIA menu pattern).
 class AppMenu extends StatefulWidget {
   const new({
     super.key,
@@ -124,9 +125,9 @@ class AppMenu extends StatefulWidget {
   final Widget? child;
 
   /// Builds a trigger that opens the menu on a tap — the tab strip's "+",
-  /// the user pill — with the way to open it (a second tap closes it).
-  /// Opened from the keyboard (Enter or Space on it), the menu gives its
-  /// first item the focus; ↓ on it opens it so too.
+  /// the user pill — with the way to open it (a second tap closes it); ↓
+  /// on it opens it too. Closed, the menu gives the focus back to the
+  /// trigger's own focus node, however it was pressed.
   final Widget Function(BuildContext context, VoidCallback toggle)? builder;
 
   /// Opens the same entries as a sheet route, on a phone. Without it the
@@ -172,6 +173,14 @@ class _AppMenuState extends State<AppMenu> {
     canRequestFocus: false,
     skipTraversal: true,
   );
+
+  /// Around the trigger [AppMenu.builder] builds, never focused itself:
+  /// where the trigger's own focus node is found ([_builtTrigger]).
+  final _triggerScope = FocusNode(
+    debugLabel: 'AppMenu trigger',
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
   late AppMenuController _controller;
   BuildContext? _anchorContext;
   FocusNode? _returnFocus;
@@ -186,7 +195,7 @@ class _AppMenuState extends State<AppMenu> {
   /// Whether this opening kept the focus the menu took ([_surfaceFocused]).
   var _kept = false;
 
-  /// The menu took the keyboard's focus — its first item, a key's opening:
+  /// The menu took the keyboard's focus — its first item, as it opened:
   /// it keeps it through what a browser says next. The page's elements move
   /// as the menu comes, the trigger's with them; a browser that tells of it
   /// a turn later took the focus from the item, and no key reached the
@@ -214,6 +223,7 @@ class _AppMenuState extends State<AppMenu> {
     _surfaceFocus
       ..removeListener(_surfaceFocused)
       ..dispose();
+    _triggerScope.dispose();
     super.dispose();
   }
 
@@ -234,7 +244,7 @@ class _AppMenuState extends State<AppMenu> {
     return true;
   }
 
-  void _open({Rect? at, bool focusFirst = false, FocusNode? returnFocus}) {
+  void _open({Rect? at, FocusNode? returnFocus}) {
     if (!mounted) return;
     if (widget.onSheet case final onSheet? when AppMenu.showsSheet(context)) {
       onSheet();
@@ -253,34 +263,40 @@ class _AppMenuState extends State<AppMenu> {
           _offset;
     }
     _menu.open(position: position);
-    if (focusFirst) {
-      SchedulerBinding.instance.addPostFrameCallback((_) {
-        final anchorContext = _anchorContext;
-        if (!mounted || !_menu.isOpen || anchorContext == null) return;
-        Actions.maybeInvoke(anchorContext, const EnterMenuIntent.focusFirst());
-      });
-    }
+    // On its first item, however it opened. With the accessibility tree on,
+    // the page's elements move as the menu comes (Flutter's menus show
+    // through an `OverlayPortal`): the trigger's element is blurred, and a
+    // menu that left the focus on the trigger changed nothing the engine
+    // would focus again — the browser's focus was the body while the menu
+    // was open, and after Esc (QA round 6, N40: a click, a right-click, a
+    // screen reader's activation). Taken into the menu, the focus is on an
+    // element the engine focuses, and the way back is a key's.
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      final anchorContext = _anchorContext;
+      if (!mounted || !_menu.isOpen || anchorContext == null) return;
+      Actions.maybeInvoke(anchorContext, const EnterMenuIntent.focusFirst());
+    });
   }
 
-  /// A tap on the trigger [AppMenu.builder] built: opens the menu — on its
-  /// first item when a key pressed it — or closes it.
+  /// A tap on the trigger [AppMenu.builder] built: opens the menu or closes
+  /// it. Closed, it gives the focus back to the trigger — also after a
+  /// screen reader's activation, which leaves the focus where it was.
   void _toggle() {
     if (_menu.isOpen) {
       _menu.close();
       return;
     }
-    final pressed = HardwareKeyboard.instance.logicalKeysPressed;
-    _open(
-      focusFirst: _activationKeys.any(pressed.contains),
-      returnFocus: FocusManager.instance.primaryFocus,
-    );
+    _open(returnFocus: _builtTrigger ?? FocusManager.instance.primaryFocus);
   }
 
-  static final _activationKeys = [
-    LogicalKeyboardKey.enter,
-    LogicalKeyboardKey.numpadEnter,
-    LogicalKeyboardKey.space,
-  ];
+  /// The trigger's own focus node: the first one under [_triggerScope] that
+  /// the keyboard reaches.
+  FocusNode? get _builtTrigger {
+    for (final node in _triggerScope.descendants) {
+      if (node.canRequestFocus && !node.skipTraversal) return node;
+    }
+    return null;
+  }
 
   /// The menu closed: the focus goes back where it was when it opened —
   /// when it was in the menu, or nowhere; a click on something else keeps
@@ -336,20 +352,25 @@ class _AppMenuState extends State<AppMenu> {
           if (!AppMenu.isMenuKey(event)) return KeyEventResult.ignored;
           _open(
             at: FocusManager.instance.primaryFocus?.rect,
-            focusFirst: true,
             returnFocus: FocusManager.instance.primaryFocus,
           );
           return KeyEventResult.handled;
         },
         child: GestureDetector(
           behavior: HitTestBehavior.translucent,
-          // A trigger the menu builds opens it on a tap, and says so
-          // itself: a long-press action beside its tap would only make a
-          // screen reader's node of it a node of its row.
-          excludeFromSemantics: widget.builder != null,
-          onSecondaryTapUp: (_) => _open(),
-          onLongPress: () => _open(),
-          child: content,
+          // Its secondary tap would be a tap action that does nothing: a
+          // nameless button around the child (QA round 6, N42's).
+          excludeFromSemantics: true,
+          // A trigger the menu builds gets the focus back as after a tap.
+          onSecondaryTapUp: (_) => _open(returnFocus: _builtTrigger),
+          onLongPress: () => _open(returnFocus: _builtTrigger),
+          // A child's menu is its long-press, on the child's own node. A
+          // trigger the menu builds opens it on a tap, and says so itself:
+          // a long-press action beside its tap would only make a screen
+          // reader's node of it a node of its row.
+          child: widget.builder != null
+              ? content
+              : Semantics(onLongPress: _open, child: content),
         ),
       );
     }
@@ -378,7 +399,13 @@ class _AppMenuState extends State<AppMenu> {
       builder: (anchorContext, _, child) => trigger(anchorContext, child),
       child:
           widget.child ??
-          Builder(builder: (context) => widget.builder!(context, _toggle)),
+          Focus(
+            focusNode: _triggerScope,
+            includeSemantics: false,
+            child: Builder(
+              builder: (context) => widget.builder!(context, _toggle),
+            ),
+          ),
     );
   }
 }

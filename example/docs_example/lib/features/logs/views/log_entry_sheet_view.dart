@@ -121,7 +121,7 @@ class _Entry extends StatelessWidget {
     return AppSheetLayout(
       title: '${entry.level.toUpperCase()} · ${entry.type}',
       subtitle: '${logTime(entry.time)} · ${entry.id}',
-      body: SelectionArea(
+      body: AppSelectionArea(
         child: Column(
           crossAxisAlignment: .stretch,
           children: [

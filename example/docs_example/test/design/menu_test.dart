@@ -1,6 +1,7 @@
 import 'package:docs_example/design/design.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -81,6 +82,52 @@ void main() {
     expect(picked, ['B']);
     expect(_surface, findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  // QA round 6's tree check (N42's other half): the trigger's gesture
+  // detector made a nameless button around the menu's child — its
+  // secondary tap a tap action that did nothing.
+  testWidgets('a child with a menu stays one node: its name, its tap and the '
+      'menu\'s long-press — no nameless button around it', (tester) async {
+    final semantics = tester.ensureSemantics();
+    var tapped = 0;
+    await pumpDesign(
+      tester,
+      Center(
+        child: AppMenu(
+          semanticLabel: 'Devices',
+          entries: () => [AppMenuItem(label: 'Device A', onSelected: () {})],
+          child: AppCard(
+            onTap: () => tapped++,
+            semanticLabel: 'The card',
+            child: const Text('Its words'),
+          ),
+        ),
+      ),
+      size: desktop,
+    );
+    final card = find.semantics.byPredicate(
+      (node) => node.label.startsWith('The card'),
+    );
+    expect(card, findsOne);
+    expect(
+      card.evaluate().single,
+      isSemantics(isButton: true, hasTapAction: true, hasLongPressAction: true),
+    );
+    expect(
+      find.semantics.byPredicate((node) {
+        final data = node.getSemanticsData();
+        return data.hasAction(SemanticsAction.tap) && data.label.isEmpty;
+      }),
+      findsNothing,
+    );
+
+    tester.semantics.tap(card);
+    expect(tapped, 1, reason: 'the card\'s own tap');
+    tester.semantics.longPress(card);
+    await tester.pumpAndSettle();
+    expect(_surface, findsOneWidget);
+    semantics.dispose();
   });
 
   testWidgets('the keyboard: the menu key opens it on its first item, ↓ '
@@ -289,5 +336,27 @@ void main() {
     await tester.pumpAndSettle();
     expect(picked, ['todo']);
     expect(_surface, findsNothing);
+
+    // A right-click opens it too, on its first item, the focus nowhere
+    // before; closed, it gives the focus to the trigger, as after a tap —
+    // not back to nowhere.
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump();
+    await tester.tap(find.byTooltip('New…'), buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    expect(_surface, findsOneWidget);
+    expect(
+      Focus.of(tester.element(find.text('New todo'))).hasPrimaryFocus,
+      isTrue,
+      reason: 'the first item',
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(_surface, findsNothing);
+    expect(
+      Focus.of(tester.element(find.byIcon(LucideIcons.plus))).hasPrimaryFocus,
+      isTrue,
+      reason: 'the focus on ${FocusManager.instance.primaryFocus}',
+    );
   });
 }

@@ -563,17 +563,19 @@ its items open — a sheet, a dialog — are routes.
   the keyboard. The entries are built when the menu opens: they say what is
   true then.
 - **Keyboard** (the WAI-ARIA menu pattern, from `base_menu`, which draws
-  nothing itself): opened by the keyboard, the first item has the focus;
-  ↑/↓ move, Home/End jump, Enter or Space picks, Esc and Tab close; closing
-  gives the focus back to what had it — the trigger. Esc closes an open menu
-  wherever the focus is, also one a pointer opened. A screen reader hears a
-  menu of menu items, and the trigger's long-press action.
+  nothing itself): **however it opens** — a key, a click, a right-click, a
+  screen reader's activation — the first item has the focus (the menu
+  button's pattern; a menu that left it on the trigger lost the browser's
+  focus to the body with the tree on, QA round 6, N40); ↑/↓ move, Home/End
+  jump, Enter or Space picks, Esc and Tab close; closing gives the focus
+  back to the trigger. Esc closes an open menu wherever the focus is. A
+  screen reader hears a menu of menu items, called what the menu is (the
+  rail's "Devices"), and the long-press action on the trigger's own node.
 - **A trigger that opens it on a tap** (`AppMenu.builder` — the user pill,
-  the "+"): a tap, Enter or Space opens it (the keys on its first item) and
-  a second tap closes it; a long-press on a touch screen opens it too, so
-  such a trigger's tooltip is for the mouse only
-  (`TooltipTriggerMode.manual`). It says itself what it is — one node, a
-  button — and the menu adds no action of its own to it.
+  the "+"): a tap, Enter or Space opens it and a second tap closes it; a
+  long-press on a touch screen opens it too, so such a trigger's tooltip is
+  for the mouse only (`TooltipTriggerMode.manual`). It says itself what it
+  is — one node, a button — and the menu adds no action of its own to it.
 - **The order of a section's own**: a menu of what can be made puts the kind
   of the section on screen first (the "+" on the Notes tab: "New note",
   "New todo", "New device"), so the keyboard's Enter, Enter makes one; a tap
@@ -978,10 +980,19 @@ Every component is in `DesignGallery`; states are listed as they appear.
   on the opener, `test/helpers/web_a11y.dart`;
   `test/app/focus_browser_test.dart` and `tooltip_semantics_test.dart` with
   the browser telling the page of a lost focus at once, a turn later, or
-  never). **Every Tab stop is an element the browser's focus can be on**: a
-  control that leaves its own node out (a pill over a chip, a frame's
-  words) tells its focus — `focusable`, `focused`, `onFocus` — and its tap
-  on the node it keeps (QA round 5, N35).
+  never). **Every Tab stop is an element the browser's focus can be on,
+  with a name** (`test/app/tab_stops_test.dart` walks the app's surfaces
+  with Tab): a tappable piece is `MergeSemantics` → `Semantics(button,
+  label, tooltip)` → its pressable, with only what it draws under
+  `ExcludeSemantics` — the ink well's tap, focus action and focus merge into
+  the one named node (the status pill and chip, the search trigger, a
+  switcher's device, a toast's ×; QA rounds 5–6, N35, N39); a control that
+  must leave its own node out (the user pill over its chip) tells its focus
+  — `focusable`, `focused`, `onFocus` — and its tap on the node it keeps. A
+  gesture detector that only adds a menu to something says nothing but a
+  long-press on that thing's node (N42). Selectable text is no Tab stop:
+  `AppSelectionArea`, never Flutter's `SelectionArea` (a stop with no
+  node).
 - **Targets**: 44 px minimum for everything tappable (`AppTokens.minTarget`;
   Material's padded tap target makes buttons 48). Small visuals like chips keep
   their size and take a 44 px hit area.
@@ -1056,8 +1067,10 @@ MaterialApp.router(
       an icon button is an `AppIconButton`, with its tooltip; any other
       tooltip is an `AppTooltip`.
 - [ ] With the accessibility tree on: every Tab stop is an element the
-      browser's focus follows, every text is read in a node that is not a
-      whole section, and a text field passes `autofillHints: null`.
+      browser's focus follows, and named (the screen is in
+      `tab_stops_test`); every text is read in a node that is not a whole
+      section; a text field passes `autofillHints: null`; selectable text is
+      an `AppSelectionArea`.
 - [ ] Looked at 320, 390, 900 and 1440 wide, light and dark, and at 1.5× text:
       nothing overflows, nothing is cut without an ellipsis.
 - [ ] Every tappable thing is ≥ 44 px and shows the focus ring from the

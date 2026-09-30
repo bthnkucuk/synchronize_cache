@@ -59,6 +59,21 @@ bool sameValue(Object? a, Object? b) {
 
 final _isoDate = RegExp(r'^\d{4}-\d{2}-\d{2}T');
 
+/// Whether [pulled] is the very version of the record this device had
+/// ([before]): every field that says where the record is in the sync — its
+/// time above all, the device that wrote it — is the same where both carry
+/// it. A full resync reads every row again; one nobody wrote since this
+/// device last had it comes back as it was, where a newer version with the
+/// same content is a change undone, or only its version moved (QA round
+/// 6, N41).
+bool sameVersion(Map<String, Object?> pulled, Map<String, Object?> before) =>
+    syncMetaFields.every(
+      (field) =>
+          !pulled.containsKey(field) ||
+          !before.containsKey(field) ||
+          sameValue(before[field], pulled[field]),
+    );
+
 /// Whether a pulled row changed nothing on this device: it was here
 /// ([before]), it is no tombstone, and every field the server's row
 /// carries is what this device had — only those: the app's model fills a
