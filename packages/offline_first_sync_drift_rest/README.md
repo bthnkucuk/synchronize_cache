@@ -44,14 +44,14 @@ final engine = createRestSyncEngine(
 );
 ```
 
-> **Performance Tip**: Using `pushConcurrency: 5` speeds up synchronization **~5x** with high network latency. E2E tests show push batch time reduced from 600ms to 120ms (with 50ms latency per request).
+> **Performance Tip**: `pushConcurrency: 5` sends five requests at a time, which pays off with high network latency. With 50 ms added to every request, ten operations take at least 500 ms one at a time and at least 100 ms five at a time; `test/e2e/parallel_push_test.dart` requires the parallel push to take less than 60 % of the sequential one.
 
 ### Parameters
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `base` | `Uri` | Base API URL |
-| `token` | `Future<String> Function()` | Authorization token provider, asked for every request |
+| `token` | `Future<String> Function()` | Value of the `Authorization` header, asked at the start of every push, pull page, fetch and force push (the requests of one push share it), and again after a `401` when there is no `refreshToken` |
 | `refreshToken` | `Future<String> Function()?` | Renews the credentials after a `401`; the request is sent once more with them (default: `token` is asked again) |
 | `sendIfMatch` | `bool` | Send a write's base version as `If-Match` (default: `false`) |
 | `client` | `http.Client?` | HTTP client (optional) |
@@ -73,11 +73,12 @@ final engine = createRestSyncEngine(
 | Method | URL | Description |
 |--------|-----|-------------|
 | `GET` | `/{kind}` | Pull with pagination |
-| `GET` | `/{kind}/{id}` | Fetch single entity |
+| `GET` | `/{kind}/{id}` | Fetch single entity — `SyncEngine` asks only in `dropStuckOperations()` |
 | `POST` | `/{kind}` | Create without an id (server generates it) — not usable with `SyncEngine`, which needs ids generated on the client |
 | `PUT` | `/{kind}/{id}` | Update |
 | `DELETE` | `/{kind}/{id}` | Delete |
-| `GET` | `/health` | Health check |
+| `POST` | `/batch` | With `enableBatch: true` (`batchPath`): a push's upserts and deletes in one request, answered per operation — see [Batch Push](https://github.com/cherrypick-agency/synchronize_cache/blob/main/docs/backend-transport.md#batch-push) |
+| `GET` | `/health` | Health check — `SyncEngine` never calls it |
 
 ### Query Parameters (Pull)
 
@@ -87,11 +88,13 @@ GET /daily_feeling?updatedSince=2024-01-01T00:00:00Z&limit=100&includeDeleted=tr
 
 | Parameter | Description |
 |-----------|-------------|
-| `updatedSince` | ISO8601 timestamp |
+| `updatedSince` | ISO 8601: `updated_at` of the last record the client stored (the epoch on the first pull) |
+| `afterId` | `id` of that record. With `updatedSince`: return the records after `(updatedSince, afterId)` in `(updated_at, id)` order |
 | `limit` | Page size |
-| `pageToken` | Next page token |
-| `afterId` | ID for cursor pagination |
-| `includeDeleted` | Include soft-deleted |
+| `pageToken` | The previous page's `nextPageToken`. It comes with `updatedSince` and `afterId` already moved to that page's last record, so it must not be an offset |
+| `includeDeleted` | The engine always sends `true`: return tombstones |
+
+Sort by `updated_at`, then `id`. See [Pagination](https://github.com/cherrypick-agency/synchronize_cache/blob/main/docs/backend-transport.md#pagination-cursor-based).
 
 ### Response Format (Pull)
 
@@ -120,6 +123,11 @@ Server compares it with the current `updated_at` as a point in time — not as a
 string: the client writes every timestamp back in Dart's UTC form
 (`2024-01-01T12:00:00.000Z`), whatever form the server sent (see
 [Comparing Versions](https://github.com/cherrypick-agency/synchronize_cache/blob/main/docs/backend-transport.md#comparing-versions)).
+A `DELETE` carries it as a query parameter
+(`DELETE /daily_feeling/123?_baseUpdatedAt=…`); a force push carries none.
+Answer a successful write with the saved record: the client writes it to the
+row and re-bases the edits still queued for it.
+
 On mismatch returns `409 Conflict` — or `412 Precondition Failed` / `428
 Precondition Required`, which the client reads the same way (a server that
 checks `If-Match`: see `sendIfMatch`):

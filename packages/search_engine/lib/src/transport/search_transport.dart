@@ -105,8 +105,10 @@ abstract interface class const SearchTransport() {
   Future<void> merge(Iterable<String> kinds, {required String userId});
 
   /// Says when the index of any of [kinds] changed — what a `watch` re-runs
-  /// on. A backend that cannot tell may return an empty stream; the engine
-  /// still re-runs a watched search once every pass is over.
+  /// on, and the only thing: the end of a pass re-runs a watched search only
+  /// when a change of its kinds was held back during the pass. A backend
+  /// that returns an empty stream gets a `watch` that answers once and is
+  /// not run again by itself.
   Stream<void> changes(List<String> kinds);
 
   /// Make searches as fast as they get, at the price of blocking writes

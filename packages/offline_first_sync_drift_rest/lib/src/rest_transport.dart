@@ -13,7 +13,8 @@ typedef AuthTokenProvider = Future<String> Function();
 /// - Automatic retry with exponential backoff
 /// - Parallel push support via [pushConcurrency]
 /// - Batch API support via [enableBatch]
-/// - Conflict detection with `409 Conflict` response handling
+/// - Conflict detection with `409 Conflict` response handling (and `412` /
+///   `428`, for a server that checks preconditions)
 /// - Force push headers (`X-Force-Update`, `X-Force-Delete`)
 /// - Idempotency support via `X-Idempotency-Key` header
 ///

@@ -18,7 +18,7 @@ The Flutter ecosystem has several offline-first solutions. Each has real strengt
 | **ORM** | Drift (native, type-safe) | Drift (alpha integration) | No | Custom DSL (sqflite) | Raw SQL / drift_crdt (third-party) |
 | **Backend support** | Any ([TransportAdapter](/api/package-offline_first_sync_drift_offline_first_sync_drift/TransportAdapter)) | Postgres, MongoDB, MySQL (beta), SQL Server (alpha) | Firebase only | REST, GraphQL, Supabase | Any (changeset-based) |
 | **Web support** | Yes | Beta (production-ready) | Yes (write promises hang offline) | Experimental | Experimental |
-| **Real-time sync** | Manual / timer | Yes (streaming) | Yes (snapshot listeners) | Partial (Supabase only) | Yes (WebSocket) |
+| **Real-time sync** | Server wake-ups over socket.io or a WebSocket (`sync_socket_wake_listener`), push after every write, timer | Yes (streaming) | Yes (snapshot listeners) | Partial (Supabase only) | Yes (WebSocket) |
 | **Self-hosted** | Yes (just a library) | Yes (Open Edition, free) | No | Yes (just a library) | Yes |
 | **Price** | Free (MIT) | Free tier (7-day inactivity limit) + $49+/mo Pro | Pay-per-use (free tier: 50K reads/day) | Free (MIT) | Free (Apache 2.0) |
 | **Vendor lock-in** | None | Low-Medium (FSL→Apache 2.0 after 2y) | High | Medium (custom DSL) | None |
@@ -77,7 +77,7 @@ We believe in honest comparison. Here is where alternatives genuinely win:
 
 | Alternative | What they do better |
 |-------------|---------------------|
-| **PowerSync** | Real-time streaming sync (we only have manual/timer). Managed cloud dashboard with monitoring. Larger community (230 GitHub stars, funded company). Production-proven at Fortune 500 scale. Multi-platform SDKs beyond Flutter (React Native, Kotlin, Swift, .NET). |
+| **PowerSync** | Real-time streaming sync: the server sends the data itself (here a wake over a socket starts the normal pull — `sync_socket_wake_listener`). Managed cloud dashboard with monitoring. Larger community (230 GitHub stars, funded company). Production-proven at Fortune 500 scale. Multi-platform SDKs beyond Flutter (React Native, Kotlin, Swift, .NET). |
 | **Firebase** | Fully managed infrastructure — auth, analytics, push notifications, hosting, all integrated. Massive community and ecosystem. Real-time snapshot listeners. Zero backend to build. |
 | **Brick** | Simpler mental model if you only need basic offline cache. No conflict concepts to learn. Just works as a transparent cache layer. |
 | **sql_crdt** | True CRDT with mathematical convergence guarantees (HLC). Can work without a central server. Eventual consistency is provable, not dependent on server behavior. |

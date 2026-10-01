@@ -11,6 +11,16 @@ Dart/Flutter library for offline-first data handling. Local cache on Drift + ser
 
 Built on [Drift](https://drift.simonbinder.eu/) (best Flutter ORM) + Outbox pattern (used by Shopify, Uber, Stripe).
 
+## Packages
+
+| Package | What it is |
+|---|---|
+| [`offline_first_sync_drift`](packages/offline_first_sync_drift/README.md) | The sync engine: local writes and their outbox in one transaction, push, pull, conflicts |
+| [`offline_first_sync_drift_rest`](packages/offline_first_sync_drift_rest/README.md) | The REST transport |
+| [`sync_socket_wake_listener`](packages/sync_socket_wake_listener/README.md) | Wakes the engine when the server says a kind changed (socket.io or a plain WebSocket), when the app comes back on screen and when the network returns |
+| [`search_engine`](packages/search_engine/README.md) | Full-text search over your own tables (drift + FTS5), kept up to date by SQLite triggers |
+| [`drift_helpers`](packages/drift_helpers/README.md) | drift `TypeConverter`s for JSON kept in TEXT columns; part of the workspace, not published |
+
 ## Table of contents
 
 - [Offline-first Cache Sync](#offline-first-cache-sync)
@@ -37,6 +47,7 @@ Built on [Drift](https://drift.simonbinder.eu/) (best Flutter ORM) + Outbox patt
   - [Events and stats](#events-and-stats)
   - [Full-text search](#full-text-search)
   - [Server requirements](#server-requirements)
+  - [Migration guide](#migration-guide)
   - [CI/CD](#cicd)
   - [Detailed comparison](#detailed-comparison)
 
@@ -99,7 +110,7 @@ We believe in honest comparison. Here is where alternatives genuinely win:
 
 | Alternative | What they do better |
 |-------------|---------------------|
-| **PowerSync** | Real-time streaming sync (we only have manual/timer). Managed cloud dashboard with monitoring. Larger community (230 GitHub stars, funded company). Production-proven at Fortune 500 scale. Multi-platform SDKs beyond Flutter (React Native, Kotlin, Swift, .NET). |
+| **PowerSync** | Real-time streaming sync: the server sends the data itself (here a wake over a socket starts the normal pull — `sync_socket_wake_listener`). Managed cloud dashboard with monitoring. Larger community (230 GitHub stars, funded company). Production-proven at Fortune 500 scale. Multi-platform SDKs beyond Flutter (React Native, Kotlin, Swift, .NET). |
 | **Firebase** | Fully managed infrastructure — auth, analytics, push notifications, hosting, all integrated. Massive community and ecosystem. Real-time snapshot listeners. Zero backend to build. |
 | **Brick** | Simpler mental model if you only need basic offline cache. No conflict concepts to learn. Just works as a transparent cache layer. |
 | **sql_crdt** | True CRDT with mathematical convergence guarantees (HLC). Can work without a central server. Eventual consistency is provable, not dependent on server behavior. |
@@ -201,7 +212,7 @@ MigrationStrategy get migration => MigrationStrategy(
 ### 2. Database setup
 
 1. Describe your domain tables and add `SyncColumns` to automatically get `updatedAt/deletedAt/deletedAtLocal`.
-2. Include the sync tables via `include` — this will automatically add `sync_outbox` and `sync_cursors`.
+2. Include the sync tables via `include` — this adds `sync_outbox`, `sync_outbox_meta` and `sync_cursors` (a database that exists already creates all three in its migration; see [`docs/migration.md`](docs/migration.md)).
 3. Extend `SyncDatabaseMixin`, which provides `enqueue()`, `takeOutbox()`, `setCursor()`, and other utilities.
 
 ```dart
@@ -255,7 +266,7 @@ final engine = SyncEngine(
 
 To participate in sync a table must:
 
-- have a string primary key `id`;
+- have a string id: a single-column primary key (`id` by convention) or, on a table keyed on several columns such as `{userId, id}`, a column named `id`;
 - store `updatedAt` in UTC (the server updates this field);
 - optionally have `deletedAt` for soft-delete and `deletedAtLocal` for local marks;
 - contain any of your business fields.
@@ -381,7 +392,9 @@ Edits of one row that no push has taken yet are folded into one operation:
 toggling a switch twice is one request. (`SyncWriter(coalesce: false)` queues
 one per write.) For an operation you build yourself, `writeAndEnqueueOp`
 gives the same guarantee; the low-level `db.enqueue(op)` belongs inside a
-`db.transaction(...)` of your own, next to the write it describes.
+`db.transaction(...)` of your own, next to the write it describes. It is never
+folded, and `pushOnEnqueue` does not hear of it — only the writer tells the
+engine, after its commit — so it goes out with the next sync.
 
 ### Synchronization
 
@@ -395,7 +408,8 @@ final stats = await engine.sync();
 engine.startAuto(interval: Duration(minutes: 5));
 engine.stopAuto();
 
-// Independent push/pull filters
+// Independent push/pull filters, kinds of this engine's tables only
+// ('health_record' needs a table in tables: too, or this is an ArgumentError)
 await engine.sync(
   pushKinds: {'daily_feeling'},
   pullKinds: {'daily_feeling', 'health_record'},
@@ -412,6 +426,12 @@ Or push right after every write: `SyncConfig(pushOnEnqueue: true)` —
 switchable while the app runs with `engine.setPushOnEnqueue(...)`. A send
 that fails for want of a connection is then tried again by itself, backing
 off.
+
+For changes made elsewhere to arrive while the app is open,
+[`sync_socket_wake_listener`](packages/sync_socket_wake_listener/README.md)
+wakes the engine when the server says a kind changed — over socket.io or a
+plain WebSocket — and when the app comes back on screen or the network returns;
+the engine's own pull does the rest, within about a second.
 
 Optional app-flow automation:
 
@@ -442,6 +462,11 @@ A conflict happens when data changed both on the client and server. Configure be
 | `lastWriteWins` | Later timestamp wins |
 | `merge` | Custom merge function |
 | `manual` | Manual resolution via callback |
+
+A conflict with nothing to decide settles itself, whatever the strategy: when
+every field the operation changed already holds the same value on the server
+(both devices made the same edit), or both deleted the row, nothing is sent and
+nobody is asked (`ConflictResolvedEvent.alreadyOnServer`).
 
 ### autoPreserve
 
@@ -650,7 +675,7 @@ Feature matrix based on research of official docs, pub.dev, and GitHub (last upd
 | **ORM** | Drift (native, type-safe) | Drift (alpha integration) | Custom DSL (sqflite) | No | Raw SQL / drift_crdt (third-party) |
 | **Backend support** | Any (TransportAdapter) | Postgres, MongoDB, MySQL (beta), SQL Server (alpha) | REST, GraphQL, Supabase | Firebase only | Any (changeset-based) |
 | **Web support** | Yes | Beta (production-ready) | Experimental | Yes (write promises hang offline) | Experimental |
-| **Real-time sync** | Manual / timer | Yes (streaming) | Partial (Supabase only) | Yes (snapshot listeners) | Yes (WebSocket) |
+| **Real-time sync** | Server wake-ups over socket.io or a WebSocket (`sync_socket_wake_listener`), push after every write, timer | Yes (streaming) | Partial (Supabase only) | Yes (snapshot listeners) | Yes (WebSocket) |
 | **Self-hosted** | Yes (just a library) | Yes (Open Edition, free) | Yes (just a library) | No | Yes |
 | **Price** | Free (MIT) | Free tier (7-day inactivity limit) + $49+/mo Pro | Free (MIT) | Pay-per-use (free tier: 50K reads/day) | Free (Apache 2.0) |
 | **Vendor lock-in** | None | Low-Medium (FSL→Apache 2.0 after 2y) | Medium (custom DSL) | High | None |

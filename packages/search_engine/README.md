@@ -7,10 +7,27 @@ Declare which columns of which tables are searchable. SQLite triggers put every
 insert, update and delete into a durable queue — whoever wrote it: your code, a
 sync, raw SQL, another isolate — and the engine turns them into FTS5 documents
 in batches. Nothing is polled, nothing is missed, and a row that cannot be
-indexed does not hold up the rest.
+indexed does not hold up the rest. A pass starts when drift reports a write to a
+registered table; a row written where drift does not see it — a
+`customStatement`, a connection of its own — waits in the queue for the next
+pass: the next write drift reports, or `indexNow()`.
 
 The search side of [`offline_first_sync_drift`](../offline_first_sync_drift),
 and shaped like it: one object, a queue with a retry budget, events, a config.
+
+## Installation
+
+```yaml
+dependencies:
+  search_engine: ^0.3.0
+  drift: ^2.35.0
+dev_dependencies:
+  drift_dev: ^2.35.0
+  build_runner: ^2.16.1
+```
+
+SQLite 3.45 or newer; see the Limitations in
+[docs/search-engine.md](../../docs/search-engine.md).
 
 ## Quick start
 
@@ -106,7 +123,9 @@ appears in it, which is what a bulk load looks like when it is working. It
 follows the signed-in user, like `followUser` does: it can be built before
 sign-in and stay on screen across a switch, and answers for whoever is signed
 in — with no hits while nobody is. For one-off searches there are
-`search(SearchQuery)` and `watch(SearchQuery)`.
+`search(SearchQuery)` and `watch(SearchQuery)`. `search` and `scopesOf`, asked
+once, need a signed-in user and throw a `StateError` without one; `watch`
+follows the user like `results`.
 
 A query whose every word is shorter than three characters is not run at all —
 empty groups with `SearchResults.tooShort`, nothing read — because three is
@@ -238,6 +257,8 @@ A host database upgrades in one line — the index is derived data:
 @override
 MigrationStrategy get migration => MigrationStrategy(
   onUpgrade: (m, from, to) async {
+    // 4: the first schemaVersion of your app on search_engine 0.3 — your
+    // number, not the package's
     if (from < 4) await resetSearchSchema(m);   // coming from 0.2.x
   },
 );

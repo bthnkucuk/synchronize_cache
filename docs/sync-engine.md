@@ -28,8 +28,8 @@ Creation ──► Service initialization ──► startAuto() ──► Sync c
    tables, config                      sync() on         │        │           │
  )                                     interval           │        │           │
                                                           ▼        ▼           ▼
-                                                     push ──► pull      reset cursors
-                                                                        ──► push ──► pull
+                                                     push ──► pull      push ──► reset
+                                                                        cursors ──► pull
 ```
 
 **State diagram:**
@@ -38,7 +38,7 @@ Creation ──► Service initialization ──► startAuto() ──► Sync c
           ┌──────────┐
           │ Created  │
           └────┬─────┘
-               │ constructor: _initServices()
+               │ constructor: checks db, listens to the outbox
                ▼
           ┌──────────┐    startAuto()    ┌─────────────────┐
           │  Ready   │ ───────────────► │  Auto-sync       │
@@ -55,7 +55,7 @@ Creation ──► Service initialization ──► startAuto() ──► Sync c
                │ dispose()                      │ dispose()
                ▼                                ▼
           ┌──────────┐
-          │ Disposed │  stopAuto() + _events.close()
+          │ Disposed │  stopAuto(), timers cancelled, listener removed, _events.close()
           └──────────┘
 ```
 
@@ -78,13 +78,16 @@ SyncEngine({
 When creating a `SyncEngine`, the constructor:
 
 1. Verifies that `db` implements `SyncDatabaseMixin` (throws `ArgumentError` if not)
-2. Creates a `Map<String, SyncableTable>` from the table list, keyed by `kind`
-3. Calls `_initServices()`, which creates internal services:
+2. Creates a `Map<String, SyncableTable>` from the table list, keyed by `kind`; an empty or repeated `kind` is an `ArgumentError`
+3. Starts listening to the database's outbox (`addOutboxCommittedListener`) for the push after a write; `dispose()` stops it
+
+The internal services are created on first use:
    - `OutboxService` — manages the outgoing operations queue
    - `CursorService` — manages sync cursors
    - `ConflictService` — handles conflict resolution
    - `PushService` — pushes changes to the server
    - `PullService` — pulls changes from the server
+   - the service behind `getStuckOperations`, `retryStuckOperations` and `dropStuckOperations`
 
 ### Initialization Order
 
@@ -123,14 +126,12 @@ engine.startAuto(interval: Duration(minutes: 5));
 
 ### What Happens on the First Sync
 
-On the first call to `sync()`:
+On the first call to `sync()` that pulls (a push-only call, such as `pullKinds: const {}` or the push after a write, leaves it to the next one that does):
 
-1. `CursorService.getLastFullResync()` returns `null` (no cursors exist)
-2. The condition `lastFullResync == null` triggers
-3. `_doFullResync(reason: FullResyncReason.scheduled, clearData: false)` is automatically launched
-4. Cursors are reset (there are none anyway) via `resetAll()`
-5. Pull starts with `updatedSince = DateTime(0)` — all data is downloaded from the server
-6. After completion, the `lastFullResync` timestamp is saved
+1. `CursorService.getLastFullResync()` returns `null`: no full resync is recorded
+2. A full resync runs instead of the incremental sync: `FullResyncStarted(FullResyncReason.scheduled)`, one run of every kind
+3. It pushes what is queued, resets the cursors (there are none anyway) and pulls every kind from the epoch (1970-01-01 UTC) — all data is downloaded from the server
+4. After completion, the time of the resync is saved (read from `SyncConfig.clock`)
 
 ---
 
@@ -167,16 +168,19 @@ print('Conflicts: ${stats.conflicts}, resolved: ${stats.conflictsResolved}');
 // Push and pull only todos
 await engine.sync(pushKinds: {'todos'}, pullKinds: {'todos'});
 
-// Push everything, pull todos and projects
-await engine.sync(pullKinds: {'todos', 'projects'});
+// Push everything queued, pull todos and projects
+await engine.sync(pushKinds: engine.kinds, pullKinds: {'todos', 'projects'});
 
 // Push only: a "send now" — never sets off a full resync
 await engine.sync(pullKinds: const {});
 ```
 
-`null` means every kind of the engine (`engine.kinds`, the kinds of its
-tables), an empty set none. Naming a kind the engine has no table for is an
-`ArgumentError` — see [Several Engines on One Database](#several-engines-on-one-database).
+A call syncs the kinds it names in `pushKinds` and `pullKinds` — every kind of
+the engine (`engine.kinds`, the kinds of its tables) when it names none. For
+each of those kinds, a `null` set means that phase runs and an empty set that it
+does not: `sync(pullKinds: {'todos'})` pushes and pulls `todos` only, and
+`sync(pullKinds: const {})` pushes every kind. Naming a kind the engine has no
+table for is an `ArgumentError` — see [Several Engines on One Database](#several-engines-on-one-database).
 The deprecated `kinds` applies the same filter to both phases.
 
 **`trigger`** says what started the run: `manual` (the default), `auto`
@@ -190,9 +194,11 @@ status line can tell a sync the user asked for from one the engine started.
 
 A sync of several kinds is one **run per kind**, and every run is announced:
 `SyncRunStarted(runId, kinds, push, pull, trigger)` when it starts,
-`SyncCompleted` with the same `runId` and fields when it ends. (`SyncStarted`
-is still emitted per phase inside a run.) A full resync is one run of every
-kind.
+`SyncCompleted` with the same `runId` and fields when it ends. When it fails, a
+`SyncErrorEvent` with that `runId` and its `kind` comes instead — for a full
+resync of several kinds the kind it was pulling, or null when its push failed.
+(`SyncStarted` is still emitted per phase inside a run.) A full resync is one
+run of every kind.
 
 A call for a kind that has a run under way **joins it when the run does what
 the call asks** — a push while a push runs, a pull while a pull runs — and gets
@@ -218,6 +224,7 @@ sync(pushKinds, pullKinds, trigger)
   ├─ Check: is a full resync due? (only when the call pulls)
   │   lastFullResync == null ──► yes ──► full resync (one run of every kind)
   │   now - lastFullResync >= fullResyncInterval ──► yes ──► full resync
+  │   an interrupted resync (the in-progress mark) ──► yes ──► it is continued
   │
   └─ For each kind, a run — joined or new (see above):
       │
@@ -341,8 +348,12 @@ While it is on, a push that fails for a reason that is not the operations'
 own — no connection, a timeout, expired credentials, a server that is down —
 is **tried again by the engine itself**: after `backoffMin` (1 s), each further
 failure in a row waiting `backoffMultiplier` (2×) longer, up to `backoffMax`
-(2 min). Those runs carry `SyncTrigger.retry`, and `OutboxEntry.nextAttemptAt`
-says when the next one is. A run that gets through drops the retry; so does a
+(2 min). A server that answered `429` or `5xx` with `Retry-After` is not asked
+again before that: the retry waits for the longer of the backoff and the
+server's wait (`TransportException.retryAfter`, which `RestTransport` fills in).
+Those runs carry `SyncTrigger.retry`, and `OutboxEntry.nextAttemptAt`
+says when the next one is. `setPushOnEnqueue(false)` drops the scheduled
+retries, as `dispose()` does. A run that gets through drops the retry; so does a
 failure a retry does not fix — the server turned an operation down (it counts
 against its retry budget, see below), or a conflict waits for a decision.
 
@@ -384,9 +395,12 @@ What the engines share is the database's bookkeeping of a **full resync**:
 the time of the last one and the mark of one under way are rows of
 `sync_cursors`, not of an engine. A second engine that pulls would run into
 the first one's gate — and its full resync of one kind would stand for the
-whole database. Give it work that only pushes (`sync(pullKinds: const {})`)
-and leave the pulls, and the resyncs, to one engine; or keep the kinds in
-separate databases (see [Troubleshooting §10](./troubleshooting.md)).
+whole database. An engine pulls only its own kinds, so this fits a kind that
+is only ever sent, such as readings uploaded in batches: give that engine work
+that only pushes (`sync(pullKinds: const {})`) and leave the resyncs to the
+other one. A kind that must be pulled too needs its own engine to pull it,
+sharing the resync bookkeeping, or a database of its own (see
+[Troubleshooting §10](./troubleshooting.md)).
 
 ---
 
@@ -399,7 +413,9 @@ Future<SyncStats> fullResync({bool clearData = false})
 Future<SyncRunResult> fullResyncRun({bool clearData = false})
 ```
 
-Resets all cursors and reloads all data from the server. `fullResyncRun()`
+Pushes the engine's queued operations, resets its cursors and reloads every
+kind from the server; a resync that was cut off continues instead (see
+[Interrupted and Push-only](#interrupted-and-push-only)). `fullResyncRun()`
 answers with the run's `SyncRunResult` — counts, kinds, duration, stuck
 operations and the first error — instead of the stats alone.
 
@@ -411,9 +427,9 @@ The push that starts it sends the engine's own kinds — another engine's
 operations on the same database stay queued for it (see
 [Several Engines on One Database](#several-engines-on-one-database)).
 
-- **`false` (default)** — Cursors are reset, but local data remains. Pull applies data on top of existing data via `insertOrReplace`. This is the safe mode that does not lose data.
+- **`false` (default)** — Local data remains. The cursors are reset, unless an interrupted resync is continued from the cursors it reached. The pull upserts what it gets over the existing rows (`insertOnConflictUpdate`) and leaves the rows with operations queued as they are. This is the safe mode that does not lose data.
 
-- **`true`** — First clears all syncable tables (`DELETE FROM table`), then reloads all data from scratch. Use for a "clean start".
+- **`true`** — Deletes the synced rows of every table, then reloads everything from the server: a clean start. A row with operations queued here is kept, and shows this device's version until they are through; a table without `SyncableTable.entityIdColumn` is cleared whole. It always starts over, also after an interrupted resync.
 
 ```dart
 // Soft resync: data remains, cursors are reset
@@ -423,24 +439,32 @@ final stats = await engine.fullResync();
 final stats = await engine.fullResync(clearData: true);
 ```
 
+A `fullResync()` that meets a full resync under way (the scheduled one, say)
+joins it and gets its result, whatever its own `clearData`: nothing is cleared
+for it. Call it again once that one is over for the clean slate.
+
 ### What Happens Inside `fullResync()`
 
 ```
 fullResync()
   │
+  ├─ SyncRunStarted(runId, every kind, push, pull, trigger)
+  ├─ waits for the per-kind runs under way
   ├─ FullResyncStarted(reason: manual | scheduled)
   │
   ├─ PUSH: send the operations of the engine's kinds from the outbox
   │   (to avoid losing local changes)
   │
-  ├─ one transaction: cursorService.resetAll(allKinds),
-  │   clearSyncableTables(tableNames) if clearData == true,
+  ├─ unless it continues an interrupted resync (clearData false):
+  │   one transaction — cursorService.resetAll(allKinds),
+  │   the synced rows deleted if clearData (rows with operations queued kept),
   │   and the in-progress mark set
   │
-  ├─ PULL: load all data with updatedSince = epoch(0)
-  │   (each page with its cursor, in one transaction)
+  ├─ PULL: every kind from its cursor — epoch(0) after a reset, else where
+  │   the interrupted resync got to (each page with its cursor, in one
+  │   transaction)
   │
-  ├─ one transaction: cursorService.setLastFullResync(DateTime.now())
+  ├─ one transaction: cursorService.setLastFullResync(config.now())
   │   and the in-progress mark removed
   │
   └─ SyncCompleted(took, at, stats)
@@ -482,10 +506,10 @@ const SyncConfig(
 )
 ```
 
-This interval determines how often automatic full resynchronization is performed. On each `sync()` call:
+This interval determines how often automatic full resynchronization is performed. On each `sync()` that pulls (a push-only call never starts one):
 
-1. `getLastFullResync()` is checked
-2. If `null` or more than `fullResyncInterval` has elapsed — full resync is triggered automatically
+1. `getLastFullResync()` is checked against `SyncConfig.clock`
+2. If it is `null`, more than `fullResyncInterval` ago, or a full resync was cut off (`__full_resync_in_progress__`), a full resync runs instead of the incremental sync
 3. Event reason: `FullResyncReason.scheduled`
 
 ```dart
@@ -508,7 +532,9 @@ Service for managing the outgoing operations queue. Each local data modification
 Future<void> enqueue(Op op)
 ```
 
-Adds an operation (upsert or delete) to the `sync_outbox` table. Uses `insertOnConflictUpdate` — re-enqueuing with the same `opId` updates the existing record.
+Adds an operation (upsert or delete) to the `sync_outbox` table. Uses `insertOnConflictUpdate` — re-enqueuing with the same `opId` updates the existing record. It is an operation of its own: `enqueue` never folds it into a queued one (a `SyncWriter` does, see below), and it does not tell the engine to push (`pushOnEnqueue` hears of a writer's writes only).
+
+The queue is sent in the order operations were queued, whatever the device clock did: an operation stamped earlier than the latest one queued (after an NTP correction, or a time zone fixed by hand) is stored one millisecond after it, so `ts` never goes backwards.
 
 ```dart
 // Upsert operation
@@ -608,10 +634,10 @@ operation.
 ### `take({int limit = 100})` — Get Operations for Sending
 
 ```dart
-Future<List<Op>> take({int limit = 100})
+Future<List<Op>> take({int limit = 100, Set<String>? kinds, int? maxTryCountExclusive})
 ```
 
-Returns operations from the queue, sorted by `ts` (creation time). The `limit` parameter restricts the count.
+Returns queued operations in the order they are sent (`ts`, then insertion order), of `kinds` when given. Stuck operations are included unless `maxTryCountExclusive` is given. The `limit` parameter restricts the count.
 
 ```dart
 // Get up to 100 operations (default)
@@ -672,7 +698,7 @@ await engine.outbox.purgeOlderThan(
 Future<bool> hasOperations()
 ```
 
-Checks whether there is at least one operation in the queue. Internally calls `take(limit: 1)`.
+Checks whether there is at least one operation in the queue — stuck ones included, of `kinds` when given (`hasOperations({Set<String>? kinds})`). Internally calls `take(limit: 1)`.
 
 ```dart
 if (await engine.outbox.hasOperations()) {
@@ -714,9 +740,12 @@ engine.watchOutboxEntry('todos', todo.id).listen((entries) {
 ### Failed Operations, the Retry Budget and "Stuck" Operations
 
 Every operation has a retry budget, `SyncConfig.maxOutboxTryCount` (default 5).
-An operation that used it up is **stuck**: `take()` no longer returns it, so it
-cannot hold up the queue, and it stays in the outbox until you decide what to
+An operation that used it up is **stuck**: the engine's push no longer takes it
+(it reads the outbox with `take(maxTryCountExclusive: maxOutboxTryCount)`), so
+it cannot hold up the queue, and it stays in the outbox until you decide what to
 do with it. `SyncRunResult.stuckOpsCount` tells you after every sync.
+`getStuckOperations()` returns all of them, oldest first; `limit:` returns the
+oldest n.
 
 ```dart
 final stuck = await engine.getStuckOperations();   // look at them
@@ -749,12 +778,15 @@ real one. A row the server does not have keeps its newer operations as they
 are.
 
 A **conflict that cannot be resolved** uses the budget too: the server's
-`409` carries a record `fromJson` cannot read, your `conflictResolver` or
-`mergeFunction` throws, the forced push fails. It is reported as an
-`OperationFailedEvent`, the other conflicts of the batch are settled as usual
-(each one is acknowledged as soon as it is resolved), and after
-`maxOutboxTryCount` attempts the operation is stuck instead of failing every
-sync of its kind.
+`409` carries a record `fromJson` cannot read, or your `conflictResolver` or
+`mergeFunction` throws. It is reported as an `OperationFailedEvent`, the other
+conflicts of the batch are settled as usual (each one is acknowledged as soon
+as it is resolved), and after `maxOutboxTryCount` attempts the operation is
+stuck instead of failing every sync of its kind. A resolution whose forced push
+does not go through (`clientWins`, a merge) uses none of the budget: it is
+reported as a `ConflictUnresolvedEvent` that says so and recorded as the
+operation's `last_error`, and the conflict is resolved again at the next
+sync.
 
 The budget exists for operations the server will **never** accept (`400`,
 `413`, `422`, a payload that cannot be serialized …). Only such failures use
@@ -846,7 +878,7 @@ Resets the cursor for a single entity type to `ts = epoch(0), lastId = ''`. The 
 await engine.cursors.reset('todos');
 
 // The next sync() will load all todos from the server
-await engine.sync(kinds: {'todos'});
+await engine.sync(pushKinds: {'todos'}, pullKinds: {'todos'});
 ```
 
 ### `resetAll(Set<String> kinds)` — Reset Multiple Cursors
@@ -862,7 +894,7 @@ Deletes cursors for the specified entity types from the `sync_cursors` table. Un
 await engine.cursors.resetAll({'todos', 'projects'});
 ```
 
-> The service cursor `__full_resync__` is not included in `kinds` and is not reset by this method.
+> The service cursors `__full_resync__` and `__full_resync_in_progress__` are not included in `kinds` and are not reset by this method.
 
 ### `getLastFullResync()` — Time of the Last Full Resync
 
@@ -887,12 +919,24 @@ if (lastResync == null) {
 Future<void> setLastFullResync(DateTime timestamp)
 ```
 
-Saves the timestamp of the last full resync. Called automatically at the end of `_doFullResync()`.
+Saves the timestamp of the last full resync. Called automatically at the end of a full resync.
 
 ```dart
 // Usually no need to call manually
 await engine.cursors.setLastFullResync(DateTime.now());
 ```
+
+### `isFullResyncInProgress()` — Whether a Full Resync Was Cut Off
+
+```dart
+Future<bool> isFullResyncInProgress()
+Future<void> setFullResyncInProgress({required bool inProgress, DateTime? at})
+```
+
+`isFullResyncInProgress()` is true while the `__full_resync_in_progress__` row
+exists: a full resync started and has not finished, and the next sync that
+pulls continues it. `setFullResyncInProgress` writes and removes the mark; the
+engine calls it.
 
 ### When to Manage Cursors Manually
 
@@ -1005,12 +1049,12 @@ engine.events.listen((event) {
 |-------|-------------|
 | `SyncRunStarted(runId, kinds, push, pull, trigger)` | Start of a run of one kind, or of a full resync |
 | `SyncStarted(phase)` | Start of a push or pull phase |
-| `SyncProgress(phase, done, total)` | After each pull page |
+| `SyncProgress(phase, done, total)` | After each pull page: the rows of the kind received so far (`total` is `done`: a pull is not told how many are coming) |
 | `SyncCompleted(took, at, stats, runId, kinds, push, pull, trigger)` | Successful end of the run `runId` |
-| `SyncErrorEvent(phase, error, stackTrace)` | Error during synchronization |
+| `SyncErrorEvent(phase, error, stackTrace, runId, kind)` | A run failed (it ends with this instead of `SyncCompleted`), or a row of a run could not be stored or restored; `dropStuckOperations` reports without a `runId` |
 | `FullResyncStarted(reason)` | Start of a full resynchronization |
 | `ConflictDetectedEvent(conflict, strategy)` | Data conflict detected |
-| `ConflictResolvedEvent(conflict, resolution, resultData)` | Conflict resolved |
+| `ConflictResolvedEvent(conflict, resolution, resultData, alreadyOnServer)` | Conflict resolved; `alreadyOnServer` when the server had the change already and nothing was sent |
 | `ConflictUnresolvedEvent(conflict, reason)` | Conflict could not be resolved |
 | `DataMergedEvent(kind, entityId, ...)` | Data was merged |
 | `CacheUpdateEvent(kind, upserts, deletes, waiting, unknownDeletes)` | A pulled page was stored: rows written, deletions, rows kept for their queued changes, tombstones of rows never here |
@@ -1049,7 +1093,7 @@ void dispose() {
 }
 ```
 
-> `dispose()` does not close the database (`db`) and does not cancel a currently running `sync()`: that run finishes quietly (its events go nowhere) and its `Future` completes as usual. If you close the database right after, wait for the sync first. Calling `sync()` or `fullResync()` on a disposed engine throws a `StateError`.
+> `dispose()` does not close the database (`db`) and does not cancel a currently running `sync()`: that run finishes quietly (its events go nowhere) and its `Future` completes as usual. If you close the database right after, wait for the sync first. Calling `sync()`, `syncRun()`, `fullResync()`, `fullResyncRun()`, `resumeConflicts()`, `startAuto()` or `setPushOnEnqueue()` on a disposed engine throws a `StateError` ("This SyncEngine was disposed; create a new one to keep syncing."). A handler that wakes up after a sign-out — a timer, an app coming back to the foreground — can check `engine.isDisposed` to see that there is nothing to do.
 
 ---
 
@@ -1148,12 +1192,12 @@ const SyncConfig({
   Duration backoffMin = Duration(seconds: 1),          // Min retry delay
   Duration backoffMax = Duration(minutes: 2),          // Max retry delay
   double backoffMultiplier = 2.0,                      // Exponential backoff multiplier
-  int maxPushRetries = 5,                              // Max push attempts
+  int maxPushRetries = 5,                              // Attempts of a throwing transport.push, with retryTransportErrorsInEngine
   Duration fullResyncInterval = Duration(days: 7),     // Full resync interval
-  bool pullOnStartup = false,                          // Pull on startup
-  bool pushImmediately = true,                         // Push immediately
-  Duration? reconcileInterval,                         // Data reconciliation interval
-  bool lazyReconcileOnMiss = false,                    // Lazy reconciliation on miss
+  bool pullOnStartup = false,                          // Deprecated: SyncCoordinator(pullOnStartup:)
+  bool pushImmediately = true,                         // Deprecated: SyncCoordinator(pushOnOutboxChanges:)
+  Duration? reconcileInterval,                         // Deprecated: SyncCoordinator(autoInterval:)
+  bool lazyReconcileOnMiss = false,                    // Deprecated: reserved, never read
   ConflictStrategy conflictStrategy = ConflictStrategy.autoPreserve,  // Conflict strategy
   ConflictResolver? conflictResolver,                  // Callback for manual strategy
   MergeFunction? mergeFunction,                        // Merge function
@@ -1167,6 +1211,7 @@ const SyncConfig({
   Duration enqueuePushDebounce = Duration(milliseconds: 250),  // Debounce of pushOnEnqueue
   SyncClock? clock,                                    // "Now" for the engine; null = DateTime.now
   bool eventsCarryRows = false,                        // Push/pull events carry their rows
+  Set<String> stampFields = const {},                  // Write stamps that never count as a difference in a conflict
 })
 ```
 
@@ -1182,7 +1227,12 @@ changed fields and base (and the server's answer to a pushed one),
 shows without tapping the transport. Off by default, so that the events hold on
 to no rows.
 
-> `pullOnStartup`, `pushImmediately`, `reconcileInterval`, `lazyReconcileOnMiss` are legacy app-flow flags. Prefer `SyncCoordinator` for startup/periodic/debounced triggers.
+`stampFields` names fields the app stamps on every write — the device that
+wrote it, say — which never count as a difference when a conflict checks
+whether the server has the change already (see
+[When There Is Nothing to Decide](./conflict-resolution.md#when-there-is-nothing-to-decide)).
+
+> `pullOnStartup`, `pushImmediately`, `reconcileInterval` and `lazyReconcileOnMiss` are deprecated, and the engine ignores them. `SyncCoordinator` does the startup, periodic and debounced triggers; `SyncCoordinator.fromLegacyConfig` reads the first three.
 
 ---
 
@@ -1227,7 +1277,6 @@ final engine = SyncEngine(
   config: const SyncConfig(
     pageSize: 200,
     fullResyncInterval: Duration(days: 7),
-    maxPushRetries: 3,
     conflictStrategy: ConflictStrategy.autoPreserve,
   ),
 );

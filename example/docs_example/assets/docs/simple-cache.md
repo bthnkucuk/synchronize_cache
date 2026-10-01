@@ -28,7 +28,7 @@ The library uses the **Outbox pattern**:
 1. **Reading** — always from the local Drift database. Instant response, works offline.
 2. **Writing** — the row is saved to the local DB and the operation is placed in a queue (the outbox), both in one transaction.
 3. **Push** — when `engine.sync()` is called, the operations in the outbox are sent to the server.
-4. **Pull** — after push, the engine downloads new data from the server (cursor-based pagination) and applies it to the local DB.
+4. **Pull** — after push, the engine downloads new data from the server (cursor-based pagination) and applies it to the local DB. A row with operations queued keeps this device's version: a pull does not write over it ([What a Row Shows](./sync-engine.md#what-a-row-shows)).
 
 ```
 UI  -->  Drift DB  -->  Outbox  -->  sync()  -->  Server
@@ -224,6 +224,8 @@ class AppDatabase extends $AppDatabase with SyncDatabaseMixin {
 }
 ```
 
+> Open one database per user. The outbox and the pull cursors belong to the database and know no user: with one database for everyone, a change queued by one user would be pushed with the next one's credentials, and the next one's pull would start from the first one's cursors. Name the database after the user (`'app_$userId'` rather than `'app'`; the demo opens one per device and user) and close it at sign-out; see [Users](./sync-engine.md#users).
+
 > `SyncDatabaseMixin` provides the methods `enqueue()`, `takeOutbox()`, `ackOutbox()`, and cursor management. The `include` brings three tables: the outbox (`sync_outbox`), its per-operation metadata (`sync_outbox_meta`) and the pull cursors (`sync_cursors`). Adding sync to an app that already has users needs a migration that creates them — see [Migration Structure](./migration.md#5-migration-structure-and-schemaversion).
 
 Then run `dart run build_runner build`; it writes `database.drift.dart`, `tables/todos.drift.dart` and `models/todo.g.dart`.
@@ -268,8 +270,8 @@ final engine = SyncEngine(
 |---|---|---|
 | `conflictStrategy` | `ConflictStrategy.serverWins` | Server version wins on conflict |
 | `pageSize` | `500` | Records per pull page |
-| `maxPushRetries` | `5` | Max push attempts per operation |
-| `pushImmediately` | `true` (default) | Push immediately on sync call |
+| `maxOutboxTryCount` | `5` (default) | Failures an operation may have before it is stuck and no longer sent; only failures that are about the operation count |
+| `pushOnEnqueue` | `false` (default) | `true` pushes a kind right after each write, debounced by `enqueuePushDebounce` |
 | `fullResyncInterval` | `Duration(days: 7)` (default) | Full resync interval |
 
 > For getting started, `ConflictStrategy.serverWins` is the simplest choice. If you want automatic merging without data loss, use `ConflictStrategy.autoPreserve` (the default value).
@@ -325,6 +327,8 @@ Every write goes through a `SyncWriter`: it writes the row and queues the operat
 final writer = db.syncWriter().forTable(todoSync);
 ```
 
+A write of a row whose previous edit is still queued, and not yet taken by a push, is folded into that operation: three quick edits are one operation and one request, sent under the first one's `opId`. `db.syncWriter(coalesce: false)` keeps one operation per write.
+
 ### Creating
 
 ```dart
@@ -348,7 +352,7 @@ Future<Todo> create({required String title, String? description}) async {
 
 ### Updating
 
-An update names the version it was made on, `baseUpdatedAt`: the `updatedAt` of the row as it was read. When the server has a newer version, the engine detects the conflict and resolves it with the configured strategy.
+An update names the version it was made on, `baseUpdatedAt`: the `updatedAt` of the row as it was read. When the server has a newer version, the engine detects the conflict and resolves it with the configured strategy. While an earlier operation of the row is still queued, the new one takes that operation's base instead: the server has seen nothing newer of this device's.
 
 ```dart
 Future<Todo> update(Todo todo, {String? title, bool? completed}) async {
@@ -371,6 +375,8 @@ Future<Todo> update(Todo todo, {String? title, bool? completed}) async {
 ```
 
 `replaceAndEnqueueDiff` also works out which fields changed, by comparing the JSON of `before` and `after`, and queues them as the operation's `changedFields` — what `autoPreserve` merges by. Nothing to list by hand, so no field can be listed under its Dart name (`dueDate`) when the JSON calls it `due_date`. `writer.replaceAndEnqueue(updated, baseUpdatedAt: ...)` queues the whole row instead.
+
+When `before` and `after` differ only in fields the diff leaves out (`id`, `updatedAt`, `deletedAtLocal` and the other system fields), the operation names no fields, which means every field: an `autoPreserve` merge then lays the whole local row over the server's. Skip the write when nothing changed.
 
 ### Deleting
 
@@ -422,9 +428,10 @@ void main() async {
   final engine = SyncEngine(/* ... */);
 
   // Sync on startup (non-blocking for UI)
-  engine.sync().catchError((e) {
-    debugPrint('Initial sync failed: $e');
-  });
+  engine.sync().then<void>(
+    (_) {},
+    onError: (Object e) => debugPrint('Initial sync failed: $e'),
+  );
 
   // Auto-sync
   engine.startAuto(interval: const Duration(minutes: 5));

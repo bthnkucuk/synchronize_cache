@@ -16,7 +16,9 @@ enum ConflictStrategy {
   /// Client version always wins (retry with force).
   clientWins,
 
-  /// Version with a newer timestamp wins.
+  /// Version with a newer timestamp wins: the operation's time against the
+  /// server version's, or a field of the record both sides write
+  /// ([TableConflictConfig.timestampField]).
   lastWriteWins,
 
   /// Try to merge changes.
@@ -38,22 +40,35 @@ class const AcceptServer() extends ConflictResolution;
 /// Accept client version (retry push with force).
 class const AcceptClient() extends ConflictResolution;
 
-/// Use merged data.
+/// Use merged data: [mergedData] is force-pushed for an upsert. [mergeInfo]
+/// says which fields came from which side, for `DataMergedEvent`; without
+/// it the engine works that out ([ConflictUtils.mergeInfoOf]). For a
+/// delete, nothing can be merged into: the server's version is kept and the
+/// delete dropped.
 final class const AcceptMerged(
   final Map<String, Object?> mergedData, {
   final MergeInfo? mergeInfo,
 }) extends ConflictResolution;
 
-/// Data merge metadata.
+/// Data merge metadata: [localFields] name what the merge took from the
+/// local side, [serverFields] what it took from the server where that
+/// differs from the local value.
 final class const MergeInfo({
   required final Set<String> localFields,
   required final Set<String> serverFields,
 });
 
-/// Defer resolution (keep operation in outbox).
+/// Defer resolution (keep operation in outbox): the next sync pushes it
+/// again, meets the conflict again and asks again. Meanwhile the conflict
+/// is written down with its operation, so it is still known after a
+/// restart (`SyncEngine.getUnresolvedConflicts`,
+/// `SyncEngine.resumeConflicts`).
 class const DeferResolution() extends ConflictResolution;
 
-/// Discard operation (remove from outbox).
+/// Discard operation (remove from outbox): the row becomes the server's
+/// version the conflict reported — unless newer operations of the row are
+/// queued, which are re-based onto it and own the row until they are
+/// through.
 class const DiscardOperation() extends ConflictResolution;
 
 /// Conflict details.
@@ -199,8 +214,11 @@ abstract final class ConflictUtils {
     SyncFields.deletedAtSnake,
   };
 
-  /// Default merge: server fields + changed client fields.
-  /// Keeps server values for fields not changed by client.
+  /// Default merge: the server's fields with every local field that is not
+  /// null laid over them. It does not know which fields the client changed,
+  /// so a local value the user never touched wins too, and a field cleared
+  /// on purpose keeps the server's value; [preservingMerge] with
+  /// `changedFields` takes only the edit's own fields.
   static Map<String, Object?> defaultMerge(
     Map<String, Object?> local,
     Map<String, Object?> server,
@@ -463,6 +481,7 @@ class PreservingMergeResult {
   /// Fields taken from local data.
   final Set<String> localFields;
 
-  /// Fields taken from server data.
+  /// Fields taken from server data where they differ from the local value,
+  /// system fields included (see [ConflictUtils.preservingMerge]).
   final Set<String> serverFields;
 }

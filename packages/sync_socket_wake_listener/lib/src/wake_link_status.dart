@@ -31,6 +31,7 @@ final class WakeLinkStatus {
   /// Not wanted; nothing to explain.
   static const off = WakeLinkStatus(WakeLinkState.off);
 
+  /// Where the connection stands.
   final WakeLinkState state;
 
   /// Why the last connection ended or was refused, in the channel's words.

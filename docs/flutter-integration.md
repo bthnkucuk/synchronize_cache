@@ -62,8 +62,11 @@ class SyncService extends ChangeNotifier {
   SyncStatus get status => _status;
   String? _error;
   String? get error => _error;
-  double _progress = 0.0;
-  double get progress => _progress;
+  int _received = 0; // records pulled so far; a pull has no total
+  int get received => _received;
+  // A sync() of several kinds is one run per kind: follow the runs, not the
+  // phases, or the first kind to finish says "idle" while the others go on.
+  final _runs = <int>{};
   SyncStats? _lastStats;
   bool get isSyncing => _status == SyncStatus.syncing;
   Stream<SyncEvent> get events => _engine.events;
@@ -94,15 +97,20 @@ class SyncService extends ChangeNotifier {
 
   void _handleEvent(SyncEvent event) {
     switch (event) {
-      case SyncStarted():         _status = SyncStatus.syncing;
-      case SyncProgress(:final done, :final total):
-        if (total > 0) _progress = done / total;
-      case SyncCompleted(:final stats):
-        _lastStats = stats; _status = SyncStatus.idle;
-      case SyncErrorEvent(:final error):
-        _error = error.toString(); _status = SyncStatus.error;
+      case SyncRunStarted(:final runId):
+        _runs.add(runId);
+      case SyncProgress(:final done):
+        _received = done;
+      case SyncCompleted(:final runId, :final stats):
+        _runs.remove(runId);
+        _lastStats = stats;
+      case SyncErrorEvent(:final runId, :final error):
+        _runs.remove(runId); // a failed run ends with this instead
+        _error = error.toString();
       default: return;
     }
+    _status = _runs.isNotEmpty ? SyncStatus.syncing
+        : _error != null ? SyncStatus.error : SyncStatus.idle;
     notifyListeners();
   }
 
@@ -189,6 +197,11 @@ class TodoListBody extends StatelessWidget {
 
 The `watchAll()` method filters deleted records using `deletedAt.isNull() & deletedAtLocal.isNull()` and returns a stream via `.watch()`.
 
+An item's sync badge — synced, waiting, stuck, waiting for a conflict
+decision — follows `engine.watchOutboxEntry('todos', todo.id)`, and a
+"3 changes waiting" line `engine.watchPendingPushCount(kinds: engine.kinds)`;
+see [The Outbox as an App Shows It](./sync-engine.md#the-outbox-as-an-app-shows-it).
+
 ---
 
 ## 4. Sync on Application Lifecycle
@@ -248,10 +261,12 @@ MaterialApp(
 )
 ```
 
-`AppLifecycleSyncHandler` from `sync_socket_wake_listener` (section 6) is this
-observer, packaged: it also treats `inactive` — a glance at Control Center,
-the app switcher — as still on screen, and leaves an engine that was disposed
-alone.
+`AppLifecycleSyncHandler` from `sync_socket_wake_listener` (section 6) packages
+the resume half of this observer: back on screen it syncs and, given
+`autoSyncInterval`, restarts the automatic sync, which it stops while the app is
+hidden. It does nothing when it starts — the first sync and `startAuto()` stay
+the app's. It treats `inactive` — a glance at Control Center, the app switcher —
+as still on screen, and leaves an engine that was disposed alone.
 
 ---
 
@@ -338,6 +353,10 @@ final live = SocketWakeListener<AppDatabase>.channel(
     },
   ),
   engine: engine,
+  // Refused: the token expired or was revoked. Renew it here; the listener
+  // connects again when this returns. Keep it quick: nothing connects while
+  // it runs.
+  onRefused: (_) => refreshAuthToken(),
 );
 
 // Or socket.io: `sync:wake` events carrying {"kind": "todos"}, emitted to a
@@ -348,27 +367,41 @@ final live = SocketWakeListener<AppDatabase>(
   authProvider: () async => {'Authorization': 'Bearer ${await getAuthToken()}'},
   authStateChanges: signedIn, // must emit the current state on listen
   engine: engine,
+  onRefused: (_) => refreshAuthToken(),
 );
 
 await live.start();
 ```
 
+`SocketWakeListener.channel` takes `authStateChanges` as well. Without it the
+listener counts as signed in — right for an app that builds one listener per
+signed-in user and disposes it at sign-out; a listener that outlives a sign-out
+needs the stream. To skip the wake of a write of this device's own, give
+`onWakeEvent` instead of the default (see the package README).
+
 - Connected while signed in and on screen; closed when the app is hidden, and
   opened again — with a catch-up sync — when it is shown.
 - A burst of wakes is one pull per kind; wakes that arrive while that kind is
   syncing cause one more pull after it.
-- Refused credentials and server kicks are retried with backoff and shown in
-  `live.status` (`connected`, `reconnecting`, `unauthorized`, …) with the
-  reason.
+- A refused sign-in — `unauthorized` in `live.status` — is an expired or
+  revoked token, and asking again with the same one gets the same answer. Give
+  `onRefused` and renew the token there: the listener connects again as soon as
+  it returns, asking `authProvider` anew. Without it a refusal is retried with
+  backoff, which helps only when something else renews the token.
+- Server kicks and lost connections are retried with backoff. `live.status`
+  says where the connection stands (its `state`: `connected`, `reconnecting`,
+  `unauthorized`, …) and why.
 
 The same package has the observers of sections 4 and 5:
 
 ```dart
-AppLifecycleSyncHandler<AppDatabase>(
+engine.startAuto(interval: const Duration(minutes: 5)); // the handler only restarts it
+final lifecycle = AppLifecycleSyncHandler<AppDatabase>(
   engine: engine,
   autoSyncInterval: const Duration(minutes: 5), // stopped while hidden
-).start();
-NetworkSyncHandler<AppDatabase>(engine: engine).start();
+)..start();
+final network = NetworkSyncHandler<AppDatabase>(engine: engine);
+await network.start(); // asks checkConnectivity() once
 ```
 
 The package README describes the server side of both connections and what can
@@ -572,15 +605,13 @@ Future<void> _saveTodo(BuildContext context) async {
 
 `SyncEngine.dispose()` **does not close** the database and **does not await** completion of the current `sync()`.
 
-**Provider** — `ChangeNotifierProvider` calls `dispose()` automatically. The DB at the `main()` level does not need to be closed explicitly.
+**Provider** — `ChangeNotifierProvider(create: …)` disposes what it created; `ChangeNotifierProvider.value`, as in section 2, does not: dispose the service yourself, which disposes the engine. The DB at the `main()` level does not need to be closed explicitly.
 
-**Riverpod:**
+**Riverpod** — `ChangeNotifierProvider` disposes the notifier when the provider is destroyed:
 
 ```dart
 final syncServiceProvider = ChangeNotifierProvider<SyncService>((ref) {
-  final service = SyncService(db: ref.watch(appDatabaseProvider), baseUrl: url);
-  ref.onDispose(service.dispose);
-  return service;
+  return SyncService(db: ref.watch(appDatabaseProvider), baseUrl: url);
 });
 ```
 
@@ -589,7 +620,8 @@ final syncServiceProvider = ChangeNotifierProvider<SyncService>((ref) {
 A wake listener and the lifecycle and network handlers belong to one engine:
 dispose them with it and build new ones for the next user's engine. A
 listener that finds its engine disposed stops by itself, and a lifecycle
-handler leaves it alone.
+handler leaves it alone; a network handler does not check — dispose it, or its
+next sync fails with a `StateError` (to its `onError`).
 
 ---
 
@@ -630,9 +662,12 @@ What to tell the user:
 | `inMemory` | **Nothing is stored.** A reload loses every change not sent yet, and the next start is a full resync | A visible warning: "This browser can't keep your data — changes are lost when you close the tab unless you are online". Send right away (`SyncConfig(pushOnEnqueue: true)`), and consider refusing edits while offline |
 
 A browser that runs out of storage fails a write with a `QuotaExceededError`;
-it reaches you as the exception of that write, or as a `DatabaseException`
-on `engine.events` when a pull cannot store a page. Say that space ran out
-rather than showing a generic sync error.
+it reaches you as the exception of that write. On `engine.events`, a pulled row
+the database refuses arrives as a `SyncErrorEvent` whose error is a
+`ParseException` ("could not be stored") with the browser's error as its
+`cause`, and a page that cannot be committed ends its run with a
+`SyncErrorEvent`. Say that space ran out rather than showing a generic sync
+error.
 
 ---
 

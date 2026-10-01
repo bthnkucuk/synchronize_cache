@@ -3,6 +3,10 @@
 drift `TypeConverter`s for the JSON shapes apps keep in TEXT columns. Pure
 Dart, no Flutter dependency.
 
+It is not on pub.dev: depend on it through git, with
+`path: packages/drift_helpers`. Coming from 0.2 with nullable `JsonConverter`
+columns: see the CHANGELOG, "Migrating a database that holds `'{}'` for null".
+
 | Converter | Dart type | Stored as |
 |---|---|---|
 | `JsonConverter` | `Map<String, Object?>` | a JSON object |
@@ -41,8 +45,9 @@ So null means "no value" and nothing else. It is never written as `{}` or
 `[]`, and `{}` or `[]` never read back as null. Two reasons that matter with
 [offline_first_sync_drift](../offline_first_sync_drift):
 
-- An edit is pushed with the fields it changed (`changedFields`), found by
-  comparing the row's JSON before and after. A null that came back from the
+- An edit written with `replaceAndEnqueueDiff` is pushed with the fields it
+  changed (`changedFields`), found by comparing the row's JSON before and
+  after. A null that came back from the
   database as `{}` differs from the app's null, so an edit of anything else
   also "changes" that field. Merges then apply that field too.
 - Queries: `WHERE extra IS NULL` finds the rows that have no value.
@@ -66,7 +71,9 @@ The message names the converter and the Dart type it found, for example
 repeats the stored content, which can be anything, a token included.
 
 Why throw instead of making something up: a pulled row goes through the data
-class's `fromJson`, and the sync engine reads each row inside a `try`. With
+class's `fromJson` (the one drift generates; a row class of your own,
+`@UseRowClass`, goes through its own `fromJson`, which then decides), and the
+sync engine reads each row inside a `try`. With
 `SyncConfig.skipInvalidPulledRows` (the default) a row that throws is skipped
 and reported as a `SyncErrorEvent`, and the rest of the page is stored. A
 converter that turned the bad value into `[]` or `null` stored the row

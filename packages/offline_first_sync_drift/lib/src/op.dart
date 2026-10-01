@@ -4,6 +4,9 @@ library;
 import 'package:meta/meta.dart';
 import 'package:offline_first_sync_drift/src/op_id.dart';
 
+/// An operation queued in the outbox: an [UpsertOp] or a [DeleteOp] of the
+/// row [id] of [kind]. Every send of it carries [opId], so that a server can
+/// tell a repeat from a new write.
 @immutable
 sealed class Op {
   const Op({

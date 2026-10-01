@@ -212,7 +212,7 @@ DELETE /{kind}/{id}
 | Header | Description |
 |--------|-------------|
 | `Authorization` | Authorization token |
-| `X-Idempotency-Key` | Operation UUID |
+| `X-Idempotency-Key` | The operation's `opId`; for a force delete `{opId}:force:811c9dc5` (the fingerprint of an empty body) — see [Idempotency](#idempotency) |
 | `X-Force-Delete` | `true` — skip conflict checks |
 
 **Query Parameters:**
@@ -238,7 +238,7 @@ X-Idempotency-Key: op-456
 | 404 | Not found (the client takes it as done) |
 | 409 | Version conflict |
 
-Answer a delete with `200` or `204`: any other status, `202` included, is an error.
+Any `2xx` answers a delete, `202` included (up to 0.2.2 only `200` and `204` did).
 
 ---
 
@@ -342,11 +342,17 @@ How the client handles each answer to a push. *Counted* means the failure uses u
 - **401:** the request is sent once more with the credentials `refreshToken`
   returns (without it, `token` is asked again, and the request is not sent
   twice with the same credentials). Requests rejected together share one
-  renewal. Only a second `401` fails the request — and stops the rest of the
-  push, whose ops get the same error without being sent.
-- **Batch:** each result of a `POST /batch` answer is read like the answer to a single request with its `statusCode`, except that nothing is retried at once and nothing stops the rest. A result without an integer `statusCode`, or no result for an operation, is an error of that operation (counted). An answer to `POST /batch` itself that is not `2xx` fails the whole push once the transport's retries are used up; no operation is counted.
+  renewal. A second `401` fails the request, and so does the first when the
+  renewal brings nothing new (the same credentials, or a `refreshToken` that
+  throws). Either stops the rest of the push, whose ops get the same error
+  without being sent.
+- **Batch:** each result of a `POST /batch` answer is read like the answer to a single request with its `statusCode`, except that nothing is retried at once and nothing stops the rest. A result without an integer `statusCode`, or no result for an operation, is an error of that operation (counted). An answer to `POST /batch` itself that is not `2xx` fails the whole push once the transport's retries are used up; no operation is counted. An answer the client cannot read (not JSON, a result without a string `opId`, a `409` whose `error` is not an object) fails the whole push like a lost connection: nothing is counted, and every sync sends the batch again.
 - **Pull:** any answer but `2xx` fails the pull of that kind (after the retries for `429` / `5xx`); the next sync asks again from the same position.
 - **Fetch** (`dropStuckOperations()` only): see [Fetch](#fetch-retrieving-a-single-entity).
+
+*Rest of the push* is the other operations of the same pass, up to
+`SyncConfig.pageSize` of the kind. After a pass with a failure the engine takes
+no further pass in that sync; the rest of the queue waits for the next one.
 
 ---
 
@@ -455,6 +461,18 @@ final transport = RestTransport(
 );
 ```
 
+### Naming the Device
+
+`RestTransport` does not say which device a request comes from. An app that
+wants the server to know — to show who changed a record, or to skip the
+live-feed wake of its own write — adds a header with a client of its own, like
+the one above: `request.headers['X-Device-Id'] = deviceId;` in `send`. The
+example backend (`example/backend`) keeps it as the record's `device_id`: the
+header wins over a `device_id` in the body and is cut to 64 characters, so every
+pulled version says which device wrote it. Allow the header in CORS. If your
+rows carry the field, list it in `SyncConfig.stampFields`, so that an edit the
+server already has is not a conflict just because another device wrote it.
+
 ---
 
 ## Server-Side Conflicts
@@ -543,7 +561,7 @@ Depending on the configured `ConflictStrategy`:
 
 ### X-Idempotency-Key Header
 
-Every `PUT`, `POST` and `DELETE` carries an `X-Idempotency-Key` that names the request:
+Every `PUT` and `DELETE`, and a `POST` to a collection, carries an `X-Idempotency-Key` that names the request (a `POST /batch` carries none: each operation in it has its `opId`):
 
 | Request | `X-Idempotency-Key` |
 |---------|---------------------|
@@ -640,6 +658,14 @@ abstract interface class TransportAdapter {
   Future<bool> health();
 }
 ```
+
+Report failures the engine can classify. Use `NetworkException` when the server
+could not be reached, and `TransportException(statusCode: …)` for a status the
+server answered with: they decide whether a failure counts against the
+operation's retry budget, and any other error does count. `push()` must return
+one result for every operation it is given (a missing one is a counted failure,
+and one for an operation it was not given fails the push), and should not throw
+for one operation's failure: a throw fails the kind's whole push.
 
 ### Data Types
 
@@ -757,9 +783,9 @@ class GraphQLTransport implements TransportAdapter {
     final result = await client.query(QueryOptions(
       document: gql('''
         query Pull(\$kind: String!, \$updatedSince: DateTime!,
-                    \$limit: Int!, \$cursor: String) {
+                    \$afterId: String, \$limit: Int!, \$cursor: String) {
           syncPull(kind: \$kind, updatedSince: \$updatedSince,
-                   limit: \$limit, cursor: \$cursor) {
+                   afterId: \$afterId, limit: \$limit, cursor: \$cursor) {
             items
             nextPageToken
           }
@@ -768,6 +794,7 @@ class GraphQLTransport implements TransportAdapter {
       variables: {
         'kind': kind,
         'updatedSince': updatedSince.toUtc().toIso8601String(),
+        'afterId': afterId,
         'limit': pageSize,
         'cursor': pageToken,
       },
@@ -824,7 +851,8 @@ class GraphQLTransport implements TransportAdapter {
         ));
 
         if (result.hasException) {
-          return PushError(result.exception!);
+          // A failure the engine can classify: not reached is not counted
+          return PushError(NetworkException.fromError(result.exception!));
         }
 
         final response = result.data!['syncUpsert'];
@@ -862,7 +890,7 @@ class GraphQLTransport implements TransportAdapter {
         ));
 
         if (result.hasException) {
-          return PushError(result.exception!);
+          return PushError(NetworkException.fromError(result.exception!));
         }
 
         final response = result.data!['syncDelete'];
@@ -881,14 +909,15 @@ class GraphQLTransport implements TransportAdapter {
 
       return PushError(ArgumentError('Unknown op type: $op'));
     } catch (e, st) {
-      return PushError(e, st);
+      return PushError(NetworkException.fromError(e, st));
     }
   }
 
   @override
   Future<PushResult> forcePush(Op op) async {
-    // Same as _pushSingle, but with force: true parameter
-    // Server skips conflict checks
+    // Same as _pushSingle, but with a force: true argument: the server must
+    // skip its version check here. A force push that meets the conflict again
+    // leaves it unresolved.
     return _pushSingle(op); // simplified
   }
 
@@ -971,6 +1000,16 @@ The Cursor stores the sync position of each `kind`: the `updated_at` and `id` of
 From the second page on, `pageToken` never comes alone: `updatedSince` and `afterId` have already moved to the last record of the previous page. Serve every page from `(updatedSince, afterId)` — the records after that position — and treat `pageToken` as optional. A token that counts records from the first request, an offset, skips records: the filter it was counted in has moved on.
 
 One case needs the token: a page with **no** records but more behind it (a server that filters records after its `LIMIT`). The client has no new position then. It sends `updatedSince` and `afterId` unchanged with the new token, and that token has to say where the next page starts.
+
+The client follows a token past at most 32 empty pages in a row, and stops at a
+token that repeats. The pull of the kind ends there, and the next sync starts
+from the same position. A position the client has passed is never asked for
+again, so a record must not land behind it: give it its `updated_at` from one
+clock when the write commits. Two writes that commit out of order (the one with
+the earlier `updated_at` last) leave that record behind every client that paged
+in between, until it changes again or a full resync. Stamp versions in commit
+order (a sequence, or one lock around the write and its stamp), or leave the
+newest few seconds out of every page (`WHERE updated_at < now() - interval '2 seconds'`).
 
 ### Pagination Parameters
 
@@ -1373,7 +1412,7 @@ Attempt 5: 16 sec
 ... up to backoffMax (2 min by default)
 ```
 
-If the server returns `Retry-After` on a `429` or a `5xx`, the client does not ask again before that. It reads both forms RFC 9110 allows: seconds (`Retry-After: 30`) and a date in the IMF-fixdate form (`Retry-After: Wed, 15 Jan 2025 12:00:30 GMT`), measured from the response's own `Date` header when there is one. The two obsolete date forms are not read; such a value falls back to the backoff.
+If the server returns `Retry-After` on a `429` or a `5xx`, the transport does not send that request again before then: a wait up to `backoffMax` is waited out inside the call, and a longer one fails the request at once (see below). The engine's own retry (`pushOnEnqueue`) waits too. A `sync()` started any other way (the `startAuto` timer, a wake, the app) sends what is queued whenever it runs. The transport reads both forms RFC 9110 allows: seconds (`Retry-After: 30`) and a date in the IMF-fixdate form (`Retry-After: Wed, 15 Jan 2025 12:00:30 GMT`), measured from the response's own `Date` header when there is one. The two obsolete date forms are not read; such a value falls back to the backoff.
 
 ### Server Recommendations
 
@@ -1384,4 +1423,4 @@ Retry-After: 30
 
 A wait up to `backoffMax` is waited for inside the call (at least `backoffMin`), and the request is sent again. A longer one is not waited out there — a sync would hang for as long as the server says: the request fails at once with a `TransportException` whose `retryAfter` is the wait, and the engine's own retry (`SyncConfig.pushOnEnqueue`) comes back no sooner than that (`OutboxEntry.nextAttemptAt` says when). The wait costs the operation no attempt. It used to be cut to `backoffMax`, and the retry went out before the server allowed it.
 
-In a browser the client can read `Retry-After`, `Date` and `ETag` only when your server lists them in `Access-Control-Expose-Headers`. The requests carry `Authorization`, `Content-Type`, `X-Idempotency-Key`, `X-Force-Update` and `X-Force-Delete`, which `Access-Control-Allow-Headers` has to allow.
+In a browser the client can read `Retry-After`, `Date` and `ETag` only when your server lists them in `Access-Control-Expose-Headers`. The requests carry `Authorization`, `Content-Type`, `X-Idempotency-Key`, `X-Force-Update` and `X-Force-Delete`, plus `If-Match` with `sendIfMatch: true` and any header your own `client` adds (an `X-Device-Id`, say); `Access-Control-Allow-Headers` has to allow them.

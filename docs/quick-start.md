@@ -123,6 +123,19 @@ A data class drift generates is an `Insertable` itself; with a row class of
 your own (`@UseRowClass(Todo, generateInsertable: true)`) pass
 `toInsertable: (todo) => todo.toInsertable()` as well.
 
+`Todo.fromJson` and `todo.toJson()` here are the ones drift generates. Their
+keys are the Dart field names (`updatedAt`, `deletedAt`, `deletedAtLocal`), and
+`toJson()` writes a `DateTime` as milliseconds since the epoch. They cannot read
+a server that sends `updated_at`, as the examples in
+[Backend and Transport](./backend-transport.md) do: the record a write is
+answered with then fails the kind's push on every sync, and every pulled row is
+skipped with a `SyncErrorEvent`. Serve the keys drift uses; or let drift use the
+SQL column names — `use_sql_column_name_as_json_key: true` in the options of
+`build.yaml`, and
+`driftRuntimeOptions.defaultSerializer = const ValueSerializer.defaults(serializeDateTimeValuesAsString: true);`
+before the first sync, so that dates go out as ISO 8601; or write the row class
+yourself (`@UseRowClass`).
+
 `SyncableTable` parameters:
 
 | Parameter | Type | Required | Description |
@@ -172,7 +185,7 @@ final engine = SyncEngine(
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `base` | `Uri` | — | Base API URL |
-| `token` | `Future<String> Function()` | — | Auth token provider, asked for every request |
+| `token` | `Future<String> Function()` | — | Value of the `Authorization` header, asked at the start of every push, pull page, fetch and force push (the requests of one push share it), and again after a `401` when there is no `refreshToken` |
 | `refreshToken` | `Future<String> Function()?` | `null` | Renews the credentials after a `401`; the request is sent once more with what it returns |
 | `client` | `http.Client?` | `http.Client()` | HTTP client |
 | `pushConcurrency` | `int` | `1` | Push request concurrency |

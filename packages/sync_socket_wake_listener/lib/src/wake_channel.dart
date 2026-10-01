@@ -117,6 +117,7 @@ final class WakeChannelConnected extends WakeChannelEvent {
 final class WakeReceived extends WakeChannelEvent {
   const WakeReceived(this.message);
 
+  /// The kind it names, and the record and the device when it says.
   final WakeMessage message;
 }
 
@@ -149,7 +150,10 @@ final class WakeChannelDisconnected extends WakeChannelEvent {
 final class WakeChannelError extends WakeChannelEvent {
   const WakeChannelError(this.error, this.stackTrace, this.context);
 
+  /// What went wrong.
   final Object error;
+
+  /// Where [error] was thrown.
   final StackTrace stackTrace;
 
   /// What the channel was doing, for the log.

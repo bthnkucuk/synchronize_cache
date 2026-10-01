@@ -16,44 +16,72 @@ and sync cursors to your Drift database.
 
 ### Setup
 
-Two required steps:
+Three required steps:
 
-1. In the `@DriftDatabase` annotation, add `include` with the system tables file.
-2. Add `with SyncDatabaseMixin` to the database class.
+1. A `build.yaml` with modular generation and `store_date_time_values_as_text: true`
+   (see [Quick Start](quick-start.md#installation)). By default drift stores a
+   `DateTime` as whole seconds: the base version of every edit loses its
+   fraction, never equals the server's version, and every edit is rejected as a
+   conflict.
+2. In the `@DriftDatabase` annotation, add `include` with the system tables file.
+3. Add `with SyncDatabaseMixin` to the database class.
 
 ```dart
 import 'package:drift/drift.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 
-part 'app_database.g.dart';
+import 'app_database.drift.dart';
 
 @DriftDatabase(
   include: {'package:offline_first_sync_drift/src/sync_tables.drift'},
   tables: [Todos, Categories],
 )
-class AppDatabase extends _$AppDatabase with SyncDatabaseMixin {
-  AppDatabase(QueryExecutor executor) : super(executor);
+class AppDatabase extends $AppDatabase with SyncDatabaseMixin {
+  AppDatabase(super.e);
 
   @override
   int get schemaVersion => 1;
 }
 ```
 
-> `sync_tables.drift` imports the `SyncOutbox` and `SyncCursors` tables
-> from the package. Drift will automatically create them during code generation.
+> `sync_tables.drift` imports three tables from the package: `SyncOutbox`,
+> `SyncOutboxMeta` and `SyncCursors`. `m.createAll()` creates them, with the
+> outbox indexes, on a new database; a database that exists already needs a
+> migration (see [Schema Migrations](#schema-migrations)).
+
+Open one database per user. The outbox and the pull cursors belong to the
+database and know no user: with one database for everyone, a change queued by
+one user would be pushed with the next one's credentials, and the next one's
+pull would start from the first one's cursors. Name the database after the
+user (the demo opens one per device and user) and close it at sign-out; see
+[Users](./sync-engine.md#users).
 
 ### SyncDatabaseMixin Methods
 
 | Method | Signature | Description |
 |---|---|---|
-| `enqueue` | `Future<void> enqueue(Op op)` | Add an operation (upsert/delete) to the send queue |
-| `takeOutbox` | `Future<List<Op>> takeOutbox({int limit = 100})` | Get operations from the queue, sorted by timestamp |
-| `ackOutbox` | `Future<void> ackOutbox(Iterable<String> opIds)` | Acknowledge delivery — remove operations from the queue by `opId` |
+| `enqueue` | `Future<void> enqueue(Op op)` | Add an operation (upsert/delete) to the send queue, as one of its own: it is never folded into a queued one, and an `opId` that is queued already is replaced. An operation queued behind another of the same row takes that one's base; `ts` never goes backwards |
+| `enqueueCoalescing` | `Future<String> enqueueCoalescing(Op op)` | Fold an upsert into the queued upsert of the same row when no push has taken it yet (what `SyncWriter` does); returns the id of the operation that holds the change |
+| `takeOutbox` | `Future<List<Op>> takeOutbox({int limit = 100, Set<String>? kinds, int? maxTryCountExclusive})` | Get operations from the queue in the order they are sent — of `kinds` when given, stuck ones included unless `maxTryCountExclusive` is given. It does not mark them taken: a push loop of your own calls `markOutboxTaken` in the transaction it reads them in |
+| `markOutboxTaken` | `Future<void> markOutboxTaken(Iterable<String> opIds, {DateTime? at})` | Record that a push handed these operations to its transport; no edit is folded into them from then on |
+| `ackOutbox` | `Future<void> ackOutbox(Iterable<String> opIds)` | Acknowledge delivery — remove operations from the queue by `opId`, with their metadata |
+| `getOutboxEntries` / `watchOutboxEntries` | `({Set<String>? kinds, Set<String>? ids, int stuckAt = 5})` | The queue as `OutboxEntry`s, for per-item sync states (`SyncEngine`'s versions add `nextAttemptAt`) |
+| `queuedEntityIds` | `Future<Set<String>> queuedEntityIds(String kind, Iterable<String> ids, {Iterable<String> exceptOpIds})` | Which of these rows have operations queued — the rows a pull, a write-back or a resolution leaves alone |
+| `getStuckOutbox` | `Future<List<Op>> getStuckOutbox({required int minTryCount, int? limit, Set<String>? kinds})` | Stuck operations, oldest first: all of them, or the oldest `limit` |
+| `resetStuckOutbox` | `Future<int> resetStuckOutbox({required int minTryCount, Set<String>? kinds})` | A new retry budget for every stuck operation, in one statement; returns how many |
 | `getCursor` | `Future<Cursor?> getCursor(String kind)` | Get the sync cursor for an entity type |
 | `setCursor` | `Future<void> setCursor(String kind, Cursor cursor)` | Save a sync cursor |
-| `purgeOutboxOlderThan` | `Future<int> purgeOutboxOlderThan(DateTime threshold, {Set<String>? kinds})` | Delete old operations from the outbox — of `kinds` when given — with their metadata |
+| `purgeOutboxOlderThan` | `Future<int> purgeOutboxOlderThan(DateTime threshold, {Set<String>? kinds})` | Give up every queued operation with `ts <= threshold` — of `kinds` when given, of every engine's kinds otherwise — with its metadata; returns how many. Those edits never reach the server, while the local rows keep them and look synced: this is not routine cleanup. `dropStuckOperations()` gets rid of operations that keep failing and puts their rows back the way the server has them |
 | `resetAllCursors` | `Future<void> resetAllCursors(Set<String> kinds)` | Reset cursors for the specified entity types |
 | `clearSyncableTables` | `Future<void> clearSyncableTables(List<String> tableNames)` | Clear data from syncable tables |
+| `ensureSyncIndexes` | `Future<void> ensureSyncIndexes()` | Create the three outbox indexes on a database that lacks them; safe to call at any time |
+| `addOutboxCommittedListener` / `removeOutboxCommittedListener` | `(OnOutboxCommittedCallback listener)` | Hear of every operation a `SyncWriter` queues, after the commit. Every engine adds one for `pushOnEnqueue` and removes it on `dispose()`. The single `onOutboxCommitted` field is deprecated |
+
+An app writes through a `SyncWriter` (`db.syncWriter().forTable(todoSync)`): it
+writes the row and queues its operation in one transaction, folds an edit into
+the queued upsert of the same row, and tells the listeners above, so that
+`pushOnEnqueue` pushes it. `enqueue` is the low-level call under it, and
+`takeOutbox` / `ackOutbox` are for a push loop of your own.
 
 ### Example: Adding an Operation to the Outbox
 
@@ -171,7 +199,7 @@ class Tags extends Table with SyncColumns {
 
 ## System Tables
 
-The library uses two system tables, included via `sync_tables.drift`.
+The library uses three system tables, included via `sync_tables.drift`.
 
 ### SyncOutbox
 
@@ -184,9 +212,9 @@ Queue of local operations waiting to be sent to the server.
 | `entity_id` | TEXT | `String` | Entity ID |
 | `op` | TEXT | `String` | Operation type: `'upsert'` or `'delete'` |
 | `payload` | TEXT? | `String?` | JSON payload for upsert operations |
-| `ts` | INTEGER | `int` | Operation timestamp (milliseconds UTC) |
-| `try_count` | INTEGER | `int` | Number of send attempts (default 0) |
-| `base_updated_at` | INTEGER? | `int?` | Timestamp of data received from server (for conflict detection) |
+| `ts` | INTEGER | `int` | Dispatch order: the operation's `localTimestamp` (milliseconds UTC), or 1 ms past the latest queued operation's when that is later — it never goes backwards, whatever the device clock does |
+| `try_count` | INTEGER | `int` | Failed attempts the operation is to blame for (default 0). No connection, timeouts, `401`/`403`, `408`/`425`/`429` and `5xx` are not counted; at `maxOutboxTryCount` it is stuck |
+| `base_updated_at` | INTEGER? | `int?` | The server version the operation was based on, for conflict detection (microseconds UTC; milliseconds in rows written before 0.2.0). An operation queued behind another of the same row takes that one's base. NULL: a creation, or an unconditional delete |
 | `changed_fields` | TEXT? | `String?` | JSON array of changed field names |
 
 Indexes (declared on the table, so `m.createAll()` creates them):
@@ -241,6 +269,21 @@ class SyncOutbox extends Table {
 }
 ```
 
+### SyncOutboxMeta
+
+What the engine records about each queued operation besides the operation. A
+row goes with its operation (`ackOutbox`, `purgeOutboxOlderThan`).
+
+| Column | SQL Type | Dart Type | Description |
+|---|---|---|---|
+| `op_id` | TEXT PK | `String` | The operation (`sync_outbox.op_id`) |
+| `last_tried_at` | INTEGER? | `int?` | When a push last handed the operation to its transport, or it last failed (milliseconds UTC). NULL: queued by a `SyncWriter` and not taken yet, so a later edit of the row can still be folded into it |
+| `last_error` | TEXT? | `String?` | The last failure. While a conflict waits for a decision: `Unresolved conflict: ` and the server's row as JSON (`getUnresolvedConflicts`) |
+
+The metadata is best effort: without this table the engine still syncs, but
+no edit is folded, no failure or unresolved conflict is recorded, and
+`getOutboxEntries` / `watchOutboxEntries` fail.
+
 ### SyncCursors
 
 Stores the last synchronization position (cursor-based pagination).
@@ -248,8 +291,12 @@ Stores the last synchronization position (cursor-based pagination).
 | Column | SQL Type | Dart Type | Description |
 |---|---|---|---|
 | `kind` | TEXT PK | `String` | Entity type |
-| `ts` | INTEGER | `int` | Timestamp of the last received item (milliseconds UTC) |
+| `ts` | INTEGER | `int` | Version (`updated_at`) of the last row pulled, microseconds UTC (milliseconds in rows written before 0.2.2) |
 | `last_id` | TEXT | `String` | ID of the last item (for resolving collisions with identical ts) |
+
+Besides one row per kind, it holds `__full_resync__` (when the last full
+resync finished) and, while one runs, `__full_resync_in_progress__`
+(`CursorKinds`).
 
 Table definition (`cursors.dart`):
 
@@ -352,8 +399,21 @@ class SyncableTable<T> {
 | `fromJson` | `T Function(Map<String, dynamic>)` | Yes | Create an object from server JSON |
 | `toJson` | `Map<String, dynamic> Function(T)` | Yes | Serialize an object to JSON for the server |
 | `toInsertable` | `Insertable<T> Function(T)?` | No | Convert entity to `Insertable` for DB writes |
-| `getId` | `String Function(T)?` | No | Get entity ID (defaults to looking for `.id` field) |
-| `getUpdatedAt` | `DateTime Function(T)?` | No | Get `updatedAt` (defaults to looking for `.updatedAt` field) |
+| `getId` | `String Function(T)?` | No | Get entity ID. Without it, the id is read from `toJson(entity)` under `id`, `ID` or `uuid` |
+| `getUpdatedAt` | `DateTime Function(T)?` | No | Get `updatedAt`. Without it, from `toJson(entity)` under `updatedAt` or `updated_at` |
+
+### Which Column Holds the Entity Id
+
+The engine keys operations on the entity id (`getId`) and finds a table's rows
+by it through `SyncableTable.entityIdColumn`: the single primary-key column
+when the table has one, otherwise the column named `id`. A table keyed on
+several columns (`primaryKey => {userId, id}`) needs that `id` column. Without
+one, the engine cannot pick a row out:
+
+- `dropStuckOperations` keeps the local row of a creation the server never
+  got, and reports a `DatabaseException` that names the table;
+- `fullResync(clearData: true)` clears the table whole, unsent edits included;
+- a pull stores the tombstones of rows this device never had.
 
 ### When toInsertable Is Needed
 
@@ -384,8 +444,9 @@ Insertable<T> getInsertable(T entity) {
 
 ### Custom getId / getUpdatedAt
 
-By default, the library expects the object `T` to have `id` and `updatedAt` fields.
-If your model uses different names:
+By default, the library reads the id and the version from what `toJson`
+returns (`db.table.syncTable(...)` asks for both functions). If your model
+uses different names:
 
 ```dart
 SyncableTable<Note>(
@@ -405,10 +466,12 @@ SyncableTable<Note>(
 
 SQLite has no JSON or array column type. A map or a list is stored as JSON
 text in a `TextColumn`, and a drift `TypeConverter` maps it to and from Dart.
-That converter runs on every read, on every write, and on both sync paths:
-a pulled row goes through the data class's `fromJson`, and a pushed one
-through `toJson`. Two rules keep sync correct: null stays NULL, and a
-converter throws on data it does not map.
+That converter runs on every read and on every write. With the data class
+drift generates it also runs on both sync paths: a pulled row goes through its
+`fromJson`, and a pushed one through its `toJson`. With a row class of your
+own (`@UseRowClass`) the sync paths go through that class's `fromJson` /
+`toJson`, and the two rules below are theirs to keep too. Two rules keep sync
+correct: null stays NULL, and a converter throws on data it does not map.
 
 ### Converters
 
@@ -572,6 +635,8 @@ abstract final class TableColumns {
   static const tryCount = 'try_count';
   static const baseUpdatedAt = 'base_updated_at';
   static const changedFields = 'changed_fields';
+  static const lastTriedAt = 'last_tried_at';
+  static const lastError = 'last_error';
   static const lastId = 'last_id';
 }
 ```
@@ -581,6 +646,7 @@ abstract final class TableColumns {
 ```dart
 abstract final class TableNames {
   static const syncOutbox = 'sync_outbox';
+  static const syncOutboxMeta = 'sync_outbox_meta';
   static const syncCursors = 'sync_cursors';
 }
 ```
@@ -589,7 +655,10 @@ abstract final class TableNames {
 
 ```dart
 abstract final class CursorKinds {
+  // When the last full resync finished
   static const fullResync = '__full_resync__';
+  // Present while a full resync runs; an interrupted one is continued
+  static const fullResyncInProgress = '__full_resync_in_progress__';
 }
 ```
 
@@ -630,15 +699,19 @@ factory Todo.fromJson(Map<String, dynamic> json) => Todo(
   id: json['id'] as String,
   title: json['title'] as String,
   completed: json['completed'] as bool,
-  updatedAt: DateTime.parse(json['updated_at'] as String),
+  updatedAt: parseServerTimestamp(json['updated_at'] as Object),
   deletedAt: json['deleted_at'] != null
-      ? DateTime.parse(json['deleted_at'] as String)
+      ? parseServerTimestamp(json['deleted_at'] as Object)
       : null,
   deletedAtLocal: json['deleted_at_local'] != null
-      ? DateTime.parse(json['deleted_at_local'] as String)
+      ? parseServerTimestamp(json['deleted_at_local'] as Object)
       : null,
 );
 ```
+
+Read server timestamps with `parseServerTimestamp`, as the engine does:
+`DateTime.parse` reads one without a zone (`2024-01-01T10:00:00`) as
+device-local time.
 
 ---
 
@@ -720,11 +793,17 @@ You can sync only specific entity types:
 
 ```dart
 // Sync only todos and categories
-await engine.sync(kinds: {'todos', 'categories'});
+await engine.sync(
+  pushKinds: {'todos', 'categories'},
+  pullKinds: {'todos', 'categories'},
+);
 
 // Sync everything (default)
 await engine.sync();
 ```
+
+Only the engine's own kinds can be named: naming a kind it has no table for is
+an `ArgumentError`. The legacy `kinds:` parameter is deprecated.
 
 ---
 
@@ -740,8 +819,8 @@ you need to update `schemaVersion` and write a migration.
   include: {'package:offline_first_sync_drift/src/sync_tables.drift'},
   tables: [Todos, Categories],
 )
-class AppDatabase extends _$AppDatabase with SyncDatabaseMixin {
-  AppDatabase(QueryExecutor executor) : super(executor);
+class AppDatabase extends $AppDatabase with SyncDatabaseMixin {
+  AppDatabase(super.e);
 
   @override
   int get schemaVersion => 2; // was 1, increment
@@ -754,16 +833,22 @@ class AppDatabase extends _$AppDatabase with SyncDatabaseMixin {
     },
     onUpgrade: (m, from, to) async {
       if (from < 2) {
-        // Create sync system tables
-        await m.createTable(allTables
-            .firstWhere((t) => t.actualTableName == 'sync_outbox'));
-        await m.createTable(allTables
-            .firstWhere((t) => t.actualTableName == 'sync_cursors'));
+        // Create the three sync system tables
+        for (final name in ['sync_outbox', 'sync_outbox_meta', 'sync_cursors']) {
+          await m.createTable(
+            allTables.firstWhere((t) => t.actualTableName == name),
+          );
+        }
+        await ensureSyncIndexes();
       }
     },
   );
 }
 ```
+
+`m.createTable` creates a table without its indexes; `ensureSyncIndexes()`
+creates the three outbox indexes and is safe to repeat. See
+[Migration](migration.md#5-migration-structure-and-schemaversion).
 
 ### Adding a New Sync Table
 
@@ -780,10 +865,12 @@ MigrationStrategy get migration => MigrationStrategy(
   },
   onUpgrade: (m, from, to) async {
     if (from < 2) {
-      await m.createTable(allTables
-          .firstWhere((t) => t.actualTableName == 'sync_outbox'));
-      await m.createTable(allTables
-          .firstWhere((t) => t.actualTableName == 'sync_cursors'));
+      for (final name in ['sync_outbox', 'sync_outbox_meta', 'sync_cursors']) {
+        await m.createTable(
+          allTables.firstWhere((t) => t.actualTableName == name),
+        );
+      }
+      await ensureSyncIndexes();
     }
     if (from < 3) {
       // New Tags table
@@ -828,12 +915,12 @@ class Todo {
     title: json['title'] as String,
     completed: json['completed'] as bool,
     categoryId: json['category_id'] as String?,
-    updatedAt: DateTime.parse(json['updated_at'] as String),
+    updatedAt: parseServerTimestamp(json['updated_at'] as Object),
     deletedAt: json['deleted_at'] != null
-        ? DateTime.parse(json['deleted_at'] as String)
+        ? parseServerTimestamp(json['deleted_at'] as Object)
         : null,
     deletedAtLocal: json['deleted_at_local'] != null
-        ? DateTime.parse(json['deleted_at_local'] as String)
+        ? parseServerTimestamp(json['deleted_at_local'] as Object)
         : null,
   );
 
@@ -879,12 +966,12 @@ class Category {
     id: json['id'] as String,
     name: json['name'] as String,
     color: json['color'] as String,
-    updatedAt: DateTime.parse(json['updated_at'] as String),
+    updatedAt: parseServerTimestamp(json['updated_at'] as Object),
     deletedAt: json['deleted_at'] != null
-        ? DateTime.parse(json['deleted_at'] as String)
+        ? parseServerTimestamp(json['deleted_at'] as Object)
         : null,
     deletedAtLocal: json['deleted_at_local'] != null
-        ? DateTime.parse(json['deleted_at_local'] as String)
+        ? parseServerTimestamp(json['deleted_at_local'] as Object)
         : null,
   );
 
@@ -970,17 +1057,19 @@ class AppDatabase extends _$AppDatabase with SyncDatabaseMixin {
 // sync_setup.dart
 final db = AppDatabase(executor);
 
+final todoSync = SyncableTable<Todo>(
+  kind: 'todos',
+  table: db.todos,
+  fromJson: Todo.fromJson,
+  toJson: (t) => t.toJson(),
+  toInsertable: (t) => t.toInsertable(),
+);
+
 final engine = SyncEngine(
   db: db,
   transport: myTransportAdapter,
   tables: [
-    SyncableTable<Todo>(
-      kind: 'todos',
-      table: db.todos,
-      fromJson: Todo.fromJson,
-      toJson: (t) => t.toJson(),
-      toInsertable: (t) => t.toInsertable(),
-    ),
+    todoSync,
     SyncableTable<Category>(
       kind: 'categories',
       table: db.categories,
@@ -992,7 +1081,6 @@ final engine = SyncEngine(
   config: const SyncConfig(
     conflictStrategy: ConflictStrategy.autoPreserve,
     pageSize: 500,
-    maxPushRetries: 5,
     fullResyncInterval: Duration(days: 7),
   ),
   tableConflictConfigs: {
@@ -1010,17 +1098,8 @@ final todo = Todo(
   updatedAt: DateTime.now().toUtc(),
 );
 
-await db.into(db.todos).insert(todo.toInsertable());
-
-await db.enqueue(
-  UpsertOp.create(
-    kind: 'todos',
-    id: todo.id,
-    localTimestamp: DateTime.now().toUtc(),
-    payloadJson: todo.toJson(),
-    opId: 'op-1',
-  ),
-);
+// The row and its operation in one transaction
+await db.syncWriter().forTable(todoSync).insertAndEnqueue(todo);
 
 // Synchronization
 final stats = await engine.sync();

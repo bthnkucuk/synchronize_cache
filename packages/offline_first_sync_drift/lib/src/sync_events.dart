@@ -33,7 +33,26 @@ final class const FullResyncStarted(final FullResyncReason reason)
 /// after a push that failed for want of a connection or a server
 /// (`SyncConfig.pushOnEnqueue`, backing off from `SyncConfig.backoffMin` to
 /// `SyncConfig.backoffMax`).
-enum SyncTrigger { manual, auto, enqueue, wake, retry }
+enum SyncTrigger {
+  /// A call of the app's own: the default of `sync()` and `syncRun()`, and
+  /// the trigger of `fullResync()`.
+  manual,
+
+  /// The periodic timer of `SyncEngine.startAuto`. The wake listener's
+  /// `AppLifecycleSyncHandler` and `NetworkSyncHandler` pass it too.
+  auto,
+
+  /// The debounced push after a local write (`SyncConfig.pushOnEnqueue`).
+  enqueue,
+
+  /// A wake from the server. The engine never picks it by itself: a wake
+  /// listener passes it to `sync(trigger:)`.
+  wake,
+
+  /// A retry the engine scheduled after a push that failed for want of a
+  /// connection or a server.
+  retry,
+}
 
 /// A run started: [runId] names it — the [SyncCompleted] that ends it
 /// carries the same — [kinds] are what it syncs, [push] and [pull] which
@@ -62,7 +81,11 @@ final class const SyncStarted(final SyncPhase phase) implements SyncEvent {
   String toString() => 'SyncStarted($phase)';
 }
 
-/// Synchronization progress.
+/// Synchronization progress: the pull's, after every page it stores.
+///
+/// [done] is the rows of the kind this pull has received so far. A server
+/// does not say how many are to come, so [total] is [done] as well and
+/// [progress] reads 1; count [done] rather than show a fraction.
 @immutable
 final class const SyncProgress(
   final SyncPhase phase,
@@ -88,8 +111,14 @@ class SyncCompleted implements SyncEvent {
     this.pull,
     this.trigger,
   });
+
+  /// How long the run took.
   final Duration took;
+
+  /// When it ended, by `SyncConfig.clock`.
   final DateTime at;
+
+  /// What it did: the counts of its push and pull.
   final SyncStats? stats;
 
   /// The run this ends — the [SyncRunStarted] with the same [runId] — and
@@ -115,12 +144,29 @@ class SyncStats {
     this.errors = 0,
   });
 
+  /// Operations the server accepted.
   final int pushed;
+
+  /// Rows the pull received: every row of every page, stored or not — a
+  /// row this device has changes queued for, a tombstone of a row it never
+  /// had and a row it could not read count too ([CacheUpdateEvent] says
+  /// what a page stored).
   final int pulled;
+
+  /// Conflicts the push met.
   final int conflicts;
+
+  /// Conflicts settled: by the strategy, by the resolver, or by themselves
+  /// because the server had the change already
+  /// ([ConflictResolvedEvent.alreadyOnServer]).
   final int conflictsResolved;
+
+  /// Operations whose push failed — the server turned them down, or it or
+  /// the connection could not be reached — and conflicts whose resolution
+  /// threw: one [OperationFailedEvent] each.
   final int errors;
 
+  /// A copy with the given counts replaced.
   SyncStats copyWith({
     int? pushed,
     int? pulled,
@@ -165,9 +211,18 @@ class SyncErrorEvent implements SyncEvent {
     this.kind,
   }) : errorInfo = SyncErrorInfo.fromError(error);
 
+  /// Where it happened: the push or the pull.
   final SyncPhase phase;
+
+  /// What went wrong, as it was thrown — a [SyncException] of the engine
+  /// or the transport's own error.
   final Object error;
+
+  /// Where [error] was thrown, when known.
   final StackTrace? stackTrace;
+
+  /// [error] sorted for an app: its category, whether a retry may help,
+  /// its HTTP status ([SyncErrorInfo.fromError]).
   final SyncErrorInfo errorInfo;
 
   /// The run this happened in — the [SyncRunStarted] and [SyncCompleted]
@@ -308,6 +363,8 @@ class CacheUpdateEvent implements SyncEvent {
     this.waiting = 0,
     this.unknownDeletes = 0,
   });
+
+  /// The entity kind the page was of.
   final String kind;
 
   /// Rows written.
@@ -347,9 +404,16 @@ class OperationPushedEvent implements SyncEvent {
     this.serverData,
   });
 
+  /// The operation, as `Op.opId` names it.
   final String opId;
+
+  /// The entity kind of its row.
   final String kind;
+
+  /// The id of its row.
   final String entityId;
+
+  /// [OpType.upsert] or [OpType.delete].
   final String operationType;
 
   /// With `SyncConfig.eventsCarryRows`: the row the upsert sent (null for a
@@ -378,11 +442,32 @@ class OperationFailedEvent implements SyncEvent {
     this.baseUpdatedAt,
   }) : errorInfo = SyncErrorInfo.fromError(error);
 
+  /// The operation, as `Op.opId` names it.
   final String opId;
+
+  /// The entity kind of its row.
   final String kind;
+
+  /// The id of its row.
   final String entityId;
+
+  /// What went wrong: the transport's error for this operation, or what a
+  /// conflict's resolution threw.
   final Object error;
+
+  /// `true` for a failure that is not the operation's own
+  /// ([SyncErrorInfo.isEnvironmental] — no connection, a server that is
+  /// down, expired credentials) and, unless `SyncConfig.skipConflictingOps`
+  /// is on, for any other; also for a conflict whose resolution threw.
+  ///
+  /// The operation stays queued either way: `skipConflictingOps` gives up
+  /// on unresolved conflicts, not on failed operations. A failure of its
+  /// own counts against its retry budget, and once
+  /// `SyncConfig.maxOutboxTryCount` is used up the operation is stuck and
+  /// no longer sent.
   final bool willRetry;
+
+  /// [error] sorted for an app ([SyncErrorInfo.fromError]).
   final SyncErrorInfo errorInfo;
 
   /// With `SyncConfig.eventsCarryRows`: what the operation tried to send —
@@ -406,8 +491,13 @@ class PullPageProcessedEvent implements SyncEvent {
     this.rows,
   });
 
+  /// The entity kind pulled.
   final String kind;
+
+  /// The rows the page held, stored or not.
   final int pageSize;
+
+  /// The rows this pull of [kind] has received so far, this page included.
   final int totalDone;
 
   /// With `SyncConfig.eventsCarryRows`: the page's rows as the server sent
@@ -426,8 +516,15 @@ class PushBatchProcessedEvent implements SyncEvent {
     required this.conflictCount,
   });
 
+  /// The operations the batch sent.
   final int batchSize;
+
+  /// Those the server accepted, deletes of rows it no longer had included.
   final int successCount;
+
+  /// Those that failed: one [OperationFailedEvent] each.
   final int errorCount;
+
+  /// Those the server answered with a conflict, resolved after the batch.
   final int conflictCount;
 }

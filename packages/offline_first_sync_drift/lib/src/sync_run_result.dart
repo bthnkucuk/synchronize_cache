@@ -18,7 +18,7 @@ class SyncRunResult {
   /// One result for several per-kind runs that were started together.
   ///
   /// Counters add up; the runs were concurrent, so the duration is the
-  /// longest one; the stuck count is a property of the whole outbox, so the
+  /// longest one; the stuck count is the engine's, of all its kinds, so the
   /// last run's reading is the freshest.
   factory SyncRunResult.merge(List<SyncRunResult> results) {
     if (results.length == 1) return results.first;
@@ -71,15 +71,36 @@ class SyncRunResult {
     );
   }
 
+  /// The push's counts.
   final PushStats push;
+
+  /// The pull's counts.
   final PullStats pull;
+
+  /// Both together, as `sync()` returns them.
   final SyncStats stats;
+
+  /// How long the run took, by `SyncConfig.clock`.
   final Duration duration;
+
+  /// The kinds it pushed.
   final Set<String> kindsPushed;
+
+  /// The kinds it pulled.
   final Set<String> kindsPulled;
+
+  /// The engine's stuck operations once it was over — of all its kinds, not
+  /// only the run's: operations that used up `SyncConfig.maxOutboxTryCount`
+  /// and are no longer sent (`SyncEngine.getStuckOperations`).
   final int stuckOpsCount;
+
+  /// The first failure reported while the run went on — an
+  /// [OperationFailedEvent] or a [SyncErrorEvent], such as a pulled row that
+  /// could not be stored — sorted ([SyncErrorInfo.fromError]).
   final SyncErrorInfo? firstError;
 
+  /// Whether anything failed along the way: an operation
+  /// ([SyncStats.errors]) or a row ([firstError]).
   bool get hadErrors => stats.errors > 0 || firstError != null;
 }
 
