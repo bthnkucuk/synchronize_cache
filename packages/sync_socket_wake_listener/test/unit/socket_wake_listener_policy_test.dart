@@ -7,17 +7,16 @@ library;
 import 'dart:async';
 import 'dart:ui' show AppLifecycleState;
 
-import 'package:drift/drift.dart' show GeneratedDatabase;
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
-    show SyncEngine, SyncStats, SyncTrigger;
+    show SyncDatabaseMixin, SyncEngine, SyncStats, SyncTrigger;
 import 'package:sync_socket_wake_listener/sync_socket_wake_listener.dart';
 
 import '../support/fake_wake_channel.dart';
 
-class _MockEngine extends Mock implements SyncEngine<GeneratedDatabase> {}
+class _MockEngine extends Mock implements SyncEngine<SyncDatabaseMixin> {}
 
 const _window = Duration(milliseconds: 300);
 
@@ -54,13 +53,13 @@ void main() {
     errors = [];
   });
 
-  SocketWakeListener<GeneratedDatabase> listener({
+  SocketWakeListener<SyncDatabaseMixin> listener({
     Stream<bool>? authStateChanges,
     Future<void> Function(String kind)? onWake,
     Future<void> Function()? catchUp,
     Future<void> Function(String reason)? onRefused,
     bool engineDefaults = false,
-  }) => SocketWakeListener<GeneratedDatabase>.channel(
+  }) => SocketWakeListener<SyncDatabaseMixin>.channel(
     channel: channel,
     engine: engine,
     authStateChanges: authStateChanges,
@@ -74,7 +73,7 @@ void main() {
   );
 
   /// Starts [l] with the channel connected and the first catch-up done.
-  void connect(FakeAsync async, SocketWakeListener<GeneratedDatabase> l) {
+  void connect(FakeAsync async, SocketWakeListener<SyncDatabaseMixin> l) {
     unawaited(l.start());
     async.flushMicrotasks();
     channel.accept();
@@ -743,9 +742,9 @@ void main() {
   // QA round 3, item 7: the example backend's `changed` frame names the
   // device that wrote the change; an app skips its own writes by it.
   group('onWakeEvent', () {
-    SocketWakeListener<GeneratedDatabase> eventListener(
+    SocketWakeListener<SyncDatabaseMixin> eventListener(
       List<WakeEvent> events,
-    ) => SocketWakeListener<GeneratedDatabase>.channel(
+    ) => SocketWakeListener<SyncDatabaseMixin>.channel(
       channel: channel,
       engine: engine,
       onWakeEvent: (event) async => events.add(event),
@@ -830,7 +829,7 @@ void main() {
 
     test('onWake and onWakeEvent are one or the other', () {
       expect(
-        () => SocketWakeListener<GeneratedDatabase>.channel(
+        () => SocketWakeListener<SyncDatabaseMixin>.channel(
           channel: channel,
           engine: engine,
           onWake: (_) async {},
@@ -839,7 +838,7 @@ void main() {
         throwsArgumentError,
       );
       expect(
-        () => SocketWakeListener<GeneratedDatabase>.channel(
+        () => SocketWakeListener<SyncDatabaseMixin>.channel(
           channel: channel,
           onWakeEvent: (_) async {},
           catchUp: () async {},
@@ -852,7 +851,7 @@ void main() {
 
   test('without an engine, onWake and catchUp are both required', () {
     expect(
-      () => SocketWakeListener<GeneratedDatabase>.channel(
+      () => SocketWakeListener<SyncDatabaseMixin>.channel(
         channel: channel,
         onWake: (_) async {},
       ),

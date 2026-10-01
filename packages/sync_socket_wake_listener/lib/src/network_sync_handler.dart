@@ -2,9 +2,8 @@ import 'dart:async' show StreamSubscription, unawaited;
 
 import 'package:connectivity_plus/connectivity_plus.dart'
     show Connectivity, ConnectivityResult;
-import 'package:drift/drift.dart' show GeneratedDatabase;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
-    show SyncEngine, SyncTrigger;
+    show SyncDatabaseMixin, SyncEngine, SyncTrigger;
 import 'package:sync_socket_wake_listener/src/callbacks.dart';
 
 /// Triggers a full sync whenever the device regains network connectivity.
@@ -18,7 +17,7 @@ import 'package:sync_socket_wake_listener/src/callbacks.dart';
 /// reached (a captive portal is Wi-Fi too); the sync it triggers finds out.
 ///
 /// Call [start] to begin listening and [dispose] to release resources.
-final class NetworkSyncHandler<DB extends GeneratedDatabase> {
+final class NetworkSyncHandler<DB extends SyncDatabaseMixin> {
   /// A handler for [engine]; [onReconnect] replaces the default sync, and
   /// [onError] hears about a sync that failed.
   NetworkSyncHandler({

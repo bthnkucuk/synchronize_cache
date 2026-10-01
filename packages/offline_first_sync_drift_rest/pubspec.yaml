@@ -18,7 +18,7 @@ environment:
   sdk: ^3.13.0
 
 dependencies:
-  offline_first_sync_drift: ^0.2.2
+  offline_first_sync_drift: ^0.3.0
   drift: ^2.35.0
   http: ^1.6.0
 

@@ -5,16 +5,15 @@ library;
 import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:drift/drift.dart' show GeneratedDatabase;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
-    show SyncEngine, SyncStats, SyncTrigger;
+    show SyncDatabaseMixin, SyncEngine, SyncStats, SyncTrigger;
 import 'package:sync_socket_wake_listener/src/network_sync_handler.dart';
 
 class _MockConnectivity extends Mock implements Connectivity {}
 
-class _MockEngine extends Mock implements SyncEngine<GeneratedDatabase> {}
+class _MockEngine extends Mock implements SyncEngine<SyncDatabaseMixin> {}
 
 void main() {
   setUpAll(() => registerFallbackValue(SyncTrigger.manual));
@@ -44,10 +43,10 @@ void main() {
     await Future<void>.delayed(Duration.zero);
   }
 
-  NetworkSyncHandler<GeneratedDatabase> makeHandler({
+  NetworkSyncHandler<SyncDatabaseMixin> makeHandler({
     Future<void> Function()? onReconnect,
     void Function(Object error)? onError,
-  }) => NetworkSyncHandler<GeneratedDatabase>(
+  }) => NetworkSyncHandler<SyncDatabaseMixin>(
     engine: engine,
     connectivity: connectivity,
     onReconnect: onReconnect,

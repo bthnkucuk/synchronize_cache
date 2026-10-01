@@ -362,37 +362,45 @@ void main() {
       },
     );
 
-    test(
-      'a server row that cannot be stored rolls the whole batch back',
-      () async {
-        await db.enqueue(_op(1, id: 'a'));
-        await db.enqueue(_op(2, id: 'b'));
-        transport.answer = (ops) => BatchPushResult(
-          results: [
-            for (final op in ops)
-              OpPushResult(
-                opId: op.opId,
-                result: PushSuccess(
-                  serverData: op.id == 'b'
-                      // `name` is required: TestItem.fromJson throws.
-                      ? {'id': 'b', 'updated_at': _v0.toIso8601String()}
-                      : transport.accepted(op),
-                ),
+    // It used to roll the whole batch back — and the operations the server
+    // had applied were sent again at every sync, failing the same way. The
+    // server has them (0.3.0): the batch is acknowledged and the answers
+    // that can be written are; the one that cannot is reported and counted.
+    test('a server row that cannot be stored is reported, and the batch is '
+        'acknowledged all the same', () async {
+      await db.enqueue(_op(1, id: 'a'));
+      await db.enqueue(_op(2, id: 'b'));
+      transport.answer = (ops) => BatchPushResult(
+        results: [
+          for (final op in ops)
+            OpPushResult(
+              opId: op.opId,
+              result: PushSuccess(
+                serverData: op.id == 'b'
+                    // `name` is required: TestItem.fromJson throws.
+                    ? {'id': 'b', 'updated_at': _v0.toIso8601String()}
+                    : transport.accepted(op),
               ),
-          ],
-        );
+            ),
+        ],
+      );
+      final errors = <SyncErrorEvent>[];
+      final sub = events.stream
+          .where((e) => e is SyncErrorEvent)
+          .cast<SyncErrorEvent>()
+          .listen(errors.add);
+      addTearDown(sub.cancel);
 
-        await expectLater(
-          service().pushAll(),
-          throwsA(isA<SyncOperationException>()),
-        );
+      final stats = await service().pushAll();
 
-        // Neither half-applied: `a` was not mirrored while its op is still
-        // queued with the old base.
-        expect(await db.select(db.testItems).get(), isEmpty);
-        expect((await db.takeOutbox()).map((op) => op.opId), ['op-1', 'op-2']);
-      },
-    );
+      expect(stats.pushed, 2);
+      expect(stats.errors, 1);
+      expect(await db.takeOutbox(), isEmpty);
+      expect((await db.select(db.testItems).get()).map((r) => r.id), ['a']);
+      await pumpEventQueue();
+      expect(errors.single.error, isA<ParseException>());
+      expect(errors.single.kind, _kind);
+    });
 
     test('OperationPushedEvent arrives when the batch is gone from the outbox '
         'and the local rows carry the server versions', () async {

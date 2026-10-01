@@ -72,8 +72,26 @@ class SyncableTable<T> {
   ///
   /// Prefer providing [getId] for best performance and correctness.
   /// Fallback: derives id from [toJson] using [SyncFields.idFields].
+  ///
+  /// A [StateError] for an empty id, from [getId] too. The engine keys a
+  /// row's operations, base and version on its id, and an empty one is a
+  /// server-assigned id that is not assigned yet — what the REST transport
+  /// sends as a `POST` to the collection. Nothing puts the id the server
+  /// chooses into the local row: the placeholder row would stay beside the
+  /// server's record, and every later upsert of it would be another `POST`.
+  /// Make the id on the device (a UUID).
   String idOf(T entity) {
-    if (getId != null) return getId!(entity);
+    if (getId case final getId?) {
+      final id = getId(entity);
+      if (id.isEmpty) {
+        throw StateError(
+          'The entity id of a "$kind" row is empty. The sync keys a row on '
+          'its id: make it on the device (a UUID) — a server-assigned id '
+          'cannot be synced.',
+        );
+      }
+      return id;
+    }
     final json = toJson(entity);
     for (final key in SyncFields.idFields) {
       final value = json[key];

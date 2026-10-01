@@ -111,8 +111,10 @@ class SyncConfig {
   /// database rejects it).
   ///
   /// `true` (default): the row is skipped and reported as a
-  /// [SyncErrorEvent] with a [ParseException]; the rest of the page is stored
-  /// and the cursor moves on. `false`: the pull fails, as it always did —
+  /// [SyncErrorEvent] — with a [ParseException] for a row the app cannot
+  /// read, a [DatabaseException] for one the database refuses — and counted
+  /// in `SyncStats.errors` (`PullStats.errors`); the rest of the page is
+  /// stored and the cursor moves on. `false`: the pull fails, as it always did —
   /// useful while developing, when such a row means the model is wrong. In
   /// production it means that one bad row on the server stops this kind from
   /// syncing at all: the cursor never gets past it.

@@ -18,7 +18,7 @@ Offline-first synchronization library for Dart/Flutter applications built on top
 
 ```yaml
 dependencies:
-  offline_first_sync_drift: ^0.2.4
+  offline_first_sync_drift: ^0.3.0
   drift: ^2.35.0
 
 dev_dependencies:
@@ -83,6 +83,10 @@ class AppDatabase extends $AppDatabase with SyncDatabaseMixin {
 }
 ```
 
+The engine and the writers take a database `with SyncDatabaseMixin`
+(`SyncEngine<DB extends SyncDatabaseMixin>`): one without it does not
+compile.
+
 ### 3. Create SyncEngine
 
 ```dart
@@ -99,7 +103,19 @@ final engine = SyncEngine(
   db: db,
   transport: yourTransport, // See offline_first_sync_drift_rest
   tables: [feelings],
+  owner: userId, // optional: the user this database is synced for
 );
+```
+
+A database holds one user's queue and cursors: give every user a database of
+their own. With `owner`, the engine claims the database for that user the
+first time it syncs, and an engine for anybody else is refused with a
+`DatabaseOwnerException` before it sends anything. To refuse before a screen
+shows the database, check right after opening it:
+
+```dart
+final db = AppDatabase(openUserDatabase(userId));
+await db.claimSyncOwner(userId); // throws DatabaseOwnerException if not theirs
 ```
 
 ### 4. Local writes + outbox, in one transaction
@@ -146,6 +162,10 @@ An engine syncs the kinds of its tables (`engine.kinds`) and nothing else:
 its pushes, its full resync and its push after a write leave the operations
 another engine queued in the same database to that engine, and a filter that
 names a kind it has no table for is an `ArgumentError`.
+
+Ids are made on the device (a UUID): an entity whose id is empty is refused
+(`StateError`) before anything is written — a server-assigned id cannot be
+synced.
 
 Edits of one row that no push has taken yet are one operation: toggling
 something twice is one request, not two (`SyncWriter(coalesce: false)` keeps

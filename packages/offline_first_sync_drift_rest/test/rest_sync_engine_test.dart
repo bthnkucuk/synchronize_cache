@@ -41,4 +41,45 @@ void main() {
       throwsA(isA<SyncException>()),
     );
   });
+
+  test('createRestSyncEngine names the owner it is given, and the engine '
+      'refuses a database another user claimed', () async {
+    final db = TestDatabase();
+    addTearDown(db.close);
+    var requests = 0;
+    SyncEngine<TestDatabase> engineFor(String owner) {
+      final engine = createRestSyncEngine(
+        db: db,
+        base: Uri.parse('https://api.example.com'),
+        token: () async => 'Bearer $owner',
+        tables: [
+          SyncableTable<TestEntity>(
+            kind: 'test_entity',
+            table: db.testEntities,
+            fromJson: TestEntity.fromJson,
+            toJson: (item) => item.toJson(),
+            toInsertable: (item) => item.toInsertable(),
+          ),
+        ],
+        client: MockClient((_) async {
+          requests++;
+          return http.Response('{"items": []}', 200);
+        }),
+        owner: owner,
+      );
+      addTearDown(engine.dispose);
+      return engine;
+    }
+
+    final alice = engineFor('alice');
+    expect(alice.owner, 'alice');
+    await alice.sync();
+    final sent = requests;
+
+    await expectLater(
+      engineFor('bob').sync(),
+      throwsA(isA<DatabaseOwnerException>()),
+    );
+    expect(requests, sent, reason: 'bob\'s engine asked the server nothing');
+  });
 }

@@ -160,11 +160,12 @@ final engine = SyncEngine(
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `db` | `GeneratedDatabase` | — | Database with `SyncDatabaseMixin` |
+| `db` | `DB extends SyncDatabaseMixin` | — | Database with `SyncDatabaseMixin` (one without it does not compile) |
 | `transport` | `TransportAdapter` | — | Transport (e.g., `RestTransport`) |
 | `tables` | `List<SyncableTable>` | — | List of tables to sync |
 | `config` | `SyncConfig` | `SyncConfig()` | Sync configuration |
 | `tableConflictConfigs` | `Map<String, TableConflictConfig>?` | `null` | Per-table conflict strategies |
+| `owner` | `String?` | `null` | The user the database is synced for: an engine for anybody else is refused (`DatabaseOwnerException`) |
 
 ### RestTransport Parameters
 

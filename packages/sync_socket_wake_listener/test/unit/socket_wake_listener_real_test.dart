@@ -15,14 +15,13 @@ library;
 
 import 'dart:async';
 
-import 'package:drift/drift.dart' show GeneratedDatabase;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
-    show SyncEngine;
+    show SyncDatabaseMixin, SyncEngine;
 import 'package:sync_socket_wake_listener/src/socket_wake_listener.dart';
 
-class _MockEngine extends Mock implements SyncEngine<GeneratedDatabase> {}
+class _MockEngine extends Mock implements SyncEngine<SyncDatabaseMixin> {}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -46,8 +45,8 @@ void main() {
     await authState.close();
   });
 
-  SocketWakeListener<GeneratedDatabase> makeListener() =>
-      SocketWakeListener<GeneratedDatabase>(
+  SocketWakeListener<SyncDatabaseMixin> makeListener() =>
+      SocketWakeListener<SyncDatabaseMixin>(
         urlProvider: () async {
           urlCalls++;
           return 'http://localhost:1';

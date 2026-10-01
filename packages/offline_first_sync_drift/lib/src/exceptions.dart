@@ -102,6 +102,36 @@ class const DatabaseException(super.message, [super.cause, super.stackTrace])
       DatabaseException('Database operation failed: $error', error, stackTrace);
 }
 
+/// The database's sync belongs to another user than the one it was asked
+/// for: [owner] claimed it first, [requestedBy] was refused.
+///
+/// A database keeps one user's queue and cursors — nothing in them says
+/// whose they are — so an engine of another user on it would push the first
+/// user's queued changes with its own credentials and pull its rows into the
+/// first user's tables. Give every user a database of their own. Thrown by
+/// `SyncDatabaseMixin.claimSyncOwner` and by an engine made with
+/// `SyncEngine(owner:)` before it sends or changes anything.
+///
+/// A [DatabaseException]: what handles those handles this, and it is not
+/// retried.
+class DatabaseOwnerException extends DatabaseException {
+  const DatabaseOwnerException({required this.owner, required this.requestedBy})
+    : super(
+        'This database is synced for "$owner", and "$requestedBy" may not '
+        'sync it: its outbox and cursors are that user\'s. Give every user a '
+        'database of their own.',
+      );
+
+  /// The user the database was first claimed for.
+  final String owner;
+
+  /// The user it was asked for, and refused.
+  final String requestedBy;
+
+  @override
+  String get exceptionName => 'DatabaseOwnerException';
+}
+
 /// Unresolved data conflict.
 class ConflictException extends SyncException {
   @override

@@ -51,21 +51,42 @@ import 'package:offline_first_sync_drift/src/transport_adapter.dart';
 ///
 /// await engine.sync();
 /// ```
-class SyncEngine<DB extends GeneratedDatabase>({
+///
+/// [DB] is a database `with SyncDatabaseMixin`: one without it does not
+/// compile (it used to be an [ArgumentError] when the engine was made).
+class SyncEngine<DB extends SyncDatabaseMixin>({
   required final DB _db,
   required final TransportAdapter _transport,
   required List<SyncableTable<dynamic>> tables,
   final SyncConfig _config = const SyncConfig(),
   Map<String, TableConflictConfig>? tableConflictConfigs,
+
+  /// The user this engine syncs the database for — a stable id of theirs —
+  /// when the app names one; null (the default) checks nothing.
+  ///
+  /// A database keeps one user's queue and cursors: an engine of another
+  /// user on it would push the first user's queued changes with its own
+  /// credentials, and pull its rows into the first user's tables. Give every
+  /// user a database of their own; this makes a mistake in that loud. The
+  /// first engine that names an owner claims the database for them
+  /// ([SyncDatabaseMixin.claimSyncOwner]); an engine that names anybody else
+  /// is refused before it sends or changes anything: [sync], [syncRun],
+  /// [fullResync], [fullResyncRun], [resumeConflicts],
+  /// [retryStuckOperations], [dropStuckOperations] — and the push after a
+  /// write, the automatic sync and the retries, which nobody awaits — throw
+  /// a [DatabaseOwnerException], and say so on [events]. The outbox views
+  /// read as before. To refuse before a screen shows the database, call
+  /// `db.claimSyncOwner(user)` right after opening it.
+  ///
+  /// An [ArgumentError] when empty.
+  final String? owner,
 }) {
   this {
-    if (_db is! SyncDatabaseMixin) {
-      throw ArgumentError(
-        'Database must implement SyncDatabaseMixin. '
-        'Add "with SyncDatabaseMixin" to your database class.',
-      );
+    // Before the listener is added: an engine refused here is never used,
+    // and nothing would remove it.
+    if (owner case '') {
+      throw ArgumentError.value(owner, 'owner', 'must not be empty');
     }
-
     _enqueuePush.attach();
   }
 
@@ -75,9 +96,8 @@ class SyncEngine<DB extends GeneratedDatabase>({
 
   final _events = StreamController<SyncEvent>.broadcast();
 
-  // Created on first use: by then the constructor has checked the database.
-  late final OutboxService _outboxService = OutboxService(_syncDb);
-  late final CursorService _cursorService = CursorService(_syncDb);
+  late final OutboxService _outboxService = OutboxService(_db);
+  late final CursorService _cursorService = CursorService(_db);
   late final ConflictService<DB> _conflictService = ConflictService<DB>(
     db: _db,
     transport: _transport,
@@ -114,15 +134,34 @@ class SyncEngine<DB extends GeneratedDatabase>({
         events: _events,
       );
   late final EnqueuePushScheduler _enqueuePush = EnqueuePushScheduler(
-    db: _syncDb,
+    db: _db,
     config: _config,
     push: _pushAfterEnqueue,
     kinds: kinds,
   );
 
-  SyncDatabaseMixin get _syncDb => _db as SyncDatabaseMixin;
-
   Future<void>? _outboxIndexesReady;
+
+  /// The claim of [owner] once it held: read once per engine.
+  Future<void>? _ownerClaimed;
+
+  /// Claims the database for [owner], or checks that it is theirs — once
+  /// per engine, and again after a refusal or a failed read. A refusal is
+  /// said on [events] too ([phase]: what the call would have done first),
+  /// for the calls nobody awaits. Only with an [owner]: callers check that,
+  /// so that an engine without one runs exactly as before.
+  Future<void> _checkOwner(String owner, SyncPhase phase) async {
+    final claimed = _ownerClaimed ??= _db.claimSyncOwner(owner);
+    try {
+      await claimed;
+    } on Object catch (e, st) {
+      if (identical(_ownerClaimed, claimed)) _ownerClaimed = null;
+      if (e is DatabaseOwnerException) {
+        _events.emit(SyncErrorEvent.of(phase, e, stackTrace: st));
+      }
+      rethrow;
+    }
+  }
 
   /// A database created by an older version of this package has the outbox
   /// without its indexes; create them before the first sync of this engine.
@@ -131,7 +170,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
 
   Future<void> _createOutboxIndexes() async {
     try {
-      await _syncDb.ensureSyncIndexes();
+      await _db.ensureSyncIndexes();
     } catch (_) {
       // They only make the outbox queries faster: never fail a sync over
       // them, try again with the next one.
@@ -210,8 +249,10 @@ class SyncEngine<DB extends GeneratedDatabase>({
   /// Gives every stuck operation — of [kinds] when given, of this engine's
   /// kinds otherwise — a new retry budget, so that the next sync sends it
   /// again.
-  Future<void> retryStuckOperations({Set<String>? kinds}) =>
-      _stuckOperations.retry(kinds: kinds);
+  Future<void> retryStuckOperations({Set<String>? kinds}) async {
+    if (owner case final owner?) await _checkOwner(owner, SyncPhase.push);
+    await _stuckOperations.retry(kinds: kinds);
+  }
 
   /// Drops every stuck operation — of [kinds] when given, of this engine's
   /// kinds otherwise — from the outbox.
@@ -248,8 +289,10 @@ class SyncEngine<DB extends GeneratedDatabase>({
   /// ([SyncableTable.entityIdColumn]), reported as a [DatabaseException] that
   /// names the table. Both drop the operations as asked. A row the server
   /// does not have keeps its newer operations as they are.
-  Future<void> dropStuckOperations({Set<String>? kinds}) =>
-      _stuckOperations.drop(kinds: kinds);
+  Future<void> dropStuckOperations({Set<String>? kinds}) async {
+    if (owner case final owner?) await _checkOwner(owner, SyncPhase.push);
+    await _stuckOperations.drop(kinds: kinds);
+  }
 
   Timer? _autoTimer;
 
@@ -527,6 +570,10 @@ class SyncEngine<DB extends GeneratedDatabase>({
     SyncTrigger trigger = SyncTrigger.manual,
   }) async {
     _checkNotDisposed();
+    if (owner case final owner?) {
+      final pushes = pushKinds == null || pushKinds.isNotEmpty;
+      await _checkOwner(owner, pushes ? SyncPhase.push : SyncPhase.pull);
+    }
     await _ensureOutboxIndexes();
 
     // 1. If a full resync is already in flight, share it.
@@ -800,7 +847,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
 
       final result = SyncRunResult(
         push: run.pushStats,
-        pull: PullStats(pulled: run.pulled),
+        pull: PullStats(pulled: run.pulled, errors: run.pullErrors),
         stats: stats,
         duration: finished.difference(started),
         kindsPushed: kindsPushed,
@@ -861,7 +908,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
     Set<String>? kinds,
     Set<String>? ids,
   }) async => _withRetryTimes(
-    await _syncDb.getOutboxEntries(
+    await _db.getOutboxEntries(
       kinds: kinds,
       ids: ids,
       stuckAt: _config.maxOutboxTryCount,
@@ -875,7 +922,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
     Set<String>? kinds,
     Set<String>? ids,
   }) {
-    final rows = _syncDb.watchOutboxEntries(
+    final rows = _db.watchOutboxEntries(
       kinds: kinds,
       ids: ids,
       stuckAt: _config.maxOutboxTryCount,
@@ -938,7 +985,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
   /// the user ([OutboxEntry.hasUnresolvedConflict] per row), and
   /// [resumeConflicts] asks again.
   Future<List<Conflict>> getUnresolvedConflicts({Set<String>? kinds}) =>
-      _syncDb.getUnresolvedConflicts(kinds: kinds);
+      _db.getUnresolvedConflicts(kinds: kinds);
 
   /// Pushes the kinds that have conflicts waiting for a decision — of
   /// [kinds] when given — so that each conflict is detected again, against
@@ -956,6 +1003,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
   Future<SyncRunResult> resumeConflicts({Set<String>? kinds}) async {
     _checkNotDisposed();
     final own = _ownKinds(kinds, 'kinds');
+    if (owner case final owner?) await _checkOwner(owner, SyncPhase.push);
     final pending = {
       for (final conflict in await getUnresolvedConflicts(kinds: own))
         conflict.kind,
@@ -1010,6 +1058,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
   /// full resync due — share one run and get the same result.
   Future<SyncRunResult> fullResyncRun({bool clearData = false}) async {
     _checkNotDisposed();
+    if (owner case final owner?) await _checkOwner(owner, SyncPhase.push);
     return _ensureFullResync(
       reason: FullResyncReason.manual,
       clearData: clearData,
@@ -1143,7 +1192,7 @@ class SyncEngine<DB extends GeneratedDatabase>({
       final name = table.table.actualTableName;
       final idColumn = table.entityIdColumn;
       if (idColumn == null) {
-        await _syncDb.clearSyncableTables([name]);
+        await _db.clearSyncableTables([name]);
         continue;
       }
       await _db.customUpdate(
@@ -1200,7 +1249,7 @@ class _Run {
   _Run(this._pushService, this._pullService, this._events, this.runId);
 
   final PushService _pushService;
-  final PullService<GeneratedDatabase> _pullService;
+  final PullService<SyncDatabaseMixin> _pullService;
   final StreamController<SyncEvent> _events;
 
   /// The run's id, for the events its steps report.
@@ -1209,6 +1258,9 @@ class _Run {
   var phase = SyncPhase.push;
   var pushStats = const PushStats();
   var pulled = 0;
+
+  /// The pulled rows the run skipped: errors of the run, with the push's.
+  var pullErrors = 0;
 
   /// The kind being pulled, while one is.
   String? pulling;
@@ -1223,7 +1275,7 @@ class _Run {
     pulled: pulled,
     conflicts: pushStats.conflicts,
     conflictsResolved: pushStats.conflictsResolved,
-    errors: pushStats.errors,
+    errors: pushStats.errors + pullErrors,
   );
 
   /// Pushes the queued operations of [kinds].
@@ -1239,7 +1291,9 @@ class _Run {
     for (final kind in kinds) {
       pulling = kind;
       pullStarted.add(kind);
-      pulled += await _pullService.pullKind(kind, runId: runId);
+      final stats = await _pullService.pullKind(kind, runId: runId);
+      pulled += stats.pulled;
+      pullErrors += stats.errors;
     }
     pulling = null;
   }

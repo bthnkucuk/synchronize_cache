@@ -5,10 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] - 2026-10-01
+
+A breaking release: the database type, the engine's kinds, the pull's
+counts, empty ids. `docs/migration.md`, "From 0.2 to 0.3", has every step.
+No schema change: `schemaVersion` stays as it is.
 
 ### Breaking
 
+- **The database type is `SyncDatabaseMixin` wherever the library takes
+  one.** `SyncEngine<DB extends SyncDatabaseMixin>` — and `SyncWriter`,
+  `SyncEntityWriter`, `SyncRepository`, `SyncWriterDatabaseExtension`
+  (`db.syncWriter()`), `ConflictService`, `PullService` and
+  `StuckOperationsService` — instead of `DB extends GeneratedDatabase`;
+  `SyncDatabaseDx` (`db.insertAndEnqueue(…)` and the other one-liners) is an
+  extension on `SyncDatabaseMixin`. A database without the mixin compiled and
+  failed when the engine or the writer was made (`ArgumentError: Database
+  must implement SyncDatabaseMixin`), and the one-liners showed on every
+  drift database; now it does not compile. **Migration:** a concrete type
+  (`SyncEngine<AppDatabase>`, `createRestSyncEngine(db: appDatabase, …)`)
+  needs nothing. Code generic over the database bounds it the same way —
+  `DB extends SyncDatabaseMixin` for `DB extends GeneratedDatabase` — and a
+  type argument `GeneratedDatabase` (a mock `SyncEngine<GeneratedDatabase>`,
+  `SocketWakeListener<GeneratedDatabase>`) becomes `SyncDatabaseMixin` or the
+  app's database class.
 - **An engine acts on its own kinds only, and naming another is an
   `ArgumentError`.** `sync()` / `syncRun()` with a `pushKinds`, `pullKinds`
   or legacy `kinds` that names a kind the engine has no table for used to run
@@ -18,10 +38,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `getStuckOperations` / `retryStuckOperations` / `dropStuckOperations(kinds:)`
   for such a kind. Without `kinds` they act on the engine's own kinds
   (`SyncEngine.kinds`) instead of on everything queued; see "Fixed" for why.
-  An app that syncs one engine per database sees no difference.
+  **Migration:** an app that syncs one engine per database sees no
+  difference; with several engines on one database, name each engine's own
+  kinds to it.
+- **`SyncableTable.idOf` refuses an empty id** with a `StateError`, also one
+  that `getId` returns, so the writer stops before it writes anything. An
+  empty id is a server-assigned id that is not assigned yet — what the REST
+  transport sends as a `POST` to the collection — and the engine cannot
+  follow it: nothing puts the server's id into the local row, the
+  placeholder row stayed beside the server's record, and every later upsert
+  of it was another `POST`, another record. **Migration:** make the id on
+  the device (a UUID) before the first write. `db.enqueue(op)` of a
+  hand-made op is not checked.
+- **`PullService.pullKind` and `pullKinds` return `PullStats`** — `pulled`,
+  the rows received, and `errors`, the rows skipped (see "Changed") — instead
+  of the received count as an `int`. **Migration:**
+  `(await pull.pullKind(kind)).pulled`.
 
 ### Added
 
+- **The owner check: a database is synced for the user it was first claimed
+  for.** The outbox and the cursors have no user column, so an engine of
+  another user on a database would push the first user's queued changes with
+  its own credentials and pull its rows into the first user's tables — the
+  answer is a database per user, and this makes a mistake in that loud.
+  `SyncDatabaseMixin.claimSyncOwner(user)` claims the database the first
+  time and checks it every time after: a claim for anybody else throws a
+  `DatabaseOwnerException` (a `DatabaseException`, not retried) and changes
+  nothing; `getSyncOwner()` reads it. Call it right after opening a user's
+  database. `SyncEngine(owner: user)` (and `createRestSyncEngine(owner:)`)
+  claims it before the first call that sends or changes something — `sync`,
+  `syncRun`, `fullResync(Run)`, `resumeConflicts`, `retryStuckOperations`,
+  `dropStuckOperations`, and so the push after a write, the automatic sync
+  and the retries — and an engine for another user is refused there, before
+  any request, with the exception, which it also emits as a
+  `SyncErrorEvent`. Without an owner nothing is checked or claimed, as
+  before. No schema change: the claim is a row of `sync_cursors`
+  (`CursorKinds.owner`), so a wipe that hands a database to another user —
+  which has to drop the first user's cursors anyway — drops it too.
+- `PullStats.errors`: the rows a pull skipped.
 - `SyncEngine.kinds`: the kinds of the engine's tables — what it syncs, and
   all it pushes.
 - `OutboxService.purgeOlderThan(threshold, kinds:)` and
@@ -167,6 +222,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A skipped pulled row is the error it is, and an error of the run.** A
+  row the pull skips (`SyncConfig.skipInvalidPulledRows`, the default) was
+  reported as a `ParseException`, also when the database refused it — the
+  docs app's 300-character title against a 255-character column read as
+  "the server sent something we cannot read" — and `SyncStats.errors`
+  counted the push's failures only: "3 received, 0 errors". Now a row the app
+  cannot read (`fromJson` throws) is a `ParseException`, "… that could not
+  be read: …", one the database refuses a `DatabaseException`, "… that could
+  not be stored: …" (category `database`), both with the row's id, kind and
+  run; and every skipped row counts in `PullStats.errors` and in the run's
+  `SyncStats.errors` — on `SyncCompleted`, `sync()`, `syncRun()` and
+  `fullResyncRun()` — beside the push's. `SyncStats.pulled` still counts
+  every row received. **Migration:** a UI that says "N errors" now counts
+  those rows; code that took `ParseException` for "a skipped row" takes a
+  `DatabaseException` with a `kind` as one too.
 - **`DataMergedEvent` is emitted for every merge**: the `merge` strategy's
   and a resolver's `AcceptMerged` too, not only `autoPreserve`'s (it was the
   one a log could not tell from the others without reading
@@ -267,9 +337,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read back from the queue is the stored stamp.
 - Docs: `purgeOlderThan` gives up on unsent edits and is not routine cleanup
   (`dropStuckOperations` is what gets rid of operations that keep failing).
+- `SyncDatabaseMixin.getStuckOutbox` and `OutboxService.getStuck` take an
+  `int? limit` whose default, null, returns every stuck operation; it used to
+  be 100. Pass `limit: 100` if you relied on that.
+- `retryStuckOperations()` is one `UPDATE`, whatever the number of stuck
+  operations, and reads none of them.
+- `ConflictUtils.preservingMerge` merges lists in O(n + m) instead of
+  O(n · m): every local item used to be looked for in the whole server list,
+  a pause on every conflict for lists of a few thousand items.
+- The push reads the local rows it restores sub-millisecond base digits from
+  with one `SELECT` per kind (and per 500 ids) instead of one per operation,
+  and none for operations whose base needs nothing. Internal: that recovery
+  moved out of `PushService` into its own class; no API change.
 
 ### Fixed
 
+- **A push the server took is acknowledged even when its answer cannot be
+  written back.** The answers of a batch were written into their rows in
+  the transaction that acknowledges the batch; one this app could not read —
+  a `2xx` whose body names the row but that `fromJson` throws on — failed
+  that transaction: nothing was acknowledged, the push failed, and the
+  operations the server had applied were sent again at every sync, failing
+  the same way. Each answer is written on its own now: one that cannot be
+  read (`ParseException`) or stored (`DatabaseException`) is reported as a
+  `SyncErrorEvent` with its kind and id and counted in `PushStats.errors`,
+  its row keeps what this device wrote, and the batch is acknowledged; the
+  operations queued behind it are based on the version the answer names.
 - **A conflict with nothing to decide settles itself** (QA N22). Two
   windows of the docs app set a todo "done: no"; the second push met a `409`
   and the conflict dialog asked, with nothing different anywhere. Now, before
@@ -437,21 +530,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `removeOutboxCommittedListener`. The field is kept as a single hook of its
   own, called after the listeners; no engine sets it any more, so an engine
   made afterwards no longer replaces it.
-
-### Changed
-
-- `SyncDatabaseMixin.getStuckOutbox` and `OutboxService.getStuck` take an
-  `int? limit` whose default, null, returns every stuck operation; it used to
-  be 100. Pass `limit: 100` if you relied on that.
-- `retryStuckOperations()` is one `UPDATE`, whatever the number of stuck
-  operations, and reads none of them.
-- `ConflictUtils.preservingMerge` merges lists in O(n + m) instead of
-  O(n · m): every local item used to be looked for in the whole server list,
-  a pause on every conflict for lists of a few thousand items.
-- The push reads the local rows it restores sub-millisecond base digits from
-  with one `SELECT` per kind (and per 500 ids) instead of one per operation,
-  and none for operations whose base needs nothing. Internal: that recovery
-  moved out of `PushService` into its own class; no API change.
 
 ## [0.2.4] - 2026-09-21
 

@@ -3,11 +3,10 @@
 import 'dart:async';
 import 'dart:ui' show AppLifecycleState;
 
-import 'package:drift/drift.dart' show GeneratedDatabase;
 import 'package:flutter/widgets.dart'
     show WidgetsBinding, WidgetsBindingObserver;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
-    show SyncEngine, SyncTrigger;
+    show SyncDatabaseMixin, SyncEngine, SyncTrigger;
 import 'package:sync_socket_wake_listener/src/callbacks.dart';
 import 'package:sync_socket_wake_listener/src/internal/foreground.dart';
 
@@ -27,7 +26,7 @@ import 'package:sync_socket_wake_listener/src/internal/foreground.dart';
 /// costs no sync. Without [autoSyncInterval] the automatic sync belongs to
 /// the app and is left alone. An engine that was disposed is left alone as
 /// well — the handler detaches itself instead of syncing or arming a timer.
-final class AppLifecycleSyncHandler<DB extends GeneratedDatabase>
+final class AppLifecycleSyncHandler<DB extends SyncDatabaseMixin>
     with WidgetsBindingObserver {
   /// A handler for [engine].
   ///

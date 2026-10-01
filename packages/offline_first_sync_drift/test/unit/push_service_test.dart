@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:drift/drift.dart' show GeneratedDatabase;
 import 'package:mocktail/mocktail.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:test/test.dart' hide isNull, isNotNull;
@@ -22,7 +21,7 @@ import '../fixtures/test_database.dart';
 class _MockTransport extends Mock implements TransportAdapter;
 
 // ignore: must_be_immutable
-final class _StubConflictService<DB extends GeneratedDatabase>
+final class _StubConflictService<DB extends SyncDatabaseMixin>
     implements ConflictService<DB> {
   _StubConflictService(this._result);
 
