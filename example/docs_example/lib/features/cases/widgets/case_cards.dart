@@ -21,6 +21,7 @@ import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
 import 'package:docs_example/features/sync_log/cubit/sync_run_log.dart';
 import 'package:docs_example/features/sync_log/views/sync_run_sheet_view.dart';
+import 'package:docs_example/features/tables/data/feature_sync.dart';
 import 'package:docs_example/features/tables/model/table_catalogue.dart';
 import 'package:docs_example/features/tables/views/tables_view.dart';
 import 'package:flutter/material.dart';
@@ -57,6 +58,7 @@ Future<void> openCaseDocs(SyncCase sync) => DI.site.openLink(
 /// case that touches none of them.
 String? tableOfCase(String id) => switch (id) {
   'C3' || 'P1' || 'P2' || 'L2' || 'L4' || 'L5' => CaseKinds.tags,
+  'L6' => FeatureKinds.readings,
   'C4' => CaseKinds.preferences,
   'C5' => CaseKinds.progress,
   'C6' => CaseKinds.counters,
@@ -511,6 +513,28 @@ Widget? runnableCase(BuildContext context, SyncCase sync, Session session) {
           context,
           cubit.dropTheNetwork,
           'Drop the network and bring it back',
+          filled: true,
+        ),
+      ],
+    ),
+    'L6' => CaseCard(
+      sync: sync,
+      session: session,
+      value: line(
+        'The readings\' wakes come over socket.io, not /ws: the backend\'s '
+        '/socket_io/, through the wake listener\'s SocketIoWakeChannel, '
+        'signed in with your token — and an engine of the readings\' own '
+        'pulls them (their sends stay the Tables page\'s batches). The button '
+        'turns /ws off for the moment and the Lab\'s other device writes a '
+        'reading: only socket.io can wake this device for it. The sync '
+        'panel\'s Live updates switch is socket.io\'s too, and so is the '
+        'Lab\'s airplane switch.',
+      ),
+      controls: [
+        caseButton(
+          context,
+          cubit.readingOverSocketIo,
+          'Another device writes a reading',
           filled: true,
         ),
       ],

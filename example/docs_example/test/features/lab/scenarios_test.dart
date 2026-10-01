@@ -19,6 +19,7 @@ import '../../helpers/fake_feed_channel.dart';
 import '../../helpers/fake_network.dart';
 import '../../helpers/probe_findings.dart';
 import '../../helpers/scenario_database.dart';
+import '../../helpers/socket_io_test_server.dart';
 import '../../helpers/test_database.dart';
 
 /// The lab's scenarios, ported from the earlier demo, run the way the lab runs
@@ -344,6 +345,40 @@ void main() {
         expect(outcome.passed, isTrue, reason: outcome.details);
       });
     }
+
+    // Case L6: the readings woken over socket.io — the backend's own feed
+    // (`SocketIoFeed`), served over the backend in memory, where the run's
+    // requests go whatever their host.
+    test("L6 passes, as one of the Sync lab's: a refused sign-in renewed "
+        'once, and the reading brought by "Live update (socket.io)"', () async {
+      final mocked = HttpOverrides.current;
+      HttpOverrides.global = null;
+      addTearDown(() => HttpOverrides.global = mocked);
+      final backend = FakeBackend();
+      final server = await SocketIoTestServer.start(backend);
+      addTearDown(server.close);
+      final db = createTestDatabase();
+      addTearDown(db.close);
+      final runner = ScenarioRunner(
+        db: db,
+        backendUrl: '${server.url}',
+        wipe: wipeScenarioDatabase,
+        client: backend.client,
+      );
+      addTearDown(runner.close);
+      final scenario = syncScenarios.singleWhere((s) => s.id == 'L6');
+
+      final outcome = await runner.run(scenario);
+
+      printOnFailure('L6: ${outcome.details}');
+      expect(outcome.passed, isTrue, reason: outcome.details);
+      expect(outcome.details, contains('"Live update (socket.io)"'));
+      expect(
+        backend.tokens.values,
+        isNot(contains(runner.user)),
+        reason: 'the token it was renewed with is signed out too',
+      );
+    });
 
     test("L5 says so when the demo's network is not installed, rather than "
         'waiting for a catch-up that cannot come', () async {

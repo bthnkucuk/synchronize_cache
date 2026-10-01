@@ -6,15 +6,16 @@ import 'package:demo_backend/services/simulation_service.dart';
 
 /// `POST /simulate/refuse_feed` — body: `{"handshakes": 1, "user"?: "alice"}`.
 ///
-/// The caller's next `handshakes` connections to the live feed (`GET /ws`)
-/// are refused the way a token the server does not know is: the socket is
-/// closed at once with `4401`. Nothing else changes — the token stays good,
-/// and the REST API answers as always — so the refusal is the feed's alone,
-/// and nothing but the feed's own reading of the close code can notice it:
-/// the Lab's experiment 02 drops the feed after arming it, and the app is
-/// expected to sign in again and connect at once (QA round 3's N12, and
-/// round 2's F4). For the caller: the user of the token the request
-/// carries, or else the `user` it names.
+/// The caller's next `handshakes` connections to the live feed are refused
+/// the way a token the server does not know is: a `GET /ws` socket is closed
+/// at once with `4401`, a socket.io CONNECT on `/socket_io/` is answered with
+/// its CONNECT_ERROR — each uses up one, whichever feed it is. Nothing else
+/// changes — the token stays good, and the REST API answers as always — so
+/// the refusal is the feed's alone, and nothing but the feed's own reading
+/// of it can notice it: the Lab's experiment 02 drops the feed after arming
+/// it, and the app is expected to sign in again and connect at once (QA
+/// round 3's N12, and round 2's F4). For the caller: the user of the token
+/// the request carries, or else the `user` it names.
 ///
 /// `handshakes: 0` disarms it.
 Future<Response> onRequest(RequestContext context) async {

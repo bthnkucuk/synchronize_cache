@@ -7,13 +7,17 @@ import 'package:demo_backend/repositories/note_repository.dart';
 import 'package:demo_backend/repositories/todo_repository.dart';
 import 'package:demo_backend/services/change_hub.dart';
 import 'package:demo_backend/services/simulation_service.dart';
+import 'package:demo_backend/services/socket_io_feed.dart';
 
 /// The kinds that take part in sync. The simulated write failures are
-/// scoped to these paths, so `/health`, `/reset` and `/ws` are never failed
-/// by an armed experiment.
+/// scoped to these paths, so `/health`, `/reset`, `/ws` and `/socket_io` are
+/// never failed by an armed experiment.
 const _syncKinds = {'todos', 'notes', ...caseKinds};
 
-final _changeHub = ChangeHub();
+// The live feed in socket.io's shape (`/socket_io/`), beside `/ws`'s: the
+// hub tells it of every change it announces.
+final _socketIoFeed = SocketIoFeed();
+final _changeHub = ChangeHub(alsoTell: [_socketIoFeed.recordChanged]);
 
 // Who signed in, and with which token. In memory like the records, so a
 // restart signs everybody out and the apps sign in again on their next 401.
@@ -54,6 +58,7 @@ Handler middleware(Handler handler) {
       .use(provider<CaseRecords>((_) => _caseRecords))
       .use(provider<AttachmentStore>((_) => _attachmentStore))
       .use(provider<ChangeHub>((_) => _changeHub))
+      .use(provider<SocketIoFeed>((_) => _socketIoFeed))
       .use(provider<SimulationService>((_) => _simulationService));
 }
 
@@ -68,9 +73,9 @@ Handler middleware(Handler handler) {
 /// because the probe carries the user's token like every sync request. A
 /// probe without a token (a `curl`) belongs to nobody and is never delayed.
 ///
-/// `/ws` is skipped — an armed delay is meant for one API call, and eating
-/// it with a socket handshake that happens to reconnect at the same moment
-/// would make the experiment unrepeatable.
+/// `/ws` and `/socket_io` are skipped — an armed delay is meant for one API
+/// call, and eating it with a socket handshake that happens to reconnect at
+/// the same moment would make the experiment unrepeatable.
 ///
 /// `/attachments` has a [DelayTarget] of its own, so a delay armed the old
 /// way (no `target`) never slows a download, and one armed with

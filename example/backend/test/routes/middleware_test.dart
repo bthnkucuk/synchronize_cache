@@ -11,6 +11,7 @@ import 'package:demo_backend/repositories/note_repository.dart';
 import 'package:demo_backend/repositories/todo_repository.dart';
 import 'package:demo_backend/services/change_hub.dart';
 import 'package:demo_backend/services/simulation_service.dart';
+import 'package:demo_backend/services/socket_io_feed.dart';
 
 import '../../routes/_middleware.dart' as root_middleware;
 
@@ -49,6 +50,7 @@ void main() {
     registerFallbackValue(AttachmentStore.new);
     registerFallbackValue(CaseRecords.new);
     registerFallbackValue(ChangeHub.new);
+    registerFallbackValue(SocketIoFeed.new);
     registerFallbackValue(
       () => SimulationService(
         TodoRepository(),
@@ -85,6 +87,7 @@ void main() {
     when(() => context.provide<AttachmentStore>(any())).thenReturn(context);
     when(() => context.provide<CaseRecords>(any())).thenReturn(context);
     when(() => context.provide<ChangeHub>(any())).thenReturn(context);
+    when(() => context.provide<SocketIoFeed>(any())).thenReturn(context);
     when(() => context.provide<SimulationService>(any())).thenAnswer((call) {
       final create =
           call.positionalArguments.first as SimulationService Function();

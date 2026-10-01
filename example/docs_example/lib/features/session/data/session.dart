@@ -38,6 +38,7 @@ final class SessionEnvironment {
     SyncLeadership Function(String name)? leadership,
     bool followLifecycle = false,
     Connectivity? connectivity,
+    bool socketIoUpdates = false,
   }) {
     final airplane = network ?? NetworkSwitch();
     return SessionEnvironment._(
@@ -57,6 +58,7 @@ final class SessionEnvironment {
       leadership: leadership,
       followLifecycle: followLifecycle,
       connectivity: connectivity,
+      socketIoUpdates: socketIoUpdates,
     );
   }
 
@@ -72,6 +74,7 @@ final class SessionEnvironment {
     required this.leadership,
     required this.followLifecycle,
     required this.connectivity,
+    required this.socketIoUpdates,
   });
 
   final Uri backendUrl;
@@ -114,6 +117,12 @@ final class SessionEnvironment {
   /// demo's platform (`DemoConnectivity`). `null`: not followed — a test
   /// that does not say.
   final Connectivity? connectivity;
+
+  /// Whether a session's readings are woken over the backend's socket.io
+  /// feed (`/socket_io/`, case L6) — pulled by an engine of their own when
+  /// it says so, with live updates on. The app's sessions are; a test's,
+  /// only when it says so: the socket goes to the backend's host.
+  final bool socketIoUpdates;
 }
 
 /// Everything that belongs to one signed-in user on this device: their
@@ -197,6 +206,7 @@ final class Session {
       ),
       followLifecycle: environment.followLifecycle,
       connectivity: environment.connectivity,
+      socketIoUpdates: environment.socketIoUpdates,
     );
     // An attachment is as private as its note, and its download is this
     // device's request: the user's token, and the device's network switch.

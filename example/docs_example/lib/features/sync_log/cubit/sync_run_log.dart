@@ -65,7 +65,10 @@ final class SyncRunLogState {
 ///
 /// The engine runs every kind on its own (one `runId` each); the runs it
 /// starts together with the same trigger — the kinds of one "Sync" — are
-/// one run of the log. A full resync is one run of every kind.
+/// one run of the log. A full resync is one run of every kind. The session
+/// has a second engine, of the kinds woken over socket.io (the readings),
+/// whose runs its sync tells under ids below zero (`SyncService.wakeRunId`):
+/// a run of one engine never joins the other's.
 ///
 /// The last [maxRuns] finished runs are kept, here and in the user's
 /// database ([SyncRunStore]), so the log outlives a refresh; each run keeps
@@ -540,7 +543,8 @@ final class SyncRunLog extends CubitSignal<SyncRunLogState> {
         run.trigger != event.trigger ||
         full ||
         run.full ||
-        event.kinds.any(run.kinds.contains)) {
+        event.kinds.any(run.kinds.contains) ||
+        !run.ofEngineOf(event.runId)) {
       run = _Run(
         id: _ids.v7(),
         trigger: event.trigger,
@@ -848,6 +852,12 @@ final class _Run {
   };
 
   bool get full => engine.values.any((engineRun) => engineRun.full);
+
+  /// Whether the run [runId] is of the engine this run's are of: the
+  /// session's numbers its runs from 0, the one of the kinds woken over
+  /// socket.io is told below zero (`SyncService.wakeRunId`).
+  bool ofEngineOf(int runId) =>
+      engine.keys.every((id) => id.isNegative == runId.isNegative);
 
   /// Changes the record [key] with [update] — made with [create] first,
   /// when it is not there yet and the run has room for it.

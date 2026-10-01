@@ -22,3 +22,6 @@ dev_dependencies:
   test: ^1.31.1
   mocktail: ^1.0.5
   lints: ^6.1.0
+  # The socket.io feed's tests talk to it with the client the demo's wake
+  # listener uses — already in the workspace's resolution through it.
+  socket_io_client: ^3.1.6

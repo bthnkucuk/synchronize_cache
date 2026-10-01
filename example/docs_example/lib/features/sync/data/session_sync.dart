@@ -17,6 +17,7 @@ import 'package:docs_example/features/sync/data/sync_settings.dart';
 import 'package:docs_example/features/sync_log/cubit/sync_run_log.dart';
 import 'package:docs_example/features/sync_log/data/sync_run_store.dart';
 import 'package:docs_example/features/sync_log/data/sync_wire.dart';
+import 'package:docs_example/features/tables/data/feature_sync.dart';
 import 'package:docs_example/features/todos/data/todo_sync.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:http/http.dart' as http;
@@ -52,7 +53,9 @@ final class SessionSync {
   /// [followLifecycle] the sync catches up when the app comes back on
   /// screen, and its automatic sync waits while it is hidden; with
   /// [connectivity], it catches up when the network comes back
-  /// (`SyncService`).
+  /// (`SyncService`). With [socketIoUpdates] the readings are woken over the
+  /// backend's socket.io feed and pulled by an engine of their own — the
+  /// readings the Tables page sends in batches (case L6).
   new({
     required this._db,
     required Uri backendUrl,
@@ -67,6 +70,7 @@ final class SessionSync {
     SyncLeadership? leadership,
     bool followLifecycle = false,
     Connectivity? connectivity,
+    bool socketIoUpdates = false,
   }) : todoTable = todoSyncTable(_db),
        noteTable = noteSyncTable(_db),
        caseTables = caseSyncTables(_db) {
@@ -78,13 +82,15 @@ final class SessionSync {
       maxAttempts: const SyncConfig().maxOutboxTryCount,
     );
     // The sync's own client: what it sends and what comes back is told to
-    // the run log, and every request says which device it comes from.
+    // the run log, and every request says which device it comes from — the
+    // readings' pulls too, which its engine of their own makes.
     _wire = SyncWire(
       backendUrl: backendUrl,
       kinds: {
         todoTable.kind,
         noteTable.kind,
         for (final table in caseTables) table.kind,
+        FeatureKinds.readings,
       },
       inner: client,
       device: device,
@@ -92,6 +98,7 @@ final class SessionSync {
         'todos': rowReaderOf(_db, todoTable),
         'notes': rowReaderOf(_db, noteTable),
         ...caseRowReaders(_db),
+        FeatureKinds.readings: rowReaderOf(_db, readingSyncTable(_db)),
       }),
       onFact: (fact) {
         runs.recordWire(fact);
@@ -126,6 +133,7 @@ final class SessionSync {
       leadership: leadership,
       followLifecycle: followLifecycle,
       connectivity: connectivity,
+      socketIoTables: socketIoUpdates ? [readingSyncTable(_db)] : const [],
     );
     runs
       ..follow(service.events)

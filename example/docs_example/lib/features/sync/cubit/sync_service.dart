@@ -9,6 +9,7 @@ import 'package:docs_example/design/design.dart' show counted;
 import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
 import 'package:docs_example/features/sync/cubit/live_updates.dart';
 import 'package:docs_example/features/sync/cubit/network_switch.dart';
+import 'package:docs_example/features/sync/cubit/socket_io_updates.dart';
 import 'package:docs_example/features/sync/cubit/sync_log.dart';
 import 'package:docs_example/features/sync/data/live_feed_socket.dart';
 import 'package:docs_example/features/sync/data/notes_conflict_policy.dart';
@@ -251,6 +252,19 @@ final class SyncCallNote {
 /// its back, a run the sync log could not name. Off screen, the service's
 /// own automatic sync waits; the catch-up starts it again.
 ///
+/// ### The readings, over socket.io
+///
+/// The backend says every change on two feeds: `/ws` ([live]) and the same
+/// in socket.io's shape, `/socket_io/` ([socketIo], case L6). `/ws` wakes
+/// the session's engine; the kinds of [socketIoKinds] — the readings, which
+/// the Tables page sends in batches — have an engine of their own here,
+/// which only pulls, when the socket.io feed says so: calls of this
+/// service's own ([socketIoUpdateRun], [socketIoCatchUpRun]), whose runs
+/// the sync log tells under ids below zero ([wakeRunId]). Such a pull waits
+/// for this device's full sync, whose markers are the database's
+/// ([_pullOverSocketIo]). The panel's live updates switch, the airplane
+/// switch and the lead tab hold for both feeds.
+///
 /// ### What is running
 ///
 /// The engine names every run on its events: [SyncRunStarted] with a
@@ -320,6 +334,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     SyncLeadership? leadership,
     this._followLifecycle = false,
     this._connectivity,
+    this._socketIoTables = const [],
   }) : _leadership = leadership ?? SoleSyncLeadership(),
        network = network ?? NetworkSwitch(),
        _ownsNetwork = network == null,
@@ -331,6 +346,14 @@ final class SyncService extends CubitSignal<SyncServiceState> {
        ) {
     _client = SwitchableClient(this.network, inner: client);
     _engine = _buildEngine();
+    // Both feeds are signed in with the token every request carries.
+    Future<String?> feedToken() async {
+      final authorization = await _token();
+      return authorization.startsWith('Bearer ')
+          ? authorization.substring('Bearer '.length)
+          : null;
+    }
+
     live = LiveUpdates(
       backendUrl: _backendUrl,
       userId: userId,
@@ -344,17 +367,28 @@ final class SyncService extends CubitSignal<SyncServiceState> {
       // One call of every kind: one run in the log (QA round 3's N4).
       onCatchUp: (kinds) => _pullBecauseServerSaidSo(kinds, what: catchUpRun),
       log: _log,
-      // The feed is signed in with the token every request carries.
-      token: () async {
-        final authorization = await _token();
-        return authorization.startsWith('Bearer ')
-            ? authorization.substring('Bearer '.length)
-            : null;
-      },
+      token: feedToken,
       // Refused (an expired sign-in): signed in again, and back at once.
       renewToken: renewToken,
       connect: _openFeed,
     );
+    // The kinds woken over socket.io: an engine of their own pulls them —
+    // the session's does not sync them — when the feed's second shape says
+    // so, under calls named for it.
+    final wakeEngine = _wakeEngine = _buildWakeEngine();
+    socketIo = wakeEngine == null
+        ? null
+        : SocketIoUpdates(
+            backendUrl: _backendUrl,
+            kinds: socketIoKinds,
+            device: device,
+            onChanged: (kinds) => _pullOverSocketIo(kinds, socketIoUpdateRun),
+            onCatchUp: (kinds) => _pullOverSocketIo(kinds, socketIoCatchUpRun),
+            log: _log,
+            network: this.network,
+            token: feedToken,
+            renewToken: renewToken,
+          );
     // Back on screen: a sync of this service's own, named for its cause —
     // the handler's default would sync the engine behind the service's
     // back, a run the log could not name. No interval: the automatic sync
@@ -382,10 +416,12 @@ final class SyncService extends CubitSignal<SyncServiceState> {
       ),
       null => null,
     };
-    // Switching the connection off drops the socket that is open, as losing
-    // the network does.
+    // Switching the connection off drops the sockets that are open, as
+    // losing the network does.
     _stopFollowingNetwork = this.network.state.subscribe((online) {
-      if (!online) live.dropConnection();
+      if (online) return;
+      live.dropConnection();
+      socketIo?.dropConnection();
     });
     // A run that waits for the user is not syncing: what the state says
     // follows the conflicts asked and answered.
@@ -439,6 +475,14 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   /// (`NetworkSyncHandler`).
   static const networkBackRun = 'The network is back';
 
+  /// The pull of [socketIoKinds] the backend's socket.io feed asked for: a
+  /// live update over the feed's second shape ([socketIo]).
+  static const socketIoUpdateRun = 'Live update (socket.io)';
+
+  /// The pull of every one of [socketIoKinds] after the socket.io feed
+  /// (re)connected.
+  static const socketIoCatchUpRun = 'Live updates connected (socket.io)';
+
   /// How long [close] waits for a run that is under way.
   static const _closeTimeout = Duration(seconds: 30);
 
@@ -474,6 +518,29 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   final Map<String, TableConflictConfig> _extraConflictConfigs;
   final bool _followLifecycle;
   final Connectivity? _connectivity;
+  final List<SyncableTable<dynamic>> _socketIoTables;
+
+  /// The kinds woken over socket.io and pulled by an engine of their own —
+  /// the readings, in the app; none in a test that does not care. Not
+  /// [kinds]: the session's engine does not sync them.
+  late final Set<String> socketIoKinds = {
+    for (final table in _socketIoTables) table.kind,
+  };
+
+  /// The backend's live feed in socket.io's shape, for [socketIoKinds];
+  /// `null` without them. On and off by the setting [live] follows — the
+  /// panel's Live updates switch — not with [live] itself: a case that turns
+  /// `/ws` off for a moment leaves this one on.
+  late final SocketIoUpdates? socketIo;
+
+  /// The engine of [socketIoKinds] — it only pulls, when [socketIo] says
+  /// so — and its events, which the sync log hears as this service's.
+  late final SyncEngine<AppDatabase>? _wakeEngine;
+  StreamSubscription<SyncEvent>? _wakeEvents;
+
+  /// The call of [socketIoKinds] that waits for this device's full sync
+  /// ([_pullOverSocketIo]): run when a call of this service's ends well.
+  String? _owedOverSocketIo;
 
   /// The engine's table of todos — the repository writes through it.
   final SyncableTable<Todo> todoTable;
@@ -684,6 +751,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
       value.copyWith(follower: false, pushOnChange: settings.pushOnChange),
     );
     await live.setEnabled(enabled: _liveUpdatesAllowed && settings.liveUpdates);
+    await socketIo?.setEnabled(enabled: settings.liveUpdates);
     _emitState(
       value.copyWith(
         autoSync: settings.autoSync,
@@ -790,6 +858,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     if (_closed) return;
     _engine.setPushOnEnqueue(settings.pushOnChange);
     await live.setEnabled(enabled: _liveUpdatesAllowed && settings.liveUpdates);
+    await socketIo?.setEnabled(enabled: settings.liveUpdates);
     _emitState(
       value.copyWith(
         pushOnChange: settings.pushOnChange,
@@ -997,12 +1066,14 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     return '$words ${ahead ? 'ahead' : 'behind'}';
   }
 
-  /// Follows the backend's live feed, or stops; remembered on this device.
+  /// Follows the backend's live feed — `/ws`, and socket.io's for
+  /// [socketIoKinds] — or stops; remembered on this device.
   Future<void> setLiveUpdates({required bool enabled}) async {
     // A tab that follows opens no feed: the lead tab's wakes pull into the
     // database both read.
     if (!value.follower) {
       await live.setEnabled(enabled: enabled && _liveUpdatesAllowed);
+      await socketIo?.setEnabled(enabled: enabled);
     }
     await _settings?.setLiveUpdates(value: enabled);
     if (value.follower) _leadership.ask(_askSettings);
@@ -1258,6 +1329,13 @@ final class SyncService extends CubitSignal<SyncServiceState> {
       ),
     );
     _tell();
+    // A pull over socket.io that waited for this device's full sync: this
+    // call may have been it.
+    final owed = _owedOverSocketIo;
+    if (owed != null && !call.kinds.every(socketIoKinds.contains)) {
+      _owedOverSocketIo = null;
+      unawaited(_pullOverSocketIo(socketIoKinds, owed));
+    }
   }
 
   void _failAndEmit(_Call call, Object error, {required bool announce}) {
@@ -1457,6 +1535,81 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     return engine;
   }
 
+  /// The engine of [socketIoKinds], or `null` without them: the same
+  /// transport, token and client as the session's engine, and it only pulls
+  /// ([_pullOverSocketIo]) — what is queued of these kinds is another
+  /// engine's to send (the readings' batches, `ReadingsSync`).
+  ///
+  /// Never due for a full resync by its own clock: the gate's markers are
+  /// the database's, and a full resync is the session's engine's to run.
+  SyncEngine<AppDatabase>? _buildWakeEngine() {
+    if (_socketIoTables.isEmpty) return null;
+    final engine = createRestSyncEngine<AppDatabase>(
+      db: _db,
+      base: _backendUrl,
+      token: _token,
+      refreshToken: _refreshToken,
+      client: _client,
+      tables: _socketIoTables,
+      maxRetries: _maxRetries,
+      backoffMin: const Duration(milliseconds: 250),
+      backoffMax: const Duration(seconds: 1),
+      requestTimeout: _requestTimeout,
+      config: SyncConfig(
+        pageSize: pageSize,
+        fullResyncInterval: const Duration(days: 365 * 1000),
+        clock: () => DateTime.now().add(_clockSkew),
+      ),
+    );
+    _wakeEvents = engine.events.listen(_forwardWakeEvent);
+    return engine;
+  }
+
+  /// An event of [socketIoKinds]' engine, told as this service's ([events],
+  /// which the sync log follows) — its runs under ids of their own, below
+  /// zero: the session's engine numbers its runs from 0 as well, and the log
+  /// knows a run by its id. Its runs are not this service's to follow: the
+  /// call they are made for says when they end ([_pullOverSocketIo]).
+  void _forwardWakeEvent(SyncEvent event) {
+    final told = switch (event) {
+      SyncRunStarted() => SyncRunStarted(
+        runId: wakeRunId(event.runId),
+        kinds: event.kinds,
+        push: event.push,
+        pull: event.pull,
+        trigger: event.trigger,
+      ),
+      SyncCompleted(:final runId?) => SyncCompleted(
+        event.took,
+        event.at,
+        stats: event.stats,
+        runId: wakeRunId(runId),
+        kinds: event.kinds,
+        push: event.push,
+        pull: event.pull,
+        trigger: event.trigger,
+      ),
+      _ => event,
+    };
+    if (!_events.isClosed) _events.add(told);
+    switch (event) {
+      case PullPageProcessedEvent(
+        :final kind,
+        :final pageSize,
+        :final totalDone,
+      ):
+        _log.add('Pulled a page of $pageSize $kind ($totalDone so far)');
+      case SyncErrorEvent(:final phase, :final error):
+        _log.add(_describeSyncError(phase, error), level: SyncLogLevel.error);
+      default:
+        break;
+    }
+  }
+
+  /// The id a run of [socketIoKinds]' engine is told under: below zero,
+  /// where the session's engine has none.
+  static int wakeRunId(int runId) => -1 - runId;
+
   /// Starts the automatic sync as [settings] say, and returns when its
   /// timer started — `null` when it is off. Emits nothing.
   ///
@@ -1524,6 +1677,67 @@ final class SyncService extends CubitSignal<SyncServiceState> {
       announce: false,
       trigger: SyncTrigger.wake,
     );
+  }
+
+  /// A pull of [woken] — of [socketIoKinds] — because the socket.io feed
+  /// said they changed ([socketIoUpdateRun]), or connected
+  /// ([socketIoCatchUpRun]): a call of this service's own, over the engine
+  /// of those kinds, which only pulls.
+  ///
+  /// It waits for what this service is doing, then looks at the full
+  /// resync's markers, which are the database's: a pull of these kinds
+  /// while this device never finished a full sync, or one is under way,
+  /// would be taken by their engine for that full resync — of its own kinds
+  /// alone — and marked done for every kind. Then the pull waits for the
+  /// session's: it is run when one of this service's calls ends well
+  /// ([_owedOverSocketIo]), which a sync that pulls is the full resync of.
+  /// What it does not shut out: a full resync of the session's that starts
+  /// between the markers read here and the engine's own reading of them,
+  /// microseconds later — a timer or a button in that moment, with a
+  /// resync due.
+  Future<void> _pullOverSocketIo(Set<String> woken, String what) async {
+    final engine = _wakeEngine;
+    final pull = woken.intersection(socketIoKinds);
+    if (engine == null || pull.isEmpty || _closed) return;
+    await _until(() => !_working);
+    if (_closed) return;
+    if (await _fullResyncDue() case final due?) {
+      // A catch-up stands for any wake: it pulls every kind.
+      if (_owedOverSocketIo != socketIoCatchUpRun) _owedOverSocketIo = what;
+      _log.add(
+        "$what: waits for this device's $due — the ${pull.join(', ')} are "
+        'pulled after it',
+        verbose: true,
+      );
+      return;
+    }
+    try {
+      await _call(
+        what,
+        kinds: pull,
+        trigger: SyncTrigger.wake,
+        announce: false,
+        work: () => engine.syncRun(
+          pushKinds: const {},
+          pullKinds: pull,
+          trigger: SyncTrigger.wake,
+        ),
+      );
+    } on Object {
+      // Said in the log and the pill.
+    }
+  }
+
+  /// Whether a pull now would meet the engine's full-resync gate, in words —
+  /// no full resync ever finished on this database, or one is under way or
+  /// was cut off, which the session's next sync carries on — or `null`
+  /// when it would not. The engine of [socketIoKinds] is never due by its
+  /// own clock (`_buildWakeEngine`).
+  Future<String?> _fullResyncDue() async {
+    final cursors = CursorService(_db);
+    if (await cursors.getLastFullResync() == null) return 'first full sync';
+    if (await cursors.isFullResyncInProgress()) return 'full sync under way';
+    return null;
   }
 
   void _handleEvent(SyncEvent event) {
@@ -1667,6 +1881,8 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     _stopFollowingNetwork();
     _stopFollowingConflicts();
     await live.close();
+    await socketIo?.close();
+    _owedOverSocketIo = null;
     _settleIdle();
     // Bounded: every request of a run has its own timeout, so a run still
     // going after this is not going to end by itself.
@@ -1676,7 +1892,9 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     unawaited(_pendingCounts?.cancel());
     unawaited(_stuckCounts?.cancel());
     unawaited(_engineEvents?.cancel());
+    unawaited(_wakeEvents?.cancel());
     _engine.dispose();
+    _wakeEngine?.dispose();
     // The lead goes with the session: another tab of the device takes it.
     await _leadership.close();
     unawaited(_events.close());

@@ -89,7 +89,9 @@ SyncableTable<ChecklistItem> checklistItemSyncTable(AppDatabase db) =>
       getUpdatedAt: (item) => item.updatedAt,
     );
 
-/// The readings are not the session's engine's: `ReadingsSync` sends them.
+/// The readings are not the session's engine's: `ReadingsSync` sends them,
+/// and the session's sync pulls them with an engine of their own when the
+/// backend's socket.io feed says they changed (`SyncService.socketIoKinds`).
 SyncableTable<Reading> readingSyncTable(AppDatabase db) =>
     SyncableTable<Reading>(
       kind: FeatureKinds.readings,

@@ -12,9 +12,13 @@ import 'package:docs_example/features/sync_log/views/sync_run_sheet_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
+import 'package:sync_socket_wake_listener/sync_socket_wake_listener.dart'
+    show WakeLinkState;
 
 import '../../helpers/docs_bundle.dart';
+import '../../helpers/fake_backend.dart';
 import '../../helpers/fake_network.dart';
+import '../../helpers/socket_io_test_server.dart';
 import '../../helpers/test_app.dart';
 
 /// The Cases page, `/app/lab/cases`: the catalogue of cases — every feature
@@ -307,6 +311,79 @@ void main() {
 
     await TestApp.letToastsGo(tester);
     await app.close(tester);
+  });
+
+  // The socket.io round, case L6: the wake listener's SocketIoWakeChannel
+  // (X1's last package row), against the backend's own socket.io feed served
+  // over the backend in memory.
+  testWidgets('L6: the Lab\'s other device writes a reading while /ws is off '
+      'for the moment — the wake that brings it is socket.io\'s, the run '
+      'named "Live update (socket.io)"', (tester) async {
+    // The socket goes through dart:io's HttpClient, which the test binding
+    // answers with a 400; given back after the test.
+    final mocked = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = mocked);
+    final backend = FakeBackend();
+    final server = (await tester.runAsync(
+      () => SocketIoTestServer.start(backend),
+    ))!;
+    addTearDown(() => tester.runAsync(server.close));
+    final app = TestApp(
+      bundle: bundle,
+      signedIn: 'alice',
+      backend: backend,
+      backendUrl: server.url,
+      socketIo: true,
+    );
+    await app.pump(tester, location: '/app/lab/cases');
+    tester.view.physicalSize = const Size(1440, 20000);
+    await app.settle(tester);
+    final session = app.session.value.session!;
+    final service = session.sync.service;
+    expect(
+      inCase('L6', find.textContaining('socket.io, not /ws')),
+      findsOneWidget,
+    );
+    // The device's first sync — a full resync — and the feed connected,
+    // with its catch-up after it.
+    await TestApp.drive(tester, service.sync(announce: false));
+    await pumpUntil(
+      tester,
+      () => service.socketIo?.link.value.state == WakeLinkState.connected,
+    );
+    await pumpUntil(
+      tester,
+      () => service.value.lastSync?.what == SyncService.socketIoCatchUpRun,
+    );
+
+    final button = inCase('L6', find.text('Another device writes a reading'));
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await pumpUntil(
+      tester,
+      () => service.value.lastSync?.what == SyncService.socketIoUpdateRun,
+    );
+    await app.settleSync(tester);
+
+    final readings = await TestApp.drive(
+      tester,
+      session.db.select(session.db.readings).get(),
+    );
+    expect([for (final reading in readings) reading.deviceId], ['LAB']);
+    final run = session.sync.runs.value.runs.firstWhere(
+      (run) => run.what == SyncService.socketIoUpdateRun,
+    );
+    expect(run.counts.news, 1);
+    expect(runTitle(run), 'Live update (socket.io)');
+    expect(service.live.enabled, isFalse, reason: 'off in the test app');
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+    // Closing its socket, dart:io waits up to 5 s for the server's close
+    // frame, on the fake clock.
+    await TestApp.realTurn(tester);
+    await tester.pump(const Duration(seconds: 6));
   });
 
   testWidgets("lastWriteWins: the other device turns 25 pages from the "

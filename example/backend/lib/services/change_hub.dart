@@ -1,5 +1,8 @@
 import 'dart:convert';
 
+import 'package:demo_backend/repositories/sync_repository.dart'
+    show RecordChanged;
+
 /// Sends one JSON text frame to one connected client.
 typedef FrameSink = void Function(String frame);
 
@@ -20,7 +23,17 @@ typedef FrameSink = void Function(String frame);
 /// It is deliberately free of `WebSocketChannel`: a listener is just a
 /// function that takes a frame, which keeps it unit-testable and keeps the
 /// socket plumbing in `routes/ws.dart`.
+///
+/// The feed has a second shape, socket.io's (`/socket_io/`,
+/// `SocketIoFeed`), with rooms of its own: the hub tells it of every change
+/// it announces ([alsoTell]), so a write is announced once and said on both.
+/// Its apps count in no `hello`: that is `/ws`'s.
 class ChangeHub {
+  /// [alsoTell] hear every change this hub announces, after its own apps.
+  ChangeHub({this._alsoTell = const []});
+
+  final List<RecordChanged> _alsoTell;
+
   /// The connected apps, by user, each under its token.
   final Map<String, Map<int, FrameSink>> _rooms = {};
 
@@ -88,6 +101,9 @@ class ChangeHub {
         'device': ?device,
       }),
     );
+    for (final listener in _alsoTell) {
+      listener(kind: kind, id: id, userId: userId, at: at, device: device);
+    }
   }
 
   /// Sends [frame] to every app of [userId], dropping the ones that have

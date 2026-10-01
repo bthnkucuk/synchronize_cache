@@ -418,7 +418,8 @@ final class FeatureRepository {
 
   // --- Readings: queued for an engine of their own
 
-  /// Every reading of this device, the newest first.
+  /// Every reading here, the newest first: this device's, and the ones
+  /// another device wrote that the socket.io feed brought (case L6).
   Stream<List<Reading>> watchReadings() =>
       (_db.select(_db.readings)..orderBy([
             (r) => OrderingTerm(expression: r.takenAt, mode: OrderingMode.desc),

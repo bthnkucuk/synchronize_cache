@@ -1385,3 +1385,45 @@ Retry-After: 30
 A wait up to `backoffMax` is waited for inside the call (at least `backoffMin`), and the request is sent again. A longer one is not waited out there — a sync would hang for as long as the server says: the request fails at once with a `TransportException` whose `retryAfter` is the wait, and the engine's own retry (`SyncConfig.pushOnEnqueue`) comes back no sooner than that (`OutboxEntry.nextAttemptAt` says when). The wait costs the operation no attempt. It used to be cut to `backoffMax`, and the retry went out before the server allowed it.
 
 In a browser the client can read `Retry-After`, `Date` and `ETag` only when your server lists them in `Access-Control-Expose-Headers`. The requests carry `Authorization`, `Content-Type`, `X-Idempotency-Key`, `X-Force-Update` and `X-Force-Delete`, which `Access-Control-Allow-Headers` has to allow.
+
+---
+
+## Live Feed: Telling Apps What Changed
+
+Optional. Sync is a pull: without a feed, a change made on one device reaches another at that device's
+next sync. A live feed tells the apps of a user *that* a kind changed — never the rows — and the app
+answers with its ordinary pull, so paging, tombstones and conflicts stay on the contract above. The
+client side is `sync_socket_wake_listener` (Flutter Integration, section 6).
+
+A wake names the kind; it may also name the record and the device that wrote it — the request's
+`X-Device-Id` — so an app can skip the wake of its own write (`WakeEvent.onlyFrom`). Send it after the
+write is committed, to the writing user's apps only (a room per user), and refuse a connection whose
+credentials you do not accept in a way the client can read as a refusal: it then renews the sign-in and
+connects again at once, instead of retrying a stale token with backoff.
+
+The wake listener reads two shapes of feed:
+
+| | A plain WebSocket | socket.io |
+|---|---|---|
+| Client | `WebSocketWakeChannel(url:, parse:, authProvider:)` | `SocketIoWakeChannel(urlProvider:, pathProvider:, authProvider:)` — the listener's default |
+| Signed in by | the upgrade: a `?token=` (the one place a browser can put it), or headers off the web | the CONNECT's auth payload, e.g. `{"token": "…"}` |
+| A wake | any frame your `parse` turns into a `WakeMessage` | the event `sync:wake` (or the `event:` you name) with `{"kind", "id"?, "device"?}` |
+| Refused | a close with `4401`, `4403` or `1008`, or the handshake answered `401` / `403` | the connection middleware's error — the client's `connect_error` |
+| Reconnecting | the listener, with its backoff | socket.io after a dropped transport; the listener after a refusal or a kick |
+
+The example backend (`example/backend`) offers both, on the same port, to the same rooms, signed in
+with the same token:
+
+- `GET /ws?token=<token>` — JSON frames: `{"type": "hello", "clients": 2}` on connect, then
+  `{"type": "changed", "kind": "todos", "userId": "alice", "id": "…", "at": "…", "device": "B"}` after
+  every write; refused with `4401`.
+- `/socket_io/` — a socket.io server (Engine.IO v4, Socket.IO v5; the websocket transport only, the
+  namespace `/` only): `io('http://localhost:8080', {path: '/socket_io', transports: ['websocket'],
+  auth: {token}})`, then `sync:wake` with `{"kind", "userId", "id", "at", "device"}` — the fields of
+  `/ws`'s `changed`. Refused with `connect_error`, `{"message": "Sign in first: …"}`. The path is not
+  socket.io's usual `/socket.io`, which cannot be a dart_frog route; the client's `path` option says
+  where it is.
+
+`POST /simulate/refuse_feed` refuses the next handshakes of either, as an expired sign-in is refused.
+The demo listens to `/ws` for every kind but the readings, which are woken over socket.io (case L6,
+`docs/cases.md`).

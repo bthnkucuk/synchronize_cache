@@ -30,8 +30,10 @@ import 'package:offline_first_sync_drift_rest/offline_first_sync_drift_rest.dart
 ///
 /// **Only sends.** A pull could run into the engine's full-resync gate,
 /// whose markers are the database's, not this engine's: a resync of this
-/// one kind would stand for the whole database. The readings are this
-/// device's measurements; the server has what they were sent as.
+/// one kind would stand for the whole database. Another device's readings
+/// arrive when the backend's socket.io feed says so (case L6): the session's
+/// sync pulls them with an engine of their own, once no full resync is due
+/// (`SyncService.socketIoKinds`).
 ///
 /// Every engine on the database listens to what is queued
 /// (`SyncDatabaseMixin.addOutboxCommittedListener`) and follows its own

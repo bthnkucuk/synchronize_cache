@@ -527,7 +527,7 @@ final List<Scenario> syncScenarios = [
   ),
   // The wake listener's two handlers through a session's own sync: back on
   // screen, the network back — cases L4 and L5.
-  ...handlerScenarios,
+  ...wakeListenerScenarios,
   // The review of 2026-09-28's edge cases, and the proofs of 2026-09-27's
   // fixes a browser can run.
   ...edgeScenarios,

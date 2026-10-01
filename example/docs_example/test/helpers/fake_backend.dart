@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:docs_example/database/database.dart' show Reading;
@@ -45,8 +46,42 @@ final class FakeBackend {
   /// Token → user.
   final Map<String, String> tokens = {};
 
-  /// Stored records by `kind/id`, as the server returned them.
-  final Map<String, Map<String, Object?>> records = {};
+  /// Stored records by `kind/id`, as the server returned them. Every record
+  /// stored is announced to [onChanged].
+  late final Map<String, Map<String, Object?>> records = _AnnouncedRecords(
+    _announce,
+  );
+
+  /// Told of every record stored — a write, a delete's tombstone, a hook's
+  /// change — as the backend's change hub is told of every write: its kind,
+  /// its id, its user, its version and the device that wrote it. A test's
+  /// socket.io feed listens (`SocketIoTestServer`); `null`, nobody does.
+  void Function({
+    required String kind,
+    required String id,
+    required String userId,
+    required DateTime at,
+    String? device,
+  })?
+  onChanged;
+
+  void _announce(String key, Map<String, Object?> record) {
+    final onChanged = this.onChanged;
+    final slash = key.indexOf('/');
+    final user = record['user_id'];
+    final at = DateTime.tryParse('${record['updated_at']}');
+    if (onChanged == null || slash < 0 || user is! String || at == null) {
+      return;
+    }
+    final device = record['device_id'];
+    onChanged(
+      kind: key.substring(0, slash),
+      id: key.substring(slash + 1),
+      userId: user,
+      at: at,
+      device: device is String ? device : null,
+    );
+  }
 
   /// While false, every request fails the way a missing network does.
   bool reachable = true;
@@ -595,8 +630,9 @@ final class FakeBackend {
   /// Uses up one request of [caller]'s [hook], as [_useUp] does, and
   /// returns the slot it came from.
   /// Whether [user]'s live feed handshake is to be refused
-  /// (`/simulate/refuse_feed`), using up one — what the backend's `/ws`
-  /// asks; a test's feed stands in for the socket.
+  /// (`/simulate/refuse_feed`), using up one — what the backend's `/ws` and
+  /// `/socket_io/` ask; a test's feed stands in for the socket
+  /// (`SocketIoTestServer` asks it of a CONNECT).
   bool takeFeedRefusal(String user) {
     final slots = armed[user];
     final slot = slots?['refuse_feed'];
@@ -650,4 +686,30 @@ final class FakeBackend {
     status,
     headers: {'content-type': 'application/json'},
   );
+}
+
+/// The backend's records, which tell [_stored] of every one put in.
+final class _AnnouncedRecords extends MapBase<String, Map<String, Object?>> {
+  new(this._stored);
+
+  final void Function(String key, Map<String, Object?> record) _stored;
+  final Map<String, Map<String, Object?>> _records = {};
+
+  @override
+  Map<String, Object?>? operator [](Object? key) => _records[key];
+
+  @override
+  void operator []=(String key, Map<String, Object?> value) {
+    _records[key] = value;
+    _stored(key, value);
+  }
+
+  @override
+  void clear() => _records.clear();
+
+  @override
+  Iterable<String> get keys => _records.keys;
+
+  @override
+  Map<String, Object?>? remove(Object? key) => _records.remove(key);
 }

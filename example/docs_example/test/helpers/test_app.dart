@@ -71,22 +71,27 @@ final class TestApp {
     SyncLeadership Function(String name)? leadership,
     this.followLifecycle = false,
     this.connectivity,
-  }) {
+    FakeBackend? backend,
+    Uri? backendUrl,
+    this.socketIo = false,
+  }) : backend = backend ?? FakeBackend() {
     deviceDb = DeviceDatabase(NativeDatabase.memory());
     settings = DeviceSettings(deviceDb);
-    final backendUrl = Uri.parse('http://backend.test');
+    final url = backendUrl ?? Uri.parse('http://backend.test');
+    final client = this.backend.client;
     final environment = SessionEnvironment(
-      backendUrl: backendUrl,
+      backendUrl: url,
       device: device,
-      auth: AuthClient(backendUrl: backendUrl, client: backend.client),
+      auth: AuthClient(backendUrl: url, client: client),
       openDatabase: (_) => AppDatabase(NativeDatabase.memory()),
-      client: backend.client,
+      client: client,
       liveUpdates: false,
       // A test's other tabs of the device (`FakeLeadershipGroup`); this one
       // leads when none is given.
       leadership: leadership,
       followLifecycle: followLifecycle,
       connectivity: connectivity,
+      socketIoUpdates: socketIo,
     );
     docs = DocsLibrary(docsSource ?? AssetDocsSource(bundle: bundle));
     theme = ThemeModeCubit(
@@ -100,7 +105,7 @@ final class TestApp {
       deleteDatabase: (_) async {},
       releaseScreens: () async {},
     );
-    _backendUrl = backendUrl;
+    _backendUrl = url;
     search = deviceSearch(deviceDb, docs);
     logs = LogStore(db: deviceDb, search: search);
     docsIndex = DocsIndex(db: deviceDb, library: docs, search: search);
@@ -123,7 +128,13 @@ final class TestApp {
   final bool followLifecycle;
   final Connectivity? connectivity;
 
-  final backend = FakeBackend();
+  /// Whether the sessions' readings are woken over socket.io, as the app's
+  /// are: with a [backend] given and the address of a `SocketIoTestServer`
+  /// over it as the backend's (the requests go to the backend in memory
+  /// whatever their host) — off unless a test says.
+  final bool socketIo;
+
+  final FakeBackend backend;
   late final Uri _backendUrl;
   late final DeviceDatabase deviceDb;
   late final DeviceSettings settings;
@@ -158,6 +169,7 @@ final class TestApp {
       liveUpdates: false,
       followLifecycle: followLifecycle,
       connectivity: connectivity,
+      socketIoUpdates: socketIo,
     );
     final opened = SessionCubit(
       device: device,

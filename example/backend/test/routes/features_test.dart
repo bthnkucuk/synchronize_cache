@@ -12,6 +12,7 @@ import 'package:demo_backend/repositories/note_repository.dart';
 import 'package:demo_backend/repositories/todo_repository.dart';
 import 'package:demo_backend/services/change_hub.dart';
 import 'package:demo_backend/services/simulation_service.dart';
+import 'package:demo_backend/services/socket_io_feed.dart';
 
 import '../../routes/_middleware.dart' as root_middleware;
 import '../../routes/batch.dart' as batch_route;
@@ -510,6 +511,7 @@ void main() {
       registerFallbackValue(AttachmentStore.new);
       registerFallbackValue(CaseRecords.new);
       registerFallbackValue(ChangeHub.new);
+      registerFallbackValue(SocketIoFeed.new);
       registerFallbackValue(
         () => SimulationService(
           TodoRepository(),
@@ -565,6 +567,7 @@ void main() {
         () => chain.provide<AttachmentStore>(any()),
         () => chain.provide<CaseRecords>(any()),
         () => chain.provide<ChangeHub>(any()),
+        () => chain.provide<SocketIoFeed>(any()),
       ]) {
         when(provide).thenReturn(chain);
       }

@@ -394,6 +394,8 @@ final class DeviceSessions {
         // The plugin's, over the demo's platform (`DemoConnectivity`,
         // installed at bootstrap).
         connectivity: Connectivity(),
+        // The readings' wakes come over the backend's socket.io feed.
+        socketIoUpdates: true,
       );
 
   /// The platform's sessions: the page's own device's settings, or a

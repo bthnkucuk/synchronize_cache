@@ -20,7 +20,7 @@ enum CaseFamily {
   live(
     'Live updates',
     'The wake listener: the backend\'s /ws, the app back on screen, the '
-        'network back',
+        'network back, socket.io',
   ),
   failures('Failures', 'What fails, what waits, what costs an attempt'),
   users('Users', 'A database per user on each device'),
@@ -764,6 +764,24 @@ const syncCases = <SyncCase>[
         'added meanwhile received.',
     code: 'lib/features/sync/cubit/sync_service.dart',
   ),
+  SyncCase(
+    id: 'L6',
+    family: CaseFamily.live,
+    title: 'the readings, woken over socket.io',
+    feature:
+        'The backend says every change on two feeds: /ws, and the same in '
+        'socket.io\'s shape. The readings are woken over socket.io, and an '
+        'engine of their own pulls them.',
+    api: 'SocketWakeListener.channel, SocketIoWakeChannel (sync:wake)',
+    place: CasePlace.here,
+    steps:
+        'Cases, the readings over socket.io: Another device writes a reading '
+        '— /ws is off for the moment.',
+    log:
+        'A run named "Live update (socket.io)", with the reading the other '
+        'device wrote received.',
+    code: 'lib/features/sync/cubit/socket_io_updates.dart',
+  ),
   // --- Failures
   SyncCase(
     id: 'F1',
@@ -893,8 +911,8 @@ const syncCases = <SyncCase>[
     id: 'X1',
     family: CaseFamily.missing,
     title: 'what has no case yet',
-    feature: 'socket.io (no socket.io server), 412 / 428.',
-    api: 'SocketWakeListener, sendIfMatch',
+    feature: '412 / 428.',
+    api: 'sendIfMatch',
     place: CasePlace.nowhere,
     steps: '—',
     log: '—',
