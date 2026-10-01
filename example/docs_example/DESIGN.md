@@ -480,13 +480,15 @@ one.
   (80 px of page on each side at 1440). Radius 10, a 2 px ink outline, a 6 px
   hard shadow.
 - **Inside**: the tab strip over the body; the sidebar at the start behind a
-  2 px ink rule, or the bottom bar under the body. The body is the demo's
-  world: its `MediaQuery.sizeOf` is the body's own size and the safe-area
-  padding is gone, so a screen adapts to the window, not to the browser;
-  `AppWindow.sizeOf(context)` is the window's size class. With `scopeToasts`
-  (on by default) a toast shown from anywhere in the window — a screen, a
-  pill, a tab — appears over its body: bottom-right, or at the top on a
-  phone.
+  2 px ink rule, or the bottom bar under the body. While the keyboard is up,
+  the bottom bar steps aside — the keyboard covers it, as it covers a phone's
+  own tab bar — and the body keeps the room above the keyboard. The body is
+  the demo's world: its `MediaQuery.sizeOf` is the body's own size and the
+  safe-area padding is gone, so a screen adapts to the window, not to the
+  browser; `AppWindow.sizeOf(context)` is the window's size class. With
+  `scopeToasts` (on by default) a toast shown from anywhere in the window — a
+  screen, a pill, a tab — appears over its body: bottom-right, or at the top
+  on a phone.
 - **One tree**: a resize across the breakpoints and a maximize change only
   the chrome around the body; the body — the demo's navigator, the routes on
   it, what was typed — keeps its state.
@@ -756,8 +758,10 @@ Every component is in `DesignGallery`; states are listed as they appear.
 - **Inputs** — `TextField`: a sheet, 2 px ink outline, radius 4, floating
   label. Focused: focus-blue outline and a 3 px focus-blue hard shadow. Error:
   tomato-text outline, the message in bold `bodySmall`, and a tomato shadow
-  when focused. Disabled: faded outline. Checkbox: square, 2 px ink, filled
-  ink with a paper check. Switch: yellow track with an ink outline when on.
+  when focused. A helper or an error wraps, up to three lines — never cut to
+  one with "…", Material's default, which a phone's width hits. Disabled:
+  faded outline. Checkbox: square, 2 px ink, filled ink with a paper check.
+  Switch: yellow track with an ink outline when on.
   `SegmentedButton`: outlined, the selected segment yellow. Progress: ink on a
   wash track, 6 px — shown in a screen only through the transient-state
   widgets; a button's progress is `AppButtonProgress`, in its icon or label.

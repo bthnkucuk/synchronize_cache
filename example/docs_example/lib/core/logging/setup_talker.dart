@@ -11,9 +11,17 @@ import 'package:talker/talker.dart';
 /// history of its own: the store is the history.
 Talker setupTalker({bool console = true, TalkerObserver? observer}) {
   final talker = Talker(
-    // A browser's console by talker's own output; elsewhere Flutter's
-    // throttled `debugPrint`, which a device's log does not truncate.
-    logger: TalkerLogger(output: kIsWeb ? null : debugPrint),
+    // A browser's console by talker's own output, in colour; elsewhere
+    // Flutter's throttled `debugPrint`, which a device's log does not
+    // truncate — one plain line an entry: iOS's log escapes the colours
+    // (`\^[[38;5;255m`), and the box around an entry was two lines more.
+    logger: kIsWeb
+        ? TalkerLogger()
+        : TalkerLogger(
+            output: debugPrint,
+            settings: TalkerLoggerSettings(enableColors: false),
+            formatter: const _PlainLines(),
+          ),
     observer: observer,
     settings: TalkerSettings(useHistory: false, useConsoleLogs: console),
   );
@@ -22,4 +30,12 @@ Talker setupTalker({bool console = true, TalkerObserver? observer}) {
   // the observer instead of logging every line twice.
   BlocSignalObserver.observer = TalkerBlocSignalObserver(talker);
   return talker;
+}
+
+/// An entry as it is — its own lines (an error's stack trace) and nothing
+/// around them.
+final class const _PlainLines() implements LoggerFormatter {
+  @override
+  String fmt(LogDetails details, TalkerLoggerSettings settings) =>
+      '${details.message ?? ''}';
 }

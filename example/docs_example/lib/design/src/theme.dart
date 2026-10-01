@@ -578,6 +578,10 @@ ThemeData _build(AppColors c) {
         color: c.negativeText,
         fontWeight: .w600,
       ),
+      // A helper or an error says all of it at a phone's width too: it
+      // wraps, where Material's default cuts it to one line with "…".
+      helperMaxLines: 3,
+      errorMaxLines: 3,
       prefixIconColor: c.ink,
       suffixIconColor: c.ink,
       iconColor: c.ink,
