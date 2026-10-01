@@ -241,6 +241,9 @@ final class PushService {
           }
         }
 
+        // The answers the server accepted that could not be written back.
+        final unwritten = <(String, SyncException)>[];
+
         // One transaction per batch instead of one implicit transaction per
         // statement: the server rows, the acknowledgement and the re-base
         // land together or not at all, and table watchers fire once.
@@ -259,7 +262,15 @@ final class PushService {
             for (final MapEntry(key: (kind, id), value: row)
                 in serverRowsByEntity.entries) {
               if (waiting.contains((kind, id))) continue;
-              await _applyServerRow(kind, row);
+              // An answer this app cannot read or store must not take the
+              // acknowledgement with it: the server has the operation. It
+              // used to fail the transaction — the operation, applied on the
+              // server, was sent again at every sync and failed the same way.
+              // The row stays as this device wrote it; the version the answer
+              // names still re-bases what is queued behind.
+              if (await _writeBack(kind, id, row) case final failure?) {
+                unwritten.add((kind, failure));
+              }
             }
             if (failed.isNotEmpty) {
               await _outbox.recordFailures(failed, triedAt: _config.now());
@@ -284,6 +295,18 @@ final class PushService {
         }
 
         opEvents.forEach(_events.emit);
+        for (final (kind, failure) in unwritten) {
+          counters.errors++;
+          _events.emit(
+            SyncErrorEvent.of(
+              SyncPhase.push,
+              failure,
+              stackTrace: failure.stackTrace,
+              runId: runId,
+              kind: kind,
+            ),
+          );
+        }
         _events.emit(
           PushBatchProcessedEvent(
             batchSize: ops.length,
@@ -505,6 +528,41 @@ final class PushService {
     await _db
         .into(tableConfig.table)
         .insertOnConflictUpdate(tableConfig.getInsertable(entity));
+  }
+
+  /// [_applyServerRow] for the answer to a pushed operation of `(kind, id)`:
+  /// null once it is written, or what kept it from that — a
+  /// [ParseException] for a row this app cannot read, a [DatabaseException]
+  /// for one the database refuses.
+  Future<SyncException?> _writeBack(
+    String kind,
+    String id,
+    Map<String, Object?> serverData,
+  ) async {
+    final tableConfig = _tables[kind];
+    if (tableConfig == null) return null;
+    final Insertable<dynamic> row;
+    try {
+      row = tableConfig.getInsertable(tableConfig.fromJson(serverData));
+    } on Object catch (e, st) {
+      return ParseException(
+        'The server took the push of "$kind" $id, and its answer could not '
+        'be read: $e',
+        e,
+        st,
+      );
+    }
+    try {
+      await _db.into(tableConfig.table).insertOnConflictUpdate(row);
+    } on Object catch (e, st) {
+      return DatabaseException(
+        'The server took the push of "$kind" $id, and its answer could not '
+        'be stored: $e',
+        e,
+        st,
+      );
+    }
+    return null;
   }
 
   Future<BatchPushResult> _pushBatch(List<Op> ops) async {

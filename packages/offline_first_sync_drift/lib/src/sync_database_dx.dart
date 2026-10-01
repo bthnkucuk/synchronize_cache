@@ -1,12 +1,14 @@
-import 'package:drift/drift.dart';
 import 'package:offline_first_sync_drift/src/changed_fields.dart';
+import 'package:offline_first_sync_drift/src/sync_database.dart';
 import 'package:offline_first_sync_drift/src/sync_writer.dart';
 import 'package:offline_first_sync_drift/src/syncable_table.dart';
 
 /// One-liner helpers for "local write + enqueue" flows.
 ///
-/// These are convenience wrappers over [SyncWriter] / [SyncEntityWriter].
-extension SyncDatabaseDx on GeneratedDatabase {
+/// These are convenience wrappers over [SyncWriter] / [SyncEntityWriter], on
+/// databases `with SyncDatabaseMixin` only: they used to show on every drift
+/// database and throw on one without the mixin.
+extension SyncDatabaseDx on SyncDatabaseMixin {
   /// Insert [entity] and enqueue an upsert.
   Future<void> insertAndEnqueue<T>(
     SyncableTable<T> table,

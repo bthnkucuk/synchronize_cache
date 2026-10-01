@@ -279,7 +279,9 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   /// again with it, in the same run. [renewToken] signs in again when the
   /// live feed was refused. [client] is what the requests go
   /// through, underneath [network]; without one, a client of its own.
-  /// [userId] is whose `/ws` frames wake this sync; with
+  /// [userId] is whose `/ws` frames wake this sync, and the user the engine
+  /// syncs the database for (`SyncEngine.owner`: an engine for anybody else
+  /// is refused, `DatabaseOwnerException`); with
   /// [liveUpdates] false the feed stays off whatever the settings say, and
   /// [connectLiveFeed] opens its socket (a fake, in tests). [settings] keeps
   /// the panel's switches; `null` in tests that do not care. [leadership]
@@ -330,7 +332,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
          options: const SignalOptions(name: 'SyncService'),
        ) {
     _client = SwitchableClient(this.network, inner: client);
-    _engine = _buildEngine();
+    _engine = _buildEngine(owner: userId);
     live = LiveUpdates(
       backendUrl: _backendUrl,
       userId: userId,
@@ -1413,9 +1415,12 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   // The engine
   // ---------------------------------------------------------------------
 
-  SyncEngine<AppDatabase> _buildEngine() {
+  SyncEngine<AppDatabase> _buildEngine({String? owner}) {
     final engine = createRestSyncEngine<AppDatabase>(
       db: _db,
+      // The user this database is synced for: a database first used by
+      // somebody else is refused before anything is sent.
+      owner: owner,
       base: _backendUrl,
       token: _token,
       // A request answered `401` — a token the server forgot, signed out,

@@ -64,7 +64,7 @@ void main() {
     test('returns 0 for unregistered kind without calling transport', () async {
       final service = buildService();
 
-      final n = await service.pullKind('unknown');
+      final n = (await service.pullKind('unknown')).pulled;
 
       expect(n, 0);
       verifyNever(
@@ -89,7 +89,7 @@ void main() {
       ).thenAnswer((_) async => const PullPage(items: []));
 
       final service = buildService();
-      final n = await service.pullKind('test_item');
+      final n = (await service.pullKind('test_item')).pulled;
 
       expect(n, 0);
       verify(
@@ -132,7 +132,7 @@ void main() {
         final sub = events.stream.listen(captured.add);
 
         final service = buildService(config: const SyncConfig(pageSize: 100));
-        final n = await service.pullKind('test_item');
+        final n = (await service.pullKind('test_item')).pulled;
 
         // 2 items processed, no nextPageToken and items < pageSize → loop ends.
         expect(n, 2);
@@ -198,7 +198,7 @@ void main() {
         };
       });
 
-      final pulled = await buildService().pullKind('test_item');
+      final pulled = (await buildService().pullKind('test_item')).pulled;
 
       expect(pulled, 1);
       expect(tokens, [null, 'page-2']);
@@ -224,7 +224,7 @@ void main() {
           return PullPage(items: const [], nextPageToken: 'token-$calls');
         });
 
-        final pulled = await buildService().pullKind('test_item');
+        final pulled = (await buildService().pullKind('test_item')).pulled;
 
         expect(pulled, 0);
         expect(calls, lessThanOrEqualTo(40));
@@ -288,7 +288,7 @@ void main() {
       });
 
       final service = buildService(config: const SyncConfig(pageSize: 100));
-      final n = await service.pullKind('test_item');
+      final n = (await service.pullKind('test_item')).pulled;
 
       expect(n, 2);
       expect(call, 2);
@@ -359,7 +359,7 @@ void main() {
         });
 
         final service = buildService(config: const SyncConfig(pageSize: 1));
-        final n = await service.pullKind('test_item');
+        final n = (await service.pullKind('test_item')).pulled;
 
         // pageSize=1, items.length == pageSize on call #1 → fetches call #2.
         // call #2 also has 1 item, which == pageSize, so it issues call #3 →
@@ -625,7 +625,7 @@ void main() {
       );
 
       final service = buildService();
-      final n = await service.pullKinds({'test_item', 'unknown_kind'});
+      final n = (await service.pullKinds({'test_item', 'unknown_kind'})).pulled;
 
       expect(n, 1);
       verify(

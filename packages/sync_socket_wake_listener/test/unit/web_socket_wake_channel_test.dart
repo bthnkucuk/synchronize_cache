@@ -7,8 +7,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:drift/drift.dart' show GeneratedDatabase;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
+    show SyncDatabaseMixin;
 import 'package:sync_socket_wake_listener/sync_socket_wake_listener.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -249,7 +250,7 @@ void main() {
     addTearDown(channel.dispose);
     final pulled = <String>[];
     var catchUps = 0;
-    final listener = SocketWakeListener<GeneratedDatabase>.channel(
+    final listener = SocketWakeListener<SyncDatabaseMixin>.channel(
       channel: channel,
       onWakeEvent: (event) async {
         // This device is "S": its own writes need no pull.
@@ -278,7 +279,7 @@ void main() {
     () async {
       final woken = <String>[];
       var catchUps = 0;
-      final listener = SocketWakeListener<GeneratedDatabase>.channel(
+      final listener = SocketWakeListener<SyncDatabaseMixin>.channel(
         channel: open(),
         onWake: (kind) async => woken.add(kind),
         catchUp: () async => catchUps++,
@@ -338,7 +339,7 @@ void _oneConnectPerHandshake() {
       });
       var catchUps = 0;
       final woken = <String>[];
-      final listener = SocketWakeListener<GeneratedDatabase>.channel(
+      final listener = SocketWakeListener<SyncDatabaseMixin>.channel(
         channel: channel,
         onWake: (kind) async => woken.add(kind),
         catchUp: () async => catchUps++,

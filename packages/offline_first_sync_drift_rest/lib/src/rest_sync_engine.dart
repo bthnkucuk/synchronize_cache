@@ -1,4 +1,3 @@
-import 'package:drift/drift.dart';
 import 'package:http/http.dart' as http;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:offline_first_sync_drift_rest/src/rest_transport.dart';
@@ -10,8 +9,9 @@ import 'package:offline_first_sync_drift_rest/src/rest_transport.dart';
 /// the engine does not live as long as the app.
 ///
 /// [refreshToken] and [sendIfMatch]: see [RestTransport.refreshToken] and
-/// [RestTransport.sendIfMatch].
-SyncEngine<DB> createRestSyncEngine<DB extends GeneratedDatabase>({
+/// [RestTransport.sendIfMatch]. [owner]: see [SyncEngine.owner] — the user
+/// the database is synced for, which an engine of anybody else is refused.
+SyncEngine<DB> createRestSyncEngine<DB extends SyncDatabaseMixin>({
   required DB db,
   required Uri base,
   required AuthTokenProvider token,
@@ -29,6 +29,7 @@ SyncEngine<DB> createRestSyncEngine<DB extends GeneratedDatabase>({
   int batchSize = 100,
   String batchPath = 'batch',
   Duration? requestTimeout = const Duration(seconds: 30),
+  String? owner,
 }) {
   final transport = RestTransport(
     base: base,
@@ -52,5 +53,6 @@ SyncEngine<DB> createRestSyncEngine<DB extends GeneratedDatabase>({
     tables: tables,
     config: config,
     tableConflictConfigs: tableConflictConfigs,
+    owner: owner,
   );
 }

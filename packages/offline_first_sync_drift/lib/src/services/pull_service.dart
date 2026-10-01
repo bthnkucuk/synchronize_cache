@@ -12,12 +12,13 @@ import 'package:offline_first_sync_drift/src/server_timestamp.dart';
 import 'package:offline_first_sync_drift/src/services/cursor_service.dart';
 import 'package:offline_first_sync_drift/src/sync_database.dart';
 import 'package:offline_first_sync_drift/src/sync_events.dart';
+import 'package:offline_first_sync_drift/src/sync_run_result.dart';
 import 'package:offline_first_sync_drift/src/syncable_table.dart';
 import 'package:offline_first_sync_drift/src/transport_adapter.dart';
 
 /// Service for pulling changes from the server.
 @immutable
-final class PullService<DB extends GeneratedDatabase> {
+final class PullService<DB extends SyncDatabaseMixin> {
   const PullService({
     required this._db,
     required this._transport,
@@ -38,22 +39,33 @@ final class PullService<DB extends GeneratedDatabase> {
   /// never returns rows.
   static const _maxConsecutiveEmptyPages = 32;
 
-  /// Pull changes for specified kinds. [runId]: see [pullKind].
-  Future<int> pullKinds(Set<String> kinds, {int? runId}) async {
-    var total = 0;
+  /// Pull changes for specified kinds, and add up what [pullKind] says of
+  /// each. [runId]: see [pullKind].
+  Future<PullStats> pullKinds(Set<String> kinds, {int? runId}) async {
+    var pulled = 0;
+    var errors = 0;
     for (final kind in kinds) {
       if (_tables.containsKey(kind)) {
-        total += await pullKind(kind, runId: runId);
+        final stats = await pullKind(kind, runId: runId);
+        pulled += stats.pulled;
+        errors += stats.errors;
       }
     }
-    return total;
+    return PullStats(pulled: pulled, errors: errors);
   }
 
+  /// Reports a pulled row that was skipped: one the app could not read
+  /// ([refused] false: `fromJson` or the `Insertable` threw) as a
+  /// [ParseException], one the database refused (a constraint, a value too
+  /// long for its column) as a [DatabaseException]. Both used to be a
+  /// [ParseException] — "the server sent something we cannot read" for a row
+  /// the server sent well and this device's schema did not take.
   void _reportSkippedRow(
     String kind,
     Map<String, Object?>? json,
     Object error,
     StackTrace stackTrace, {
+    required bool refused,
     int? runId,
   }) {
     final id = json == null
@@ -61,15 +73,15 @@ final class PullService<DB extends GeneratedDatabase> {
         : json[SyncFields.id] ??
               json[SyncFields.idUpper] ??
               json[SyncFields.uuid];
+    final what =
+        'Skipped a pulled "$kind" row${id == null ? '' : ' (id $id)'} that '
+        'could not be ${refused ? 'stored' : 'read'}: $error';
     _events.emit(
       SyncErrorEvent.of(
         SyncPhase.pull,
-        ParseException(
-          'Skipped a pulled "$kind" row${id == null ? '' : ' (id $id)'} that '
-          'could not be stored: $error',
-          error,
-          stackTrace,
-        ),
+        refused
+            ? DatabaseException(what, error, stackTrace)
+            : ParseException(what, error, stackTrace),
         stackTrace: stackTrace,
         runId: runId,
         kind: kind,
@@ -89,11 +101,8 @@ final class PullService<DB extends GeneratedDatabase> {
   }
 
   /// The ids among [ids] of [kind] with operations queued here.
-  Future<Set<String>> _queuedIds(String kind, Iterable<String> ids) async {
-    final db = _db;
-    if (db is! SyncDatabaseMixin) return const {};
-    return db.queuedEntityIds(kind, ids);
-  }
+  Future<Set<String>> _queuedIds(String kind, Iterable<String> ids) =>
+      _db.queuedEntityIds(kind, ids);
 
   /// The ids among [ids] that have a local row in [table]'s table; null when
   /// the table cannot pick rows out by their entity id
@@ -161,13 +170,17 @@ final class PullService<DB extends GeneratedDatabase> {
     return (parseServerTimestamp(ts), id.toString());
   }
 
-  /// Pull changes for a kind. [runId] is the run this pull is part of, for
-  /// the [SyncErrorEvent]s it reports ([SyncErrorEvent.runId]).
-  Future<int> pullKind(String kind, {int? runId}) async {
+  /// Pull changes for a kind: how many rows were received
+  /// ([PullStats.pulled]), and how many of them were skipped
+  /// ([PullStats.errors], with [SyncConfig.skipInvalidPulledRows]: each one
+  /// is reported as a [SyncErrorEvent]). [runId] is the run this pull is part
+  /// of, for those events ([SyncErrorEvent.runId]).
+  Future<PullStats> pullKind(String kind, {int? runId}) async {
     final tableConfig = _tables[kind];
-    if (tableConfig == null) return 0;
+    if (tableConfig == null) return const PullStats(pulled: 0);
 
     int done = 0;
+    var skippedRows = 0;
     String? token;
     var emptyPages = 0;
 
@@ -236,7 +249,8 @@ final class PullService<DB extends GeneratedDatabase> {
             row = tableConfig.getInsertable(entity);
           } on Object catch (e, st) {
             if (!_config.skipInvalidPulledRows) rethrow;
-            _reportSkippedRow(kind, json, e, st, runId: runId);
+            skippedRows++;
+            _reportSkippedRow(kind, json, e, st, refused: false, runId: runId);
             continue;
           }
           final deletedAt =
@@ -334,8 +348,16 @@ final class PullService<DB extends GeneratedDatabase> {
 
         // Said once the page is committed: a listener that reads the table
         // then finds what was reported.
+        skippedRows += skipped.length;
         for (final (json, error, stackTrace) in skipped) {
-          _reportSkippedRow(kind, json, error, stackTrace, runId: runId);
+          _reportSkippedRow(
+            kind,
+            json,
+            error,
+            stackTrace,
+            refused: true,
+            runId: runId,
+          );
         }
         _events.emit(
           CacheUpdateEvent(
@@ -388,6 +410,6 @@ final class PullService<DB extends GeneratedDatabase> {
       );
     }
 
-    return done;
+    return PullStats(pulled: done, errors: skippedRows);
   }
 }

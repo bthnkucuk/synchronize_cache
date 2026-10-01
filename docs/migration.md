@@ -7,9 +7,92 @@ The library uses Drift's standard migration system (`schemaVersion`, `MigrationS
 
 ---
 
-## 0. API Changes in This Release
+## From 0.2 to 0.3
 
-This section summarizes user-facing API updates introduced in this release.
+`offline_first_sync_drift` 0.3.0 breaks the API in a few places. None of it touches your schema: `schemaVersion` stays as it is, and no table changes. `offline_first_sync_drift_rest` and `sync_socket_wake_listener` follow it — their next releases require `^0.3.0`.
+
+```yaml
+dependencies:
+  offline_first_sync_drift: ^0.3.0
+```
+
+### 1. The database type is `SyncDatabaseMixin`
+
+`SyncEngine`, `SyncWriter`, `SyncRepository`, `createRestSyncEngine` and the wake listener's `SocketWakeListener`, `NetworkSyncHandler` and `AppLifecycleSyncHandler` are generic over `DB extends SyncDatabaseMixin` instead of `DB extends GeneratedDatabase`. A database without the mixin used to compile and fail when the engine or the writer was made (`ArgumentError: Database must implement SyncDatabaseMixin`); now it does not compile.
+
+- With your database class as the type — `SyncEngine<AppDatabase>`, `createRestSyncEngine(db: appDatabase, …)` — there is nothing to do.
+- Code generic over the database changes its bound:
+
+```dart
+// 0.2
+SyncEngine<DB> buildEngine<DB extends GeneratedDatabase>(DB db) => …;
+
+// 0.3
+SyncEngine<DB> buildEngine<DB extends SyncDatabaseMixin>(DB db) => …;
+```
+
+- A type argument `GeneratedDatabase` — a mocked `SyncEngine<GeneratedDatabase>` in a test, a `SocketWakeListener<GeneratedDatabase>.channel(…)` without an engine — becomes `SyncDatabaseMixin` (or your database class).
+- `db.insertAndEnqueue(…)`, `db.replaceAndEnqueue(…)`, `db.syncWriter()` and the other one-liners exist only on databases `with SyncDatabaseMixin`.
+
+### 2. An engine syncs its own kinds
+
+`sync()` / `syncRun()` with `pushKinds`, `pullKinds` or `kinds` that name a kind the engine has no table for throw an `ArgumentError`; so do `resumeConflicts(kinds:)`, `getStuckOperations`, `retryStuckOperations`, `dropStuckOperations(kinds:)` and `PushService.pushAll(kinds:)`. Without `kinds` they act on the engine's kinds (`engine.kinds`), no longer on everything queued in the database.
+
+- One engine per database: nothing changes.
+- Several engines on one database (a batch transport for one kind beside the main engine): name each engine's own kinds to it. Its full resync, its push after a write and its stuck operations leave the other engine's operations alone.
+
+### 3. Name the user a database is synced for
+
+A database holds one user's queue and cursors, and nothing in them says whose they are: an engine of another user on it would push the first user's queued changes with its own credentials, and pull its own rows into the first user's tables. Give every user a database of their own — and let the library check it:
+
+```dart
+final db = AppDatabase(openDatabaseOf(userId)); // one database per user
+await db.claimSyncOwner(userId); // a DatabaseOwnerException if it is another user's
+
+final engine = SyncEngine(
+  db: db,
+  transport: transport,
+  tables: tables,
+  owner: userId, // the engine claims and checks the same
+);
+```
+
+- The first claim is kept — in `sync_cursors`, no new table — and a claim for anybody else throws a `DatabaseOwnerException` (a `DatabaseException`: not retried) and changes nothing. A database synced with 0.2 has no claim yet; the first claim makes it that user's.
+- With `owner`, an engine refuses another user's database before it sends or changes anything: `sync`, `syncRun`, `fullResync`, `resumeConflicts`, `retryStuckOperations` and `dropStuckOperations` throw, and the push after a write, the automatic sync and the retries report it as a `SyncErrorEvent`. `createRestSyncEngine(owner:)` passes it on. Without `owner` nothing is checked, as in 0.2.
+- `claimSyncOwner` right after opening the database refuses before a screen shows it. Use a stable id of the user, not a display name.
+- Handing a database to another user means wiping the first one's data — and every row of `sync_cursors`, which says where that user's pulls got to. The claim is one of those rows and goes with them.
+
+### 4. Make entity ids on the device
+
+`SyncableTable.idOf` throws a `StateError` for an empty id, also one that `getId` returns, so `insertAndEnqueue` and the other writes stop before they write anything. An empty id is a server-assigned id that is not assigned yet — the REST transport sends it as a `POST` to the collection — and the engine cannot follow it: the placeholder row stayed beside the server's record, and every later upsert of it was another `POST`. Create the id on the device (a UUID) before the first write.
+
+### 5. `PullService` answers with `PullStats`
+
+`PullService.pullKind` and `pullKinds` return `PullStats` — `pulled`, the rows received, and `errors`, the rows skipped — instead of the received count:
+
+```dart
+// 0.2
+final received = await pull.pullKind('todos');
+
+// 0.3
+final received = (await pull.pullKind('todos')).pulled;
+```
+
+### 6. A skipped pulled row is an error of the run
+
+Nothing to change in code, but the numbers move: a pulled row the pull skips (`SyncConfig.skipInvalidPulledRows`, the default) counts in `SyncStats.errors` — on `sync()`, `syncRun()`, `fullResyncRun()` and `SyncCompleted` — and in the new `PullStats.errors`. A row the app cannot read is still a `ParseException` ("… could not be read"); a row the database refuses (a constraint, a value too long for its column) is now a `DatabaseException` ("… could not be stored"). Code that took a `SyncErrorEvent` with a `ParseException` for "a row was skipped" should take one with a `DatabaseException` and a `kind` the same way.
+
+A push the server took whose answer cannot be written back — `fromJson` throws on it — is acknowledged now (it used to fail the push, and the operation was sent again at every sync); the row is reported as a `SyncErrorEvent` and counted in `SyncStats.errors`.
+
+### Not removed in 0.3
+
+The API deprecated in 0.2 (section 0 below) is still there: `sync(kinds:)`, the four app-flow flags of `SyncConfig`, `SyncCoordinator.outboxPollInterval` and `fromLegacyConfig`, and `SyncDatabaseMixin.onOutboxCommitted` (deprecated in 0.3 for `addOutboxCommittedListener`). Move off them; they go in a later release.
+
+---
+
+## 0. API Changes in 0.2
+
+This section summarizes the user-facing API updates of 0.2.
 
 ### Summary
 

@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:offline_first_sync_drift/src/config.dart';
 import 'package:offline_first_sync_drift/src/conflict_resolution.dart';
@@ -48,7 +47,7 @@ final class ConflictResolutionResult {
 
 /// Service for sync conflict resolution.
 @immutable
-class ConflictService<DB extends GeneratedDatabase> {
+class ConflictService<DB extends SyncDatabaseMixin> {
   const ConflictService({
     required this._db,
     required this._transport,
@@ -440,15 +439,12 @@ class ConflictService<DB extends GeneratedDatabase> {
 
     final insertable = tableConfig.getInsertable(tableConfig.fromJson(row));
     await _db.transaction(() async {
-      final db = _db;
-      if (db is SyncDatabaseMixin) {
-        final waiting = await db.queuedEntityIds(
-          op.kind,
-          [op.id],
-          exceptOpIds: [op.opId],
-        );
-        if (waiting.isNotEmpty) return;
-      }
+      final waiting = await _db.queuedEntityIds(
+        op.kind,
+        [op.id],
+        exceptOpIds: [op.opId],
+      );
+      if (waiting.isNotEmpty) return;
       await _db.into(tableConfig.table).insertOnConflictUpdate(insertable);
     });
   }

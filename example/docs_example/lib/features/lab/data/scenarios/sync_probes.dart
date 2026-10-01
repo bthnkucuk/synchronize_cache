@@ -2726,7 +2726,7 @@ Future<ScenarioOutcome> refusedFeedRenewsItsSignIn(ScenarioContext ctx) async {
       );
     },
   );
-  final listener = SocketWakeListener<GeneratedDatabase>.channel(
+  final listener = SocketWakeListener<SyncDatabaseMixin>.channel(
     channel: channel,
     onWake: (_) async {},
     catchUp: () async {},
@@ -3482,7 +3482,7 @@ Future<ScenarioOutcome> wakeNamesItsWriter(ScenarioContext ctx) async {
     authProvider: () async =>
         WebSocketAuth(query: {'token': ctx.token}, headers: ctx.authorization),
   );
-  final listener = SocketWakeListener<GeneratedDatabase>.channel(
+  final listener = SocketWakeListener<SyncDatabaseMixin>.channel(
     channel: channel,
     onWakeEvent: (event) async => events.add(event),
     catchUp: () async => caughtUp = true,

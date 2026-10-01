@@ -4,6 +4,7 @@ import 'package:drift/drift.dart';
 import 'package:offline_first_sync_drift/src/conflict_resolution.dart';
 import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/cursor.dart';
+import 'package:offline_first_sync_drift/src/exceptions.dart';
 import 'package:offline_first_sync_drift/src/internal/conflict_mark.dart';
 import 'package:offline_first_sync_drift/src/internal/sql_limits.dart';
 import 'package:offline_first_sync_drift/src/internal/timestamp_codec.dart';
@@ -1305,6 +1306,61 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
         lastId: cursor.lastId,
       ),
     );
+  }
+
+  /// The user this database's sync was claimed for ([claimSyncOwner]), or
+  /// null while nobody claimed it.
+  Future<String?> getSyncOwner() async {
+    final rows = await customSelect(
+      'SELECT ${TableColumns.lastId} FROM ${TableNames.syncCursors} '
+      'WHERE ${TableColumns.kind} = ?',
+      variables: [Variable.withString(CursorKinds.owner)],
+      readsFrom: {_cursors},
+    ).get();
+    return rows.isEmpty ? null : rows.first.read<String>(TableColumns.lastId);
+  }
+
+  /// Claims this database's sync for [owner] — a stable id of the signed-in
+  /// user — or checks that it is theirs: the first claim is kept, and a
+  /// claim for anybody else throws a [DatabaseOwnerException] and changes
+  /// nothing.
+  ///
+  /// The outbox and the cursors have no user column. A database opened for
+  /// another user than the one it was first used for would push the first
+  /// user's queued changes with the second one's credentials, and pull the
+  /// second one's rows into the first one's tables. A database per user is
+  /// the answer; this makes a mistake in that loud. Call it right after
+  /// opening a user's database, before anything shows or writes it; an
+  /// engine made with `SyncEngine(owner:)` does the same before its first
+  /// sync.
+  ///
+  /// The claim is a row of `sync_cursors` (key [CursorKinds.owner]): a
+  /// database synced before it was ever claimed is claimed by the first
+  /// call, and a wipe that hands the database to another user empties
+  /// `sync_cursors` anyway — the first user's cursors are no good to the
+  /// next — and the claim goes with them. An [ArgumentError] for an empty
+  /// [owner].
+  Future<void> claimSyncOwner(String owner) async {
+    if (owner.isEmpty) {
+      throw ArgumentError.value(owner, 'owner', 'must not be empty');
+    }
+    final claimed = await transaction(() async {
+      await customInsert(
+        'INSERT INTO ${TableNames.syncCursors} (${TableColumns.kind}, '
+        '${TableColumns.ts}, ${TableColumns.lastId}) VALUES (?, ?, ?) '
+        'ON CONFLICT(${TableColumns.kind}) DO NOTHING',
+        variables: [
+          Variable.withString(CursorKinds.owner),
+          Variable.withInt(encodeTimestamp(DateTime.now().toUtc())),
+          Variable.withString(owner),
+        ],
+        updates: {_cursors},
+      );
+      return getSyncOwner();
+    });
+    if (claimed != null && claimed != owner) {
+      throw DatabaseOwnerException(owner: claimed, requestedBy: owner);
+    }
   }
 
   /// Deletes every queued operation with `ts <= threshold` — sent or not.

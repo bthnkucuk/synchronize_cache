@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- **Requires `offline_first_sync_drift` 0.3.0** (`^0.3.0`). With it,
+  `SocketWakeListener`, `NetworkSyncHandler` and `AppLifecycleSyncHandler`
+  take `DB extends SyncDatabaseMixin` — the engine's own bound — instead of
+  `DB extends GeneratedDatabase`. A concrete database type
+  (`SocketWakeListener<AppDatabase>`) needs no change; a listener made with
+  the type argument `GeneratedDatabase` — an engine-less `.channel(…)`, a
+  mocked `SyncEngine<GeneratedDatabase>` in a test — takes
+  `SyncDatabaseMixin` instead. The package no longer depends on `drift`
+  itself.
+
 ### Added
 
 - **`onWakeEvent` and `WakeEvent`: what woke a kind, the device that wrote

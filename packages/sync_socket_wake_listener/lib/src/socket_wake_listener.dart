@@ -1,12 +1,11 @@
 import 'dart:async';
 import 'dart:ui' show AppLifecycleState;
 
-import 'package:drift/drift.dart' show GeneratedDatabase;
 import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:flutter/widgets.dart'
     show WidgetsBinding, WidgetsBindingObserver;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
-    show SyncEngine, SyncTrigger;
+    show SyncDatabaseMixin, SyncEngine, SyncTrigger;
 import 'package:sync_socket_wake_listener/src/callbacks.dart';
 import 'package:sync_socket_wake_listener/src/internal/backoff.dart';
 import 'package:sync_socket_wake_listener/src/internal/foreground.dart';
@@ -67,7 +66,7 @@ import 'package:sync_socket_wake_listener/src/wake_link_status.dart';
 /// `sync:wake` events carrying `{"kind": "<kind>"}`, typically emitted to a
 /// room per user such as `uid:{user_id}`. [SocketWakeListener.channel] takes
 /// any channel, such as a `WebSocketWakeChannel` for a plain WebSocket feed.
-final class SocketWakeListener<DB extends GeneratedDatabase>
+final class SocketWakeListener<DB extends SyncDatabaseMixin>
     with WidgetsBindingObserver {
   /// A listener on a socket.io server.
   ///

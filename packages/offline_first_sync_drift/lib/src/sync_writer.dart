@@ -1,4 +1,3 @@
-import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:offline_first_sync_drift/src/changed_fields.dart';
 import 'package:offline_first_sync_drift/src/op.dart';
@@ -20,20 +19,21 @@ typedef OpIdFactory = String Function();
 /// An edit of a row whose previous edit is still queued and not taken by a
 /// push yet is folded into that operation ([coalesce]): three edits before a
 /// push are one operation and one request.
-class SyncWriter<DB extends GeneratedDatabase> {
+///
+/// [DB] is a database `with SyncDatabaseMixin`: one without it does not
+/// compile (it used to be an [ArgumentError] when the writer was made).
+class SyncWriter<DB extends SyncDatabaseMixin> {
   SyncWriter(
     this.db, {
     OpIdFactory? opIdFactory,
     SyncClock? clock,
     this.coalesce = true,
   }) : opIdFactory = opIdFactory ?? OpId.v4,
-       clock = clock ?? (() => DateTime.now().toUtc()),
-       _syncDb = _requireSyncDb(db);
+       clock = clock ?? (() => DateTime.now().toUtc());
 
   final DB db;
   final OpIdFactory opIdFactory;
   final SyncClock clock;
-  final SyncDatabaseMixin _syncDb;
 
   /// Whether an upsert is folded into the queued, untaken upsert of the same
   /// row ([SyncDatabaseMixin.enqueueCoalescing]) instead of being queued as
@@ -48,28 +48,18 @@ class SyncWriter<DB extends GeneratedDatabase> {
   SyncEntityWriter<T, DB> forTable<T>(SyncableTable<T> table) =>
       SyncEntityWriter<T, DB>._(
         db: db,
-        syncDb: _syncDb,
         table: table,
         opIdFactory: opIdFactory,
         clock: clock,
         coalesce: coalesce,
       );
-
-  static SyncDatabaseMixin _requireSyncDb(GeneratedDatabase db) {
-    if (db is SyncDatabaseMixin) return db;
-    throw ArgumentError(
-      'Database must implement SyncDatabaseMixin. '
-      'Add "with SyncDatabaseMixin" to your database class.',
-    );
-  }
 }
 
 /// A typed writer for a single entity kind/table.
 @immutable
-class SyncEntityWriter<T, DB extends GeneratedDatabase> {
+class SyncEntityWriter<T, DB extends SyncDatabaseMixin> {
   const SyncEntityWriter._({
     required this._db,
-    required this._syncDb,
     required this._table,
     required this._opIdFactory,
     required this._clock,
@@ -77,7 +67,6 @@ class SyncEntityWriter<T, DB extends GeneratedDatabase> {
   });
 
   final DB _db;
-  final SyncDatabaseMixin _syncDb;
   final SyncableTable<T> _table;
   final OpIdFactory _opIdFactory;
   final SyncClock _clock;
@@ -87,9 +76,9 @@ class SyncEntityWriter<T, DB extends GeneratedDatabase> {
   /// writer coalesces and that operation can take it.
   Future<void> _enqueue(Op op) async {
     if (_coalesce) {
-      await _syncDb.enqueueCoalescing(op);
+      await _db.enqueueCoalescing(op);
     } else {
-      await _syncDb.enqueue(op);
+      await _db.enqueue(op);
     }
   }
 
@@ -115,7 +104,7 @@ class SyncEntityWriter<T, DB extends GeneratedDatabase> {
     });
     // Notify after the transaction has committed. If the transaction throws,
     // control never reaches here, so the hook is not fired on rollback.
-    _syncDb.notifyOutboxCommitted(op.kind);
+    _db.notifyOutboxCommitted(op.kind);
   }
 
   /// Insert [entity] into local DB and enqueue an upsert operation.
@@ -233,7 +222,7 @@ class SyncEntityWriter<T, DB extends GeneratedDatabase> {
       localTimestamp: (localTimestamp ?? _clock()).toUtc(),
     );
     await _enqueue(op);
-    _syncDb.notifyOutboxCommitted(op.kind);
+    _db.notifyOutboxCommitted(op.kind);
   }
 
   /// Run a custom local write and enqueue a delete operation atomically.
@@ -255,11 +244,11 @@ class SyncEntityWriter<T, DB extends GeneratedDatabase> {
   }
 }
 
-/// Convenience accessors on Drift databases.
-extension SyncWriterDatabaseExtension<DB extends GeneratedDatabase> on DB {
+/// Convenience accessors on databases `with SyncDatabaseMixin` — and only on
+/// those: a database without it has no outbox to write to.
+extension SyncWriterDatabaseExtension<DB extends SyncDatabaseMixin> on DB {
   /// Create a [SyncWriter] for this database.
   ///
-  /// Throws if the database does not implement [SyncDatabaseMixin].
   /// [coalesce]: see [SyncWriter.coalesce].
   SyncWriter<DB> syncWriter({
     OpIdFactory? opIdFactory,

@@ -8,7 +8,7 @@
       "label": "Quick Start",
       "group": "Getting Started",
       "order": 0,
-      "hash": "48e6f5deb48e7d31"
+      "hash": "ae367c4e3d65180f"
     },
     {
       "slug": "database-tables",
@@ -125,7 +125,7 @@
       "label": "Migration & Schema",
       "group": "Deep Dive",
       "order": 13,
-      "hash": "55825e71d7e3be06"
+      "hash": "0cf81b79488db90e"
     },
     {
       "slug": "architecture",

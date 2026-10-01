@@ -11,6 +11,7 @@ import 'package:offline_first_sync_drift/src/internal/own_kinds.dart';
 import 'package:offline_first_sync_drift/src/internal/timestamp_codec.dart';
 import 'package:offline_first_sync_drift/src/op.dart';
 import 'package:offline_first_sync_drift/src/services/outbox_service.dart';
+import 'package:offline_first_sync_drift/src/sync_database.dart';
 import 'package:offline_first_sync_drift/src/sync_events.dart';
 import 'package:offline_first_sync_drift/src/syncable_table.dart';
 import 'package:offline_first_sync_drift/src/transport_adapter.dart';
@@ -19,7 +20,7 @@ import 'package:offline_first_sync_drift/src/transport_adapter.dart';
 /// ([SyncConfig.maxOutboxTryCount]): look at them, give them a new budget, or
 /// give up on them.
 @immutable
-final class StuckOperationsService<DB extends GeneratedDatabase> {
+final class StuckOperationsService<DB extends SyncDatabaseMixin> {
   const StuckOperationsService({
     required this._db,
     required this._outbox,

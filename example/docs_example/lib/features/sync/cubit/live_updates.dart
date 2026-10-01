@@ -5,8 +5,9 @@ import 'package:bloc_signals/bloc_signals.dart';
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/features/sync/cubit/sync_log.dart';
 import 'package:docs_example/features/sync/data/live_feed_socket.dart';
-import 'package:drift/drift.dart' show GeneratedDatabase;
 import 'package:flutter/foundation.dart' show ValueListenable, immutable;
+import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
+    show SyncDatabaseMixin;
 import 'package:signals_core/signals_core.dart' show SignalOptions;
 import 'package:sync_socket_wake_listener/sync_socket_wake_listener.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -156,7 +157,7 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
             },
       connector: (url, _) => _socket = _connect(url),
     );
-    _listener = SocketWakeListener<GeneratedDatabase>.channel(
+    _listener = SocketWakeListener<SyncDatabaseMixin>.channel(
       channel: _channel,
       onWakeEvent: (event) => _oneAtATime(event.kind, () => _pull(event)),
       catchUp: _catchUp,
@@ -238,7 +239,7 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
   final WebSocketChannel Function(Uri url) _connect;
 
   late final WebSocketWakeChannel _channel;
-  late final SocketWakeListener<GeneratedDatabase> _listener;
+  late final SocketWakeListener<SyncDatabaseMixin> _listener;
 
   /// The socket opened last.
   WebSocketChannel? _socket;

@@ -6,15 +6,14 @@ library;
 
 import 'dart:async';
 
-import 'package:drift/drift.dart' show GeneratedDatabase;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
-    show SyncEngine, SyncStats, SyncTrigger;
+    show SyncDatabaseMixin, SyncEngine, SyncStats, SyncTrigger;
 import 'package:sync_socket_wake_listener/src/app_lifecycle_sync_handler.dart';
 
-class _MockEngine extends Mock implements SyncEngine<GeneratedDatabase> {}
+class _MockEngine extends Mock implements SyncEngine<SyncDatabaseMixin> {}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -36,12 +35,12 @@ void main() {
     when(() => engine.stopAuto()).thenAnswer((_) {});
   });
 
-  AppLifecycleSyncHandler<GeneratedDatabase> makeHandler({
+  AppLifecycleSyncHandler<SyncDatabaseMixin> makeHandler({
     void Function()? onResume,
     void Function()? onPause,
     Duration? autoSyncInterval,
     void Function(Object error)? onError,
-  }) => AppLifecycleSyncHandler<GeneratedDatabase>(
+  }) => AppLifecycleSyncHandler<SyncDatabaseMixin>(
     engine: engine,
     autoSyncInterval: autoSyncInterval,
     onResume: onResume,

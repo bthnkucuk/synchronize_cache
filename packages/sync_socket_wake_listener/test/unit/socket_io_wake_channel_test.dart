@@ -6,16 +6,15 @@ library;
 import 'dart:async';
 import 'dart:io';
 
-import 'package:drift/drift.dart' show GeneratedDatabase;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
-    show SyncEngine, SyncStats, SyncTrigger;
+    show SyncDatabaseMixin, SyncEngine, SyncStats, SyncTrigger;
 import 'package:sync_socket_wake_listener/sync_socket_wake_listener.dart';
 
 import '../support/fake_socket_io_server.dart';
 
-class _MockEngine extends Mock implements SyncEngine<GeneratedDatabase> {}
+class _MockEngine extends Mock implements SyncEngine<SyncDatabaseMixin> {}
 
 const _timeout = Duration(seconds: 5);
 const _quiet = Duration(milliseconds: 400);
@@ -224,7 +223,7 @@ void main() {
     late StreamController<bool> auth;
     late List<String> woken;
     late List<Object> errors;
-    final listeners = <SocketWakeListener<GeneratedDatabase>>[];
+    final listeners = <SocketWakeListener<SyncDatabaseMixin>>[];
 
     setUp(() {
       engine = _MockEngine();
@@ -244,11 +243,11 @@ void main() {
       await auth.close();
     });
 
-    SocketWakeListener<GeneratedDatabase> listen({
+    SocketWakeListener<SyncDatabaseMixin> listen({
       required Future<Map<String, Object?>> Function() authProvider,
       String path = '/realtime.io',
     }) {
-      final listener = SocketWakeListener<GeneratedDatabase>(
+      final listener = SocketWakeListener<SyncDatabaseMixin>(
         urlProvider: () async => server.url,
         pathProvider: () async => path,
         authProvider: authProvider,

@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- **Requires `offline_first_sync_drift` 0.3.0** (`^0.3.0`). With it,
+  `createRestSyncEngine<DB extends SyncDatabaseMixin>` — it was `DB extends
+  GeneratedDatabase`, and a database without the mixin failed only when the
+  engine was made; now it does not compile. A call with a concrete database
+  (`createRestSyncEngine(db: appDatabase, …)`) needs no change; code generic
+  over the database bounds it with `SyncDatabaseMixin`.
+
+### Added
+
+- `createRestSyncEngine(owner:)`: the user the database is synced for,
+  passed on to `SyncEngine(owner:)` — an engine for anybody else is refused
+  with a `DatabaseOwnerException` before it sends anything.
+
 ### Changed
 
 - **A `Retry-After` longer than `backoffMax` is not cut short** (QA RT-2).

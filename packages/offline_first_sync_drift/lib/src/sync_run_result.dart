@@ -26,8 +26,9 @@ class SyncRunResult {
     var pushed = 0;
     var conflicts = 0;
     var conflictsResolved = 0;
-    var errors = 0;
+    var pushErrors = 0;
     var pulled = 0;
+    var pullErrors = 0;
     final kindsPushed = <String>{};
     final kindsPulled = <String>{};
     SyncErrorInfo? firstError;
@@ -37,8 +38,9 @@ class SyncRunResult {
       pushed += r.push.pushed;
       conflicts += r.push.conflicts;
       conflictsResolved += r.push.conflictsResolved;
-      errors += r.push.errors;
+      pushErrors += r.push.errors;
       pulled += r.pull.pulled;
+      pullErrors += r.pull.errors;
       kindsPushed.addAll(r.kindsPushed);
       kindsPulled.addAll(r.kindsPulled);
       firstError ??= r.firstError;
@@ -50,15 +52,15 @@ class SyncRunResult {
         pushed: pushed,
         conflicts: conflicts,
         conflictsResolved: conflictsResolved,
-        errors: errors,
+        errors: pushErrors,
       ),
-      pull: PullStats(pulled: pulled),
+      pull: PullStats(pulled: pulled, errors: pullErrors),
       stats: SyncStats(
         pushed: pushed,
         pulled: pulled,
         conflicts: conflicts,
         conflictsResolved: conflictsResolved,
-        errors: errors,
+        errors: pushErrors + pullErrors,
       ),
       duration: duration,
       kindsPushed: kindsPushed,
@@ -81,4 +83,9 @@ class SyncRunResult {
   bool get hadErrors => stats.errors > 0 || firstError != null;
 }
 
-final class const PullStats({required final int pulled});
+/// What the pull of a run did: [pulled] rows received — every one, also
+/// the ones it could not store — and [errors], the rows it skipped
+/// (`SyncConfig.skipInvalidPulledRows`): one the app cannot read, one the
+/// database refuses, each reported as a `SyncErrorEvent`. They count in
+/// `SyncStats.errors` with the push's.
+final class const PullStats({required final int pulled, final int errors = 0});

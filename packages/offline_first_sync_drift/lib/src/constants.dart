@@ -66,4 +66,8 @@ abstract final class CursorKinds {
   /// If it is still there when the next sync begins, that resync was
   /// interrupted and is continued from the cursors it reached.
   static const fullResyncInProgress = '__full_resync_in_progress__';
+
+  /// Cursor key holding the user the database's sync was claimed for, in
+  /// its `last_id` (`SyncDatabaseMixin.claimSyncOwner`).
+  static const owner = '__owner__';
 }

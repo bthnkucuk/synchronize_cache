@@ -2,6 +2,8 @@ import 'package:docs_example/core/device.dart';
 import 'package:docs_example/database/database.dart';
 import 'package:docs_example/features/session/data/auth_client.dart';
 import 'package:docs_example/features/session/data/session.dart';
+import 'package:docs_example/features/todos/data/todo_repository.dart';
+import 'package:docs_example/features/todos/data/todo_sync.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -217,5 +219,47 @@ void main() {
     expect(alice.sync.device, 'B');
     expect(alice.sync.userId, 'alice');
     expect(alice.databaseName, 'docs_example_b_alice');
+  });
+
+  // The library's owner check (core 0.3.0): a database is synced for the
+  // user it was first opened for. The app keeps one database per (device,
+  // user) and never meets it; here bob is handed the database alice used —
+  // her unsent change in it — as a mistake in that would.
+  test("a database first opened for another user does not open, and none of "
+      'it is sent', () async {
+    final hers = AppDatabase(NativeDatabase.memory());
+    await hers.claimSyncOwner('alice');
+    await TodoRepository(
+      hers,
+      todoSyncTable(hers),
+      userId: 'alice',
+    ).create(title: 'Hers, not sent yet');
+    environment = SessionEnvironment(
+      backendUrl: Uri.parse('http://backend.test'),
+      device: const Device('B'),
+      auth: AuthClient(
+        backendUrl: Uri.parse('http://backend.test'),
+        client: backend.client,
+      ),
+      openDatabase: (_) => hers,
+      client: backend.client,
+      liveUpdates: false,
+    );
+
+    await expectLater(
+      open('bob'),
+      throwsA(
+        isA<DatabaseOwnerException>()
+            .having((e) => e.owner, 'owner', 'alice')
+            .having((e) => e.requestedBy, 'requestedBy', 'bob'),
+      ),
+    );
+
+    expect(backend.callersOf('/todos'), isEmpty);
+    await expectLater(
+      hers.customSelect('SELECT 1').get(),
+      throwsA(anything),
+      reason: 'closed by the open that refused it',
+    );
   });
 }

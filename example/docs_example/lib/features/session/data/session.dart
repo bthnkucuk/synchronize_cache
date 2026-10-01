@@ -127,7 +127,10 @@ final class SessionEnvironment {
 /// user column, so a database shared by two users would push one user's
 /// queued changes with the other one's token. With a database per user, a
 /// user's unsent changes wait in their database until they are back, and
-/// switching back costs no pull.
+/// switching back costs no pull. The library holds the design to it: a
+/// database is claimed for the user it is first opened for
+/// (`claimSyncOwner`, and the engine's `owner`), and [open] refuses it for
+/// anybody else with a `DatabaseOwnerException`.
 ///
 /// The screens are handed what they show from here — `todos`, `notes`,
 /// `search`, `sync` — and are built again for the next session.
@@ -172,6 +175,17 @@ final class Session {
 
     final databaseName = environment.device.databaseNameFor(userId);
     final db = environment.openDatabase(databaseName);
+    // The database is this user's, or it does not open: the library keeps
+    // the user a database was first synced for and refuses anybody else
+    // (`DatabaseOwnerException`) — before a screen shows it or a sync sends
+    // its queue with this user's token. One database per (device, user)
+    // never meets that; a mistake in it would.
+    try {
+      await db.claimSyncOwner(userId);
+    } on Object {
+      await db.close();
+      rethrow;
+    }
     // What this session sends to the backend carries the user's token: the
     // sync's own requests from its transport, which renews the token after
     // a `401` inside the request; the attachments and the lab through this
