@@ -41,8 +41,11 @@ typedef WebSocketConnector = WebSocketChannel Function(
 /// Connected is a finished handshake. A closed connection, a failed
 /// handshake and an auth provider that throws end the connection and the
 /// listener retries — a WebSocket does not reconnect by itself. A close with
-/// code 1008 (policy violation), 4401 or 4403, and a handshake answered with
-/// HTTP 401 or 403, count as the server refusing the credentials.
+/// code 1008 (policy violation), 4401 or 4403 counts as the server refusing
+/// the credentials, and on dart:io so does a handshake answered with HTTP 401
+/// or 403. A browser does not tell the page why a handshake failed: there a
+/// refused handshake is a lost connection, so a server that refuses should
+/// accept the upgrade and close with one of those codes.
 ///
 /// The example backend's `GET /ws` feed, for instance, is read by:
 ///

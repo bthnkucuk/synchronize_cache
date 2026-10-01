@@ -36,7 +36,8 @@ List<Index> get _syncOutboxIndexes => [
 ///    `include: {'package:offline_first_sync_drift/src/sync_tables.drift'}`
 /// 2. Add `with SyncDatabaseMixin` to your database class.
 ///
-/// Drift will automatically include the `sync_outbox` and `sync_cursors` tables.
+/// Drift will automatically include the `sync_outbox`, `sync_outbox_meta` and
+/// `sync_cursors` tables.
 mixin SyncDatabaseMixin on GeneratedDatabase {
   TableInfo<Table, SyncOutboxData>? _outboxTable;
   TableInfo<Table, SyncOutboxMetaData>? _outboxMetaTable;

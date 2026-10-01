@@ -35,7 +35,8 @@ class SyncConfig {
     this.stampFields = const {},
   });
 
-  /// Page size for pull operations.
+  /// Page size for pull operations, and the most operations one push batch
+  /// takes from the outbox.
   final int pageSize;
 
   /// Minimum delay for retry backoff: the first retry the engine schedules
@@ -50,7 +51,9 @@ class SyncConfig {
   /// waits this much longer than the one before, up to [backoffMax].
   final double backoffMultiplier;
 
-  /// Maximum number of push retry attempts.
+  /// Maximum number of attempts at a push batch whose transport call throws,
+  /// with [retryTransportErrorsInEngine] on; read nowhere else. The retry
+  /// budget of an operation is [maxOutboxTryCount].
   final int maxPushRetries;
 
   /// Interval for full resynchronization.
@@ -100,8 +103,11 @@ class SyncConfig {
   final Duration conflictRetryDelay;
 
   /// Skip operations with unresolved conflicts.
-  /// If true, operation is removed from outbox.
+  /// If true, operation is removed from outbox, and its row becomes what the
+  /// server reported in the conflict (unless newer operations of the row are
+  /// queued: those own it until they are through).
   /// If false, operation remains in outbox for next sync.
+  /// Operations that failed for another reason stay queued either way.
   final bool skipConflictingOps;
 
   /// Max attempt count before an outbox operation is considered stuck.
@@ -124,8 +130,9 @@ class SyncConfig {
   /// to avoid duplicate backoff layers.
   final bool retryTransportErrorsInEngine;
 
-  /// When true, every successful outbox enqueue (insert/replace/delete)
-  /// schedules a debounced auto-push for the affected kind. Different kinds
+  /// When true, every successful outbox enqueue (insert/replace/delete) of
+  /// one of the engine's kinds (`SyncEngine.kinds`) schedules a debounced
+  /// auto-push for the affected kind. Different kinds
   /// debounce independently. Combines naturally with per-kind sync locks:
   /// rapid writes for the same kind coalesce into one push; writes across
   /// different kinds push in parallel.

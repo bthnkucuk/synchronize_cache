@@ -29,8 +29,9 @@ Add to `pubspec.yaml`:
 dev_dependencies:
   test: ^1.25.15
   mocktail: ^1.0.4
-  drift_dev: ^2.26.1
-  build_runner: ^2.4.15
+  fake_async: ^1.3.3
+  drift_dev: ^2.35.0
+  build_runner: ^2.16.1
 ```
 
 Core dependencies:
@@ -39,6 +40,7 @@ Core dependencies:
 |---------|---------|
 | `test` | Testing framework |
 | `mocktail` | Class mocking (optional — can be done manually) |
+| `fake_async` | Timers on a fake clock ([On a Fake Clock](#on-a-fake-clock)) |
 | `drift` | Drift in-memory database for tests |
 
 ---
@@ -714,6 +716,14 @@ test('sync emits SyncStarted and SyncCompleted events', () async {
 });
 ```
 
+The first `sync()` on a fresh database is a full resync — none was recorded
+yet — which is one run of every kind and emits
+`FullResyncStarted(FullResyncReason.scheduled)`; a push-only sync
+(`pullKinds: const {}`) skips it. After that every kind is a run of its own:
+`SyncRunStarted` and `SyncCompleted`, with the same `runId`, once per kind, and
+`SyncStarted` once per phase inside each. With two tables the second `sync()`
+emits two `SyncCompleted`.
+
 ---
 
 ## Testing Conflicts
@@ -1213,6 +1223,46 @@ test('startAuto and stopAuto', () async {
 
 > Use a short interval (`milliseconds: 100`) in tests to avoid waiting.
 
+### On a Fake Clock
+
+A sync completes inside `fakeAsync` and in a widget test. Make the database and
+the engine inside the zone and start the timer there — `startAuto` times its
+ticks where it is called, the engine its `pushOnEnqueue` debounce and its
+retries where it was built — and `async.elapse` runs them without waiting:
+
+```dart
+test('auto sync on a fake clock', () {
+  fakeAsync((async) {
+    final db = TestDatabase();
+    final transport = MockTransport();
+    final engine = SyncEngine(db: db, transport: transport, tables: [/* as above */])
+      ..startAuto(interval: const Duration(minutes: 5));
+    async.elapse(const Duration(minutes: 5, seconds: 1));
+    expect(transport.pullCallCount, greaterThan(0));
+    engine.dispose();
+    unawaited(db.close());
+    async.flushMicrotasks();
+  });
+});
+```
+
+"Now" is the engine's own: `SyncConfig(clock: …)` takes a `SyncClock`, a
+`DateTime Function()` (default `DateTime.now`), and the engine reads it to
+decide when a full resync is due, for `SyncCompleted.at` and
+`SyncRunResult.duration`, and for an operation's `lastTriedAt` and
+`nextAttemptAt`. Move it instead of waiting a week:
+
+```dart
+var now = DateTime.utc(2026, 5, 1);
+final engine = SyncEngine(/* … */, config: SyncConfig(clock: () => now));
+await engine.sync(); // the first sync is a full resync
+now = now.add(const Duration(days: 7));
+await engine.sync(); // due again: FullResyncStarted(FullResyncReason.scheduled)
+```
+
+Timers do not read it. `SyncWriter(clock: …)` stamps the operations a writer
+queues the same way.
+
 ---
 
 ## Testing Errors
@@ -1330,6 +1380,13 @@ test('push emits OperationFailedEvent on PushError', () async {
 
 ### Retry Logic: Push Retry Attempts
 
+The engine retries a push whose transport threw only with
+`retryTransportErrorsInEngine: true` — off by default, for a transport that
+retries by itself, as `RestTransport` does. It then tries `maxPushRetries`
+times, waiting `backoffMin` and `backoffMultiplier` times longer after each
+failure (up to `backoffMax`), and throws `MaxRetriesExceededException` when
+every attempt failed.
+
 ```dart
 test('sync retries push on failure', () async {
   final transport = RetryTransport(failCount: 2);
@@ -1346,6 +1403,7 @@ test('sync retries push on failure', () async {
       ),
     ],
     config: const SyncConfig(
+      retryTransportErrorsInEngine: true,
       maxPushRetries: 3,
       backoffMin: Duration(milliseconds: 10),
       backoffMultiplier: 1.0,
@@ -1392,6 +1450,7 @@ test('push throws MaxRetriesExceededException after retries exhausted',
       ),
     ],
     config: const SyncConfig(
+      retryTransportErrorsInEngine: true,
       maxPushRetries: 1,
       backoffMin: Duration.zero,
     ),
@@ -1461,9 +1520,36 @@ test('skipConflictingOps removes unresolved conflicts from outbox',
 });
 ```
 
+### Stuck Operations
+
+An operation the server turns down — `PushError(TransportException.httpError(400))`,
+say, or a plain exception — uses up one attempt per sync. After
+`SyncConfig.maxOutboxTryCount` attempts (5; set it to 1 in a test) it is stuck:
+no longer sent, returned by `engine.getStuckOperations()`, counted in
+`SyncRunResult.stuckOpsCount`, and left out of `watchPendingPushCount()` unless
+`includeStuck: true`. A failure that says nothing about the operation — a
+`NetworkException`, a timeout, a `401` or `403`, a `5xx`, a `408`, `425` or
+`429` — costs no attempt. `retryStuckOperations()` gives them a new budget.
+`dropStuckOperations()` asks the transport's `fetch` for each row:
+`FetchSuccess` writes the server's row back, `FetchNotFound` removes the local
+row, and a `FetchError` keeps the operation and reports a `SyncErrorEvent` —
+the mock's `fetch` decides what a drop does.
+
 ---
 
 ## Testing Outbox
+
+`db.enqueue(op)` queues an operation exactly as given: it never folds into
+another, and it tells no engine — `SyncConfig.pushOnEnqueue` schedules its push
+(after `enqueuePushDebounce`, 250 ms) only for a write made through a
+`SyncWriter` (`db.syncWriter()`, a `SyncRepository`). A writer folds an edit
+into the queued operation of the same row as long as no push has taken it: two
+writes of one row are one operation — `takeOutbox()` returns one, and
+`watchPendingPushCount()`, which counts operations, says 1. Use
+`db.syncWriter(coalesce: false)` in a test that counts edits. An engine sends
+only its own kinds (`engine.kinds`): an operation queued under another kind
+stays in the outbox, and `engine.sync(pushKinds: {'other'})` throws an
+`ArgumentError`.
 
 ### Enqueueing Operations
 
@@ -1542,15 +1628,20 @@ test('ackOutbox removes operations', () async {
 });
 ```
 
-### Sorting by Timestamp
+### Order: the Queue, Not the Clock
+
+The outbox is sent in the order operations were queued. One stamped earlier
+than the latest queued operation — a device clock set back — takes one
+millisecond past it, and `Op.localTimestamp` read back from the queue is that
+stamp.
 
 ```dart
-test('outbox ordering by timestamp', () async {
+test('outbox ordering by queue order', () async {
   final time1 = DateTime.now().subtract(const Duration(hours: 2)).toUtc();
   final time2 = DateTime.now().subtract(const Duration(hours: 1)).toUtc();
   final time3 = DateTime.now().toUtc();
 
-  // Add in reverse order
+  // Queued third, first, second — as if the clock had gone back
   await db.enqueue(UpsertOp.create(
     opId: 'order-op-3',
     kind: 'test_item',
@@ -1574,14 +1665,20 @@ test('outbox ordering by timestamp', () async {
   ));
 
   final ops = await db.takeOutbox();
-  // Operations sorted by timestamp
-  expect(ops[0].opId, 'order-op-1');
-  expect(ops[1].opId, 'order-op-2');
-  expect(ops[2].opId, 'order-op-3');
+  // Sent in the order they were queued, whatever the clock said
+  expect(ops.map((op) => op.opId).toList(),
+      ['order-op-3', 'order-op-1', 'order-op-2']);
+  expect(ops[1].localTimestamp.isAfter(ops[0].localTimestamp), isTrue);
 });
 ```
 
-### purgeOlderThan: Cleaning Up Old Operations
+### purgeOutboxOlderThan: Giving Up on Old Operations
+
+It deletes operations that never reached the server; their edits stay in the
+local rows, which then look synced. It is not routine cleanup —
+`dropStuckOperations()` removes operations that keep failing and puts their
+rows back the way the server has them. It compares the stamp stored at
+enqueue, which is never earlier than that of an operation queued before.
 
 ```dart
 test('purgeOlderThan removes old operations', () async {
@@ -1960,7 +2057,8 @@ test('fullResync with clearData clears tables', () async {
   expect(itemsBefore.length, 1);
   expect(itemsBefore.first.id, 'old-item');
 
-  // clearData: true -- table is cleared before pull
+  // clearData: true -- the synced rows are cleared before the pull; a row
+  // with operations queued stays
   await engine.fullResync(clearData: true);
 
   // After resync -- only new data
@@ -2030,14 +2128,18 @@ test('concurrent fullResync calls are prevented', () async {
     ],
   );
 
+  final events = <SyncEvent>[];
+  engine.events.listen(events.add);
+
   final future1 = engine.fullResync();
   final future2 = engine.fullResync();
 
   final results = await Future.wait([future1, future2]);
 
-  // Second call gets empty stats (did not execute separately)
-  expect(results[1].pushed, 0);
-  expect(results[1].pulled, 0);
+  // Both calls share one run and get its result
+  expect(events.whereType<FullResyncStarted>(), hasLength(1));
+  expect(results[1].pushed, results[0].pushed);
+  expect(results[1].pulled, results[0].pulled);
 
   engine.dispose();
 });
@@ -2081,6 +2183,15 @@ test('pull handles items with deletedAt', () async {
     ],
   );
 
+  // The device had the row: a tombstone of a row this device never had
+  // deletes nothing here — it is not stored, and
+  // CacheUpdateEvent.unknownDeletes counts it instead of deletes.
+  await db.into(db.testItems).insert(TestItemsCompanion.insert(
+    id: 'deleted-1',
+    name: 'Deleted Item',
+    updatedAt: deletedItemTime.subtract(const Duration(hours: 1)),
+  ));
+
   final events = <SyncEvent>[];
   engine.events.listen(events.add);
 
@@ -2089,11 +2200,37 @@ test('pull handles items with deletedAt', () async {
   final cacheUpdateEvents = events.whereType<CacheUpdateEvent>().toList();
   expect(cacheUpdateEvents, isNotEmpty);
   expect(cacheUpdateEvents.first.deletes, 1);
+  expect(cacheUpdateEvents.first.unknownDeletes, 0);
   expect(cacheUpdateEvents.first.upserts, 1);
 
   engine.dispose();
 });
 ```
+
+### Testing Live Updates
+
+The listener and the lifecycle handler of `sync_socket_wake_listener` register
+with `WidgetsBinding`: call `TestWidgetsFlutterBinding.ensureInitialized()`
+first (a `testWidgets` test has it). Give `SocketWakeListener.channel` a
+`WakeChannel` of the test's own — `events` from a broadcast
+`StreamController<WakeChannelEvent>`, `connect()` and `disconnect()` that record
+the calls — and add what the server would say: `WakeChannelConnected()`,
+`WakeReceived(WakeMessage('todos'))`, `WakeChannelDisconnected('kicked')` or
+`WakeChannelDisconnected('expired', refused: true)`. On a fake clock
+`async.elapse(listener.debounce)` runs the collected wakes, and
+`randomizationFactor: 0` makes the retry delays exact.
+`didChangeAppLifecycleState(AppLifecycleState.hidden)` on the listener or the
+handler hides the app; `NetworkSyncHandler(connectivity: …)` takes a
+`Connectivity` to fake.
+
+### The Search Engine
+
+`await search.indexNow()` makes the index current — it ignores
+`indexDebounce` and drains the queue. `search.simulateDamage(kind)` makes the
+signed-in user's index of a kind behave as damaged — left out of searches and
+named in `SearchResults.failedKinds` until a pass or `verify()` rebuilds it — to
+test what the app shows then. `start()`, `stop()` and `clear()` complete on a
+fake clock. See [Search Engine](./search-engine.md).
 
 ---
 
@@ -2393,7 +2530,7 @@ dart run coverage:format_coverage \
 
 3. **Each test gets a clean DB** via `setUp` — this guarantees test isolation.
 
-4. **For retry tests, use minimal backoff** (`backoffMin: Duration(milliseconds: 10)`, `backoffMultiplier: 1.0`) so tests run quickly.
+4. **For retry tests, turn on `retryTransportErrorsInEngine`** and use minimal backoff (`backoffMin: Duration(milliseconds: 10)`, `backoffMultiplier: 1.0`) so tests run quickly.
 
 5. **Create specialized transports** for specific scenarios instead of a single universal mock — the code is cleaner and more readable.
 

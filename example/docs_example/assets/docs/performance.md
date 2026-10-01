@@ -9,24 +9,31 @@ Guide to tuning sync engine performance. All default values and parameters are t
 
 ## SyncConfig Parameters
 
-Full table of `SyncConfig` parameters with default values:
+The `SyncConfig` parameters that affect performance:
 
 | Parameter | Type | Default Value | Description |
 |---|---|---|---|
-| `pageSize` | `int` | `500` | Page size for pull operations |
+| `pageSize` | `int` | `500` | Page size for pull operations, and the most operations one push batch takes |
 | `backoffMin` | `Duration` | `1 second` | Minimum retry backoff delay |
 | `backoffMax` | `Duration` | `2 minutes` | Maximum retry backoff delay |
 | `backoffMultiplier` | `double` | `2.0` | Exponential backoff multiplier |
-| `maxPushRetries` | `int` | `5` | Maximum number of push retries |
+| `maxPushRetries` | `int` | `5` | Attempts of a throwing `transport.push()`, with `retryTransportErrorsInEngine` only |
 | `fullResyncInterval` | `Duration` | `7 days` | Interval between full resyncs |
-| `pullOnStartup` | `bool` | `false` | Perform pull on startup |
-| `pushImmediately` | `bool` | `true` | Push changes immediately |
-| `reconcileInterval` | `Duration?` | `null` | Data reconciliation interval |
-| `lazyReconcileOnMiss` | `bool` | `false` | Lazy reconciliation on cache miss |
+| `maxOutboxTryCount` | `int` | `5` | Failures an operation may have before it is stuck and no longer sent; only failures that are about the operation count |
+| `pushOnEnqueue` | `bool` | `false` | Push a kind shortly after a local write of it, and retry by itself a push that failed for want of a connection or a server |
+| `enqueuePushDebounce` | `Duration` | `250 ms` | Writes of one kind closer together than this are one push |
+| `retryTransportErrorsInEngine` | `bool` | `false` | Call `transport.push()` again, up to `maxPushRetries` times, when it throws |
+| `skipInvalidPulledRows` | `bool` | `true` | Skip and report a pulled row that cannot be stored instead of failing the pull |
 | `conflictStrategy` | `ConflictStrategy` | `autoPreserve` | Conflict resolution strategy |
 | `maxConflictRetries` | `int` | `3` | Maximum conflict resolution attempts |
 | `conflictRetryDelay` | `Duration` | `500 ms` | Delay between conflict resolution attempts |
 | `skipConflictingOps` | `bool` | `false` | Skip operations with unresolved conflicts |
+
+`pullOnStartup`, `pushImmediately`, `reconcileInterval` and `lazyReconcileOnMiss`
+are deprecated, and the engine reads none of them. A write is sent by the next
+`sync()` (the `startAuto` timer, a wake, the app), or right after it with
+`pushOnEnqueue: true`. `SyncCoordinator(pullOnStartup:, autoInterval:,
+pushOnOutboxChanges:)` does what the first three named.
 
 Additional `RestTransport` parameters:
 
@@ -39,6 +46,7 @@ Additional `RestTransport` parameters:
 | `backoffMin` | `Duration` | `1 second` | Minimum transport-level retry delay |
 | `backoffMax` | `Duration` | `2 minutes` | Maximum transport-level retry delay |
 | `maxRetries` | `int` | `5` | Maximum HTTP-level retries |
+| `requestTimeout` | `Duration?` | `30 seconds` | Bound on one attempt; `null` disables it |
 
 ---
 
@@ -110,7 +118,14 @@ if (pushConcurrency > 1) {
 
 ### Impact on Order
 
-When `pushConcurrency > 1`, the execution order of operations within a single chunk is not guaranteed. If order is critical (e.g., creating a parent before a child record), use `pushConcurrency: 1`.
+With `pushConcurrency: 1` a kind's queue is sent oldest first, one request at a
+time. With more, the requests of a chunk run at the same time and may reach the
+server in any order. The operations of one row never go out together, whatever
+`pushConcurrency` says: each waits for the one before it. Different kinds sync
+in parallel (see [Race Condition Protection](./sync-engine.md#race-condition-protection)),
+so no `pushConcurrency` makes a parent kind arrive before a child kind. Have the
+server accept a child whose parent has not arrived yet, or push the parent kind
+first: `await engine.sync(pushKinds: {'checklists'}, pullKinds: const {});`.
 
 ### Configuration Examples
 
@@ -139,11 +154,17 @@ final transport = RestTransport(
 
 ### Resource Impact
 
-| pushConcurrency | Network Connections | Server Load | Speed |
-|---|---|---|---|
-| 1 | 1 | Minimal | Baseline |
-| 3-5 | 3-5 | Moderate | 2-4x |
-| 10+ | 10+ | High | 5-8x |
+| pushConcurrency | Requests at once per kind | Server Load |
+|---|---|---|
+| 1 | 1 | Minimal |
+| 3-5 | 3-5 | Moderate |
+| 10+ | 10+ | High |
+
+Kinds sync in parallel, so up to `pushConcurrency` requests per kind being pushed
+are open at once. With 50 ms added to every request, ten operations take at
+least 500 ms one at a time and at least 100 ms five at a time;
+`test/e2e/parallel_push_test.dart` in `offline_first_sync_drift_rest` requires
+the parallel push to take less than 60 % of the sequential one.
 
 ---
 
@@ -193,23 +214,34 @@ Operations are split into chunks of `batchSize`. Each chunk is sent as a single 
 |---|---|---|---|
 | 10 operations | 10 requests | 1 request | 1 request |
 | 100 operations | 100 requests | 1 request | 1 request |
-| 500 operations | 500 requests | 5 requests | 2 requests |
+| 500 operations | 500 requests | 5 requests | 5 requests in 2 rounds |
 
 ---
 
-## Retry and Backoff (Two-Level Architecture)
+## Retry and Backoff
 
-The retry system operates on **two independent levels**. This is important for understanding error behavior:
+Retries happen in the transport. `RestTransport` sends a request up to
+`maxRetries + 1` times (6 by default) after a network error, a timeout, a `429`
+or a `5xx`. It waits `backoffMin`, then twice as long each time, up to
+`backoffMax`: 1 + 2 + 4 + 8 + 16 = 31 s with the defaults. After that the
+operation has failed for this sync. The failure is not counted against
+`maxOutboxTryCount`, and the next sync sends it again.
 
-1. **RestTransport._withRetry()** (HTTP level) — retries individual HTTP requests on 429/5xx.
-   Respects the `Retry-After` header from the server. Wraps every network call.
-2. **PushService._pushBatch()** (sync engine level) — retries the entire batch on exception.
-   Triggers when RestTransport has exhausted its retries and thrown an exception.
+The engine retries by itself in two cases only. With `pushOnEnqueue: true`, a
+push that failed for want of a connection or a server runs again after
+`SyncConfig.backoffMin`, `backoffMultiplier` times longer each time it fails
+again, up to `backoffMax`. With `retryTransportErrorsInEngine: true` (off by
+default), a `push()` that throws is called again, up to `maxPushRetries`
+attempts in all, waiting `backoffMin × backoffMultiplier^(n−1)` between them
+(1 + 2 + 4 + 8 = 15 s with the defaults). In `RestTransport` only a batch
+request (`enableBatch`) or a `token` that throws makes `push()` throw. Leave that
+flag off with `RestTransport`, which has its own retries: on, a batch can be sent
+`(maxRetries + 1) × maxPushRetries` = 30 times.
 
-In the worst case, the total number of HTTP requests per operation:
-`maxRetries(RestTransport) x maxPushRetries(SyncConfig)` = `5 x 5 = 25` requests.
-
-When configuring both levels, consider the cumulative wait time.
+A request that gets no answer costs `requestTimeout` (30 s) for each of its
+`maxRetries + 1` attempts, plus the waits between them. With the defaults that
+is 6 × 30 s + 31 s, about three and a half minutes, before the operation fails
+and the rest of that push is not sent.
 
 ### Default Values
 
@@ -222,7 +254,7 @@ When configuring both levels, consider the cumulative wait time.
 
 ### Delay Calculation
 
-Formula from `PushService._pushBatch()`:
+Formula of the engine's own retries (`PushService._pushBatch()` with `retryTransportErrorsInEngine`, and the retry after a failed send):
 
 ```
 delay = backoffMin * (backoffMultiplier ^ (attempt - 1))
@@ -231,27 +263,36 @@ if delay > backoffMax, then delay = backoffMax
 
 Delay table with default parameters (`backoffMin=1s`, `backoffMultiplier=2.0`, `backoffMax=120s`):
 
-| Attempt | Calculation | Delay |
+| After failed attempt | Calculation | Delay |
 |---|---|---|
 | 1 | `1s * 2^0` | 1 second |
 | 2 | `1s * 2^1` | 2 seconds |
 | 3 | `1s * 2^2` | 4 seconds |
 | 4 | `1s * 2^3` | 8 seconds |
-| 5 | `1s * 2^4` | 16 seconds |
 
-Total wait time over 5 attempts: ~31 seconds.
+Five attempts have four waits: ~15 seconds in all. (The transport's own retries,
+six attempts with the defaults, wait five times: ~31 seconds.)
 
 ### When to Change maxPushRetries
 
+Only with `retryTransportErrorsInEngine: true`; otherwise it is read nowhere.
+
 ```dart
 // Stable server, fast error detection
-final config = SyncConfig(maxPushRetries: 3);
+final config = SyncConfig(
+  retryTransportErrorsInEngine: true,
+  maxPushRetries: 3,
+);
 
 // Unstable network (mobile app)
-final config = SyncConfig(maxPushRetries: 7);
+final config = SyncConfig(
+  retryTransportErrorsInEngine: true,
+  maxPushRetries: 7,
+);
 
 // Critical data, maximum reliability
 final config = SyncConfig(
+  retryTransportErrorsInEngine: true,
   maxPushRetries: 10,
   backoffMax: Duration(minutes: 5),
 );
@@ -261,15 +302,15 @@ final config = SyncConfig(
 
 | maxPushRetries | backoffMultiplier | Max Wait Time |
 |---|---|---|
-| 3 | 2.0 | ~7 seconds |
-| 5 | 2.0 | ~31 seconds |
-| 7 | 2.0 | ~127 seconds |
-| 5 | 1.5 | ~12 seconds |
-| 5 | 3.0 | ~121 seconds |
+| 3 | 2.0 | ~3 seconds |
+| 5 | 2.0 | ~15 seconds |
+| 7 | 2.0 | ~63 seconds |
+| 5 | 1.5 | ~8 seconds |
+| 5 | 3.0 | ~40 seconds |
 
 ### Retry-After
 
-`RestTransport` respects the `Retry-After` header from the server: a wait up to `backoffMax` is used instead of the calculated backoff (at least `backoffMin`); a longer one fails the request at once with `TransportException.retryAfter`, and the engine's retry after a failed send comes back no sooner. A request is never sent again before the server allows it.
+`RestTransport` respects the `Retry-After` header from the server: a wait up to `backoffMax` is used instead of the calculated backoff (at least `backoffMin`); a longer one fails the request at once with `TransportException.retryAfter`, and the engine's retry after a failed send comes back no sooner. Neither the transport nor the engine's retry after a failed push sends a request again before the server allows it; a `sync()` started by `startAuto`, a wake or the app does not look at the wait.
 
 ---
 
@@ -282,8 +323,13 @@ The `startAuto()` method starts periodic synchronization via `Timer.periodic`.
 ```dart
 // From sync_engine.dart:
 void startAuto({Duration interval = const Duration(minutes: 5)}) {
+  _checkNotDisposed(); // a StateError after dispose()
   stopAuto();
-  _autoTimer = Timer.periodic(interval, (_) => sync());
+  _autoTimer = Timer.periodic(interval, (_) {
+    // A failed tick reports itself on events; nothing is thrown
+    unawaited(sync(trigger: SyncTrigger.auto)
+        .catchError((Object _) => const SyncStats()));
+  });
 }
 ```
 
@@ -328,13 +374,15 @@ Full resync resets all cursors and reloads all data from the server.
 
 ### When Full Resync Occurs
 
-From `SyncEngine._doSync()`: before each sync, a check is made whether `fullResyncInterval` has elapsed since the last full resync. If so, a full resync is triggered instead of an incremental one.
+From `SyncEngine._runSync()`: before a sync that pulls, the engine checks whether `fullResyncInterval` has passed since the last full resync, or whether one was interrupted; if so, the sync is a full resync. A database's first sync is one, and a push-only sync (`pullKinds: const {}`) never starts one. A full resync pushes every kind, then pulls them one after another.
 
 ```dart
 final lastFullResync = await _cursorService.getLastFullResync();
+final now = _config.now();
 final needsFullResync =
     lastFullResync == null ||
-    started.difference(lastFullResync) >= _config.fullResyncInterval;
+    now.difference(lastFullResync) >= _config.fullResyncInterval ||
+    await _cursorService.isFullResyncInProgress();
 ```
 
 ### Configuring the Interval
@@ -366,10 +414,12 @@ For a table with 100,000 records and `pageSize: 500` — that is a minimum of 20
 
 ```dart
 // Without clearing data (default):
-// cursors are reset, pull overwrites data via insertOrReplace
+// cursors are reset and the pull upserts every row it gets; a row with
+// operations still queued keeps this device's version
 await engine.fullResync();
 
-// With clearing: all local data is deleted before pull
+// With clearing: the synced rows are deleted before the pull, except the
+// rows with operations queued
 await engine.fullResync(clearData: true);
 ```
 
@@ -394,7 +444,17 @@ To get rid of operations that keep failing, use `dropStuckOperations()`, which a
 
 ### Impact of Outbox Size on Performance
 
-A large outbox does not slow a sync down by itself: `OutboxService.take()` reads the next batch through the `(kind, ts)` index, so taking a batch costs the batch, not the queue (0.3 ms at 100,000 queued operations). What a large queue costs is the number of batches it takes to drain, one round trip each.
+A large outbox does not slow a sync down by itself: `OutboxService.take()` reads the next batch through the `(kind, ts)` index, so taking a batch costs the batch, not the queue: with 20,000 operations queued, 0.09 ms instead of 9.4 ms without the index. What a large queue costs is the requests it takes to drain. A pass takes `pageSize` operations, at most one per row, and sends each as a request of its own (`batchSize` of them per request with `enableBatch`). A pass in which one of them fails is the last of that sync.
+
+### Fewer Operations, Fewer Commits
+
+`SyncWriter` folds an edit into the operation already queued for its row, as
+long as no push has taken that operation: a burst of edits of one row is one
+operation and one request (`db.syncWriter(coalesce: false)` keeps one per
+write). An edit made while the row's operation is on its way is an operation of
+its own and waits for it. On the device, a pulled page is one commit (its rows
+and the cursor together), and a pushed batch is two: one that takes the
+operations, one that writes the answers, the acknowledgements and the re-base.
 
 ---
 
@@ -490,15 +550,21 @@ engine.events.listen((event) {
 
 ### Selective Sync
 
-The `sync()` method accepts a `kinds` parameter to sync only specified types:
+`sync()` takes `pushKinds` and `pullKinds` to sync only some of the engine's kinds:
 
 ```dart
 // Sync only critical tables
-await engine.sync(kinds: {'users', 'messages'});
+await engine.sync(
+  pushKinds: {'users', 'messages'},
+  pullKinds: {'users', 'messages'},
+);
 
 // Less important tables -- less frequently
 Timer.periodic(Duration(minutes: 30), (_) async {
-  await engine.sync(kinds: {'audit_logs', 'analytics'});
+  await engine.sync(
+    pushKinds: {'audit_logs', 'analytics'},
+    pullKinds: {'audit_logs', 'analytics'},
+  );
 });
 ```
 
@@ -522,7 +588,7 @@ await _cursorService.set(kind, Cursor(ts: since, lastId: afterId));
 ### Preventing Full Table Scans
 
 To ensure the server API works efficiently:
-- Ensure the server has an index on `updatedAt` + `id` for each table
+- Ensure the server has an index on `(updated_at, id)` for each table, or `(user_id, updated_at, id)` when every list is one user's
 - Use `includeDeleted: true` (default) to correctly handle soft-delete without separate queries
 
 ---
@@ -545,7 +611,7 @@ final transport = RestTransport(
 
 ### HTTP Client Reuse
 
-By default, `RestTransport` creates a new `http.Client()`. To reuse connections, pass your own client:
+`RestTransport` creates one `http.Client` and sends every request through it, so its connections are reused already; `transport.close()` closes it. Pass a client of your own to share one connection pool with the rest of the app, or to close the client `createRestSyncEngine` would otherwise create. A client you pass in is yours to close:
 
 ```dart
 import 'package:http/http.dart' as http;
@@ -566,10 +632,12 @@ final transport = RestTransport(
 ### Retry Timeout Configuration
 
 ```dart
-// Fast failure on unstable network
+// Fast failure on unstable network: lower requestTimeout too, which bounds
+// every attempt (30 s by default)
 final transport = RestTransport(
   base: Uri.parse('https://api.example.com'),
   token: () async => 'Bearer $token',
+  requestTimeout: const Duration(seconds: 10),
   maxRetries: 3,
   backoffMin: Duration(milliseconds: 500),
   backoffMax: Duration(seconds: 30),
@@ -597,20 +665,25 @@ final transport = RestTransport(
 | `pushConcurrency` | 1-3 | 3-5 | 5-10 | 1 |
 | `enableBatch` | `true` | `true` | `true` | `false` |
 | `batchSize` | 50 | 100 | 200 | — |
-| `maxPushRetries` | 5 | 3 | 7 | 10 |
+| `maxPushRetries` (with `retryTransportErrorsInEngine`) | 5 | 3 | 7 | 10 |
 | `backoffMin` | 1s | 1s | 500ms | 5s |
 | `backoffMax` | 2min | 1min | 30s | 10min |
 | `fullResyncInterval` | 7 days | 7 days | 1 day | 30 days |
 | auto sync interval | 2-5 min | 1-3 min | 30 sec | 30-60 min |
+
+`SyncConfig`'s `backoffMin` / `backoffMax` time the engine's own retries: the
+retry after a failed send with `pushOnEnqueue`, and the `maxPushRetries`
+attempts with `retryTransportErrorsInEngine`. Without either, the transport's
+(`RestTransport(maxRetries:, backoffMin:, backoffMax:)`) are the ones that
+count.
 
 ### Mobile App
 
 ```dart
 final config = SyncConfig(
   pageSize: 200,
-  maxPushRetries: 5,
   fullResyncInterval: Duration(days: 7),
-  pushImmediately: true,
+  pushOnEnqueue: true,
 );
 
 final transport = RestTransport(
@@ -636,7 +709,6 @@ engine.startAuto(interval: Duration(minutes: 3));
 ```dart
 final config = SyncConfig(
   pageSize: 500,
-  maxPushRetries: 3,
   backoffMax: Duration(minutes: 1),
   fullResyncInterval: Duration(days: 7),
 );
@@ -657,7 +729,6 @@ engine.startAuto(interval: Duration(minutes: 1));
 ```dart
 final config = SyncConfig(
   pageSize: 2000,
-  maxPushRetries: 7,
   backoffMin: Duration(milliseconds: 500),
   backoffMax: Duration(seconds: 30),
   fullResyncInterval: Duration(days: 1),
@@ -679,7 +750,6 @@ engine.startAuto(interval: Duration(seconds: 30));
 ```dart
 final config = SyncConfig(
   pageSize: 100,
-  maxPushRetries: 10,
   backoffMin: Duration(seconds: 5),
   backoffMax: Duration(minutes: 10),
   fullResyncInterval: Duration(days: 30),

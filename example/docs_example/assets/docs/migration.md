@@ -69,14 +69,18 @@ This section summarizes user-facing API updates introduced in this release.
 In earlier versions, `kinds` effectively filtered pull only.
 
 In this release, legacy `kinds` is treated as a shared alias for both push and pull.  
-If you want "filter pull, push all pending outbox kinds", use:
+Leaving `pushKinds` out does not push every kind: a call syncs the kinds it
+names, so `sync(pullKinds: {'todos'})` pushes and pulls `todos` only. To pull
+`todos` and push everything queued for this engine, name both sides:
 
 ```dart
 await engine.sync(
+  pushKinds: engine.kinds, // every kind this engine has a table for
   pullKinds: {'todos'},
-  // pushKinds omitted => push all pending kinds from outbox
 );
 ```
+
+Naming a kind the engine has no table for is an `ArgumentError`.
 
 ### Examples
 
@@ -282,6 +286,12 @@ Update `fromJson`/`toJson` for the new field. After migration, call `fullResync(
 
 **Step 1.** Remove `SyncableTable` from `SyncEngine.tables`.
 
+Operations of the removed kind that are still queued stay in the outbox. An
+engine pushes only its own kinds, so nothing sends them any more, and a pending
+count over every kind keeps counting them. Sync until the kind's queue is empty
+before you remove its table, or give its edits up on purpose:
+`await db.purgeOutboxOlderThan(DateTime.utc(9999), kinds: {'notes'});`.
+
 **Option A — keep the table without sync:** data is preserved, the table remains in `@DriftDatabase.tables`.
 
 **Option B — delete the table:**
@@ -340,8 +350,9 @@ MigrationStrategy get migration => MigrationStrategy(
     // Version 2: adding sync to an existing app.
     // The three sync tables don't exist yet, because the include was added
     // along with this migration. For NEW installs they are created by
-    // m.createAll() in onCreate. Leaving sync_outbox_meta out is the mistake
-    // to avoid: the first sync that records a failure then fails itself.
+    // m.createAll() in onCreate. Without sync_outbox_meta the engine still
+    // syncs, but no edit is folded, failures and unresolved conflicts are not
+    // recorded, and watchOutboxEntries fails with "no such table".
     if (from < 2) {
       for (final name in ['sync_outbox', 'sync_outbox_meta', 'sync_cursors']) {
         await m.createTable(
@@ -408,6 +419,11 @@ if (from < 7) {
 | New table added | no | — |
 | Nullable column added, still empty on server | no | — |
 
+`clearData: true` keeps the rows that still have operations queued: they show
+this device's version until the operations are through. A table whose rows
+cannot be picked out by id (`SyncableTable.entityIdColumn` is null) is cleared
+whole, unsent edits included.
+
 Example invocation:
 
 ```dart
@@ -417,13 +433,15 @@ MigrationStrategy get migration => MigrationStrategy(
   beforeOpen: (details) async {
     if (details.hadUpgrade && details.versionBefore != null) {
       _needsResyncAfterMigration = true;
+      // Only an upgrade across the structural change clears the tables.
+      _clearDataAfterMigration = details.versionBefore! < 5;
     }
   },
 );
 
 // After initialization:
 if (_needsResyncAfterMigration) {
-  await engine.fullResync(clearData: true);
+  await engine.fullResync(clearData: _clearDataAfterMigration);
 }
 ```
 
@@ -433,7 +451,7 @@ if (_needsResyncAfterMigration) {
 
 **Adding a field on the server:** a client without an update will not break — `fromJson` ignores unknown keys. After updating the client: add column, update `fromJson`, call `fullResync()`.
 
-**Removing a field on the server:** make the field nullable in `fromJson` **before** removing it on the server.
+**Removing a field on the server:** make the field nullable in `fromJson` **before** removing it on the server. With `skipInvalidPulledRows` (the default), a row the old `fromJson` cannot read is skipped and reported as a `SyncErrorEvent`, and the cursor moves past it. Once the client reads it again, run `fullResync()` to fetch the rows it skipped.
 
 **Renaming a field:** transition period — the server returns both names, the client checks both (`json['new'] ?? json['old']`).
 
@@ -457,20 +475,22 @@ dart run drift_dev schema generate drift_schemas/ test/generated_migrations/
 ### Migration Test
 
 ```dart
-import 'package:drift_dev/api/migrations.dart';
+import 'package:drift_dev/api/migrations_native.dart';
 
 void main() {
   late SchemaVerifier verifier;
   setUpAll(() => verifier = SchemaVerifier(GeneratedHelper()));
 
   test('v1 -> v2', () async {
-    final conn = await verifier.startAt(1);
-    await verifier.migrateAndValidate(conn, 2);
+    final db = AppDatabase(await verifier.startAt(1));
+    await verifier.migrateAndValidate(db, 2);
+    await db.close();
   });
 
   test('v1 -> v3 (skipping version)', () async {
-    final conn = await verifier.startAt(1);
-    await verifier.migrateAndValidate(conn, 3);
+    final db = AppDatabase(await verifier.startAt(1));
+    await verifier.migrateAndValidate(db, 3);
+    await db.close();
   });
 }
 ```

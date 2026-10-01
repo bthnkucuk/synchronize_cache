@@ -64,7 +64,7 @@ class FullResyncStarted implements SyncEvent {
 
 **When emitted:**
 - On `engine.fullResync()` call — reason = `FullResyncReason.manual`
-- When `fullResyncInterval` has elapsed during a regular `engine.sync()` — reason = `FullResyncReason.scheduled`
+- When a `sync()` that pulls finds a full resync due — reason = `FullResyncReason.scheduled`. That happens on the first sync of a database that never finished one, when `fullResyncInterval` has passed since the last one, and when one was interrupted (it continues where it stopped). That `sync()` becomes the full resync: one run of every kind, whatever kinds it named, with the call's trigger. A push-only sync (`pullKinds: {}`) never does. `FullResyncStarted` follows the run's `SyncRunStarted`.
 
 ---
 
@@ -110,15 +110,15 @@ class SyncProgress implements SyncEvent {
 
 | Field   | Type        | Description                                     |
 |---------|-------------|-------------------------------------------------|
-| `phase` | `SyncPhase` | Current phase                                   |
-| `done`  | `int`       | Number of processed records                     |
-| `total` | `int`       | Total number of records (at the time of event)  |
+| `phase` | `SyncPhase` | Current phase (always `pull`: the push does not report progress) |
+| `done`  | `int`       | Records of the kind this pull has received so far |
+| `total` | `int`       | The same as `done`: a pull is not told how many records are coming, so there is nothing to measure against |
 
 **Computed properties:**
 
 | Property   | Type     | Description                                              |
 |------------|----------|----------------------------------------------------------|
-| `progress` | `double` | Progress from 0.0 to 1.0; returns 0.0 if `total == 0`   |
+| `progress` | `double` | 1.0 once a page arrived — show `done` as a count, not as a fraction |
 
 **When emitted:**
 - After each processed data page during pull.
@@ -128,7 +128,8 @@ class SyncProgress implements SyncEvent {
 ### SyncRunStarted
 
 Emitted when a run starts: a sync of one kind, or a full resync. A
-`sync()` of several kinds is one run per kind.
+`sync()` of several kinds is one run per kind — unless it became a full
+resync, which is one run.
 
 ```dart
 final class SyncRunStarted implements SyncEvent {
@@ -191,6 +192,7 @@ class SyncErrorEvent implements SyncEvent {
   final SyncPhase phase;
   final Object error;
   final StackTrace? stackTrace;
+  final SyncErrorInfo errorInfo;
   final int? runId;
   final String? kind;
 }
@@ -203,17 +205,26 @@ class SyncErrorEvent implements SyncEvent {
 | `phase`      | `SyncPhase`   | Phase where the error occurred             |
 | `error`      | `Object`      | Error object (typically `SyncException`)   |
 | `stackTrace` | `StackTrace?` | Stack trace                                |
+| `errorInfo`  | `SyncErrorInfo` | The error sorted for a UI or a log (see [SyncErrorInfo](#syncerrorinfo)) |
 | `runId`      | `int?`        | The run it happened in: the `SyncRunStarted` with the same id. Null outside a run (`dropStuckOperations`) and for an event made by hand |
 | `kind`       | `String?`     | The kind it is about: a run's kind; for a full resync, which runs every kind, the kind it was pulling when it failed (null when its push failed); a row's kind |
 
 **When emitted:**
-- When a run fails: instead of its `SyncCompleted`, with the run's `runId` — so
-  an app can close the run it opened on `SyncRunStarted` — and **before** the
-  exception is rethrown to the caller.
+- When a run fails: instead of its `SyncCompleted`, with the run's `runId`,
+  and **before** the exception is rethrown to the caller.
 - For a single row that could not be handled while the sync went on, which does
   not fail the run: a pulled row that cannot be stored (a `ParseException` with
   its id), a row that could not be restored from the server. With the row's
   `kind`, and the `runId` of the run when there is one.
+- By `dropStuckOperations()`, outside any run (no `runId`): a row whose server
+  version could not be fetched (its operations are kept), could not be read, or
+  could not be removed (a table without `SyncableTable.entityIdColumn`: a
+  `DatabaseException` naming the table).
+
+The event alone does not say that a run is over: a row the run could not store
+or restore is reported the same way, with the same `runId` and `kind`, and its
+run goes on to its `SyncCompleted`. What ends every run, however it ends, is the
+`sync()` / `syncRun()` / `fullResync()` call returning or throwing.
 
 ---
 
@@ -234,10 +245,10 @@ class ConflictDetectedEvent implements SyncEvent {
 | Field      | Type               | Description                              |
 |------------|--------------------|------------------------------------------|
 | `conflict` | `Conflict`         | Full conflict information                |
-| `strategy` | `ConflictStrategy` | Strategy that will be applied            |
+| `strategy` | `ConflictStrategy` | The strategy configured for the kind. It is not applied when the conflict settles itself (`ConflictResolvedEvent.alreadyOnServer`); a delete under `merge` / `autoPreserve` is answered `AcceptServer` |
 
 **When emitted:**
-- When a `PushConflict` is received from the server, before conflict resolution begins.
+- For every conflict the push meets (a `PushConflict` from the server), before anything is decided — including one that then settles itself. A notice for the user belongs on `ConflictResolvedEvent` / `ConflictUnresolvedEvent`.
 
 ---
 
@@ -297,8 +308,11 @@ class ConflictUnresolvedEvent implements SyncEvent {
 | `reason`   | `String`   | Reason why the conflict could not be resolved |
 
 **When emitted:**
-- With `manual` strategy, if `conflictResolver` is not set: `"No conflict resolver provided for manual strategy"`
-- When `DeferResolution` is chosen: `"Resolution deferred"`
+- With the `manual` strategy, when neither the table's `resolver` nor `SyncConfig.conflictResolver` is set: `"No conflict resolver provided for manual strategy"`, then a second event, `"Resolution deferred"`
+- When `DeferResolution` is chosen: `"Resolution deferred"`. The conflict stays listed by `getUnresolvedConflicts()`
+- When the forced push of an `AcceptClient` or `AcceptMerged` did not go through: `"The forced push of the resolution did not go through; the operation stays queued and the conflict is resolved again at the next sync."`
+
+A resolver that throws is not one of these: it is an `OperationFailedEvent`.
 
 ---
 
@@ -330,7 +344,7 @@ class DataMergedEvent implements SyncEvent {
 |----------------|-------------------------|--------------------------------------|
 | `kind`         | `String`                | Entity type                          |
 | `entityId`     | `String`                | Entity ID                            |
-| `localFields`  | `Set<String>`           | Fields taken from local data that differ from the server's |
+| `localFields`  | `Set<String>`           | Fields whose merged value is this device's. For an `autoPreserve` merge, every field the edit changed that the merge took; otherwise the fields whose merged value is the local one and not the server's |
 | `serverFields` | `Set<String>`           | Fields taken from the server that differ from the local ones — system fields (`updated_at`, a tombstone's `deleted_at`) included |
 | `mergedData`   | `Map<String, Object?>`  | Final merged data                    |
 
@@ -372,7 +386,7 @@ class CacheUpdateEvent implements SyncEvent {
 |-----------|----------|-----------------------------------------------|
 | `kind`    | `String` | Entity type                                   |
 | `upserts` | `int`    | Records written                               |
-| `deletes` | `int`    | Tombstones (`deletedAt`) written over a record this device had: the deletions |
+| `deletes` | `int`    | Tombstones (`deletedAt`) written over a record this device had: the deletions. A table without `SyncableTable.entityIdColumn` stores every tombstone and counts each here; `unknownDeletes` stays 0 for it |
 | `waiting` | `int`    | Records not written because this device has operations of theirs queued — such a row shows this device's version (see [What a Row Shows](./sync-engine.md#what-a-row-shows)) |
 | `unknownDeletes` | `int` | Tombstones of records this device does not have — deleted elsewhere before they reached it, or removed here already: not stored, and not counted in `deletes`. A new device's first pull has many |
 
@@ -438,12 +452,16 @@ class OperationFailedEvent implements SyncEvent {
     required this.entityId,
     required this.error,
     this.willRetry = false,
+    this.payload,
+    this.changedFields,
+    this.baseUpdatedAt,
   });
   final String opId;
   final String kind;
   final String entityId;
   final Object error;
   final bool willRetry;
+  final SyncErrorInfo errorInfo;
   // With SyncConfig(eventsCarryRows: true), what the operation tried to send:
   final Map<String, Object?>? payload;
   final Set<String>? changedFields;
@@ -459,10 +477,39 @@ class OperationFailedEvent implements SyncEvent {
 | `kind`     | `String` | Entity type                                            |
 | `entityId` | `String` | Entity ID                                              |
 | `error`    | `Object` | Error object                                           |
-| `willRetry`| `bool`   | Whether a retry will be attempted (depends on `skipConflictingOps`) |
+| `willRetry`| `bool`   | `true` when the failure is not the operation's own (`errorInfo.isEnvironmental`), when `skipConflictingOps` is false, and when resolving its conflict threw. The operation stays queued either way |
+| `errorInfo`| `SyncErrorInfo` | The error sorted for a UI or a log (see [SyncErrorInfo](#syncerrorinfo)) |
 
 **When emitted:**
-- When a `PushError` is received from the server for an operation.
+- When the server turns an operation down (`PushError`), answers `404` to an upsert (a `TransportException` with status 404; a delete answered 404 counts as done, with no event), or the transport returns no result for it.
+- When resolving the operation's conflict throws (a resolver that throws, or a server row the app cannot read), with `willRetry: true`.
+
+---
+
+### PullPageProcessedEvent
+
+For every page a pull stored (not an empty one), after its `CacheUpdateEvent`.
+
+| Field | Type | Description |
+|---|---|---|
+| `kind` | `String` | Entity type |
+| `pageSize` | `int` | The records the page brought |
+| `totalDone` | `int` | The records this kind's pull received so far |
+| `rows` | `List<Map<String, Object?>>?` | With `SyncConfig(eventsCarryRows: true)`, the page's rows as the server sent them, stored or not; null otherwise |
+
+---
+
+### PushBatchProcessedEvent
+
+After every batch the push sent, once the batch's `OperationPushedEvent`s and
+`OperationFailedEvent`s are out and before its conflicts are resolved.
+
+| Field | Type | Description |
+|---|---|---|
+| `batchSize` | `int` | The operations of the batch (one per record) |
+| `successCount` | `int` | Those the server accepted (a delete answered 404 counts, without an `OperationPushedEvent`) |
+| `errorCount` | `int` | Those that failed |
+| `conflictCount` | `int` | Those answered with a conflict |
 
 ---
 
@@ -476,7 +523,7 @@ enum SyncTrigger { manual, auto, enqueue, wake, retry }
 
 | Value     | Started by                                                        |
 |-----------|-------------------------------------------------------------------|
-| `manual`  | A call of the app's own (the default of `sync(trigger:)`)         |
+| `manual`  | A call of the app's own (the default of `sync(trigger:)`), including `fullResync()`, `resumeConflicts()`, and `SyncCoordinator`'s pull on startup and push on outbox changes |
 | `auto`    | The timer of `startAuto`; the lifecycle and network handlers of `sync_socket_wake_listener` |
 | `enqueue` | The debounced push after a local write (`SyncConfig.pushOnEnqueue`) |
 | `wake`    | A wake from the server (`SocketWakeListener`)                     |
@@ -542,11 +589,11 @@ class SyncStats {
 
 | Field               | Type  | Description                                |
 |---------------------|-------|--------------------------------------------|
-| `pushed`            | `int` | Number of successfully pushed operations   |
-| `pulled`            | `int` | Number of records pulled from the server   |
-| `conflicts`         | `int` | Number of detected conflicts               |
-| `conflictsResolved` | `int` | Number of resolved conflicts               |
-| `errors`            | `int` | Number of push errors                      |
+| `pushed`            | `int` | Operations the server accepted             |
+| `pulled`            | `int` | Records the pull received, stored or not   |
+| `conflicts`         | `int` | Conflicts the push met                     |
+| `conflictsResolved` | `int` | Conflicts settled — by the strategy, the resolver, or by themselves (`alreadyOnServer`) |
+| `errors`            | `int` | Operations whose push failed, and conflicts whose resolution threw: one `OperationFailedEvent` each |
 
 ### Interpreting statistics
 
@@ -569,10 +616,16 @@ if (stats.errors > 0) {
 }
 ```
 
-A situation where `errors > 0` with a successful `sync()` completion means that individual operations
-from the outbox received a `PushError` from the server, but the push/pull cycle continued.
-Failed operations remain in the outbox (if `skipConflictingOps = false`) and will be
-retried during the next sync.
+`errors > 0` with a successful `sync()` means that single operations were
+turned down (`PushError`, or a `404` for an edit). The run still pulled, but its
+push stopped after the batch the failure was in, and the rest of the queue waits
+for the next sync. Failed operations always stay in the outbox, whatever
+`skipConflictingOps` says (that setting is about conflicts). A failure the
+operation is to blame for counts against `SyncConfig.maxOutboxTryCount`
+(default 5); after that many failures the operation is stuck and no longer sent
+(`getStuckOperations()`, `retryStuckOperations()`, `dropStuckOperations()`). A
+failure of the conditions does not count: no connection, `401`/`403`, `5xx`,
+`408`/`425`/`429` (`SyncErrorInfo.isEnvironmental`).
 
 ---
 
@@ -581,52 +634,67 @@ retried during the next sync.
 ### Normal sync (no conflicts)
 
 ```
+SyncRunStarted(runId, kinds: {'todos'}, push: true, pull: true, trigger)
 SyncStarted(push)
-  OperationPushedEvent (for each successful operation)
-  SyncProgress(push, ...)
+  OperationPushedEvent / OperationFailedEvent (for each operation)
+  PushBatchProcessedEvent (for each batch)
 SyncStarted(pull)
-  CacheUpdateEvent (for each page)
-  SyncProgress(pull, done, total)
-SyncCompleted(took, at, stats)
+  CacheUpdateEvent, PullPageProcessedEvent, SyncProgress(pull, done, done) (for each page)
+SyncCompleted(took, at, stats, runId, …)
 ```
+
+A `sync()` of several kinds starts one run per kind at the same time, so their
+events interleave. `SyncRunStarted`, `SyncCompleted` and a run's
+`SyncErrorEvent` carry the `runId`; the operation, cache and conflict events
+carry the kind; `SyncStarted` and `SyncProgress` carry neither.
+`SyncCompleted.stats` counts its own run, and `sync()` returns the sum.
 
 ### Sync with conflict (autoPreserve strategy)
 
 ```
+SyncRunStarted(...)
 SyncStarted(push)
+  PushBatchProcessedEvent(...)
   ConflictDetectedEvent(conflict, autoPreserve)
   DataMergedEvent(kind, entityId, localFields, serverFields, mergedData)
   ConflictResolvedEvent(conflict, AcceptMerged, resultData)
 SyncStarted(pull)
   CacheUpdateEvent(...)
   SyncProgress(pull, ...)
-SyncCompleted(took, at, stats)
+SyncCompleted(took, at, stats, runId, …)
 ```
 
 ### Sync with error
 
 ```
+SyncRunStarted(...)
 SyncStarted(push)
   OperationFailedEvent(opId, kind, entityId, error, willRetry)
 SyncStarted(pull)
   ...
-SyncErrorEvent(phase, error, stackTrace)
+SyncErrorEvent(phase, error, stackTrace, runId, kind)
 ```
 
-If the error occurred during pull, the `SyncCompleted` event is **not emitted**.
-Instead, a `SyncErrorEvent` is emitted, and then the exception is rethrown to the caller.
+An operation the server turns down does not fail the run: the run goes on to
+its pull and ends with `SyncCompleted` (`stats.errors` counts it). A run fails
+when its push or its pull throws. It then ends with a `SyncErrorEvent` carrying
+its `runId` instead of a `SyncCompleted`, and the exception is rethrown to the
+caller.
 
 ### Full resync
 
 ```
+SyncRunStarted(runId, kinds: every kind, push: true, pull: true, trigger)
 FullResyncStarted(reason)
 SyncStarted(push)
   ...
 SyncStarted(pull)
   CacheUpdateEvent(...)
   SyncProgress(pull, ...)
-SyncCompleted(took, at, stats)
+SyncCompleted(took, at, stats, runId, …)
 ```
+
+Its pages come kind after kind.
 
 ---
 
@@ -643,10 +711,16 @@ final engine = SyncEngine(
 
 engine.events.listen((event) {
   switch (event) {
+    case SyncRunStarted(:final runId, :final kinds, :final trigger):
+      print('Run #$runId (${trigger.name}): $kinds');
     case SyncStarted(:final phase):
       print('Sync started: $phase');
-    case SyncProgress(:final phase, :final done, :final total):
-      print('Progress $phase: $done/$total');
+    case SyncProgress(:final phase, :final done):
+      print('Progress $phase: $done records so far');
+    case PullPageProcessedEvent(:final kind, :final pageSize):
+      print('Page of $kind: $pageSize records');
+    case PushBatchProcessedEvent(:final batchSize, :final errorCount):
+      print('Batch of $batchSize sent, $errorCount failed');
     case SyncCompleted(:final took, :final stats):
       print('Completed in ${took.inMilliseconds}ms');
       if (stats != null) {
@@ -686,14 +760,16 @@ engine.events
 
 // Conflicts only
 engine.events
-    .whereType<ConflictDetectedEvent>()
+    .where((e) => e is ConflictDetectedEvent)
+    .cast<ConflictDetectedEvent>()
     .listen((event) {
   print('Conflict: ${event.conflict.kind}/${event.conflict.entityId}');
 });
 
 // Completions only
 engine.events
-    .whereType<SyncCompleted>()
+    .where((e) => e is SyncCompleted)
+    .cast<SyncCompleted>()
     .listen((event) {
   print('Sync completed in ${event.took.inMilliseconds}ms');
 });
@@ -721,8 +797,7 @@ class SyncStatusWidget extends StatelessWidget {
           null => const Text('Waiting for sync'),
           SyncStarted(:final phase) =>
             Text('Syncing: ${phase == SyncPhase.push ? "pushing" : "pulling"}...'),
-          SyncProgress(:final phase, :final done, :final total) =>
-            LinearProgressIndicator(value: total > 0 ? done / total : null),
+          SyncProgress(:final done) => Text('Received $done records…'),
           SyncCompleted(:final stats) =>
             Text('Done: ${stats?.pushed ?? 0} pushed, ${stats?.pulled ?? 0} pulled'),
           SyncErrorEvent(:final error) =>
@@ -746,25 +821,29 @@ class SyncStatusNotifier extends ChangeNotifier {
   final SyncEngine _engine;
   late final StreamSubscription<SyncEvent> _subscription;
 
-  bool isSyncing = false;
-  double progress = 0;
+  // A sync() of several kinds is one run per kind: follow the runs, not the
+  // phases, or the first kind to finish says "idle" while the others go on.
+  final _runs = <int>{};
+  bool get isSyncing => _runs.isNotEmpty;
+  int received = 0; // records pulled so far; a pull has no total
   String? lastError;
   SyncStats? lastStats;
 
   void _handleEvent(SyncEvent event) {
     switch (event) {
-      case SyncStarted():
-        isSyncing = true;
-        progress = 0;
+      case SyncRunStarted(:final runId):
+        _runs.add(runId);
         lastError = null;
-      case SyncProgress(:final done, :final total):
-        progress = total > 0 ? done / total : 0;
-      case SyncCompleted(:final stats):
-        isSyncing = false;
-        progress = 1.0;
+      case SyncProgress(:final done):
+        received = done;
+      case SyncCompleted(:final runId, :final stats):
+        _runs.remove(runId);
         lastStats = stats;
-      case SyncErrorEvent(:final error):
-        isSyncing = false;
+      case SyncErrorEvent(:final runId, :final error):
+        // A failed run ends with this instead of its SyncCompleted. (A row the
+        // run could not store is reported with the run's id too, and that run
+        // goes on: it ends with its SyncCompleted.)
+        _runs.remove(runId);
         lastError = error.toString();
       default:
         return; // Don't notify for other events
@@ -793,10 +872,16 @@ void setupSyncLogging(SyncEngine engine) {
   engine.events.listen((event) {
     switch (event) {
       // Informational events
+      case SyncRunStarted(:final runId, :final kinds, :final trigger):
+        developer.log('Run #$runId (${trigger.name}): $kinds', name: 'sync');
       case SyncStarted(:final phase):
         developer.log('Sync started: $phase', name: 'sync');
-      case SyncProgress(:final phase, :final done, :final total):
-        developer.log('Sync progress: $phase $done/$total', name: 'sync');
+      case SyncProgress(:final phase, :final done):
+        developer.log('Sync progress: $phase $done', name: 'sync');
+      case PullPageProcessedEvent(:final kind, :final pageSize, :final totalDone):
+        developer.log('Pulled $kind: $pageSize ($totalDone)', name: 'sync.pull');
+      case PushBatchProcessedEvent(:final batchSize, :final successCount):
+        developer.log('Pushed $successCount of $batchSize', name: 'sync.push');
       case SyncCompleted(:final took, :final stats):
         developer.log(
           'Sync completed in ${took.inMilliseconds}ms. $stats',
@@ -893,7 +978,9 @@ sealed class SyncException implements Exception {
 ```
 
 All sync exceptions inherit from `SyncException`. It is a `sealed class`,
-which enables exhaustive pattern matching.
+which enables exhaustive pattern matching. Every subtype's `toString()` starts
+with its type name (`exceptionName`), written out because `runtimeType` is
+minified on the web; it adds `Caused by: …` when there is a cause.
 
 **Common fields (inherited by all subtypes):**
 
@@ -914,6 +1001,18 @@ which enables exhaustive pattern matching.
 | `SyncOperationException`     | General sync operation error                  |
 | `MaxRetriesExceededException`| Maximum retry count exceeded                  |
 | `ParseException`             | Data parsing error                            |
+
+### SyncErrorInfo
+
+`SyncErrorEvent.errorInfo`, `OperationFailedEvent.errorInfo` and
+`SyncRunResult.firstError` sort an error for a UI or a log: `category`
+(`network`, `auth`, `server`, `parse`, `database`, `conflict`, `unknown`),
+`retryable`, `statusCode`, `message`, `retryAfter`, and `isEnvironmental`.
+`isEnvironmental` is true for a failure of the conditions rather than of the
+operation — network, `401`/`403`, `5xx`, `408`/`425`/`429` — and such a failure
+costs the operation no attempt. `SyncErrorInfo.fromError(error)` sorts any error
+by the error itself, not its `cause`: a `SyncOperationException` is `unknown` and
+not retryable.
 
 ---
 
@@ -954,14 +1053,17 @@ class TransportException extends SyncException {
     String message, {
     this.statusCode,
     this.responseBody,
+    this.retryAfter,
     Object? cause,
     StackTrace? stackTrace,
   });
 
   final int? statusCode;
   final String? responseBody;
+  final Duration? retryAfter;
 
   factory TransportException.httpError(int statusCode, [String? body]);
+  factory TransportException.parseError(String body, Object cause, [StackTrace? stackTrace]);
 }
 ```
 
@@ -971,6 +1073,7 @@ class TransportException extends SyncException {
 |----------------|-----------|----------------------|
 | `statusCode`   | `int?`    | HTTP status code     |
 | `responseBody` | `String?` | Server response body |
+| `retryAfter`   | `Duration?` | The wait the server asked for (`Retry-After` on a `429` or `5xx`), when it said; `RestTransport` sets it. The engine's own retry does not come back sooner |
 
 **Constructors:**
 
@@ -978,6 +1081,7 @@ class TransportException extends SyncException {
 |--------------------------------------|------------------------------------|
 | `TransportException(message, ...)`   | Full constructor                   |
 | `TransportException.httpError(code)` | Create from HTTP status code       |
+| `TransportException.parseError(body, cause)` | A `2xx` response whose body could not be parsed; `statusCode` is `0` |
 
 **Caused by:** HTTP 4xx/5xx responses, incorrect server response format.
 
@@ -985,7 +1089,7 @@ class TransportException extends SyncException {
 - 5xx (server errors) — retry with backoff.
 - 401/403 — refresh the auth token.
 - 400/422 — data error, retry will not help.
-- 429 — too many requests, retry later.
+- 429 — too many requests, retry after `retryAfter`.
 
 ---
 
@@ -1047,11 +1151,12 @@ class ConflictException extends SyncException {
 | `localData`  | `Map<String, Object?>?` | Local data          |
 | `serverData` | `Map<String, Object?>?` | Server data         |
 
-**Caused by:** A conflict that could not be resolved automatically
-by any strategy.
-
-**Recovery:** Manual conflict resolution via UI, or switching
-the strategy to `serverWins` / `clientWins`.
+**Thrown by:** nothing in this package. It exists for a transport or an app
+of your own to throw, and `SyncErrorInfo` files it under `conflict`. A conflict
+never makes `sync()` throw: one that is not settled is reported as a
+`ConflictUnresolvedEvent` and its operation stays queued; a deferred one is
+listed by `engine.getUnresolvedConflicts()` until `engine.resumeConflicts()`
+settles it ([Conflicts Across a Restart](./conflict-resolution.md#conflicts-across-a-restart)).
 
 ---
 
@@ -1081,8 +1186,11 @@ class SyncOperationException extends SyncException {
 | `phase` | `String?` | Sync phase (`"push"`, `"pull"`, `"sync"`, `"fullResync"`) |
 | `opId`  | `String?` | Operation ID (if applicable)                   |
 
-**Caused by:** Wraps any unhandled exceptions inside
-`_doSync()`, `_doFullResync()`, `pushAll()`, `pullKind()`.
+**Caused by:** an error that is not a `SyncException`, met by a push (phase
+`"push"`), by the pull of a kind (`"pull"`), or elsewhere in a run of one kind
+(`"sync"`) or a full resync (`"fullResync"`). The error is `cause`. A
+`SyncException`, such as a `NetworkException` from the transport, reaches the
+caller as it is.
 
 **Recovery:** Depends on the nested error (`cause`). Check `cause`
 to determine the actual reason.
@@ -1115,9 +1223,14 @@ class MaxRetriesExceededException extends SyncException {
 | `attempts`   | `int` | Number of attempts made           |
 | `maxRetries` | `int` | Maximum number of attempts        |
 
-**Caused by:** Thrown in `PushService._pushBatch()` when
-`attempt >= config.maxPushRetries` (default 5). Each attempt
-uses exponential backoff from `backoffMin` to `backoffMax`.
+**Caused by:** only with `SyncConfig(retryTransportErrorsInEngine: true)`
+(default `false`). The engine then sends a push batch again itself when the
+transport throws, `backoffMin` × `backoffMultiplier`^(attempt − 1) apart, up to
+`backoffMax`, and throws this after `maxPushRetries` attempts (default 5). By
+default the transport does its own retrying (`RestTransport(maxRetries:,
+backoffMin:, backoffMax:)`): a request that never got through is then a
+`NetworkException`, which on a push is an `OperationFailedEvent` per operation
+rather than an exception.
 
 **Recovery:** This means the server has been unavailable for an extended period.
 It is recommended to wait and retry sync later. Operations remain
@@ -1144,8 +1257,16 @@ class ParseException extends SyncException {
 | `ParseException(message)`     | Base constructor                     |
 | `ParseException.fromError(e)` | Create from parsing error            |
 
-**Caused by:** Missing required `updatedAt` field in server response,
-invalid JSON, invalid data types.
+**Raised when:** a pulled row cannot be read or stored. By default
+(`SyncConfig.skipInvalidPulledRows: true`) nothing is thrown: the row is
+skipped, the rest of the page is stored, and a `SyncErrorEvent` carries a
+`ParseException` naming the kind and the row's id. With
+`skipInvalidPulledRows: false` the pull fails instead: the last row of a page
+with no `updated_at` or id fails it with a `ParseException`, and a row
+`fromJson` cannot read fails it with a `SyncOperationException` (phase
+`"pull"`) wrapping your error. `dropStuckOperations()` reports a server row it
+cannot read the same way. A response body that is not JSON is a
+`TransportException.parseError` (status `0`).
 
 **Recovery:** Not transient. Indicates a server API issue
 or version incompatibility. Check the data format.
@@ -1182,7 +1303,8 @@ try {
       reportCriticalError(e);
 
     case ConflictException(:final kind, :final entityId):
-      // Unresolved conflict
+      // Only if your transport throws one: the engine never does (an
+      // unresolved conflict is a ConflictUnresolvedEvent)
       showConflictResolutionUI(kind: kind, entityId: entityId);
 
     case SyncOperationException(:final phase, :final cause):
@@ -1193,7 +1315,7 @@ try {
       }
 
     case MaxRetriesExceededException(:final attempts, :final maxRetries):
-      // All attempts exhausted
+      // Only with retryTransportErrorsInEngine: true
       showError('Failed to sync after $attempts of $maxRetries attempts');
       scheduleRetry(delay: const Duration(minutes: 10));
 
@@ -1217,19 +1339,22 @@ try {
 | `TransportException` (5xx)    | Yes       | Server errors are usually temporary          |
 | `TransportException` (4xx)    | No        | Client-side error                            |
 | `TransportException` (401/403)| Partially | Retry after refreshing the token             |
-| `TransportException` (429)    | Yes       | Rate limiting, retry with delay              |
+| `TransportException` (408/425/429) | Yes  | "Not now": retry with delay (after `retryAfter` when the server said) |
 | `DatabaseException`           | No        | Usually a permanent error                    |
-| `ConflictException`           | No        | Requires manual resolution                   |
+| `ConflictException`           | —         | Not thrown by the engine; `SyncErrorInfo` calls it retryable |
 | `SyncOperationException`      | Depends   | Check `cause`                                |
 | `MaxRetriesExceededException` | Yes       | Retry later with a longer delay              |
 | `ParseException`              | No        | Data error, retry will not help              |
 
-### How push backoff works
+### Engine-level push retries
 
-Exponential backoff is configured via `SyncConfig`:
+Off by default; for a transport that does not retry by itself
+(`retryTransportErrorsInEngine: true`). Exponential backoff is configured via
+`SyncConfig`:
 
 ```dart
 SyncConfig(
+  retryTransportErrorsInEngine: true,   // off by default
   backoffMin: Duration(seconds: 1),     // Initial delay
   backoffMax: Duration(minutes: 2),     // Maximum delay
   backoffMultiplier: 2.0,              // Multiplier
@@ -1251,9 +1376,19 @@ Formula: `delay = min(backoffMin * pow(backoffMultiplier, attempt - 1), backoffM
 
 After all attempts are exhausted, `MaxRetriesExceededException` is thrown.
 
+**The retry after a failed send.** With `SyncConfig.pushOnEnqueue` on, a push
+that failed for a reason that is not its operations' own
+(`SyncErrorInfo.isEnvironmental`) is sent again by the engine, in a push-only
+run (`SyncTrigger.retry`). The first retry comes after `backoffMin`, each
+further failure in a row waits `backoffMultiplier` times longer up to
+`backoffMax`, and no retry comes before the wait the server asked for
+(`TransportException.retryAfter`). `OutboxEntry.nextAttemptAt` says when. A run
+that gets through, or fails only for reasons a retry does not fix, drops it; so
+do `setPushOnEnqueue(false)` and `dispose()`.
+
 ### Conflict backoff
 
-For conflict resolution retries (with `clientWins` and `merge`/`autoPreserve`),
+For the forced push of a resolution (`AcceptClient`, `AcceptMerged`),
 separate parameters are used:
 
 ```dart
@@ -1263,9 +1398,12 @@ SyncConfig(
 )
 ```
 
-If the conflict is not resolved after `maxConflictRetries` attempts:
+The same forced push is sent again only when the answer is another conflict;
+any other failure ends it at once. Nothing is fetched, and the strategy is not
+asked again in that run. If the forced push does not go through after
+`maxConflictRetries` attempts, a `ConflictUnresolvedEvent` says so, and:
 - If `skipConflictingOps = true` — the operation is removed from the outbox.
-- If `skipConflictingOps = false` — the operation remains in the outbox for the next cycle.
+- If `skipConflictingOps = false` — the operation remains in the outbox for the next cycle (its `last_error` says why; it costs no attempt).
 
 ### When to give up on retries
 
@@ -1278,8 +1416,6 @@ try {
 } on DatabaseException {
   // Don't retry — local issue
   // Database reinitialization may be needed
-} on ConflictException {
-  // Don't retry automatically — user decision required
 } on TransportException catch (e) {
   if (e.statusCode != null && e.statusCode! >= 400 && e.statusCode! < 500) {
     if (e.statusCode != 429) {
@@ -1293,7 +1429,7 @@ try {
   // Retry later
   scheduleRetry();
 } on MaxRetriesExceededException {
-  // Retry much later
+  // Only with retryTransportErrorsInEngine: true. Retry much later
   scheduleRetry(delay: const Duration(minutes: 30));
 }
 ```
@@ -1320,19 +1456,15 @@ class SyncMonitor {
   void _handleEvent(SyncEvent event) {
     switch (event) {
       case SyncCompleted(:final stats):
-        _consecutiveFailures = 0;
         _logInfo('Sync OK: $stats');
         if (stats != null && stats.errors > 0) {
           _logWarning('Sync completed with ${stats.errors} push errors');
         }
 
       case SyncErrorEvent(:final phase, :final error, :final stackTrace):
-        _consecutiveFailures++;
+        // A failed run, or a row a run could not store (its run goes on):
+        // logged here, counted where a call throws (syncWithRetry).
         _logError('Sync error ($phase): $error', stackTrace);
-        if (_consecutiveFailures >= _maxConsecutiveFailures) {
-          _logError('$_consecutiveFailures consecutive failures, stopping auto-sync');
-          _engine.stopAuto();
-        }
 
       case ConflictDetectedEvent(:final conflict, :final strategy):
         _logInfo('Conflict: ${conflict.kind}/${conflict.entityId}, strategy: $strategy');
@@ -1348,17 +1480,26 @@ class SyncMonitor {
     }
   }
 
+  void _failed() {
+    _consecutiveFailures++;
+    if (_consecutiveFailures >= _maxConsecutiveFailures) {
+      _logError('$_consecutiveFailures consecutive failures, stopping auto-sync');
+      _engine.stopAuto();
+    }
+  }
+
   Future<SyncStats> syncWithRetry({int maxRetries = 3}) async {
     for (var i = 0; i < maxRetries; i++) {
       try {
-        return await _engine.sync();
+        final stats = await _engine.sync();
+        _consecutiveFailures = 0;
+        return stats;
       } on NetworkException {
+        _failed();
         if (i == maxRetries - 1) rethrow;
         await Future<void>.delayed(Duration(seconds: (i + 1) * 5));
-      } on MaxRetriesExceededException {
-        if (i == maxRetries - 1) rethrow;
-        await Future<void>.delayed(Duration(seconds: (i + 1) * 10));
       } on TransportException catch (e) {
+        _failed();
         if (e.statusCode != null && e.statusCode! < 500 && e.statusCode != 429) {
           rethrow; // Don't retry client errors
         }
@@ -1389,7 +1530,7 @@ class SyncMonitor {
 
 ### Conflict
 
-Full data conflict information. Used in `ConflictDetectedEvent`,
+Full data conflict information, and what `engine.getUnresolvedConflicts()` returns. Used in `ConflictDetectedEvent`,
 `ConflictResolvedEvent`, `ConflictUnresolvedEvent` events.
 
 ```dart
@@ -1404,6 +1545,7 @@ class Conflict {
     required this.serverTimestamp,
     this.serverVersion,
     this.changedFields,
+    this.operationType = OpType.upsert,
   });
 
   final String kind;
@@ -1415,6 +1557,11 @@ class Conflict {
   final DateTime serverTimestamp;
   final String? serverVersion;
   final Set<String>? changedFields;
+  final String operationType;
+
+  bool get isDelete;
+  bool get isServerDeleted;
+  DateTime? get serverDeletedAt;
 }
 ```
 
@@ -1429,6 +1576,10 @@ class Conflict {
 | `serverTimestamp`  | `DateTime`              | Server modification time                       |
 | `serverVersion`   | `String?`               | Server version (ETag, version number)          |
 | `changedFields`   | `Set<String>?`          | Fields changed by the client (for autoPreserve)|
+| `operationType`   | `String`                | `OpType.upsert` (an edit or a creation) or `OpType.delete` |
+| `isDelete`        | `bool`                  | The operation is a delete; `localData` is empty then |
+| `isServerDeleted` | `bool`                  | The server's row is a tombstone (`deleted_at` / `deletedAt` set) |
+| `serverDeletedAt` | `DateTime?`             | When the server deleted it, when readable      |
 
 ### ConflictResolution (sealed class)
 
@@ -1443,8 +1594,8 @@ sealed class ConflictResolution {}
 | `AcceptServer`     | Accept the server version                    |
 | `AcceptClient`     | Accept the client version (force push)       |
 | `AcceptMerged`     | Use merged data                              |
-| `DeferResolution`  | Defer resolution (keep in outbox)            |
-| `DiscardOperation` | Discard the operation (remove from outbox)   |
+| `DeferResolution`  | Defer resolution (keep in outbox) — unless `skipConflictingOps` is on, which drops it |
+| `DiscardOperation` | Drop the operation; nothing is sent. The local row becomes the server's version the conflict reported, and operations queued behind are re-based onto it |
 
 ### ConflictStrategy enum
 

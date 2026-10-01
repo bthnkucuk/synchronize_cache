@@ -215,5 +215,5 @@ opt-in devtools.
 | The device's database (settings, the docs, the log, their search engine) and a user's | `lib/database/` |
 | Users, sign-in, one database per device and user | `lib/features/session/` |
 | Sync status: the core's events, the wake channel, the outbox | `lib/features/sync/` |
-| The demo's layout, tabs and screens; its part's host (`DemoHost`) | `lib/features/demo/`, `todos/`, `notes/`, `search/`, `lab/`, `sync_log/` |
+| The demo's layout, tabs and screens; its part's host (`DemoHost`) | `lib/features/demo/`, `todos/`, `notes/`, `search/`, `lab/`, `cases/`, `tables/`, `sync_log/` |
 | Docs sync and the static server | `tool/` |

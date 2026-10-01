@@ -32,16 +32,25 @@ final config = SyncConfig(
 );
 ```
 
+Before a strategy or a resolver is asked, a conflict in which the server
+already holds every value the operation changed settles itself, and so does a
+delete of a row that is a tombstone there: the row becomes the server's,
+nothing is sent, and `ConflictResolvedEvent.alreadyOnServer` is true.
+`SyncConfig.stampFields` leaves fields the app stamps on every write (a device
+id) out of that comparison. See
+[When There Is Nothing to Decide](./conflict-resolution.md#when-there-is-nothing-to-decide).
+
 ### `autoPreserve` — smart merge without data loss (default)
 
 The most advanced strategy. Uses `ConflictUtils.preservingMerge`, which:
 
 1. Takes server data as the base
-2. If `changedFields` are specified — applies **only the changed fields** from local data
+2. If `changedFields` are specified — applies **only the changed fields** from local data; without them, every local field that is not `null`
 3. If the local value is not `null` but the server value is `null` — takes the local value
-4. Lists are merged (union by `id` for objects, by value for primitives)
-5. Nested Maps are merged recursively
-6. System fields (`id`, `updatedAt`, `createdAt`, `deletedAt`) are always taken from the server
+4. If a field in `changedFields` is `null` locally (a clear) — the merged value is `null`
+5. Lists are merged: the server's items, then the local items the server does not have (an object is matched by its `id`, anything else by value)
+6. Nested Maps are merged key by key, every local value that is not `null` winning
+7. System fields (`id`, `updatedAt`, `createdAt`, `deletedAt`) are always taken from the server
 
 ```dart
 final engine = SyncEngine(
@@ -54,9 +63,9 @@ final engine = SyncEngine(
 );
 ```
 
-**When to use:** In most applications. A safe default strategy — no data is lost.
+**When to use:** In most applications. Nothing the user changed is lost, provided the operation names its `changedFields` (`replaceAndEnqueueDiff` does). Without them every non-null local field counts as changed and overwrites the server's value. Lists are the exception: an edit of an item the server also has (the same `id`) keeps the server's version, an edited item without an `id` appears twice, old and new, and an item removed on one side comes back while the other side still has it.
 
-**Example scenario:** A user changed the `title` of a task while offline, and another user changed the `priority`. With `autoPreserve`, the result will contain both changes.
+**Example scenario:** A user changed the `title` of a task while offline, and another user changed the `priority`. With `autoPreserve` and an edit that names its `changedFields` (`{'title'}`), the result contains both changes.
 
 ### `serverWins` — server is always right
 
@@ -88,7 +97,7 @@ const SyncConfig(
 
 ### `lastWriteWins` — the latest timestamp wins
 
-Compares `localTimestamp` and `serverTimestamp`. The record with the later timestamp wins.
+Compares `Conflict.localTimestamp`, when the operation was queued, with `serverTimestamp`, the server's version. For edits folded into one operation `localTimestamp` is the first edit's, and it is never earlier than an operation queued before it. The later one wins; a tie goes to the server. With `TableConflictConfig(timestampField: ...)` a field of the record decides instead, when both sides carry a readable value.
 
 ```dart
 const SyncConfig(
@@ -168,6 +177,12 @@ final op = UpsertOp.create(
 
 await engine.outbox.enqueue(op);
 ```
+
+A writer works them out for you: `replaceAndEnqueueDiff(before:, after:,
+baseUpdatedAt:)` (see [Simple Cache](./simple-cache.md)). `engine.outbox.enqueue(op)`
+queues an operation by itself: it is not in the transaction of the local write,
+it is never folded into a queued one, and it does not schedule the
+`pushOnEnqueue` push.
 
 ### How `autoPreserve` Uses `changedFields`
 
@@ -360,7 +375,7 @@ SyncConfig(
 
 ### AcceptServer
 
-Accept the server version. Local data is overwritten with server data in the local DB, and the operation is removed from the outbox.
+Accept the server version. The operation is removed from the outbox and the local row becomes the server's version. If a later operation of the row is queued, that one owns the row until it is through, and is re-based onto the server's version meanwhile.
 
 ```dart
 const AcceptServer()
@@ -376,7 +391,7 @@ const AcceptClient()
 
 ### AcceptMerged
 
-Use the merged data. A new operation with `mergedData` is sent via `forcePush`. On success, the data is also written to the local DB.
+Use the merged data. It is force-pushed under the operation's own `opId`. On success, the row the server returns (the merged data when it returns none) is written to the local DB, unless a later operation of the row is queued. A `DataMergedEvent` names the fields taken from each side. For a delete there is nothing to merge: `AcceptMerged` is applied as `AcceptServer`.
 
 ```dart
 AcceptMerged(
@@ -392,7 +407,7 @@ AcceptMerged(
 
 ### DeferResolution
 
-Defer the decision. The operation remains in the outbox and will be processed during the next sync. Generates a `ConflictUnresolvedEvent`.
+Defer the decision. The operation remains in the outbox and will be processed during the next sync. Generates a `ConflictUnresolvedEvent`. The conflict is written down with its operation, so it survives a restart: `engine.getUnresolvedConflicts()` lists them, `OutboxEntry.hasUnresolvedConflict` marks their rows, and `engine.resumeConflicts()` pushes their kinds so that each is detected again against what the server has now. With `skipConflictingOps: true` a deferred operation is dropped instead (see below).
 
 ```dart
 const DeferResolution()
@@ -422,7 +437,7 @@ const SyncConfig(
 )
 ```
 
-On each `sync()` call, the engine checks whether enough time has passed since the last full resync. If so, it triggers a full resynchronization with reason `FullResyncReason.scheduled`.
+On each `sync()` call that pulls, the engine checks whether enough time has passed since the last full resync, or whether one was interrupted. If so, it runs one with reason `FullResyncReason.scheduled`. A push-only call (`pullKinds: const {}`, the push after a write) never starts one. The first sync of a new database is a full resync.
 
 ### Manual Full Resync
 
@@ -431,29 +446,45 @@ final stats = await engine.fullResync(clearData: false);
 ```
 
 The `clearData` parameter:
-- `false` (default) — cursors are reset, data is preserved, pull applies data on top (insertOrReplace)
-- `true` — local data is cleared before pull
+- `false` (default) — cursors are reset, data is preserved, and the pull upserts the server's rows over it (an upsert, so child rows with `ON DELETE CASCADE` stay). A row with operations queued keeps this device's version. A resync that was interrupted continues from the cursors it reached.
+- `true` — the synced rows are cleared before the pull, except the rows with operations queued, which stay until those are through. A table whose rows the engine cannot pick out by id (`SyncableTable.entityIdColumn` is null) is cleared whole, unsent edits included.
 
 ### Full Resync Workflow
 
-1. `FullResyncStarted` is emitted with the reason (`scheduled` or `manual`)
-2. All operations from the outbox are pushed
-3. Cursors for all tables are reset
-4. (if `clearData: true`) Data in synced tables is cleared
-5. Pull is performed for all tables
-6. The last full resync timestamp is updated
-7. `SyncCompleted` is emitted
+1. `SyncRunStarted` is emitted (one run of every kind), and the resync waits for the per-kind runs under way
+2. `FullResyncStarted` is emitted with the reason (`scheduled` or `manual`)
+3. The queued operations of the engine's kinds are pushed (another engine's on the same database are left to it)
+4. Cursors for all tables are reset — not when an interrupted resync is continued
+5. (if `clearData: true`) The synced rows are cleared, except rows with operations queued
+6. Pull is performed for all tables
+7. The last full resync timestamp is updated
+8. `SyncCompleted` is emitted
 
 ---
 
 ## Retry and Backoff
 
-### Exponential Backoff for Push
+### Retries of a Failed Push
 
-On a push error (not a conflict, but a network error or server unavailability), the engine retries with an exponentially increasing delay:
+A push that fails for a reason that is not the operation's own (no connection,
+a timeout, `401`/`403`, `408`/`425`/`429`, a `5xx`) leaves the operation queued
+with its retry budget untouched, and `sync()` reports it as an
+`OperationFailedEvent` with `willRetry: true`. The transport retries the request
+first: `RestTransport` repeats it up to its own `maxRetries` (default 5), waiting
+from its `backoffMin` up to its `backoffMax`. After that the operation waits for
+the next sync. With `pushOnEnqueue: true` it waits for a push the engine
+schedules after `backoffMin`; each further failure in a row waits
+`backoffMultiplier` times longer, up to `backoffMax`, and never before a
+`Retry-After` the server sent.
+
+`maxPushRetries` and `MaxRetriesExceededException` belong to
+`retryTransportErrorsInEngine: true` (default `false`), for a transport without
+retries of its own. The engine then repeats a batch whose `push` threw up to
+`maxPushRetries` times:
 
 ```dart
 const SyncConfig(
+  retryTransportErrorsInEngine: true, // off by default
   maxPushRetries: 5,             // Maximum 5 attempts
   backoffMin: Duration(seconds: 1),  // Initial delay 1 sec
   backoffMax: Duration(minutes: 2),  // Maximum delay 2 min
@@ -463,17 +494,17 @@ const SyncConfig(
 
 Delay formula: `min(backoffMin * backoffMultiplier^(attempt-1), backoffMax)`
 
-| Attempt | Delay  |
-|---------|--------|
-| 1       | 1 sec  |
-| 2       | 2 sec  |
-| 3       | 4 sec  |
-| 4       | 8 sec  |
-| 5       | 16 sec |
+| Failed attempt | Wait before the next |
+|----------------|----------------------|
+| 1              | 1 sec                |
+| 2              | 2 sec                |
+| 3              | 4 sec                |
+| 4              | 8 sec                |
+| 5              | none: `MaxRetriesExceededException` |
 
 ### MaxRetriesExceededException
 
-If all attempts are exhausted, a `MaxRetriesExceededException` is thrown:
+With `retryTransportErrorsInEngine: true`, if all attempts are exhausted, a `MaxRetriesExceededException` is thrown:
 
 ```dart
 try {
@@ -501,10 +532,14 @@ If a conflict could not be resolved:
 
 ```dart
 const SyncConfig(
-  skipConflictingOps: true,  // Remove operation from outbox
+  skipConflictingOps: true,  // Drop the operation; the local row becomes the server's version
   // skipConflictingOps: false, // Keep in outbox (default)
 )
 ```
+
+It applies to every conflict that ends unresolved, a `DeferResolution` and a
+forced push that did not go through included: with it on, nothing waits in the
+outbox for a decision.
 
 ---
 
@@ -517,11 +552,14 @@ const SyncConfig(
 ```dart
 engine.events.listen((event) {
   switch (event) {
+    case SyncRunStarted(:final runId, :final kinds, :final trigger):
+      print('Run #$runId (${trigger.name}): $kinds');
+
     case SyncStarted(:final phase):
       print('Sync: $phase');
 
-    case SyncProgress(:final phase, :final done, :final total):
-      print('$phase: $done/$total (${(event.progress * 100).toInt()}%)');
+    case SyncProgress(:final phase, :final done):
+      print('$phase: $done rows so far');
 
     case SyncCompleted(:final took, :final stats):
       print('Completed in ${took.inMilliseconds}ms');
@@ -557,6 +595,12 @@ engine.events.listen((event) {
 
     case CacheUpdateEvent(:final kind, :final upserts, :final deletes):
       print('Cache $kind: +$upserts -$deletes');
+
+    case PullPageProcessedEvent(:final kind, :final pageSize):
+      print('Page of $kind: $pageSize');
+
+    case PushBatchProcessedEvent(:final batchSize, :final errorCount):
+      print('Batch of $batchSize, $errorCount failed');
 
     case OperationPushedEvent(:final kind, :final entityId, :final operationType):
       print('Pushed: $operationType $kind/$entityId');
@@ -624,14 +668,11 @@ All sync exceptions inherit the sealed class `SyncException`. Use pattern matchi
 try {
   await engine.sync();
 } on MaxRetriesExceededException catch (e) {
-  // Push attempts exhausted
+  // Only with retryTransportErrorsInEngine: true
   showSnackBar('Server unavailable. Try again later.');
 } on NetworkException catch (e) {
   // Network error
   showSnackBar('No network connection');
-} on ConflictException catch (e) {
-  // Unresolved conflict
-  showSnackBar('Data conflict: ${e.kind}/${e.entityId}');
 } on TransportException catch (e) {
   // HTTP error
   showSnackBar('Server error: ${e.statusCode}');
@@ -644,6 +685,10 @@ try {
 }
 ```
 
+A conflict does not throw: one that stays unresolved keeps its operation
+queued and is reported as a `ConflictUnresolvedEvent`, and
+`engine.getUnresolvedConflicts()` lists the ones that wait for a decision.
+
 ---
 
 ## Full Example: Collaborative Task App
@@ -652,17 +697,19 @@ try {
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 
 // 1. Configure SyncEngine with advanced settings
+final todoSync = SyncableTable<Todo>(
+  kind: 'todos',
+  table: database.todos,
+  fromJson: Todo.fromJson,
+  toJson: (t) => t.toJson(),
+  toInsertable: (t) => t.toInsertable(),
+);
+
 final engine = SyncEngine(
   db: database,
   transport: apiTransport,
   tables: [
-    SyncableTable<Todo>(
-      kind: 'todos',
-      table: database.todos,
-      fromJson: Todo.fromJson,
-      toJson: (t) => t.toJson(),
-      toInsertable: (t) => t.toInsertable(),
-    ),
+    todoSync,
     SyncableTable<Comment>(
       kind: 'comments',
       table: database.comments,
@@ -674,8 +721,8 @@ final engine = SyncEngine(
   config: SyncConfig(
     // Smart merge by default
     conflictStrategy: ConflictStrategy.autoPreserve,
-    // Push retries
-    maxPushRetries: 5,
+    // The engine's retry of a failed send (with pushOnEnqueue)
+    pushOnEnqueue: true,
     backoffMin: const Duration(seconds: 1),
     backoffMax: const Duration(minutes: 2),
     // Conflicts
@@ -712,24 +759,14 @@ engine.events.listen((event) {
 // 3. Start auto-sync
 engine.startAuto(interval: const Duration(minutes: 5));
 
-// 4. Create an operation with changed fields tracking
+// 4. Update a todo: the row and its operation in one transaction,
+// the changed fields worked out from the JSON of both
 Future<void> updateTodoTitle(Todo todo, String newTitle) async {
-  // Update locally
   final updated = todo.copyWith(title: newTitle);
-  await database.into(database.todos).insertOnConflictUpdate(
-    updated.toInsertable(),
-  );
-
-  // Add to outbox with changedFields
-  await engine.outbox.enqueue(
-    UpsertOp.create(
-      kind: 'todos',
-      id: todo.id,
-      localTimestamp: DateTime.now().toUtc(),
-      payloadJson: updated.toJson(),
-      baseUpdatedAt: todo.updatedAt,
-      changedFields: {'title'}, // Only title changed
-    ),
+  await database.syncWriter().forTable(todoSync).replaceAndEnqueueDiff(
+    before: todo,
+    after: updated,
+    baseUpdatedAt: todo.updatedAt,
   );
 }
 
@@ -741,8 +778,6 @@ Future<void> syncWithErrorHandling() async {
       debugPrint('Conflicts: ${stats.conflicts}, '
           'resolved: ${stats.conflictsResolved}');
     }
-  } on MaxRetriesExceededException {
-    // Show notification to user
   } on NetworkException {
     // Retry later
   } on SyncException catch (e) {
@@ -758,7 +793,7 @@ engine.dispose();
 
 ## Protection Against Concurrent Calls
 
-`SyncEngine` automatically handles concurrent `sync()` and `fullResync()` calls. If a sync is already in progress, a subsequent call **does not start** a new process but returns the same `Future`:
+`SyncEngine` runs one sync per kind at a time. A call for a kind whose run is under way joins it when that run does what the call asks, and gets the same result. Otherwise it waits for the run and then does what it did not cover (a pull after a push-only run). Different kinds run in parallel, and a call that meets a full resync joins it. See [Runs, and Which Ones Are Joined](./sync-engine.md#runs-and-which-ones-are-joined).
 
 ```dart
 // Both calls share the same result

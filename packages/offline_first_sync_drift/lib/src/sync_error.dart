@@ -4,12 +4,26 @@ import 'package:offline_first_sync_drift/src/exceptions.dart';
 
 /// High-level category for sync failures.
 enum SyncErrorCategory {
+  /// No connection, a timeout, retries used up ([NetworkException],
+  /// [MaxRetriesExceededException], a `TimeoutException`).
   network,
+
+  /// Credentials refused: a `401` or `403`.
   auth,
+
+  /// The server failed: a `5xx`.
   server,
+
+  /// Data that could not be read ([ParseException]).
   parse,
+
+  /// The local database failed ([DatabaseException]).
   database,
+
+  /// A conflict nothing resolved ([ConflictException]).
   conflict,
+
+  /// Anything else — a `4xx` other than `401` / `403` among them.
   unknown,
 }
 
@@ -23,9 +37,17 @@ class SyncErrorInfo {
     this.retryAfter,
   });
 
+  /// What kind of failure it is.
   final SyncErrorCategory category;
+
+  /// Whether trying again may help without changing anything: a network
+  /// failure, a `5xx`, a `408` / `425` / `429`, a conflict.
   final bool retryable;
+
+  /// The HTTP status, for a [TransportException] that has one.
   final int? statusCode;
+
+  /// The error's message.
   final String? message;
 
   /// How long the server asked to be left alone, when it said
@@ -52,6 +74,8 @@ class SyncErrorInfo {
         (code != null && (code >= 500 || _notNowStatuses.contains(code)));
   }
 
+  /// Sorts [error] — a [SyncException], a `TimeoutException`, anything a
+  /// transport threw — into a [SyncErrorInfo].
   static SyncErrorInfo fromError(Object error) {
     if (error is TransportException) {
       final code = error.statusCode;

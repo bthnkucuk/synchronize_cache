@@ -37,7 +37,10 @@ import 'package:offline_first_sync_drift/src/transport_adapter.dart';
 /// ```dart
 /// final engine = SyncEngine(
 ///   db: database,
-///   transport: RestTransport(base: Uri.parse('https://api.example.com')),
+///   transport: RestTransport( // offline_first_sync_drift_rest
+///     base: Uri.parse('https://api.example.com'),
+///     token: () async => 'Bearer ${await auth.token()}',
+///   ),
 ///   tables: [
 ///     SyncableTable<Todo>(
 ///       kind: 'todos',
@@ -990,9 +993,11 @@ class SyncEngine<DB extends GeneratedDatabase>({
 
   /// Perform a full resynchronization.
   ///
-  /// [clearData] — if true, clears local data before pull.
+  /// [clearData] — if true, clears local data before pull, apart from the
+  /// rows with operations queued (a table without
+  /// [SyncableTable.entityIdColumn] is cleared whole).
   /// Default is false — data remains, cursors are reset,
-  /// then pull applies data on top (insertOrReplace).
+  /// then pull upserts the server's rows on top.
   ///
   /// If a full resync is already in progress, concurrent callers will
   /// receive the same Future and share the result.

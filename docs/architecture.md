@@ -17,13 +17,13 @@ SyncEngine (orchestrator)
 └── TransportAdapter  → network transport abstraction (implemented by the user)
 ```
 
-Each service performs a single task and receives dependencies via its constructor. `SyncEngine` creates all services in the `_initServices()` method and manages the order of their invocation.
+Each service performs a single task and receives its dependencies through its constructor. `SyncEngine` creates them on first use (`late final` fields) and calls them in order. Besides the five above there are the service behind `getStuckOperations`, `retryStuckOperations` and `dropStuckOperations`, and the scheduler of the push after a write (`SyncConfig.pushOnEnqueue`).
 
 ### Sync Order
 
 Each `sync()` call follows a **push-first** strategy:
 
-1. **Push** — send all local changes from the outbox
+1. **Push** — send the queued operations of the engine's kinds (`engine.kinds`), one per row per batch. Another engine's operations on the same database stay queued for it. The push stops after a batch in which something failed or a conflict stayed open.
 2. **Pull** — receive all server changes since the last cursor
 
 This ensures the server receives local changes before the client starts downloading new data, minimizing the number of conflicts.
@@ -38,7 +38,7 @@ The outbox (outgoing operation queue) solves three key problems:
 
 - **Reliability**: operations are not lost on network interruption or app crash
 - **Idempotency**: each operation has a unique `opId`, allowing the server to deduplicate repeated sends
-- **Ordering**: operations are stored with a timestamp (`ts`) and sent in creation order
+- **Ordering**: operations are sent in the order they were queued; `ts` never goes backwards
 
 ### How Operations Are Stored
 
@@ -51,10 +51,18 @@ Operations are written to the `sync_outbox` table with the following columns:
 | `entity_id` | Entity ID |
 | `op` | Operation type: `'upsert'` or `'delete'` |
 | `payload` | JSON data for upsert (null for delete) |
-| `ts` | Creation timestamp (milliseconds UTC) |
-| `try_count` | Send attempt counter |
-| `base_updated_at` | Server timestamp at read time (for conflict detection) |
+| `ts` | Place in the queue: the operation's local time in milliseconds UTC, or 1 ms past the latest queued one when the clock stepped back |
+| `try_count` | Failed attempts the operation is to blame for |
+| `base_updated_at` | The server version the edit was made on, in microseconds UTC (for conflict detection) |
 | `changed_fields` | JSON list of changed fields (for autoPreserve strategy) |
+
+Each operation may also have a row in `sync_outbox_meta` (`op_id`,
+`last_tried_at`, `last_error`). `last_tried_at` is set when a push takes the
+operation, and from then on no edit is folded into it; a meta row without it
+marks an operation a `SyncWriter` queued that can still take one. `last_error`
+holds the last failure, or `Unresolved conflict: …` with the server's row while
+a conflict waits for a decision. The outbox has three indexes: `(kind, ts)`,
+`(ts)` and `(kind, entity_id)`.
 
 ### Operation Types
 
@@ -125,13 +133,27 @@ Push operates in a loop, processing operations in batches:
 **Step 1: Read batch from outbox**
 
 ```dart
-final ops = await _outbox.take(limit: _config.pageSize); // default 500
+// Read and marked as taken in one transaction; stuck operations left out
+final ops = await _outbox.take(
+  limit: _config.pageSize, // default 500
+  kinds: own,              // the engine's kinds
+  maxTryCountExclusive: _config.maxOutboxTryCount,
+);
 if (ops.isEmpty) break; // all operations sent
 ```
 
-**Step 2: Send batch with retry**
+One operation per row goes into a batch: the later operations of a row wait for
+the next batch.
 
-The `_pushBatch()` method sends the entire batch via `TransportAdapter.push(ops)` with exponential backoff:
+**Step 2: Send the batch**
+
+The batch goes to `TransportAdapter.push(ops)` once. Only with
+`SyncConfig(retryTransportErrorsInEngine: true)` does `_pushBatch()` repeat a
+`push` that throws, backing off exponentially for up to `maxPushRetries`
+attempts and then throwing `MaxRetriesExceededException`. It is off by default
+because a transport that retries by itself, as `RestTransport` does, would
+multiply the waits. The same backoff settings time the engine's own retry of a
+failed push while `pushOnEnqueue` is on.
 
 ```dart
 Future<BatchPushResult> _pushBatch(List<Op> ops) async {
@@ -154,7 +176,7 @@ Future<BatchPushResult> _pushBatch(List<Op> ops) async {
 }
 ```
 
-Backoff parameters (from `SyncConfig`):
+Backoff parameters (from `SyncConfig`, with `retryTransportErrorsInEngine: true`):
 - `backoffMin`: 1 second
 - `backoffMax`: 2 minutes
 - `backoffMultiplier`: 2.0
@@ -197,27 +219,26 @@ for (final opResult in result.results) {
 }
 ```
 
-**Step 4: Acknowledge successful operations**
+**Step 4: Settle the batch in one transaction**
 
-```dart
-await _outbox.ack(successOpIds); // DELETE FROM sync_outbox WHERE op_id IN (...)
-```
+The successful operations are acknowledged. The rows the server returned are
+written into the local rows that have nothing else queued; a row with
+operations still queued keeps this device's version, and those operations are
+re-based onto the server's version and carry its row. Failures are recorded,
+counted against the retry budget unless they are environmental. The events are
+emitted after the commit.
 
-**Step 5: Resolve conflicts**
+**Step 5: Resolve conflicts one by one**
 
-```dart
-for (final entry in conflictOps.entries) {
-  final result = await _conflictService.resolve(entry.key, entry.value);
-  if (result.resolved) {
-    counters.conflictsResolved++;
-    successOpIds.add(entry.key.opId);
-  } else if (_config.skipConflictingOps) {
-    successOpIds.add(entry.key.opId); // Remove even unresolved conflict
-  }
-}
-```
+Each conflict is written down with its operation first (in
+`sync_outbox_meta.last_error`, so that it survives a restart), then resolved,
+and acknowledged as soon as it is resolved. A resolver that throws is an
+`OperationFailedEvent`, counted like any other failure.
 
-If `skipConflictingOps = true`, unresolved conflicts are removed from the outbox. If `false` — they remain for the next sync.
+With `skipConflictingOps = true`, an unresolved conflict's operation is removed
+and its row becomes the server's version, unless newer operations of the row
+are queued. With `false` it stays for the next sync, and
+`engine.getUnresolvedConflicts()` lists it across restarts.
 
 ---
 
@@ -250,41 +271,45 @@ while (true) {
     includeDeleted: true,      // Include soft-deleted records
   );
 
-  if (page.items.isEmpty) break;
+  if (page.items.isEmpty) {
+    // Followed when it names a next page (up to 32 empty pages in a row,
+    // never the same token twice); otherwise the pull ends here
+  }
   // ... processing ...
 }
 ```
 
+An empty page ends the pull only when it names no next page. A server that
+filters after paginating returns empty pages with a token, and the token is
+followed.
+
 **Step 3: Write data to local DB**
 
-```dart
-await _db.batch((batch) {
-  for (final json in page.items) {
-    final entity = tableConfig.fromJson(json);
-    batch.insert(
-      tableConfig.table,
-      tableConfig.getInsertable(entity),
-      mode: InsertMode.insertOrReplace, // Upsert semantics
-    );
-  }
-});
-```
+Each page is one transaction: its rows are upserted
+(`insertAllOnConflictUpdate`) and the cursor moves past them. It is never
+`INSERT OR REPLACE`, whose delete would cascade into child tables declared
+`ON DELETE CASCADE`. Three kinds of rows are not written:
 
-All records (including soft-deleted) are inserted via `insertOrReplace`. This means deleted records are also stored in the local DB with the `deletedAt` field populated.
+- a row with operations queued here keeps this device's version
+  (`CacheUpdateEvent.waiting`);
+- a tombstone of a row this device does not have is left out
+  (`CacheUpdateEvent.unknownDeletes`);
+- a row `fromJson` cannot read, or the database refuses, is skipped and
+  reported as a `SyncErrorEvent` (`skipInvalidPulledRows`).
+
+Tombstones of rows the device has are stored, with `deletedAt` populated.
 
 **Step 4: Update cursor**
 
-```dart
-final last = page.items.last;
-final ts = last['updatedAt'] ?? last['updated_at'];
-final id = (last['id'] ?? last['ID'] ?? last['uuid']).toString();
+The cursor goes to the last row of the page that names both `updated_at` and
+`id`, in the page's transaction (`parseServerTimestamp` reads a time without a
+zone as UTC):
 
-since = ts is DateTime ? ts : DateTime.parse(ts.toString()).toUtc();
-afterId = id;
-await _cursorService.set(kind, Cursor(ts: since, lastId: afterId));
+```dart
+await _cursorService.set(kind, Cursor(ts: nextSince, lastId: nextAfterId));
 ```
 
-The cursor is updated **after each page**, which provides fault tolerance: on a connection drop, the next sync will continue from the last successful page.
+The cursor is updated **with each page**, which provides fault tolerance: on a connection drop, the next sync will continue from the last successful page.
 
 **Step 5: Determine end of data**
 
@@ -297,7 +322,8 @@ if (token == null && page.items.length < _config.pageSize) {
 
 Pagination ends when:
 - The server did not return a `nextPageToken` **AND** the item count is less than `pageSize`
-- Or the server returned an empty page
+- Or a full page neither moved the cursor nor named a next page
+- Or the server returned an empty page without a next page
 
 ---
 
@@ -318,6 +344,14 @@ The strategy is determined in priority order:
 1. `TableConflictConfig.strategy` — for a specific table
 2. `SyncConfig.conflictStrategy` — global (default `autoPreserve`)
 
+No strategy is asked when there is nothing to decide. An upsert of a row the
+server has not deleted, every changed field of which already holds the same
+value there, is settled as `AcceptServer` with nothing sent
+(`ConflictResolvedEvent.alreadyOnServer`); the version, `created_at`, the id and
+`SyncConfig.stampFields` never count as differences. A delete of a row deleted
+there too is settled the same way. A delete under `merge` or `autoPreserve`
+keeps the server's row.
+
 ```dart
 Future<ConflictResolution> _determineResolution(...) async {
   switch (strategy) {
@@ -328,9 +362,12 @@ Future<ConflictResolution> _determineResolution(...) async {
       return const AcceptClient();
 
     case ConflictStrategy.lastWriteWins:
-      if (conflict.localTimestamp.isAfter(conflict.serverTimestamp)) {
-        return const AcceptClient();
-      }
+      // TableConflictConfig.timestampField of both records when both carry
+      // it, otherwise when the operation was queued against the server's
+      // version
+      final (local, server) =
+          _lastWriteTimes(conflict, tableConfig?.timestampField);
+      if (local.isAfter(server)) return const AcceptClient();
       return const AcceptServer();
 
     case ConflictStrategy.merge:
@@ -363,9 +400,9 @@ After determining the strategy, `_applyResolution()` performs the specific actio
 
 | Resolution | Action |
 |-----------|----------|
-| `AcceptServer` | Write server data to local DB via `insertOnConflictUpdate` |
-| `AcceptClient` | Resend the operation via `TransportAdapter.forcePush()` with retry |
-| `AcceptMerged` | Create a new `UpsertOp` with merged data, `forcePush()`, update local DB |
+| `AcceptServer` | Write the server's row into the local row via `insertOnConflictUpdate` — unless newer operations of the row are queued: the row keeps this device's version and they carry the server's row |
+| `AcceptClient` | Resend the operation via `TransportAdapter.forcePush()` with retry; the row the server returns is written the same way |
+| `AcceptMerged` | Force-push the merged data under the operation's `opId`, then write the row the server returns (the merged data without one) the same way |
 | `DeferResolution` | Defer resolution; operation remains in outbox |
 | `DiscardOperation` | Remove operation from outbox and write the server's version into the local row (data loss by user decision) |
 
@@ -399,9 +436,10 @@ The `autoPreserve` strategy (default) uses `ConflictUtils.preservingMerge()`:
 1. System fields (`id`, `updatedAt`, `createdAt`, `deletedAt`) are taken from the server
 2. If `changedFields` is specified — only changed fields are taken from local data
 3. Local value != null, server value == null -> local value is used
-4. Lists are merged (union by `id` for objects, by value for primitives)
-5. Nested Maps are merged recursively
-6. Primitives: local data takes priority (user made the change)
+4. Local value == null, server value != null -> the server value is kept, unless the field is in `changedFields`: then the null is a deliberate clear and wins
+5. Lists are merged: the server's items, then the local items the server does not have (an object by its `id`, anything else by value)
+6. Nested Maps are merged recursively
+7. Primitives: local data takes priority (user made the change)
 
 ---
 
@@ -443,10 +481,12 @@ Cursors are stored in the `sync_cursors` table:
 | Column | Description |
 |---------|----------|
 | `kind` | Entity type (primary key) |
-| `ts` | Timestamp in milliseconds UTC |
+| `ts` | Timestamp of the last item, microseconds since the epoch, UTC (rows written before 0.2.2 hold milliseconds and are still read) |
 | `last_id` | Last item ID |
 
-A special cursor `__full_resync__` stores the time of the last full resync.
+Two rows are the engine's own: `__full_resync__` holds the time of the last full
+resync, and `__full_resync_in_progress__` is there while one is under way; the
+next sync that pulls continues it.
 
 ---
 
@@ -494,25 +534,18 @@ Server sets deletedAt
 PullService receives record with deletedAt != null
         │
         ▼
-insertOrReplace into local DB
+upsert into local DB
 (now deletedAt is populated)
 ```
 
 ### During Pull
 
-During pull, all records (including deleted) are written to the local DB:
-
-```dart
-// pull_service.dart
-final deletedAt = json['deletedAt'] ?? json['deleted_at'];
-if (deletedAt != null) {
-  deletes++;  // For statistics
-} else {
-  upserts++;
-}
-// In both cases -- insertOrReplace
-batch.insert(tableConfig.table, ..., mode: InsertMode.insertOrReplace);
-```
+During pull, the records of a page are upserted into the local DB, tombstones
+(`deletedAt != null`) included, with three exceptions: a row with operations
+queued here keeps this device's version, a tombstone of a row this device never
+had is left out (`CacheUpdateEvent.unknownDeletes`), and a row the app cannot
+read is skipped and reported. `CacheUpdateEvent.deletes` counts the tombstones
+written over a row the device had.
 
 The app must filter records with `deletedAt != null` when displaying data to the user.
 
@@ -522,57 +555,41 @@ The app must filter records with `deletedAt != null` when displaying data to the
 
 ### Concurrent Sync
 
-`SyncEngine` uses a shared Future pattern to prevent parallel syncs:
+`SyncEngine` keeps one run under way per kind, with what it does, and one for a
+full resync (`Map<String, _KindRun> _kindRuns`, `Future<SyncRunResult>?
+_fullResyncFuture`):
 
-```dart
-Future<SyncStats>? _syncFuture;
+- a `sync()` for a kind whose run does what it asks (a push while a push runs,
+  a pull while a pull runs) joins that run and gets its result; one that asks
+  for more waits for it and then runs the rest;
+- different kinds run in parallel;
+- a full resync waits for the per-kind runs under way before it pushes;
+- a `sync()` that meets a full resync joins it, and afterwards runs what the
+  resync no longer covers;
+- `fullResync()` calls at the same time share one run.
 
-Future<SyncStats> sync({Set<String>? kinds}) {
-  // If sync is already running -- return the same Future
-  if (_syncFuture != null) {
-    return _syncFuture!;
-  }
-
-  _syncFuture = _doSync(kinds: kinds);
-  return _syncFuture!.whenComplete(() => _syncFuture = null);
-}
-```
-
-This means:
-- The first `sync()` call starts the actual synchronization
-- All subsequent `sync()` calls during execution **receive the same Future** and the same result
-- After completion, `_syncFuture` is cleared, and the next call starts a new sync
-
-An analogous safeguard exists for `fullResync()`:
-
-```dart
-Future<SyncStats>? _fullResyncFuture;
-
-Future<SyncStats> fullResync({bool clearData = false}) {
-  if (_fullResyncFuture != null) {
-    return _fullResyncFuture!;
-  }
-  _fullResyncFuture = _doFullResync(...);
-  return _fullResyncFuture!.whenComplete(() => _fullResyncFuture = null);
-}
-```
+See [Race Condition Protection](./sync-engine.md#race-condition-protection).
 
 ### Full Resync
 
-A full resync is periodically performed (default every 7 days):
+A full resync runs when a `sync()` that pulls finds none recorded, finds the
+last one older than `fullResyncInterval` (7 days by default, measured with
+`SyncConfig.clock`), or finds one that was cut off:
 
 ```dart
 final lastFullResync = await _cursorService.getLastFullResync();
-final needsFullResync = lastFullResync == null ||
-    started.difference(lastFullResync) >= _config.fullResyncInterval;
+final now = _config.now();
+final needsFullResync =
+    lastFullResync == null ||
+    now.difference(lastFullResync) >= _config.fullResyncInterval ||
+    await _cursorService.isFullResyncInProgress();
 ```
 
-Full resync performs:
-1. Push all local changes (like a regular sync)
-2. Reset all cursors (`resetAll`)
-3. Optionally: clear local data (`clearData = true`)
-4. Pull all data from the server (from zero cursors)
-5. Save the full resync timestamp
+It waits for the per-kind runs under way, then:
+1. pushes the queued operations of the engine's kinds;
+2. in one transaction, resets the engine's cursors, deletes the synced rows when `clearData` is true (keeping rows with operations queued) and sets `__full_resync_in_progress__` — skipped when it continues a resync that was cut off;
+3. pulls every kind from its cursor, each page with its cursor in one transaction;
+4. in one transaction, saves the time of the resync and removes the mark.
 
 ---
 
@@ -679,7 +696,7 @@ Full resync performs:
 │  )                                   │
 │           │                          │
 │           ▼                          │
-│  db.batch(insertOrReplace)           │
+│  one transaction: upsert the page    │
 │           │                          │
 │           ▼                          │
 │  CursorService.set(kind, newCursor)  │
@@ -720,6 +737,11 @@ Full resync performs:
   emit ConflictDetectedEvent
        │
        ▼
+  nothing to decide? (the server has
+  the change already) ──► AcceptServer,
+  nothing sent, alreadyOnServer
+       │ no
+       ▼
   _determineResolution()
        │
   ┌────┴────────────────────────────────┐
@@ -743,10 +765,10 @@ Accept  Accept        Accept         Defer/
 Server  Client        Merged         Discard
   │      │              │              │
   ▼      ▼              ▼              ▼
-apply  forcePush    forcePush       keep/
-server  (retry)     merged          remove
-data     │         (retry)          from outbox
-(local   │            │
+apply  forcePush    forcePush       Defer: keep;
+server  (retry)     merged          Discard: remove
+data     │         (retry)          from outbox, apply
+(local   │            │             server data
  DB)     │            ▼
   │      │         update
   │      │         local DB
@@ -774,50 +796,31 @@ SyncEngine
   │    )
   │
   ├─── PushService(
-  │        outbox: OutboxService,
+  │        db, outbox: OutboxService,
   │        transport, conflictService,
+  │        tables, config, events
+  │    )
+  │
+  ├─── PullService(
+  │        db, transport, tables,
+  │        cursorService: CursorService,
   │        config, events
   │    )
   │
-  └─── PullService(
-           db, transport, tables,
-           cursorService: CursorService,
-           config, events
+  └─── StuckOperationsService(
+           db, outbox: OutboxService,
+           transport, tables, config, events
        )
 ```
 
 ### Initialization Order
 
-The order of service creation in `_initServices()` is critical due to dependencies:
-
-```dart
-void _initServices() {
-  // 1. Base services (depend only on DB)
-  _outboxService = OutboxService(_syncDb);
-  _cursorService = CursorService(_syncDb);
-
-  // 2. ConflictService (depends on DB, transport, tables)
-  _conflictService = ConflictService<DB>(
-    db: _db, transport: _transport, tables: _tables,
-    config: _config, tableConflictConfigs: _tableConflictConfigs,
-    events: _events,
-  );
-
-  // 3. PushService (depends on OutboxService and ConflictService)
-  _pushService = PushService(
-    outbox: _outboxService, transport: _transport,
-    conflictService: _conflictService,
-    config: _config, events: _events,
-  );
-
-  // 4. PullService (depends on CursorService)
-  _pullService = PullService<DB>(
-    db: _db, transport: _transport, tables: _tables,
-    cursorService: _cursorService,
-    config: _config, events: _events,
-  );
-}
-```
+The services are `late final` fields of `SyncEngine`, created on first use, so
+their order follows from what each one needs: `OutboxService` and
+`CursorService` need only the database, `ConflictService` the database, the
+transport and the tables, `PushService` the outbox and the conflict service,
+`PullService` the cursor service. The constructor itself only checks the
+database and starts listening to the outbox for the push after a write.
 
 ### Shared Dependencies
 
@@ -837,7 +840,7 @@ await engine.sync();
 engine.startAuto(interval: Duration(minutes: 5));
 
 // Resource cleanup
-engine.dispose(); // stopAuto() + _events.close()
+engine.dispose();
 ```
 
-`dispose()` stops auto-sync and closes the StreamController. Always call `dispose()` when done with the engine.
+`dispose()` stops auto-sync, cancels the pushes waiting for their debounce and the scheduled retries, removes the engine's listener from the database's outbox, and closes the event stream. A sync under way finishes quietly. Always call `dispose()` when done with the engine; afterwards `sync()`, `startAuto()` and the like throw a `StateError`.

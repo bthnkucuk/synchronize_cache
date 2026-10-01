@@ -28,7 +28,7 @@ start(userId:)  ──►  triggers reconciled ──► index tables prepared
         │                                    backfill: what this user
         │                                    has never had indexed
         ▼
-   wake-ups: a write (debounced), a backoff timer, indexNow()
+   wake-ups: a write drift reports (debounced), a backoff timer, indexNow()
         │
         ▼
      drain  ──►  pass 1 (text) ──► pass 2 (content) ──► swap a finished rebuild
@@ -42,9 +42,11 @@ dispose()   // every call afterwards throws
 in order, the same user twice is one start, two that arrive together start only
 the later one, and a `start` that fails becomes an `IndexingErrorEvent`.
 
-`stop()`, a `start()` for another user and `dispose()` end the pass that is
-running for the user they leave: it writes what its batch has, and no document
-of that user is written after they return. Its `content` callbacks are not
+`stop()` and a `start()` for another user end the pass that is running for
+the user they leave: it writes what its batch has, and no document of that user
+is written after they return. `dispose()` ends it the same way but returns at
+once, so that batch may still be written afterwards: await `stop()` first when
+nothing may be written any more — a database about to be closed. Its `content` callbacks are not
 waited for — a callback may never answer, and a sign-out must not wait for a
 server: what they return later is not written, and their documents stay queued
 for that user's next start.
@@ -52,6 +54,18 @@ for that user's next start.
 An app without accounts calls `start()`: the user id defaults to `''`, the
 scope of every row without an owner — the rows of a table without a user
 column, and those whose user column is null or empty.
+
+`start()` returns once the triggers are in place and the backfill is queued,
+not when the index is complete. `indexNow()` runs a pass at once —
+`indexDebounce` ignored — and returns its `IndexStats`: what a test or a "the
+sync has finished" hook awaits. It needs a signed-in user and throws a
+`StateError` while indexing is paused. `pause()` and `resume()` are
+`withoutIndexing` by hand: they nest, writes keep being queued, a pass that is
+running ends at its next batch, and the last `resume()` wakes a pass
+(`isPaused` says which). A pass starts when drift reports a write to a
+registered table; a row written where drift does not see it — a
+`customStatement`, a connection of its own — waits in the queue for the next
+pass: the next write drift reports, or `indexNow()`.
 
 ---
 
@@ -195,7 +209,7 @@ await search.dropStuckDocuments();                   // give up; the index is le
 ```
 
 A pass reports at most `maxFailureEventsPerDrain` failures one by one and then
-one `IndexingFailuresSuppressed(count)`; `IndexStats.failed` counts them all.
+one `IndexingFailuresSuppressed(suppressed)`; `IndexStats.failed` counts them all.
 
 ---
 
@@ -271,7 +285,9 @@ damage made for real by deleting a shadow table's rows is easy to aim at the
 wrong table.
 
 **Wiping a database that holds the index.** The documents live in FTS5 tables
-(`global_search__<kind>__<user>__g<n>`) and FTS5 keeps each one's index in
+(`global_search__<kind>__<owner>__g<n>`, where `<owner>` is `shared` for the
+documents of tables without a user column and `u` followed by the hex of the
+user id's UTF-8 bytes otherwise) and FTS5 keeps each one's index in
 shadow tables beside it (`…_data`, `…_idx`, `…_content`, `…_docsize`,
 `…_config`). What a wipe may do:
 
@@ -319,7 +335,15 @@ for (final group in results.groups) {
 ```
 
 - **Groups** come in registration order, each with the number of matches of
-  that kind; `limit`/`offset` page one kind at a time.
+  that kind; `limit`/`offset` page one kind at a time. A kind with nothing on
+  the page — no match, or a page past its last hit — has no group and no entry
+  in `totalsByKind`.
+- **`results.hits`** is every hit in one list — kind by kind for `relevance`,
+  newest first across kinds for `recency` — and `totalsByKind` and `total`
+  count the matches. They are worked out once, on first read, and cannot be
+  changed: copy `hits` (`[...results.hits]`) to order it your own way.
+  `group.hasMore` says whether a kind has more than its page;
+  `query.nextPage()` asks for the next page of every kind.
 - **Scopes** narrow a search to the rows whose `SearchText.scope` is one of
   `scopes`; `scope` is the one-value form, and given both a row may be in any
   of them (`SearchQuery.scopeFilter`). `null` or an empty set narrows
@@ -337,7 +361,8 @@ for (final group in results.groups) {
   documents in four scopes, where reading every lookup row took 23 ms.
   `watchScopesOf(kind)` is the same list as a stream, the one a row of chips
   is built from: read again when `search_lookup` or `search_index` changes,
-  throttled like `watch`, and never the same list twice in a row — a batch
+  throttled by `watchThrottle` — without the slower rhythm `watch` keeps
+  during a pass — and never the same list twice in a row — a batch
   of another kind says nothing. `scopesOf` needs a started engine,
   `watchScopesOf` follows the signed-in user (below), and an
   `ArgumentError` names the registered kinds when the kind is not one.
@@ -380,7 +405,9 @@ for (final group in results.groups) {
   generation is live and reads it inside one transaction, and the swap is a
   transaction too, so a search runs entirely before it or entirely after it —
   never against the table it has just dropped.
-- **`results(Stream<String>)`** is the search field: debounce, latest wins,
+- **`results(Stream<String>)`** is the search field — it takes `kinds`,
+  `scope`, `scopes`, `sort` and `limit` like `SearchQuery`, and waits
+  `debounce` (250 ms) after the last keystroke: debounce, latest wins,
   blank input answered at once — and so is a query below `minQueryLength`,
   since waiting out a debounce for an answer that needs no database would
   only make the field feel slow. The list of the last thing typed stays live —
@@ -449,7 +476,7 @@ final results = await search.search(
 `engine.events` is a broadcast stream of a sealed `SearchEvent`:
 `IndexingStarted(queued)`, `IndexingProgress(done, total)` (once per batch),
 `IndexingCompleted(stats, took)`, `IndexingErrorEvent(error, stackTrace,
-kind)`, `DocumentFailedEvent(…)`, `IndexingFailuresSuppressed(count)` and
+kind)`, `DocumentFailedEvent(…)`, `IndexingFailuresSuppressed(suppressed)` and
 `RebuildStarted(kinds, reason, at)`. A pass with nothing to do says nothing.
 An `IndexingErrorEvent` with a `kind` is a search that found that kind's index
 damaged (see Querying); without one, a pass that failed.
@@ -466,7 +493,8 @@ and `at`.
 
 `watchIndexState()` gives `IndexState(documents, queued, stuck, contentPending,
 isIndexing, isPaused)` for a status line, and follows the signed-in user. It is
-throttled like `watch`: while a pass writes, the numbers are read at most once
+throttled by `watchThrottle`, without the slower rhythm `watch` keeps during a
+pass: while a pass writes, the numbers are read at most once
 per `watchThrottle` (one pass over the queue each time) and always once more
 after the last write; a pass starting or ending, and a pause, show at once.
 
@@ -494,7 +522,7 @@ after the last write; a pass starting or ending, and a pause, show at once.
 | `snippetTokens` | 32 | How much of the content a snippet shows around its first match, in trigram tokens — about as many characters, plus two |
 | `minQueryLength` | 3 | The shortest word worth searching for; below it a query is not run (`tooShort`). Lower it for CJK, which turns the `LIKE` fallback on |
 | `weights` | `(10, 4, 1)` | What a match is worth in title, description, content |
-| `watchThrottle` | 300 ms | How often a `watch` or `watchIndexState()` may re-run while the index is written |
+| `watchThrottle` | 300 ms | How often a `watch`, `watchIndexState()` or `watchScopesOf()` may re-run while the index is written |
 | `watchThrottleWhileIndexing` | 2 s | How often a `watch` may re-run while a pass is writing; once more when the pass is over |
 | `maxSegments` | 32 | Pieces a table may be in before the engine merges it after a pass — a table in many pieces answers slowly |
 | `maxFailureEventsPerDrain` | 100 | Failures reported one by one before a summary |

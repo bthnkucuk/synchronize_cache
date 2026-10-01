@@ -18,7 +18,7 @@ dart run build_runner clean
 dart run build_runner build --delete-conflicting-outputs
 ```
 
-Check dependencies (`drift: ^2.26.1`, `drift_dev: ^2.26.1`, `build_runner: ^2.4.15`) and the DB class:
+Check dependencies (`drift: ^2.35.0`, `drift_dev: ^2.35.0`, `build_runner: ^2.16.1`, Dart SDK `^3.13.0`) and the DB class:
 
 ```dart
 // @DriftDatabase + part '*.g.dart':
@@ -32,9 +32,9 @@ class AppDatabase extends $AppDatabase with SyncDatabaseMixin { ... }
 
 ---
 
-## 2. "SyncOutbox table not found" / "SyncCursors table not found"
+## 2. "SyncOutbox table not found" / "SyncOutboxMeta table not found" / "SyncCursors table not found"
 
-**Cause:** `sync_tables.drift` is not included.
+**Cause:** `sync_tables.drift` is not included — or, for a database that existed before you added sync, a migration did not create the tables (see §9).
 
 **Solution:** Add `include` to `@DriftDatabase`:
 
@@ -52,7 +52,7 @@ Rebuild: `dart run build_runner build --delete-conflicting-outputs`
 
 ## 3. Sync works but data does not appear in UI
 
-**Cause 1:** `deletedAt` is not filtered. The `SyncColumns` mixin adds `updatedAt`, `deletedAt`, `deletedAtLocal`. During pull, records with `deletedAt != null` are inserted into the DB but marked as deleted.
+**Cause 1:** `deletedAt` is not filtered. The `SyncColumns` mixin adds `updatedAt`, `deletedAt`, `deletedAtLocal`. During pull, a tombstone (`deletedAt != null`) is written over the local row, which stays in the table marked as deleted. A tombstone of a row this device never had is not stored (`CacheUpdateEvent.unknownDeletes`).
 
 ```dart
 // Wrong:
@@ -63,21 +63,21 @@ select(todos).get();
 
 **Cause 2:** Incorrect `fromJson`. It must parse all fields, including `updatedAt` and `deletedAt`.
 
-**Cause 3:** The server returns data without `updatedAt` (or `updated_at`) and `id`. `PullService` will throw a `ParseException` if these fields are missing.
+**Cause 3:** The server returns rows without `updatedAt` (or `updated_at`) or `id`. A row `fromJson` cannot read is skipped and reported as a `SyncErrorEvent` carrying a `ParseException` with its id. The cursor moves to the last row of the page that names both, and stays where it was when none does. With `SyncConfig(skipInvalidPulledRows: false)` the pull fails with a `ParseException` instead, which is useful while developing.
 
 ---
 
 ## 4. Conflicts Occur Constantly
 
-**Cause 1:** Incorrect `baseUpdatedAt`. This is the record's timestamp at the last known state. The server compares it with the current `updatedAt` and returns 409 on mismatch.
+**Cause 1:** Incorrect `baseUpdatedAt`. It is the server version the edit was made on: the `updatedAt` of the row as the server last returned it, read before the edit. The server compares it with its current `updatedAt` and answers `409` on a mismatch. An app that stamps `updatedAt` on every edit and passes the edited row's value sends a version the server never had, so every edit conflicts.
 
 ```dart
 final op = UpsertOp.create(
   kind: 'todos',
-  id: todo.id,
+  id: before.id,
   localTimestamp: DateTime.now().toUtc(),
-  payloadJson: todo.toJson(),
-  baseUpdatedAt: todo.updatedAt, // current updatedAt from local DB
+  payloadJson: edited.toJson(),
+  baseUpdatedAt: before.updatedAt, // the version the edit was made on
 );
 ```
 
@@ -85,16 +85,29 @@ final op = UpsertOp.create(
 
 **Cause 3:** Timezone mismatch. All timestamps must be in UTC.
 
+**Cause 4:** Two devices made the same edit. Such a conflict settles itself without asking, because the server already has every field the operation changed, and is reported as `ConflictResolvedEvent(alreadyOnServer: true)`. If it still asks although nothing differs, the difference is a field the app writes on every edit, such as a device id: name it in `SyncConfig(stampFields: {'device_id'})`. The version, `created_at` and the id never count.
+
 ---
 
-## 5. MaxRetriesExceededException
+## 5. "Request failed after N attempts" / MaxRetriesExceededException
 
-**Dual retry architecture:**
+The engine sends a batch once; the transport repeats requests. `RestTransport`
+repeats a request answered `429` or `5xx`, or one that did not get through, up
+to `maxRetries` (5) more times. It waits `backoffMin` (1 s), then twice as long
+each time up to `backoffMax` (2 min), or as long as the server's `Retry-After`
+asks. A server that asks for longer than `backoffMax` is not asked again within
+the call: the request fails at once and carries the wait
+(`TransportException.retryAfter`). A request that never got through ends with
+`NetworkException: Request failed after 6 attempts`; one the server kept
+refusing ends with the `TransportException` of its last answer. Neither counts
+against the operation's retry budget. The operation stays queued for the next
+sync, and with `SyncConfig(pushOnEnqueue: true)` the engine schedules that sync
+itself (`SyncTrigger.retry`, never before the server's `Retry-After`).
 
-1. **RestTransport._withRetry()** — retries HTTP requests on 429, 5xx, and network errors. `maxRetries` (5), `backoffMin` (1 sec), `backoffMax` (2 min).
-2. **PushService._pushBatch()** — retries the batch on transport exceptions. `maxPushRetries` (5) from `SyncConfig`.
-
-In the worst case, a single operation is retried up to `maxRetries * maxPushRetries` times.
+`MaxRetriesExceededException` comes only from
+`SyncConfig(retryTransportErrorsInEngine: true)`: the engine then repeats a
+`transport.push` that throws, up to `maxPushRetries` times. Leave it off with a
+transport that retries by itself, such as `RestTransport`.
 
 **Solution:**
 
@@ -108,7 +121,6 @@ final transport = RestTransport(
 
 final engine = SyncEngine(
   db: database, transport: transport, tables: [...],
-  config: SyncConfig(maxPushRetries: 10),
 );
 ```
 
@@ -118,7 +130,7 @@ Check the server: `await transport.health()` (GET `/health` -> 2xx).
 
 ## 6. Data Gets Duplicated
 
-**Cause 1:** No primary key defined. `PullService` uses `InsertMode.insertOrReplace` — without a PK, each pull creates a new record.
+**Cause 1:** No primary key defined. The engine writes the rows it gets from the server (pulled, written back after a push, chosen in a conflict) with an upsert on the primary key (`insertOnConflictUpdate`). Without a key drift cannot build that upsert ("Table has no primary key, so a conflict target is needed"): every pulled row is skipped and reported as a `SyncErrorEvent`, and a push whose answer carries the row fails. Declare the key.
 
 ```dart
 class Todos extends Table with SyncColumns {
@@ -159,23 +171,36 @@ Being offline, an expired token or a `5xx` never uses up that budget.
 
 ```dart
 SyncConfig(
-  skipConflictingOps: true,  // remove unresolved from outbox
+  skipConflictingOps: true,  // give the edit up: the row becomes the server's
   // or
   conflictStrategy: ConflictStrategy.serverWins,
 )
 ```
 
-**Manual cleanup:**
+A conflict that waits for a decision (the `manual` strategy without an answer,
+or `DeferResolution`) keeps its operation queued, also across restarts.
+`engine.getUnresolvedConflicts()` lists those conflicts with the server's row,
+`OutboxEntry.hasUnresolvedConflict` marks their rows, and
+`engine.resumeConflicts()` pushes their kinds so each is asked about again.
+`skipConflictingOps: true` gives the edit up instead: the operation is removed
+and the row becomes the server's.
+
+**Giving up on operations:** an operation the server keeps refusing is stuck
+after `maxOutboxTryCount` attempts; `engine.dropStuckOperations()` removes it
+and puts its row back the way the server has it. `db.purgeOutboxOlderThan(threshold, kinds: {...})`
+is not cleanup: everything in the outbox is a change the server has not got
+yet, so it throws those changes away and leaves the local rows looking synced.
+Use it only to give up on purpose, for one kind when you can.
 
 ```dart
-await db.purgeOutboxOlderThan(DateTime.now().subtract(Duration(days: 7)));
+await engine.dropStuckOperations();
 ```
 
 ---
 
 ## 8. fullResync() Is Slow
 
-`fullResync()` does not accept a `kinds` parameter — all tables are synced. Sequence: push outbox -> reset cursors -> optionally clear tables -> pull all data from scratch.
+`fullResync()` does not accept a `kinds` parameter; it resyncs every kind of the engine. Sequence: push the engine's queued operations -> reset its cursors (and, with `clearData`, delete the synced rows, keeping those with operations queued) -> pull everything from the start. A resync that is cut off (the connection drops, the app closes) is continued from the cursors it reached by the next sync that pulls, instead of starting over. Only `fullResync(clearData: true)` always starts over.
 
 **Tuning pageSize:**
 
@@ -188,7 +213,7 @@ SyncConfig(pageSize: 1000)  // default is 500; reduce for low-end devices
 - Cursor-based pagination via `nextPageToken`
 - gzip response compression
 
-**Run frequency:** Default `fullResyncInterval: Duration(days: 7)`. When calling `sync()`, full resync is triggered automatically if the interval has elapsed.
+**Run frequency:** Default `fullResyncInterval: Duration(days: 7)`. The first `sync()` that pulls after the interval runs it; a push-only sync (`pullKinds: const {}`, the push after a write) never does.
 
 ```dart
 SyncConfig(fullResyncInterval: Duration(days: 30))
@@ -198,7 +223,7 @@ SyncConfig(fullResyncInterval: Duration(days: 30))
 
 ## 9. Schema Migration with Sync Tables
 
-Tables `sync_outbox` and `sync_cursors` are created by Drift via `include` during `onCreate`. On subsequent migrations they already exist.
+The `include` brings three tables (`sync_outbox`, `sync_outbox_meta` and `sync_cursors`) and the outbox indexes. `m.createAll()` in `onCreate` creates them for a new database. A database that existed before you added sync needs a migration that creates all three and calls `ensureSyncIndexes()`: see [Migration Structure](./migration.md#5-migration-structure-and-schemaversion).
 
 ```dart
 @override
@@ -210,7 +235,7 @@ MigrationStrategy get migration => MigrationStrategy(
   onUpgrade: (m, from, to) async {
     if (from < 2) {
       await m.createTable(projects);
-      // sync_outbox and sync_cursors already exist since version 1
+      // the sync tables already exist since version 1
     }
   },
 );
@@ -235,7 +260,7 @@ final todoEngine = SyncEngine(db: todoDb, transport: todoTransport, tables: [tod
 final chatEngine = SyncEngine(db: chatDb, transport: chatTransport, tables: [msgTable]);
 ```
 
-For a single DB with different servers — use one SyncEngine with a custom `TransportAdapter` that routes requests by `kind`, or one engine per group of kinds, each with its transport: an engine sends only the kinds of its tables, and each pushes after its own writes. The full-resync bookkeeping is the database's, so let one of them pull — see [Several Engines on One Database](./sync-engine.md#several-engines-on-one-database).
+For a single DB with different servers — use one SyncEngine with a custom `TransportAdapter` that routes requests by `kind`, or one engine per group of kinds, each with its transport: an engine sends only the kinds of its tables, and each pushes after its own writes. The full-resync bookkeeping is the database's, and an engine pulls only its own kinds: give an engine whose kinds are only ever sent push-only work and leave the resyncs to the other — see [Several Engines on One Database](./sync-engine.md#several-engines-on-one-database).
 
 ---
 
@@ -320,11 +345,28 @@ What to do: **let one engine sync a database.**
 SyncConfig(pageSize: 50)  // for memory-constrained devices
 ```
 
-**Many tables:** `pullKinds()` processes sequentially, but cumulative consumption grows. Use `sync(kinds: {'todos'})` for selective sync.
+**Many tables:** `sync()` runs one run per kind, and the runs go in parallel, so a page of every kind can be in memory at once (a full resync pulls the kinds one after another). Sync fewer kinds at a time with `sync(pullKinds: {'todos'})`.
 
 **`dispose()` leak:** `SyncEngine` contains `StreamController.broadcast()`. Always call `engine.dispose()`.
 
-**Large outbox:** Monitor size, clean up via `purgeOutboxOlderThan()`.
+**Large outbox:** watch `engine.watchPendingPushCount()` and `engine.getStuckOperations()`. A large outbox is unsent work: let it go out, or give up on stuck operations with `dropStuckOperations()`. `purgeOutboxOlderThan()` throws unsent edits away.
+
+---
+
+## 13. ArgumentError: a kind "this engine has no table for"
+
+An engine acts on its own kinds only, those of its tables (`engine.kinds`).
+`sync()`, `syncRun()`, `resumeConflicts()` and the stuck-operation methods
+throw this when `pushKinds`, `pullKinds` or `kinds` name another kind: a typo,
+or a kind another engine on the same database syncs. Reads such as
+`getOutboxEntries` are not filtered.
+
+## 14. StateError: "This SyncEngine was disposed"
+
+`sync()`, `fullResync()`, `startAuto()`, `setPushOnEnqueue()` and
+`resumeConflicts()` throw it on a disposed engine. Usually a timer or a
+lifecycle handler fired after a sign-out disposed the engine: check
+`engine.isDisposed`, or cancel the handler when you dispose the engine.
 
 ---
 
@@ -353,18 +395,18 @@ engine.events.listen((event) {
 | `NetworkException` | Server unreachable, timeout |
 | `TransportException` | Invalid HTTP response (`statusCode`) |
 | `DatabaseException` | Error writing to local DB |
-| `ConflictException` | Unresolved conflict (`kind`, `entityId`) |
-| `MaxRetriesExceededException` | Retry limit exceeded (`attempts`, `maxRetries`) |
+| `ConflictException` | Not thrown by the engine: an unresolved conflict is a `ConflictUnresolvedEvent`, and its operation stays queued (`engine.getUnresolvedConflicts()`) |
+| `MaxRetriesExceededException` | Only with `SyncConfig(retryTransportErrorsInEngine: true)`: the engine's own retries of a throwing `transport.push` ran out (`attempts`, `maxRetries`) |
 | `ParseException` | JSON parsing error |
 | `SyncOperationException` | General sync error (`phase`) |
 
 ```dart
 try {
   await engine.sync();
-} on MaxRetriesExceededException catch (e) {
-  print('Server unavailable after ${e.attempts} attempts');
 } on NetworkException catch (e) {
   print('Network: ${e.message}');
+} on TransportException catch (e) {
+  print('Server answered ${e.statusCode}');
 } on SyncException catch (e) {
   print('Sync error: $e');
 }

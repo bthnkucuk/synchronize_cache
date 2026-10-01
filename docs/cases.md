@@ -30,9 +30,10 @@ with the arrows, a swipe or ← →. A page tells the record in words and, field
 had, what it is now, **who won and why**.
 
 The engine runs every kind on its own (one `runId` per kind, `SyncRunStarted` / `SyncCompleted`); the
-log groups the runs it starts together with the same `SyncTrigger` into one. What the events do not
-carry — what was sent, the rows a pull stores over — the log reads from the sync's traffic
-(`SyncWire`) and the outbox (`OutboxEntry`).
+log groups the runs it starts together with the same `SyncTrigger` into one. What the events carry
+only with `SyncConfig(eventsCarryRows: true)`, which the demo leaves off — what was sent, what came
+back — and what they never carry — the row a pull stores over — the log reads from the sync's
+traffic (`SyncWire`) and the outbox (`OutboxEntry`).
 
 Every record says **which device wrote it**: `device_id`, which the app stamps on each local write
 and the server keeps from the request's `X-Device-Id` — a tombstone, the device that deleted it. So a
@@ -53,12 +54,13 @@ and sent like a todo — or as the Lab's other device does on the server (`/simu
 `LAB`), so a conflict of each strategy can be made without leaving the page; after the sync, a row the
 sync did something to says what, in the sync log's words ("name: the server's “team” kept; yours
 “office” dropped"), with **See the run**. `?table=readings` opens the page at that table, and
-`?run=all` runs its scenarios (R1–R3, T1–T3).
+`?run=all` runs its scenarios (R1–R5, W9, T1–T3).
 
 ## Conflicts
 
-The demo syncs six kinds with one engine, and each settles a conflict its own way
-(`tableConflictConfigs`): one table per strategy.
+The session's engine syncs nine kinds, and each settles a conflict its own way
+(`tableConflictConfigs`): the six below, one table per strategy; the `labels`, `checklists` and
+`checklist_items` of the other cases merge field by field (`autoPreserve`).
 
 | Kind | Strategy | Why this one |
 |---|---|---|
@@ -79,8 +81,9 @@ to change.
 - **API:** `ConflictStrategy.manual`, `SyncConfig.conflictResolver`, `AcceptServer` /
   `AcceptClient` / `AcceptMerged` / `DeferResolution`.
 - **Table / flow:** `todos`.
-- **Run it:** `/app/lab`, experiment 5 — "Another device edits a todo" — then edit the same todo
-  here and press **Send now**. The dialog asks.
+- **Run it:** switch live updates off (the sync panel) — on, they pull the other device's change
+  within a second, and the edit here meets no conflict. Then `/app/lab`, experiment 5 — "Another
+  device edits a todo" — edit the same todo here and press **Send now**. The dialog asks.
 - **The sync log shows:** one page: the edit sent, the other device's version, your answer, and field
   by field who won — "you changed it here — your choice keeps it"; "not changed here, but your choice
   takes this device's whole version: the Lab's other device's value is overwritten".
@@ -92,8 +95,8 @@ to change.
   every other field from the server — and the result is forced onto the server.
 - **API:** `ConflictUtils.preservingMerge`, `MergeInfo`, `UpsertOp.changedFields`.
 - **Table / flow:** `notes`.
-- **Run it:** `/app/lab`, experiment 5 — "Another device edits a note" (its body) — then change the
-  note's title here and press **Send now**.
+- **Run it:** switch live updates off (the sync panel), then `/app/lab`, experiment 5 — "Another
+  device edits a note" (its body) — change the note's title here and press **Send now**.
 - **The sync log shows:** "title: yours — you changed it here"; "body: server — changed by the Lab's
   other device, not here".
 - **Code:** `example/docs_example/lib/features/sync/data/notes_conflict_policy.dart`.
@@ -117,8 +120,9 @@ to change.
 - **API:** `ConflictStrategy.clientWins`, `TransportAdapter.forcePush`, the force push's own
   `X-Idempotency-Key` (`{opId}:force:{fingerprint}`).
 - **Table / flow:** `preferences` (`theme`, `compact`, `notifications`), one row per device.
-- **Run it:** `/app/lab/cases`, clientWins: **Another device changes them** (dark theme,
-  notifications off), **Edit here** (`/app/lab/cases/preferences`: compact lists on), **Send now**.
+- **Run it:** `/app/lab/cases`, clientWins: **Edit here** (`/app/lab/cases/preferences`: compact
+  lists on), **Another device changes them** (dark theme, notifications off), **Send now**. The other
+  way round, live updates pull the other device's change before the edit, and nothing conflicts.
 - **The sync log shows:** every field "yours"; "The Lab's other device's change to theme and
   notifications is overwritten — the price of this strategy"; the forced push and its key.
 - **Code:** `example/docs_example/lib/features/cases/data/case_sync.dart`.
@@ -129,14 +133,18 @@ to change.
   made it (`Conflict.localTimestamp`) against the server's time of its version
   (`Conflict.serverTimestamp`). A device whose clock runs behind loses with a later edit; one whose
   clock runs ahead wins with an earlier one.
-- **API:** `ConflictStrategy.lastWriteWins`; the writer's clock (`SyncWriter(clock:)`), the engine's
-  (`SyncConfig(clock:)`). `TableConflictConfig.timestampField` names a field of the row to compare
+- **API:** `ConflictStrategy.lastWriteWins`; the edit's time is the one it is queued with — the demo
+  stamps it with a clock of its own, as far off as the card sets it (`localTimestamp:`; a writer can
+  take a clock, `SyncWriter(clock:)`). The engine's clock (`SyncConfig(clock:)`) plays no part in the
+  verdict. `TableConflictConfig.timestampField` names a field of the row to compare
   instead — `Conflict.localData[timestampField]` against `Conflict.serverData[timestampField]`,
   each read like a server timestamp; `null` (the default) keeps the clocks above.
 - **Table / flow:** `progress` (`title`, `page`, `pages`).
 - **Run it:** `/app/lab/cases`, lastWriteWins: set **This device's clock** — 2 h behind, on time,
-  2 h ahead — then **Read 10 pages here**, **Another device turns 25 pages**, **Send now**. Try it
-  with the clock behind: your edit came later, and still loses.
+  2 h ahead — then **Read 10 pages here**, **Another device turns 25 pages**, **Send now**. The edit
+  here is the earlier one: behind or on time it loses, 2 h ahead it wins. To see a later edit lose,
+  switch live updates off (the sync panel), press **Another device turns 25 pages** first, then
+  **Read 10 pages here** with the clock 2 h behind, and **Send now**.
 - **The sync log shows:** both times side by side and the verdict — "The server's is later, so its
   version wins, whole, and this edit is dropped", or "This device's is later … forced onto the
   server".
@@ -187,8 +195,9 @@ to change.
 - **API:** `DeferResolution`, `SyncEngine.getUnresolvedConflicts` / `resumeConflicts`,
   `OutboxEntry.hasUnresolvedConflict`.
 - **Table / flow:** `todos`.
-- **Run it:** start C1, and sign out while the dialog asks: the conflict is deferred, and the next
-  **Send now** asks again.
+- **Run it:** start C1, and sign out while the dialog asks: the conflict is deferred. Sign in again:
+  the session asks it again at once, in a run named "Unanswered conflicts"
+  (`getUnresolvedConflicts`, `resumeConflicts`).
 - **The sync log shows:** "Conflict — left for later: nobody decided".
 - **Code:** `example/docs_example/lib/features/sync/cubit/conflict_handler.dart`.
 
@@ -197,7 +206,8 @@ to change.
 ### W1 a write and its operation in one transaction
 
 - **Feature:** a local write and the operation that sends it are stored together, or neither is.
-- **API:** `SyncWriter.forTable` → `insertAndEnqueue`, `replaceAndEnqueue`, `writeAndEnqueueDelete`.
+- **API:** `SyncWriter.forTable` → `insertAndEnqueue`, `writeAndEnqueueOp` (an edit, through the
+  demo's `EditWriter`), `writeAndEnqueueDelete`.
 - **Run it:** switch the connection off (`/app/lab`, experiment 1) and add a todo: its chip says
   "Only on this device". Switch it on, press **Send now**.
 - **The sync log shows:** "Created on the server", with the fields it was created with.
@@ -236,7 +246,9 @@ to change.
 ### W5 automatic sync
 
 - **Feature:** a timer runs a sync every interval while the app is open.
-- **API:** `SyncEngine.startAuto`, `SyncTrigger.auto`.
+- **API:** `SyncTrigger.auto`: the demo's automatic sync is a timer of its sync service's
+  (`SyncService.setAutoSync`), whose runs carry that trigger; the engine's own timer,
+  `SyncEngine.startAuto`, is not used (see L4).
 - **Run it:** the sync panel: switch on automatic sync, pick an interval.
 - **The sync log shows:** runs named "Automatic sync".
 - **Code:** `example/docs_example/lib/features/sync/cubit/sync_service.dart`.
@@ -259,8 +271,8 @@ to change.
   `retryStuckOperations` / `dropStuckOperations`.
 - **Run it:** `/app/lab`, experiment 4: poison the first todo, edit it, press **Send now** five
   times; then **Retry** or **Discard** from its chip.
-- **The sync log shows:** "attempt 3 of 5", then "Stuck: out of attempts", and after a retry "It had
-  failed 5 times before".
+- **The sync log shows:** "attempt 3 of 5", then "Stuck: out of attempts"; after **Retry** its count
+  starts again at 1, and its next page says "The last attempt had failed (…)".
 - **Code:** `example/docs_example/lib/features/sync/views/item_sync_sheet_view.dart`.
 
 ### W8 a forced push has a key of its own
@@ -299,7 +311,9 @@ to change.
 - **Table / flow:** `tags`: the other device writes 1,200 at once (`POST /simulate/seed`). The demo
   asks for 50 rows a page (`SyncService.pageSize`; the engine's default is 500): small, so that its
   rows show the pages — 1,200 tags are 24 of them.
-- **Run it:** `/app/lab/cases`, many pages: **Another device adds 1,200 tags**, **Get changes**.
+- **Run it:** `/app/lab/cases`, many pages: **Another device adds 1,200 tags**, **Get changes**. With
+  live updates on, their wake is that pull: a "Live update" run shows the pages, and Get changes
+  brings nothing more.
 - **The sync log shows:** "Pulled page by page — tags: 50 × 24 · 3" (the 3 are the cases' own tags).
 - **Code:** `example/docs_example/lib/features/cases/views/cases_lab_view.dart`.
 
@@ -322,7 +336,8 @@ to change.
 
 - **Feature:** a pull brings deleted rows with their `deleted_at`, so a delete reaches every device.
 - **API:** `includeDeleted`, `deleted_at`.
-- **Run it:** `/app/lab`, experiment 6, then **Get changes**.
+- **Run it:** `/app/lab`, experiment 6, then **Get changes** — a "Live update" run with live updates
+  on.
 - **The sync log shows:** "Deleted by the Lab's other device".
 - **Code:** `example/docs_example/lib/features/todos/data/todo_repository.dart`.
 
@@ -332,7 +347,9 @@ to change.
   stored, the cursor moves on.
 - **API:** `SyncConfig.skipInvalidPulledRows`, `ParseException` on `SyncErrorEvent`.
 - **Run it:** `/app/lab/sync`, scenario K1-13.
-- **The sync log shows:** a "Skipped" page with the reason.
+- **The sync log shows:** nothing — scenario K1-13 runs an engine of its own on a scratch database,
+  and prints "… 2 of 2 good rows arrived, the bad row was reported 3 time(s)". A pull of the
+  session's own that meets such a row gets a "Skipped" page with the reason.
 - **Code:** `example/docs_example/lib/features/lab/data/scenarios/sync_scenarios.dart`.
 
 ### P5 a full resync
@@ -341,20 +358,22 @@ to change.
   of a database, then every seven days — and resumable.
 - **API:** `SyncEngine.fullResync` / `fullResyncRun`, `SyncConfig.fullResyncInterval`,
   `FullResyncStarted(reason)`.
-- **Run it:** the sync panel: **Full resync**. Or sign in as a new user and sync.
-- **The sync log shows:** "Full resync", or "Sync · full resync" when it was due; this device's own
-  rows come back "Already as the server has it".
+- **Run it:** the sync panel: **Full resync**. Or put the engine's clock a week ahead (`/app/lab`,
+  experiment 17) and press **Sync now**: a full resync is due.
+- **The sync log shows:** "Full resync", or "Sync · full resync" when it was due — a new user's first
+  is due at the session's first pull: "Live updates connected · full resync" ("Pull at start · full
+  resync" with live updates off); this device's own rows come back "Already as the server has it".
 - **Code:** `example/docs_example/lib/features/sync/cubit/sync_service.dart`.
 
 ### P6 a pull over a change still queued here
 
-- **Feature:** the pull writes the server's version over the row; the queued change stays and meets
-  it as a conflict at the next push.
-- **API:** the pull's upsert, the outbox.
+- **Feature:** a row with a change queued here keeps this device's version: the pull does not store
+  the server's version over it, and the queued change meets that version as a conflict at the next
+  push.
+- **API:** the pull (`CacheUpdateEvent.waiting`, `SyncDatabaseMixin.queuedEntityIds`), the outbox.
 - **Run it:** edit a todo with the connection off, press "Another device edits a todo", switch on,
   press **Get changes** — not Send now.
-- **The sync log shows:** "This device still had a change of it queued: the pull wrote … over the
-  row here".
+- **The sync log shows:** the pulled row's page: "This device still had a change of it queued: …".
 - **Code:** `example/docs_example/lib/features/sync_log/data/sync_wire.dart`.
 
 ## Relations
@@ -375,7 +394,7 @@ its rows one by one.
 - **Table / flow:** `checklists` (`title`), `checklist_items` (`checklist_id`, `position`, `title`,
   `done`).
 - **Run it:** `/app/tables?table=checklists`: **Add a checklist**, **Send now**, **Rename
-  elsewhere**, **Get changes** — the three items stay. Scenario R1 measures the rowid, and what
+  elsewhere**, **Get changes** (a "Live update" run with live updates on) — the three items stay. Scenario R1 measures the rowid, and what
   `INSERT OR REPLACE` would have done.
 - **The sync log shows:** a Get changes run with the checklist received, "changed by the Lab's other
   device"; nothing of its items.
@@ -399,21 +418,23 @@ its rows one by one.
   tombstone, and a restore writes them back over their tombstones.
 - **API:** tombstones (`deleted_at`, `includeDeleted`); the backend's cascade
   (`tombstoneChecklistItems`).
-- **Run it:** `/app/tables?table=checklists`: **Delete elsewhere**, **Get changes** — the checklist
-  and its items are tombstones; **Restore**, **Send now**; scenario R3.
+- **Run it:** `/app/tables?table=checklists`: **Delete elsewhere**, **Get changes** (a "Live update"
+  run with live updates on) — the checklist and its items are tombstones; **Restore**, **Send now**;
+  scenario R3.
 - **The sync log shows:** a pull with deletions: "Deleted by the Lab's other device", the checklist
   and each item.
 - **Code:** `example/backend/lib/api/features_api.dart`.
 
 ### R4 a first pull after many deletions
 
-- **Feature:** a device that pulls a kind for the first time lists the live rows alone: the
-  tombstones of rows it never had are hidden (and, once package round B lands, not stored at all).
+- **Feature:** a device that pulls a kind for the first time stores the live rows alone: a tombstone
+  of a row it never had deletes nothing here, so it is neither stored nor counted as a deletion
+  (`CacheUpdateEvent.unknownDeletes` counts them).
 - **API:** tombstones (`deleted_at`, `includeDeleted`); the lists' `deleted_at` filter.
 - **Run it:** `/app/tables?table=checklists`, the page's scenarios: R4 — another device writes 100
   checklists and deletes 90; a device of its own pulls them for the first time.
-- **The sync log shows:** "R4 PASS — … received 100 rows: 10 live, 90 tombstone(s) …; a list shows
-  10."
+- **The sync log shows:** "R4 PASS — … received 100 rows: 10 live, 0 tombstone(s) of rows it never
+  had stored; a list shows 10."
 - **Code:** `example/docs_example/lib/features/lab/data/scenarios/table_scenarios.dart`.
 
 ### R5 a tombstone the server purged
@@ -421,9 +442,10 @@ its rows one by one.
 - **Feature:** a delete whose tombstone the server forgot before this device pulled never arrives:
   the row stays here, live, until a full resync that clears the tables.
 - **API:** `SyncService.fullResync(clearData: true)`; the backend's `/simulate/purge_tombstones`.
-- **Run it:** `/app/tables?table=checklists`: **Delete elsewhere**, **The server forgets its
-  tombstones**, **Get changes** — the checklist stays; **Full resync, every table cleared first** —
-  it goes. Scenario R5.
+- **Run it:** switch live updates off (the sync panel) — on, the delete wakes this device and its
+  pull brings the tombstones before the server forgets them. Then `/app/tables?table=checklists`:
+  **Delete elsewhere**, **The server forgets its tombstones**, **Get changes** — the checklist stays;
+  **Full resync, every table cleared first** — it goes. Scenario R5.
 - **The sync log shows:** the Get changes run receives nothing; the full resync's run reads every
   kind again.
 - **Code:** `example/backend/lib/services/simulation_service.dart`.
@@ -459,8 +481,10 @@ whose markers are the database's.
 
 ### T3 Retry-After
 
-- **Feature:** a `429` or a `503` that says how long to wait is sent again after that long — clamped
-  to `backoffMin`…`backoffMax` — not after the transport's own backoff.
+- **Feature:** a `429` or a `5xx` that says how long to wait is sent again after that long — at
+  least `backoffMin` — not after the transport's own backoff. A wait longer than `backoffMax` fails
+  the request at once, carrying it (`TransportException.retryAfter`), and with
+  `SyncConfig.pushOnEnqueue` the engine's retry comes back no sooner.
 - **API:** `RestTransport` (`Retry-After` in seconds or as an HTTP date); `/simulate/throttle`.
 - **Run it:** `/app/tables?table=readings`: **Answer the next send 429**, **Send the readings** —
   their chips say "Retrying at …"; scenario T3.
@@ -483,7 +507,8 @@ whose markers are the database's.
 
 - **Feature:** wakes are collected for a moment (`debounce`, 300 ms), then one pull runs per kind;
   wakes that arrive during it cause exactly one more.
-- **API:** `SocketWakeListener(debounce:)`, `onWake`.
+- **API:** `SocketWakeListener.channel(debounce:)`, `onWakeEvent` — called once per kind and burst,
+  with the `WakeEvent` of its wakes.
 - **Run it:** with live updates on, `/app/lab/cases`, a burst: **Another device makes 5 changes**.
 - **The sync log shows:** one or two "Live update" runs for the five rows — not five.
 - **Code:** `example/docs_example/lib/features/sync/cubit/live_updates.dart`.
@@ -493,7 +518,8 @@ whose markers are the database's.
 - **Feature:** after every (re)connect one pull of every kind catches up on what was missed.
 - **API:** the listener's `catchUp`.
 - **Run it:** switch the connection off and on again (`/app/lab`, experiment 1).
-- **The sync log shows:** a "Live update" run of every kind after the reconnect.
+- **The sync log shows:** a run named "Live updates connected" — "what may have changed while they
+  were not listening is pulled — perhaps nothing" — of every kind.
 - **Code:** `example/docs_example/lib/features/sync/cubit/live_updates.dart`.
 
 ### L4 back on screen, the app catches up
@@ -515,7 +541,7 @@ whose markers are the database's.
   the same for real. Scenario L4 (`/app/lab/sync?run=L4`).
 - **The sync log shows:** a run named "Back on screen" — "The app came back on screen, and caught up
   on what it missed while it was away: it sent what was queued and pulled what changed, of todos,
-  notes, …" — with the tag received, "Changed by the Lab's other device".
+  notes, …" — with the tag received, "New from the Lab's other device".
 - **Code:** `example/docs_example/lib/features/sync/cubit/sync_service.dart` (`_wentOffScreen`,
   `_cameBackOnScreen`, `_catchUp`).
 
@@ -555,10 +581,12 @@ whose markers are the database's.
 ### F2 an expired sign-in
 
 - **Feature:** a `401` is renewed once in the request and never counted against the change.
-- **API:** `RestTransport(refreshToken:)`, the app's `AuthorizedClient`.
+- **API:** `RestTransport(refreshToken:)` — the demo's is `UserCredentials.renewedAuthorization`,
+  which signs in again; `AuthorizedClient` only carries the token for the attachments and the Lab,
+  and passes a `401` on.
 - **Run it:** `/app/lab`, experiment 2.
 - **The sync log shows:** the attempt's HTTP 401, and that it costs nothing.
-- **Code:** `example/docs_example/lib/features/session/data/authorized_client.dart`.
+- **Code:** `example/docs_example/lib/features/session/data/user_credentials.dart`.
 
 ### F3 a server that is down, or slow
 
@@ -629,7 +657,9 @@ signed-in user's is touched, and a run forgets its users. Each prints what it co
 
 - **Feature:** a content callback downloads a note's attachment; failures are retried, and the
   document is never withheld.
-- **API:** `SearchableTable.of(content:)`, `SearchRetryLater`, `SearchConfig.contentTimeout`.
+- **API:** `SearchableTable.of(content:)`, `SearchConfig.isTransient` (the demo's
+  `isTransientAttachmentFailure`: no connection, a timeout, `5xx`, `429`, `408`, `404` and `401` cost
+  no attempt), `SearchConfig.contentTimeout`.
 - **Run it:** `/app/lab/search`: the attachments card; scenario S3.
 - **Code:** `example/docs_example/lib/features/search/data/attachment_text.dart`.
 
@@ -724,5 +754,5 @@ and its test goes red once the finding is fixed (P7, P12 and P19 were findings u
 - P30 — two engines on one database (the todos', the readings' batch engine made second) each send their own kinds, right after a write too: the todos' full resync leaves the refused reading queued, no `PUT /readings`.
 - P31 — a damaged search index is its user's: with user A's notes table damaged, user B starts, indexes and searches as usual; A's search names the notes and the next pass builds them again; `simulateDamage` does the same without touching a table.
 - P32 — the same edit on both sides settles itself: a todo ticked on another device and here, on the version before, is a 409 settled without a question and without a forced PUT, the row the server's; different titles are still asked about.
-- P33 — one kind's old edits are given up alone: `purgeOlderThan(kinds: {labels})` takes the old label edits and their metadata in one transaction through `(kind, ts)`, and leaves the todos' and the newer label edit queued.
+- P33 — one kind's old edits are given up alone: `purgeOlderThan(threshold, kinds: {'labels'})` takes the old label edits and their metadata in one transaction through `(kind, ts)`, and leaves the todos' and the newer label edit queued.
 - P34 — a wake names the device that wrote the change: this device's write comes back as its own (`WakeEvent.onlyFrom`, no pull), another device's names that device (the real backend only).

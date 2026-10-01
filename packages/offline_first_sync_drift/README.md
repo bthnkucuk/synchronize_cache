@@ -151,7 +151,10 @@ Edits of one row that no push has taken yet are one operation: toggling
 something twice is one request, not two (`SyncWriter(coalesce: false)` keeps
 one per write). `writeAndEnqueueOp` takes an `Op` you built yourself, with
 the same guarantee; a bare `db.enqueue(op)` belongs inside a
-`db.transaction` of your own, next to the write.
+`db.transaction` of your own, next to the write. It is never folded, and
+`pushOnEnqueue` does not hear of it — only the writer tells the engine, after
+its commit — so it goes out with the next sync: yours, `startAuto`'s, or a
+`SyncCoordinator(pushOnOutboxChanges: true)` push.
 
 ### Optional app-flow coordinator
 
@@ -169,6 +172,12 @@ final coordinator = SyncCoordinator(
 
 await coordinator.start();
 ```
+
+With `pushOnEnqueue` on, a send that fails for want of a connection or a server
+is tried again by the engine itself: after `SyncConfig.backoffMin`, longer by
+`backoffMultiplier` each time it fails again, up to `backoffMax`, and never
+before a `Retry-After` the server sent. `OutboxEntry.nextAttemptAt` says when;
+an operation the server turned down waits for the next write or sync.
 
 ## Conflict Resolution
 
@@ -193,7 +202,10 @@ final engine = SyncEngine(
 A conflict with nothing to decide settles itself, whatever the strategy:
 when every field the operation changed already holds the same value on the
 server (both devices made the same edit), or both deleted the row, nothing
-is sent and nobody is asked (`ConflictResolvedEvent.alreadyOnServer`).
+is sent and nobody is asked (`ConflictResolvedEvent.alreadyOnServer`). An
+operation that names no `changedFields` is compared on every field of its row;
+fields the app stamps on every write — the device that wrote it, say — go in
+`SyncConfig.stampFields`, or such a conflict never settles itself.
 
 A `Conflict` says whether it is a delete (`isDelete`) and whether the
 server's row is a tombstone (`isServerDeleted`). A conflict that waits for a
@@ -212,8 +224,8 @@ engine.events.listen((event) {
       print('Run #$runId ($trigger): $kinds');
     case SyncStarted(:final phase):
       print('Started: $phase');
-    case SyncProgress(:final done, :final total):
-      print('Progress: $done/$total');
+    case SyncProgress(:final done):
+      print('Pulled so far: $done');
     case SyncCompleted(:final runId, :final stats):
       print('Run #$runId done: pushed=${stats?.pushed}, '
           'pulled=${stats?.pulled}');
@@ -235,6 +247,11 @@ engine.events.listen((event) {
   }
 });
 ```
+
+`trigger` is what started a run: `manual` (your own call, the default), `auto`
+(the timer of `startAuto`), `enqueue` (the push after a write), `wake` (what a
+wake listener passes to `sync(trigger:)`) or `retry` (the engine's retry of a
+failed send).
 
 ## Per-item sync state
 
@@ -260,6 +277,20 @@ This package defines the `TransportAdapter` interface. Use one of the implementa
 ## Migration guide
 
 - [Migration guide](https://github.com/cherrypick-agency/synchronize_cache/blob/main/docs/migration.md)
+
+## Documentation
+
+- [The engine](https://github.com/cherrypick-agency/synchronize_cache/blob/main/docs/sync-engine.md) — runs, the outbox, full resyncs, stuck operations, users
+- [Conflict resolution](https://github.com/cherrypick-agency/synchronize_cache/blob/main/docs/conflict-resolution.md)
+- [Events and exceptions](https://github.com/cherrypick-agency/synchronize_cache/blob/main/docs/events-exceptions.md)
+- [Backend and transport](https://github.com/cherrypick-agency/synchronize_cache/blob/main/docs/backend-transport.md) — the REST contract a server implements
+- [Flutter integration](https://github.com/cherrypick-agency/synchronize_cache/blob/main/docs/flutter-integration.md)
+- [Troubleshooting](https://github.com/cherrypick-agency/synchronize_cache/blob/main/docs/troubleshooting.md)
+
+Related packages: `offline_first_sync_drift_rest` (REST transport),
+`sync_socket_wake_listener` (wakes the engine when the server says a kind
+changed, when the app is back on screen, when the network returns),
+`search_engine` (full-text search over the same tables).
 
 ## Additional Information
 

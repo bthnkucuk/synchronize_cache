@@ -29,7 +29,7 @@ What happens after 409:
 3. t0 < t2 → 409 + {current: {title: "Buy almond milk", updatedAt: t2}}
 4. Client receives 409, invokes the chosen ConflictStrategy
 5. Strategy produces a ConflictResolution (accept server, client, merge, defer, discard)
-6. If resolution requires a write → Client sends PUT with X-Force-Update: true
+6. If resolution requires a write → Client sends the write again with `X-Force-Update: true` (a delete: `DELETE` with `X-Force-Delete: true`), without the base version
 7. Server accepts the force-update (or rejects if business rules are violated)
 ```
 
@@ -47,10 +47,11 @@ the strategy or the resolver is asked:
   field of its row when it names none) holds the same value on the server.
   The version (`updated_at`), `created_at` and the id never count; the
   fields in `SyncConfig.stampFields` — `{'device_id'}`, say: who wrote it,
-  not what it says — do not count either for an edit that names no fields;
+  not what it says — never count either. They matter most for an edit that
+  names no fields, whose every field is compared;
 - a delete settles when the server's row is a tombstone.
 
-Nothing is sent and nobody is asked, whatever the strategy: the operation is
+Nothing is sent and nobody is asked (a `ConflictDetectedEvent` is still emitted first), whatever the strategy: the operation is
 acknowledged and the row becomes the server's — with any field the other
 device changed besides, which this edit had nothing to say about. The run
 counts the conflict and its resolution (`SyncStats.conflicts`,
@@ -91,7 +92,7 @@ flowchart TD
 
 | Strategy | Best for | Risk |
 |----------|----------|------|
-| `autoPreserve` | Multi-user editing, forms, CRM | None if `changedFields` is tracked correctly |
+| `autoPreserve` | Multi-user editing, forms, CRM | A field both devices changed keeps this device's value; list and nested-object edits follow the merge rules below; an edit of a row deleted elsewhere stays deleted |
 | `serverWins` | Server-authoritative data, prices, permissions | Local changes are silently discarded |
 | `clientWins` | Device settings, user preferences | Other clients' changes are overwritten |
 | `lastWriteWins` | Simple apps, single-user multi-device | Depends on clock accuracy |
@@ -144,9 +145,9 @@ Result:        {title: "Buy oat milk", priority: 5, tags: ["grocery"]}
 Merge rules:
 1. Start with server data as the base
 2. Apply local changes — **only** fields listed in `changedFields`
-3. If `changedFields` is null — apply ALL non-system local fields (behaves like `clientWins`); an empty set applies none
-4. Lists are merged (union, no duplicates)
-5. Nested objects are merged recursively
+3. If `changedFields` is null — every non-system local field is applied, except that a local `null` does not clear a server value. Unlike `clientWins`, lists and nested objects are still merged and system fields stay the server's. An empty set applies none
+4. Lists are merged: the server's items first, then the local items the server does not have. An object item with a non-null `id` that the server also has keeps the server's version, so an edit of that item on this device is lost; an item without an id counts as the server's only when the server holds an equal one, so an edited item appears twice, old and new; and an item removed on one side comes back while the other side still has it
+5. A nested object the edit changed is merged key by key, and every key this device's copy holds wins (a `null` excepted); a key the other device changed inside the same object keeps its value only when this device's copy lacks it
 6. System fields (`id`, `updatedAt`, `deletedAt`) always come from the server — so an edit merged into a row the server deleted stays deleted ([An edit against a tombstone](#an-edit-against-a-tombstone)). `MergeInfo.serverFields` names the server fields that differ from the local ones, system fields included.
 
 **Key rule:** Always pass `changedFields` when updating. Without it, `autoPreserve` applies all local fields, which may overwrite server changes you didn't intend to touch.
@@ -234,13 +235,13 @@ Server: {title: "Edit at 14:03", updatedAt: 2025-01-15T14:03:00Z}
 Result: {title: "Edit at 14:05"}  ← local wins (14:05 > 14:03)
 ```
 
-The comparison uses `conflict.localTimestamp` (from `DateTime.now()` at enqueue time) vs `conflict.serverTimestamp` (server's `updatedAt`). The winner depends solely on these two timestamps — no field-level merging happens. A table whose records carry their own edit time — a field every device writes and the server stores as it is sent — can decide by it instead: `TableConflictConfig(strategy: ConflictStrategy.lastWriteWins, timestampField: 'edited_at')` compares `localData['edited_at']` with `serverData['edited_at']`, and falls back to the two times when either side has none.
+The comparison uses `conflict.localTimestamp`, the operation's time in the outbox by the writer's clock (see [Clock Skew](#clock-skew-with-lastwritewins)), against `conflict.serverTimestamp`, the `409`'s `serverTimestamp` or else the server row's `updated_at`. A tie goes to the server. The winner depends solely on these two timestamps — no field-level merging happens. A table whose records carry their own edit time — a field every device writes and the server stores as it is sent — can decide by it instead: `TableConflictConfig(strategy: ConflictStrategy.lastWriteWins, timestampField: 'edited_at')` compares `localData['edited_at']` with `serverData['edited_at']`, and falls back to the two times when either side has none.
 
 Use when:
 - Single-user, multi-device (phone + tablet)
 - Simple apps where "most recent edit" is good enough
 
-Risk: **Clock skew.** If one device has an incorrect clock, it always wins (or always loses). The server sets `updatedAt`, so the risk only applies to local timestamps before the first push.
+Risk: **Clock skew.** Every decision compares this device's clock with the server's. A device whose clock runs ahead wins conflicts it should lose, and one that runs behind loses them.
 
 ### merge — Custom Logic
 
@@ -284,8 +285,13 @@ final result = ConflictUtils.preservingMerge(
 );
 // result.data         — merged Map
 // result.localFields  — Set<String> of fields taken from local
-// result.serverFields — Set<String> of fields taken from server
+// result.serverFields — fields whose merged value is the server's and differs
+//                       from the local one, system fields (updated_at, a
+//                       tombstone's deleted_at) included
 ```
+
+`ConflictUtils.mergeInfoOf(local, server, merged)` says which fields of any
+merge came from which side.
 
 ### manual — User Decides
 
@@ -330,6 +336,10 @@ The `Conflict` object:
 | `serverTimestamp` | `DateTime` | Server's `updatedAt` |
 | `serverVersion` | `String?` | ETag or version string (if provided) |
 | `changedFields` | `Set<String>?` | Fields the client changed |
+| `operationType` | `String` | `OpType.upsert` (an edit or a creation) or `OpType.delete` |
+| `isDelete` | `bool` | The operation is a delete; `localData` is empty then |
+| `isServerDeleted` | `bool` | The server's row is a tombstone (`deleted_at` / `deletedAt` set) |
+| `serverDeletedAt` | `DateTime?` | When the server deleted it, when readable |
 
 Resolution options:
 
@@ -338,7 +348,7 @@ Resolution options:
 | `AcceptServer()` | Discard local changes, apply server version to local DB |
 | `AcceptClient()` | Force-push local version to server |
 | `AcceptMerged(data)` | Force-push custom merged data; optionally pass `mergeInfo` |
-| `DeferResolution()` | Keep in outbox, retry on next `sync()` |
+| `DeferResolution()` | Keep in outbox, retry on next `sync()` — unless `skipConflictingOps` is on, which drops it |
 | `DiscardOperation()` | Remove from outbox; the local row becomes the server's version the conflict reported. Nothing is sent |
 
 A resolution writes into the local row only when no later operation of that row
@@ -388,7 +398,7 @@ Per-table config takes priority. Tables without an entry use the global `conflic
 
 ## Every Strategy in the Demo
 
-The demo app syncs six kinds with one engine, each settling a conflict its own way — one table per
+The demo app's one engine syncs, among its kinds, six that each settle a conflict their own way — one table per
 strategy — and its sync log tells, for every conflict, which strategy settled it and, field by field,
 whose value won and why. Each is a case you can run ([Cases](./cases.md)):
 
@@ -503,7 +513,7 @@ conflictResolver: (conflict) async {
   _conflictNotifications.add(
     'Merged ${conflict.kind} "${conflict.entityId}": '
     '${result.localFields.length} local + '
-    '${result.serverFields.length} server fields',
+    '${result.serverFields.difference(ConflictUtils.systemFields).length} server fields',
   );
 
   return AcceptMerged(
@@ -518,7 +528,7 @@ conflictResolver: (conflict) async {
 
 ### Defer and Retry
 
-`DeferResolution()` keeps the operation in the outbox. On the next `sync()`, the push is attempted again, the server returns 409 again, and the resolver is called once more. Use this when:
+`DeferResolution()` keeps the operation in the outbox — unless `skipConflictingOps` is on, which drops it. On the next `sync()`, the push is attempted again, the server returns 409 again, and the resolver is called once more. Use this when:
 
 - The user is in the middle of editing and shouldn't be interrupted
 - The app is in the background and can't show a dialog
@@ -583,8 +593,8 @@ engine.events.listen((event) {
 |-------|------|
 | `ConflictDetectedEvent` | Server returned 409, before resolution |
 | `ConflictResolvedEvent` | Strategy produced a resolution |
-| `ConflictUnresolvedEvent` | Resolution failed (e.g., resolver threw an exception) |
-| `DataMergedEvent` | `autoPreserve` or `merge` produced a merged result |
+| `ConflictUnresolvedEvent` | No decision was applied: the resolver deferred (`DeferResolution`), `manual` has no resolver, or the forced push of `AcceptClient` / `AcceptMerged` did not go through. A resolver that throws is an `OperationFailedEvent` instead |
+| `DataMergedEvent` | A merge is about to be force-pushed: `autoPreserve`'s, the `merge` strategy's, or a resolver's `AcceptMerged`. Not for a delete |
 
 ### Stats
 
@@ -610,7 +620,7 @@ if (stats.conflicts > 0) {
 
 | Symptom | Likely cause | Fix |
 |---------|-------------|-----|
-| Conflicts on every sync | `baseUpdatedAt` not passed on update | Always pass `baseUpdatedAt` from the last-known record |
+| Conflicts on every sync | `baseUpdatedAt` is not a version the server had (the row's local edit time, say) | Pass the `updatedAt` the server last sent for the record |
 | Same field conflicts repeatedly | Multiple users editing the same field concurrently | Use `autoPreserve` with `changedFields` to merge non-overlapping edits |
 | Conflicts after app re-install | Cursors reset, full re-pull causes mismatches | Use `fullResync()` for a clean re-sync |
 | Conflicts on newly created records | Duplicate IDs across devices | Use UUID v4 for IDs |
@@ -650,7 +660,7 @@ A force-push can trigger another 409 if a third client pushed in between:
 Client A pushes → 409 → resolves → force-push → 409 again (Client C pushed)
 ```
 
-The library retries automatically up to `maxConflictRetries` (default: 3). Each retry re-fetches the current server state and re-runs the strategy:
+The forced push carries no base version, so a server that honours `X-Force-Update` does not answer it with a conflict. One that does gets the same forced push again, up to `maxConflictRetries` times in all (default: 3), `conflictRetryDelay` apart; any other failure ends it at once. Nothing is fetched, and the strategy is not asked again in that run:
 
 ```dart
 config: SyncConfig(
@@ -659,11 +669,13 @@ config: SyncConfig(
 ),
 ```
 
-If retries are exhausted, the operation stays in the outbox for the next `sync()`. You can also choose to skip stuck operations:
+When the push does not go through, a `ConflictUnresolvedEvent` says so. The operation stays queued: its `last_error` says why, and that is not counted against its retry budget. The next `sync()` meets the conflict again against what the server has then, and the strategy decides again.
+
+With `skipConflictingOps: true`, an operation whose conflict is not settled in the run is given up instead. It leaves the outbox, and the local row becomes the server's version the conflict reported, unless newer operations of the row are queued. That covers a forced push that did not go through, and also a `DeferResolution` and a `manual` strategy without a resolver: with it on, nothing waits for a decision. Stuck operations are a different matter: see `getStuckOperations()`.
 
 ```dart
 config: SyncConfig(
-  skipConflictingOps: true,  // Skip and continue with other operations
+  skipConflictingOps: true,  // give up the unsettled conflict's operation
 ),
 ```
 
@@ -756,7 +768,7 @@ While offline, the user may edit a record multiple times. Edits no push has trie
 3. After resolution, subsequent pushes for the same record may also conflict
 4. Each conflict goes through the strategy independently
 
-Edits made while nothing is being pushed are one operation: `SyncWriter` folds an edit into the queued, not yet sent operation of the same record, which keeps the base version of the first edit — so the conflict is detected once, against the version the user started from, and its `changedFields` name every field the edits changed ([Coalescing](./sync-engine.md#coalescing-edits-of-one-row-are-one-operation)). An edit made while that operation is being pushed is a new one. The queue is dispatched one operation per record per batch, oldest first, and an operation queued behind a resolved conflict is re-based onto the resolution: its base becomes the resolved version, and its payload becomes the server's row with its own `changedFields` laid over it — so the fields the resolution decided (the other device's, or the server's) are not put back the way they were.
+Edits made while nothing is being pushed are one operation: `SyncWriter` folds an edit into the queued, not yet sent operation of the same record, which keeps the base version of the first edit — so the conflict is detected once, against the version the user started from, and its `changedFields` name every field the edits changed ([Coalescing](./sync-engine.md#coalescing-edits-of-one-row-are-one-operation)). An edit made while that operation is being pushed is a new one. The queue is dispatched one operation per record per batch, oldest first, and an operation queued behind a resolved conflict is re-based onto the resolution: its base becomes the resolved version, and its payload becomes the server's row with its own `changedFields` laid over it — so the fields the resolution decided (the other device's, or the server's) are not put back the way they were. This needs the operation to name its fields: one queued without `changedFields` gets the new base but still carries the whole row as it was queued, which puts the decided fields back (`replaceAndEnqueueDiff` names the fields for you). It also needs the server's answer to carry the row and its `updated_at`.
 
 ## What's Next
 
