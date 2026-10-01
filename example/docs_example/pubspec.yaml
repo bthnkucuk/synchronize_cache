@@ -85,6 +85,12 @@ dependencies:
     path: ../../packages/search_engine
   sync_socket_wake_listener:
     path: ../../packages/sync_socket_wake_listener
+  # Already in the resolution through the wake listener: its
+  # NetworkSyncHandler follows the network through `Connectivity`, and the
+  # demo installs a platform of its own over the plugin's at bootstrap
+  # (`DemoConnectivity`), which case L5 drops and brings back.
+  connectivity_plus: ^7.3.1
+  connectivity_plus_platform_interface: ^2.1.0
   zenrouter_devtools: ^3.0.0-beta.1
   # ire's service locator: `DI`, `DI.coordinator`, `DI<Talker>()`.
   get_it: ^9.3.0

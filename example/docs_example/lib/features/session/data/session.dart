@@ -1,3 +1,4 @@
+import 'package:connectivity_plus/connectivity_plus.dart' show Connectivity;
 import 'package:docs_example/core/device.dart';
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/database/database.dart';
@@ -35,6 +36,8 @@ final class SessionEnvironment {
     bool liveUpdates = true,
     WebSocketChannel Function(Uri url)? connectLiveFeed,
     SyncLeadership Function(String name)? leadership,
+    bool followLifecycle = false,
+    Connectivity? connectivity,
   }) {
     final airplane = network ?? NetworkSwitch();
     return SessionEnvironment._(
@@ -52,6 +55,8 @@ final class SessionEnvironment {
       liveUpdates: liveUpdates,
       connectLiveFeed: connectLiveFeed,
       leadership: leadership,
+      followLifecycle: followLifecycle,
+      connectivity: connectivity,
     );
   }
 
@@ -65,6 +70,8 @@ final class SessionEnvironment {
     required this.liveUpdates,
     required this.connectLiveFeed,
     required this.leadership,
+    required this.followLifecycle,
+    required this.connectivity,
   });
 
   final Uri backendUrl;
@@ -96,6 +103,17 @@ final class SessionEnvironment {
   /// user: on the web the tabs of one device share its databases, and one
   /// of them sends (`acquireSyncLeadership`). `null`: this tab, always.
   final SyncLeadership Function(String name)? leadership;
+
+  /// Whether a session follows the app's lifecycle: hidden, its automatic
+  /// sync waits; back on screen, it catches up (`AppLifecycleSyncHandler`).
+  /// The app's sessions do; a test's, only when it says so.
+  final bool followLifecycle;
+
+  /// The device's network, whose return after a loss a session catches up
+  /// after (`NetworkSyncHandler`): the plugin's `Connectivity`, over the
+  /// demo's platform (`DemoConnectivity`). `null`: not followed — a test
+  /// that does not say.
+  final Connectivity? connectivity;
 }
 
 /// Everything that belongs to one signed-in user on this device: their
@@ -177,6 +195,8 @@ final class Session {
       leadership: environment.leadership?.call(
         'docs_example.sync.${environment.device.id}.$userId',
       ),
+      followLifecycle: environment.followLifecycle,
+      connectivity: environment.connectivity,
     );
     // An attachment is as private as its note, and its download is this
     // device's request: the user's token, and the device's network switch.

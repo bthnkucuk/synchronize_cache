@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:bloc_signals/bloc_signals.dart';
+import 'package:connectivity_plus/connectivity_plus.dart' show Connectivity;
 import 'package:docs_example/core/logging/logging.dart';
 import 'package:docs_example/core/message/message.dart';
 import 'package:docs_example/database/database.dart';
@@ -21,10 +22,13 @@ import 'package:docs_example/features/sync/model/last_sync.dart';
 import 'package:docs_example/features/sync/model/lead_news.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter/foundation.dart' show immutable, listEquals;
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import 'package:http/http.dart' as http;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:offline_first_sync_drift_rest/offline_first_sync_drift_rest.dart';
 import 'package:signals_core/signals_core.dart' show SignalOptions;
+import 'package:sync_socket_wake_listener/sync_socket_wake_listener.dart'
+    show AppLifecycleSyncHandler, NetworkSyncHandler;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 /// What the sync is doing.
@@ -237,6 +241,16 @@ final class SyncCallNote {
 /// — leaves how it went in the state's `message`; nothing here shows it.
 /// Every run, and everything the engine reports, goes into the [SyncLog].
 ///
+/// ### Catching up
+///
+/// The wake listener's two handlers say when the app missed something —
+/// back on screen (`AppLifecycleSyncHandler`), the network back after a
+/// loss (`NetworkSyncHandler`) — and the sync they set off is a call of
+/// this service's own, named for its cause ([backOnScreenRun],
+/// [networkBackRun]): the handlers' defaults would sync the engine behind
+/// its back, a run the sync log could not name. Off screen, the service's
+/// own automatic sync waits; the catch-up starts it again.
+///
 /// ### What is running
 ///
 /// The engine names every run on its events: [SyncRunStarted] with a
@@ -273,6 +287,13 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   /// (the only one, off the web and in tests). [extraTables]
   /// are synced beside the todos and the notes, each settling a conflict as
   /// [extraConflictConfigs] says — the conflict-strategy cases' kinds.
+  ///
+  /// With [followLifecycle] the service follows the app's lifecycle
+  /// (`AppLifecycleSyncHandler`): hidden, its automatic sync waits; back on
+  /// screen, one sync catches up ([backOnScreenRun]). With [connectivity],
+  /// the device's network (`NetworkSyncHandler`): back after a loss, one
+  /// sync catches up ([networkBackRun]). A session of the app follows both
+  /// (`SessionEnvironment`); a test that does not care, neither.
   new({
     required this._db,
     required this._backendUrl,
@@ -297,6 +318,8 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     this._extraTables = const [],
     this._extraConflictConfigs = const {},
     SyncLeadership? leadership,
+    this._followLifecycle = false,
+    this._connectivity,
   }) : _leadership = leadership ?? SoleSyncLeadership(),
        network = network ?? NetworkSwitch(),
        _ownsNetwork = network == null,
@@ -332,6 +355,33 @@ final class SyncService extends CubitSignal<SyncServiceState> {
       renewToken: renewToken,
       connect: _openFeed,
     );
+    // Back on screen: a sync of this service's own, named for its cause —
+    // the handler's default would sync the engine behind the service's
+    // back, a run the log could not name. No interval: the automatic sync
+    // is this service's timer, which it pauses itself.
+    _lifecycle = _followLifecycle
+        ? AppLifecycleSyncHandler<AppDatabase>(
+            engine: _engine,
+            onPause: _wentOffScreen,
+            onResume: _cameBackOnScreen,
+          )
+        : null;
+    // The network back after a loss: the same, named for its own cause.
+    _networkHandler = switch (_connectivity) {
+      final connectivity? => NetworkSyncHandler<AppDatabase>(
+        engine: _engine,
+        connectivity: connectivity,
+        onReconnect: () => _catchUp(networkBackRun),
+        // What is left once a catch-up's failure is in the log: the
+        // platform that could not say whether there is a network.
+        onError: (error, _, [context]) => log(
+          LogTopic.sync,
+          '${context ?? 'NetworkSyncHandler'}: $error',
+          level: LogLevel.warning,
+        ),
+      ),
+      null => null,
+    };
     // Switching the connection off drops the socket that is open, as losing
     // the network does.
     _stopFollowingNetwork = this.network.state.subscribe((online) {
@@ -381,6 +431,14 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   /// a change made there, with "Send right after every change" on.
   static const forwardedRun = 'Sent for another tab';
 
+  /// The sync after the app came back on screen: what changed while it was
+  /// away (`AppLifecycleSyncHandler`).
+  static const backOnScreenRun = 'Back on screen';
+
+  /// The sync after the network came back from a loss
+  /// (`NetworkSyncHandler`).
+  static const networkBackRun = 'The network is back';
+
   /// How long [close] waits for a run that is under way.
   static const _closeTimeout = Duration(seconds: 30);
 
@@ -414,6 +472,8 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   final bool _ownsNetwork;
   final List<SyncableTable<dynamic>> _extraTables;
   final Map<String, TableConflictConfig> _extraConflictConfigs;
+  final bool _followLifecycle;
+  final Connectivity? _connectivity;
 
   /// The engine's table of todos — the repository writes through it.
   final SyncableTable<Todo> todoTable;
@@ -483,6 +543,22 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   /// The automatic sync's timer, while it is on.
   Timer? _autoTimer;
 
+  /// The app's lifecycle, while this service follows it: started with the
+  /// service, disposed with it.
+  late final AppLifecycleSyncHandler<AppDatabase>? _lifecycle;
+
+  /// The device's network, while this service follows it: started with the
+  /// service, disposed with it.
+  late final NetworkSyncHandler<AppDatabase>? _networkHandler;
+
+  /// Whether the app is off screen, as far as this service follows it: the
+  /// automatic sync waits meanwhile.
+  bool _offScreen = false;
+
+  /// How many times the app went off screen: a catch-up that ends after the
+  /// app went away again starts no timer.
+  int _timesAway = 0;
+
   /// How far this device's clock is off, as the engine reads it — the Sync
   /// lab's experiment ([setClockSkew]).
   Duration _clockSkew = Duration.zero;
@@ -536,6 +612,18 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   Future<void> start() async {
     if (_started || _closed) return;
     _started = true;
+    // The app's lifecycle, followed from now on — before the automatic sync
+    // starts: an app that starts off screen (a tab opened in the
+    // background) waits to be shown.
+    if (_lifecycle case final lifecycle?) {
+      _offScreen = !_onScreen(WidgetsBinding.instance.lifecycleState);
+      lifecycle.start();
+    }
+    // And the network: whether the device starts without one is asked now.
+    if (_networkHandler case final network?) {
+      await network.start();
+      if (_closed) return;
+    }
     // What this engine sends: its kinds' operations. Another engine's (the
     // readings', which "Send the readings" sends) wait in the same outbox,
     // and a Send now here could never send them (QA round 4, N32).
@@ -673,6 +761,9 @@ final class SyncService extends CubitSignal<SyncServiceState> {
         unawaited(_applySettingsOfAnotherTab());
       case _askNews:
         _tell();
+      // The tab that asks came back on screen; this one may not see it.
+      case backOnScreenRun:
+        unawaited(_catchUp(what));
       case syncRun:
         unawaited(quietly(_run(what, announce: false)));
       case sendNowRun:
@@ -759,6 +850,77 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   }
 
   // ---------------------------------------------------------------------
+  // Catching up: back on screen, the network back
+  // ---------------------------------------------------------------------
+
+  /// Whether [state] is on screen, as the lifecycle handler reads it:
+  /// `inactive` is — the window unfocused, a glance at the app switcher —
+  /// and so is nothing reported yet.
+  static bool _onScreen(AppLifecycleState? state) => switch (state) {
+    null || AppLifecycleState.resumed || AppLifecycleState.inactive => true,
+    _ => false,
+  };
+
+  /// The app went off screen (`AppLifecycleSyncHandler.onPause`): the
+  /// automatic sync waits for it — a timer in a hidden tab syncs for
+  /// nobody, and the catch-up when the app is back does what it would have.
+  void _wentOffScreen() {
+    if (_closed) return;
+    _offScreen = true;
+    _timesAway++;
+    if (_autoTimer == null) return;
+    _autoTimer?.cancel();
+    _autoTimer = null;
+    _log.add(
+      'The app is off screen: the automatic sync waits until it is back',
+      verbose: true,
+    );
+    _emitState(value.copyWith(autoSyncStartedAt: const Value(null)));
+  }
+
+  /// The app is back on screen (`AppLifecycleSyncHandler.onResume`): one
+  /// sync catches up on what changed while it was away, and the automatic
+  /// sync starts again after it — unless the app went away again first.
+  void _cameBackOnScreen() {
+    if (_closed) return;
+    _offScreen = false;
+    final away = _timesAway;
+    unawaited(
+      _catchUp(backOnScreenRun).then((_) {
+        if (_closed || _offScreen || away != _timesAway || value.follower) {
+          return;
+        }
+        _emitState(
+          value.copyWith(
+            autoSyncStartedAt: Value(_restartAutoSync(value.autoSync)),
+          ),
+        );
+      }),
+    );
+  }
+
+  /// A sync of everything, named [what]: what the app missed while it was
+  /// away, or without a network. Nobody pressed anything, so how it went is
+  /// the log's and the pill's, as the automatic sync's is. In a tab that
+  /// follows, the lead tab runs it — asked when this tab came back on
+  /// screen, which that tab does not see; the network it hears itself.
+  Future<void> _catchUp(String what) async {
+    if (_closed) return;
+    if (value.follower) {
+      if (what == backOnScreenRun) {
+        _leadership.ask(what);
+        _log.add('$what: asked the tab that runs the sync', verbose: true);
+      }
+      return;
+    }
+    try {
+      await _run(what, announce: false, trigger: SyncTrigger.auto);
+    } on Object {
+      // Said in the log and the pill.
+    }
+  }
+
+  // ---------------------------------------------------------------------
   // The switches
   // ---------------------------------------------------------------------
 
@@ -778,7 +940,8 @@ final class SyncService extends CubitSignal<SyncServiceState> {
       settings.enabled
           ? 'Automatic sync on, ${describeInterval(settings.interval)}'
           : 'Automatic sync off — changes stay on this device until you '
-                'press Send now',
+                'press Send now, or the app catches up: back on screen, the '
+                'network back',
     );
   }
 
@@ -1084,7 +1247,8 @@ final class SyncService extends CubitSignal<SyncServiceState> {
         activity: _activity,
         progress: 1,
         lastSync: Value(summary),
-        autoSyncStartedAt: value.autoSync.enabled
+        // Off screen the automatic sync waits: no countdown.
+        autoSyncStartedAt: value.autoSync.enabled && !_offScreen
             ? Value(value.autoSyncStartedAt ?? _now())
             : const Value.absent(),
         message: announce
@@ -1299,11 +1463,12 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   /// The timer is the service's, not the engine's `startAuto`: its runs are
   /// calls of the service's own, whose future says when one ended — also
   /// when it failed, which the events do not say of a run by its `runId`.
-  /// They carry `SyncTrigger.auto` all the same.
+  /// They carry `SyncTrigger.auto` all the same. Off screen it waits: the
+  /// catch-up when the app is back starts it ([_cameBackOnScreen]).
   DateTime? _restartAutoSync(AutoSyncSettings settings) {
     _autoTimer?.cancel();
     _autoTimer = null;
-    if (!settings.enabled || _closed) return null;
+    if (!settings.enabled || _closed || _offScreen) return null;
     _autoTimer = Timer.periodic(settings.interval, (_) => _syncAutomatically());
     return _now();
   }
@@ -1488,6 +1653,10 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   Future<void> close() async {
     if (isClosed) return;
     _closed = true;
+    // Nothing catches up any more: the binding lets go of the one handler,
+    // the network's stream of the other.
+    _lifecycle?.dispose();
+    _networkHandler?.dispose();
     _autoTimer?.cancel();
     _autoTimer = null;
     _askToSend?.cancel();

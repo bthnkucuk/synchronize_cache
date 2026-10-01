@@ -1,7 +1,11 @@
 import 'dart:io';
 
+import 'package:connectivity_plus/connectivity_plus.dart' show Connectivity;
+import 'package:docs_example/database/database.dart';
 import 'package:docs_example/features/cases/data/case_catalogue.dart';
 import 'package:docs_example/features/cases/views/cases_lab_view.dart';
+import 'package:docs_example/features/session/data/session.dart';
+import 'package:docs_example/features/sync/cubit/sync_service.dart';
 import 'package:docs_example/features/sync_log/model/run_story.dart';
 import 'package:docs_example/features/sync_log/model/sync_run.dart';
 import 'package:docs_example/features/sync_log/views/sync_run_sheet_view.dart';
@@ -10,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 
 import '../../helpers/docs_bundle.dart';
+import '../../helpers/fake_network.dart';
 import '../../helpers/test_app.dart';
 
 /// The Cases page, `/app/lab/cases`: the catalogue of cases — every feature
@@ -185,6 +190,120 @@ void main() {
             op.entityId.startsWith('burst-'))
           storyOf(op, resync).headline,
     ], everyElement('Already as the server has it'));
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  /// Pumps — the fake clock and the real event loop, where the databases
+  /// answer — until [done] holds.
+  Future<void> pumpUntil(WidgetTester tester, bool Function() done) async {
+    for (var i = 0; i < 300 && !done(); i++) {
+      await TestApp.realTurn(tester);
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(done(), isTrue, reason: 'timed out');
+  }
+
+  /// The tags of the signed-in user on this device whose name starts with
+  /// [prefix].
+  Future<List<Tag>> tagsNamed(
+    WidgetTester tester,
+    Session session,
+    String prefix,
+  ) async => [
+    for (final tag in await TestApp.drive(
+      tester,
+      session.db.select(session.db.tags).get(),
+    ))
+      if (tag.name.startsWith(prefix)) tag,
+  ];
+
+  // Round H, case L4: the wake listener's AppLifecycleSyncHandler, which the
+  // demo did not wire (X1).
+  testWidgets('L4: the app taken away and back through the binding — the '
+      "Lab's other device's tag arrives with the run named \"Back on "
+      'screen"', (tester) async {
+    final app = TestApp(
+      bundle: bundle,
+      signedIn: 'alice',
+      followLifecycle: true,
+    );
+    await app.pump(tester, location: '/app/lab/cases');
+    tester.view.physicalSize = const Size(1440, 20000);
+    await app.settle(tester);
+    final session = app.session.value.session!;
+    expect(
+      inCase('L4', find.textContaining('another browser tab and back')),
+      findsOneWidget,
+    );
+
+    final button = inCase('L4', find.text('Take the app away and back'));
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await pumpUntil(
+      tester,
+      () =>
+          session.sync.service.value.lastSync?.what ==
+          SyncService.backOnScreenRun,
+    );
+    await app.settleSync(tester);
+
+    expect(
+      await tagsNamed(tester, session, 'While the app was away'),
+      hasLength(1),
+    );
+    final run = session.sync.runs.value.runs.firstWhere(
+      (run) => run.what == SyncService.backOnScreenRun,
+    );
+    expect(run.counts.news, 1);
+    expect(tester.binding.lifecycleState, AppLifecycleState.resumed);
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  // Round H, case L5: the wake listener's NetworkSyncHandler (X1).
+  testWidgets('L5: the network dropped and brought back — the demo\'s '
+      'platform — and the run named "The network is back" brings the Lab\'s '
+      'other device\'s tag', (tester) async {
+    installDemoNetwork();
+    final app = TestApp(
+      bundle: bundle,
+      signedIn: 'alice',
+      connectivity: Connectivity(),
+    );
+    await app.pump(tester, location: '/app/lab/cases');
+    tester.view.physicalSize = const Size(1440, 20000);
+    await app.settle(tester);
+    final session = app.session.value.session!;
+    expect(
+      inCase('L5', find.textContaining('not the Lab\'s airplane switch')),
+      findsOneWidget,
+    );
+
+    final button = inCase(
+      'L5',
+      find.text('Drop the network and bring it back'),
+    );
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await pumpUntil(
+      tester,
+      () =>
+          session.sync.service.value.lastSync?.what ==
+          SyncService.networkBackRun,
+    );
+    await app.settleSync(tester);
+
+    expect(
+      await tagsNamed(tester, session, 'While the network was down'),
+      hasLength(1),
+    );
+    final run = session.sync.runs.value.runs.firstWhere(
+      (run) => run.what == SyncService.networkBackRun,
+    );
+    expect(run.counts.news, 1);
 
     await TestApp.letToastsGo(tester);
     await app.close(tester);

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:connectivity_plus/connectivity_plus.dart' show Connectivity;
 import 'package:docs_example/database/database.dart';
 import 'package:docs_example/features/cases/data/case_sync.dart';
 import 'package:docs_example/features/notes/data/note_sync.dart';
@@ -40,6 +41,9 @@ Future<String> signIn(FakeBackend backend, String user) async {
 /// sync log: its requests go through a [SyncWire] that says the device and
 /// tells a [SyncRunLog] ([runs]) what it sees, and the conflict-strategy
 /// cases' kinds are synced beside the todos and the notes.
+///
+/// With [followLifecycle] it follows the app's lifecycle through the
+/// binding, and with [connectivity] the network, as the app's sessions do.
 final class TestSync {
   new(
     this.db,
@@ -52,6 +56,8 @@ final class TestSync {
     this.device,
     DateTime Function()? clock,
     SyncLeadership? leadership,
+    bool followLifecycle = false,
+    Connectivity? connectivity,
   }) {
     conflicts = ConflictHandler(log: log);
     final device = this.device;
@@ -96,6 +102,8 @@ final class TestSync {
       extraTables: device == null ? const [] : caseSyncTables(db),
       extraConflictConfigs: device == null ? const {} : caseConflictConfigs,
       leadership: leadership,
+      followLifecycle: followLifecycle,
+      connectivity: connectivity,
     );
     runs
       ?..follow(sync.events)

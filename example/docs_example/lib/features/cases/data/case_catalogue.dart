@@ -17,7 +17,11 @@ enum CaseFamily {
     'Transport',
     'Batches, push concurrency, and the server\'s Retry-After',
   ),
-  live('Live updates', 'The wake listener over the backend\'s /ws'),
+  live(
+    'Live updates',
+    'The wake listener: the backend\'s /ws, the app back on screen, the '
+        'network back',
+  ),
   failures('Failures', 'What fails, what waits, what costs an attempt'),
   users('Users', 'A database per user on each device'),
   search('Search', 'search_engine over the same tables'),
@@ -720,6 +724,46 @@ const syncCases = <SyncCase>[
     log: 'A "Live update" run of every kind after the reconnect.',
     code: 'lib/features/sync/cubit/live_updates.dart',
   ),
+  SyncCase(
+    id: 'L4',
+    family: CaseFamily.live,
+    title: 'back on screen, the app catches up',
+    feature:
+        'Hidden, the automatic sync waits; back on screen, one sync catches '
+        'up on what changed meanwhile. A glance away — the window unfocused '
+        '(inactive) — costs nothing.',
+    api:
+        'AppLifecycleSyncHandler(onPause:, onResume:), WidgetsBindingObserver, '
+        'SyncTrigger.auto',
+    place: CasePlace.here,
+    steps:
+        'Cases, back on screen: Take the app away and back — or switch to '
+        'another browser tab and back.',
+    log:
+        'A run named "Back on screen", with the tag the other device added '
+        'while the app was away received.',
+    code: 'lib/features/sync/cubit/sync_service.dart',
+  ),
+  SyncCase(
+    id: 'L5',
+    family: CaseFamily.live,
+    title: 'the network is back, the app catches up',
+    feature:
+        'When the network returns after a loss, one sync catches up; a '
+        'change of network with no loss before it — Wi-Fi to mobile data — '
+        'costs nothing.',
+    api:
+        'NetworkSyncHandler(connectivity:, onReconnect:), connectivity_plus, '
+        'ConnectivityPlatform',
+    place: CasePlace.here,
+    steps:
+        'Cases, the network is back: Drop the network and bring it back — or '
+        'turn the Wi-Fi off and on, or DevTools → Network → Offline.',
+    log:
+        'A run named "The network is back", with the tag the other device '
+        'added meanwhile received.',
+    code: 'lib/features/sync/cubit/sync_service.dart',
+  ),
   // --- Failures
   SyncCase(
     id: 'F1',
@@ -849,12 +893,8 @@ const syncCases = <SyncCase>[
     id: 'X1',
     family: CaseFamily.missing,
     title: 'what has no case yet',
-    feature:
-        'socket.io (no socket.io server), the lifecycle and network handlers '
-        '(the demo drives its engine through its own service), 412 / 428.',
-    api:
-        'SocketWakeListener, AppLifecycleSyncHandler, NetworkSyncHandler, '
-        'sendIfMatch',
+    feature: 'socket.io (no socket.io server), 412 / 428.',
+    api: 'SocketWakeListener, sendIfMatch',
     place: CasePlace.nowhere,
     steps: '—',
     log: '—',

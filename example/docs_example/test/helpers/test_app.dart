@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:bloc_signals_hydrate/bloc_signals_hydrate.dart';
+import 'package:connectivity_plus/connectivity_plus.dart' show Connectivity;
 import 'package:docs_example/app.dart';
 import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/router/coordinator.dart';
@@ -68,6 +69,8 @@ final class TestApp {
     ThemeMode themeMode = ThemeMode.light,
     this.meta,
     SyncLeadership Function(String name)? leadership,
+    this.followLifecycle = false,
+    this.connectivity,
   }) {
     deviceDb = DeviceDatabase(NativeDatabase.memory());
     settings = DeviceSettings(deviceDb);
@@ -82,6 +85,8 @@ final class TestApp {
       // A test's other tabs of the device (`FakeLeadershipGroup`); this one
       // leads when none is given.
       leadership: leadership,
+      followLifecycle: followLifecycle,
+      connectivity: connectivity,
     );
     docs = DocsLibrary(docsSource ?? AssetDocsSource(bundle: bundle));
     theme = ThemeModeCubit(
@@ -112,6 +117,11 @@ final class TestApp {
 
   /// Where the document's tags go; nowhere when `null`.
   final MetaSink? meta;
+
+  /// Whether every device's sessions follow the app's lifecycle, and the
+  /// network ([connectivity]), as the app's do — off unless a test says.
+  final bool followLifecycle;
+  final Connectivity? connectivity;
 
   final backend = FakeBackend();
   late final Uri _backendUrl;
@@ -146,6 +156,8 @@ final class TestApp {
       openDatabase: (_) => AppDatabase(NativeDatabase.memory()),
       client: backend.client,
       liveUpdates: false,
+      followLifecycle: followLifecycle,
+      connectivity: connectivity,
     );
     final opened = SessionCubit(
       device: device,

@@ -1,4 +1,6 @@
 import 'package:docs_example/design/design.dart';
+import 'package:docs_example/features/sync/cubit/sync_service.dart'
+    show SyncService;
 import 'package:docs_example/features/sync_log/model/run_story.dart';
 import 'package:docs_example/features/sync_log/model/sync_run.dart';
 import 'package:flutter/material.dart';
@@ -20,16 +22,20 @@ final class SyncRunRow extends StatelessWidget {
   final VoidCallback onTap;
   final bool showDivider;
 
-  /// What started [run], as an icon.
-  static IconData iconOf(SyncRun run) => switch (run.trigger) {
-    SyncTrigger.manual when run.fullResync != null => LucideIcons.rotateCcw,
-    SyncTrigger.manual when run.push && run.pull => LucideIcons.refreshCw,
-    SyncTrigger.manual when run.push => LucideIcons.cloudUpload,
-    SyncTrigger.manual => LucideIcons.cloudDownload,
-    SyncTrigger.auto => LucideIcons.timer,
-    SyncTrigger.enqueue => LucideIcons.pencilLine,
-    SyncTrigger.wake => LucideIcons.zap,
-    SyncTrigger.retry => LucideIcons.rotateCw,
+  /// What started [run], as an icon: the catch-ups by their cause — their
+  /// trigger is the automatic sync's — the others by their trigger.
+  static IconData iconOf(SyncRun run) => switch ((run.what, run.trigger)) {
+    (SyncService.backOnScreenRun, _) => LucideIcons.monitorUp,
+    (SyncService.networkBackRun, _) => LucideIcons.wifi,
+    (_, SyncTrigger.manual) when run.fullResync != null =>
+      LucideIcons.rotateCcw,
+    (_, SyncTrigger.manual) when run.push && run.pull => LucideIcons.refreshCw,
+    (_, SyncTrigger.manual) when run.push => LucideIcons.cloudUpload,
+    (_, SyncTrigger.manual) => LucideIcons.cloudDownload,
+    (_, SyncTrigger.auto) => LucideIcons.timer,
+    (_, SyncTrigger.enqueue) => LucideIcons.pencilLine,
+    (_, SyncTrigger.wake) => LucideIcons.zap,
+    (_, SyncTrigger.retry) => LucideIcons.rotateCw,
   };
 
   @override

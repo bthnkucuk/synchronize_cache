@@ -16,8 +16,11 @@
 /// devices' databases where the app opens them, and a scenario of live
 /// updates follows `/ws` through the platform's socket. Only where the
 /// platform keeps databases is the test's: `path_provider` answers a
-/// temporary directory ([_TemporaryPaths]). Every outcome is printed the
-/// way the lab logs it: `[scenario] K1-2 PASS in 312 ms — …`.
+/// temporary directory ([_TemporaryPaths]); and what the platform says of
+/// the network — online — under the demo's own platform, installed as
+/// bootstrap installs it (`installDemoNetwork`: L5 drops it and brings it
+/// back). Every outcome is printed the way the lab logs it:
+/// `[scenario] K1-2 PASS in 312 ms — …`.
 ///
 /// Nothing of anybody else's may change: a bystander signs in before the
 /// first scenario — so the user a `/simulate/*` hook that names nobody acts
@@ -53,6 +56,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 import '../helpers/backend_server.dart';
+import '../helpers/fake_network.dart';
 
 void main() {
   // What the app runs in: a session's live feed follows the app's lifecycle
@@ -74,6 +78,9 @@ void main() {
     HttpOverrides.global = null;
     storage = Directory.systemTemp.createTempSync('lab_scenarios_e2e');
     PathProviderPlatform.instance = _TemporaryPaths(storage.path);
+    // The VM has no connectivity plugin: a platform that says online, with
+    // the demo's over it, as bootstrap installs it over the plugin's.
+    installDemoNetwork();
     await server.start();
     bystander = await _Bystander.signIn(server.baseUrl);
   });
