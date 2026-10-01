@@ -346,7 +346,8 @@ to change.
 
 - **Feature:** one unreadable row does not stop its kind: it is reported and skipped, the page is
   stored, the cursor moves on.
-- **API:** `SyncConfig.skipInvalidPulledRows`, `ParseException` on `SyncErrorEvent`.
+- **API:** `SyncConfig.skipInvalidPulledRows`, `ParseException` on `SyncErrorEvent` (a row the
+  database refuses is a `DatabaseException`), counted in `PullStats.errors` and `SyncStats.errors`.
 - **Run it:** `/app/lab/sync`, scenario K1-13.
 - **The sync log shows:** nothing — scenario K1-13 runs an engine of its own on a scratch database,
   and prints "… 2 of 2 good rows arrived, the bad row was reported 3 time(s)". A pull of the
@@ -639,9 +640,14 @@ whose markers are the database's. Another device's readings arrive over the back
 ### U1 a database per user on each device
 
 - **Feature:** every user has a database of their own on each device: a switch costs no pull, and
-  one user's queued changes wait for them.
-- **API:** one `SyncEngine` per user database.
+  one user's queued changes wait for them. The library holds the app to it: a database is claimed for
+  the user it is first opened for, and refused to anybody else before a screen shows it or a sync
+  sends its queue.
+- **API:** one `SyncEngine` per user database; `SyncDatabaseMixin.claimSyncOwner` (the session's
+  open path), `createRestSyncEngine(owner:)` (the session's engine), `DatabaseOwnerException`.
 - **Run it:** `/app/lab/users`, scenarios U1–U12, SD-2 and SD-3 (`?run=all` runs them from a link).
+  Each user there opens a database of their own, so the claim never refuses; a refusal reads on the
+  sign-in "This device's data for bob belongs to alice, so it was not opened."
 - **The sync log shows:** each user's log is their own.
 - **Code:** `example/docs_example/lib/features/session/data/session.dart`.
 
@@ -735,6 +741,7 @@ own, as a user made up for it; each prints what it measured:
 - S11 — a watched search answers again when an attachment's text arrives after the query was typed.
 - S12 — 10,000 hits paged 50 at a time: twenty pages, each under 50 ms, no id twice.
 
+## Not here yet
 
 ### X1 what has no case yet
 

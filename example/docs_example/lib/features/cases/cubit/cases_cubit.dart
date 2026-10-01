@@ -248,9 +248,13 @@ final class CasesCubit extends CubitSignal<CasesState> {
       });
     },
     done: 'Another device set the theme to dark and notifications off',
+    // Case C4 (docs/cases.md): the edit here comes first. Made after this,
+    // it is based on the other device's version, which live updates have
+    // pulled by then, and nothing conflicts.
     next:
-        'Change a preference here, and press Send now: clientWins forces '
-        'yours.',
+        'Press Send now: clientWins forces the preferences you changed here '
+        'first. Changed only now, they are based on the other device\'s, '
+        'which live updates bring at once, and nothing conflicts.',
   );
 
   // --- lastWriteWins

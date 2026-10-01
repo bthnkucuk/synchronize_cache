@@ -133,8 +133,10 @@ final class PulledRow {
   /// The row as this device had it; `null` for a row it did not have.
   final Map<String, Object?>? before;
 
-  /// Whether this device had a change of it queued, which the pulled row
-  /// is stored over.
+  /// Whether this device had a change of it queued. The pull does not store
+  /// the pulled row over it (`CacheUpdateEvent.waiting`): the row keeps this
+  /// device's version, and the queued change meets the pulled one as a
+  /// conflict at its push.
   final bool queuedHere;
 }
 
@@ -369,7 +371,8 @@ final class SyncWire extends http.BaseClient {
         if (item['id'] != null) '${item['id']}',
     ];
     // Case P6 (docs/cases.md): the rows a page is stored over, read before
-    // the engine writes it — a queued change there meets it at the next push.
+    // the engine writes it. A row with a change queued here is not written
+    // over: that change meets the pulled version at its push.
     final before = await _quietly(() => reads?.rows(kind, ids)) ?? const {};
     final queued =
         await _quietly(() => reads?.queued(kind, ids.toSet())) ??

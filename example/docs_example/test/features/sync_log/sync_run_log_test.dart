@@ -211,6 +211,127 @@ void main() {
     expect(run.counts.deletions, 1);
   });
 
+  test(
+    'case P6: a row with a change queued here keeps it — the pull does not '
+    "store the other device's version over it, and the story says so",
+    () async {
+      final todo = await todos.create(title: 'Buy milk');
+      await firstSync();
+      await todos.update(todo, title: 'Buy bread'); // queued, not sent
+      backend.write('todos', {
+        ...backend.records['todos/${todo.id}']!,
+        'title': 'Buy oat milk',
+        'device_id': 'B',
+      }, userId: 'alice');
+
+      await harness.sync.getChanges();
+      final run = await latest();
+
+      final pulled = run.operations.singleWhere(
+        (op) => op.direction == SyncOpDirection.pull,
+      );
+      expect(pulled.queuedHere, isTrue);
+      final story = storyOf(pulled, run);
+      expect(
+        story.headline,
+        'Changed by device B — not stored over a change here',
+      );
+      expect(story.verdict, 'Waiting');
+      expect(
+        story.sentences.last,
+        startsWith(
+          'This device still had a change of it queued, so the pull did not '
+          "store device B's version over it",
+        ),
+      );
+      final title = story.fields.single;
+      expect(title.name, 'title');
+      expect(title.here, '“Buy bread”');
+      expect(title.server, '“Buy oat milk”');
+      expect(title.result, '“Buy bread”');
+      expect(title.winner, FieldWinner.yours);
+      // What the story says is what the database holds.
+      expect((await todos.getById(todo.id))!.title, 'Buy bread');
+    },
+  );
+
+  test('case P6, a delete: the tombstone of a row with a change queued here '
+      'is not stored over it either, and the story says so', () async {
+    final todo = await todos.create(title: 'Buy milk');
+    await firstSync();
+    await todos.update(todo, title: 'Buy bread'); // queued, not sent
+    await backend.client.delete(
+      backendUrl.replace(path: '/todos/${todo.id}'),
+      headers: {
+        'Authorization': authorization,
+        'X-Force-Delete': 'true',
+        'X-Device-Id': 'LAB',
+      },
+    );
+
+    await harness.sync.getChanges();
+    final run = await latest();
+
+    final pulled = run.operations.singleWhere(
+      (op) => op.direction == SyncOpDirection.pull,
+    );
+    expect(pulled.tombstone, isTrue);
+    expect(pulled.queuedHere, isTrue);
+    final story = storyOf(pulled, run);
+    expect(
+      story.headline,
+      "Deleted by the Lab's other device — not stored over a change here",
+    );
+    expect(story.verdict, 'Waiting');
+    final deleted = story.fields.single;
+    expect([deleted.here, deleted.server, deleted.result], ['no', 'yes', 'no']);
+    final row = (await todos.getById(todo.id))!;
+    expect(row.deletedAt, isNull);
+    expect(row.title, 'Buy bread');
+  });
+
+  test(
+    'a pulled row this device cannot store is skipped as that — not as '
+    'one it cannot read — and counts as an error of the run (core 0.3)',
+    () async {
+      final stored = await todos.create(title: 'Buy milk');
+      final read = await todos.create(title: 'Buy bread');
+      await firstSync();
+      backend
+        ..write('todos', {
+          ...backend.records['todos/${stored.id}']!,
+          'title': 'x' * 300, // the column holds 255
+          'device_id': 'B',
+        }, userId: 'alice')
+        ..write('todos', {
+          ...backend.records['todos/${read.id}']!,
+          'title': null, // the app's model needs one
+          'device_id': 'B',
+        }, userId: 'alice');
+
+      await harness.sync.getChanges();
+      final run = await latest();
+
+      SyncRunOperation skipped(String id) =>
+          run.operations.singleWhere((op) => op.entityId == id);
+      expect(skipped(stored.id).outcome, SyncOpOutcome.skipped);
+      expect(skipped(read.id).outcome, SyncOpOutcome.skipped);
+      final refused = storyOf(skipped(stored.id), run);
+      expect(refused.headline, 'Skipped: this device could not store it');
+      expect(
+        refused.sentences.first,
+        startsWith("The server sent a todo this device's database refused"),
+      );
+      final unreadable = storyOf(skipped(read.id), run);
+      expect(unreadable.headline, 'Skipped: this app cannot read it');
+      expect(run.counts.skipped, 2);
+      expect(run.counts.errors, 2, reason: 'SyncStats.errors counts them');
+      // Both rows here are as they were.
+      expect((await todos.getById(stored.id))!.title, 'Buy milk');
+      expect((await todos.getById(read.id))!.title, 'Buy bread');
+    },
+  );
+
   group('a conflict tells its strategy and who won each field', () {
     test('serverWins (tags): the server keeps its version, every field — '
         'the rename here is dropped', () async {

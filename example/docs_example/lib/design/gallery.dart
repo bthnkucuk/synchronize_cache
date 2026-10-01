@@ -1551,7 +1551,7 @@ await engine.sync(); // pushes, then pulls — 42 changes in 1 round trip
 
 const _yamlSample = '''
 dependencies:
-  offline_first_sync_drift: ^0.2.4
+  offline_first_sync_drift: ^0.3.0
   drift: ^2.35.0
 ''';
 

@@ -119,7 +119,7 @@ Creates or updates an entity (upsert). The client generates the `id` (UUID) itse
 }
 ```
 
-The body must be the record itself. A body that is not a record — `{"ok": true}`, a `{"data": {…}}` envelope, an empty body — is taken as a success without a version: the client acknowledges the operation, leaves the local row as it is and gets the record with the next pull.
+The body must be the record itself. A body that is not a record — `{"ok": true}`, a `{"data": {…}}` envelope, an empty body — is taken as a success without a version: the client acknowledges the operation, leaves the local row as it is and gets the record with the next pull. A body that looks like a record (it has an `id` or an `updated_at`) but that the app's `fromJson` cannot read, or the local database refuses, acknowledges the operation too: the row keeps what the device wrote, the edits queued behind it are based on the version the body names, and the client reports the answer (a `SyncErrorEvent`, counted in `SyncStats.errors`).
 
 Optional `ETag` header with record version:
 
@@ -150,7 +150,7 @@ Every status the client can get is summarized in [Status Codes](#status-codes).
 POST /{kind}
 ```
 
-`RestTransport` sends an upsert whose `id` is empty as a `POST` to the collection. **`SyncEngine` cannot use it:** the engine keys the local row, the queued operations and the record's version on the id, and nothing replaces the empty id with the one the server assigns. After a sync the placeholder row and the server's record both exist locally; every later upsert of the placeholder row is another `POST`, and another record on the server; and a table holds only one row with an empty id at a time. With `SyncEngine`, generate the `id` on the client (a UUID) and use `PUT`.
+`RestTransport` sends an upsert whose `id` is empty as a `POST` to the collection. **`SyncEngine` cannot use it:** the engine keys the local row, the queued operations and the record's version on the id, and nothing replaces the empty id with the one the server assigns. After a sync the placeholder row and the server's record both exist locally; every later upsert of the placeholder row is another `POST`, and another record on the server; and a table holds only one row with an empty id at a time. With `SyncEngine`, generate the `id` on the client (a UUID) and use `PUT`. The writers hold you to it: `insertAndEnqueue`, `replaceAndEnqueue` and `replaceAndEnqueueDiff` refuse an entity whose id is empty (`SyncableTable.idOf` throws a `StateError`) before they write anything, so only an operation built by hand (`db.enqueue(UpsertOp.create(id: '', …))`) still reaches this endpoint.
 
 **Request Body:**
 

@@ -9,7 +9,7 @@ sidebar_position: 1
 # pubspec.yaml
 dependencies:
   drift: ^2.35.0
-  offline_first_sync_drift: ^0.2.4
+  offline_first_sync_drift: ^0.3.0
   offline_first_sync_drift_rest: ^0.2.2
   http: ^1.6.0
 
@@ -239,6 +239,11 @@ await writer.insertAndEnqueue(
   Todo(id: todoId, title: 'Buy milk', completed: false, updatedAt: now),
 );
 ```
+
+The id is made here, on the device. The engine keys the row, its operations and
+its version on it, and nothing would put an id the server assigns into the
+local row: the writer refuses an empty id with a `StateError` before it writes
+anything.
 
 ### Updating
 

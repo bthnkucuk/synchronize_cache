@@ -225,8 +225,11 @@ The successful operations are acknowledged. The rows the server returned are
 written into the local rows that have nothing else queued; a row with
 operations still queued keeps this device's version, and those operations are
 re-based onto the server's version and carry its row. Failures are recorded,
-counted against the retry budget unless they are environmental. The events are
-emitted after the commit.
+counted against the retry budget unless they are environmental. An answer the
+app cannot read, or the database refuses, is not written back: its row keeps
+what this device wrote, the operation is acknowledged all the same (the server
+has it), and the answer is reported as a `SyncErrorEvent` and counted in
+`errors`. The events are emitted after the commit.
 
 **Step 5: Resolve conflicts one by one**
 
@@ -295,7 +298,8 @@ Each page is one transaction: its rows are upserted
 - a tombstone of a row this device does not have is left out
   (`CacheUpdateEvent.unknownDeletes`);
 - a row `fromJson` cannot read, or the database refuses, is skipped and
-  reported as a `SyncErrorEvent` (`skipInvalidPulledRows`).
+  reported as a `SyncErrorEvent` — a `ParseException` or a `DatabaseException`
+  — and counted in `PullStats.errors` (`skipInvalidPulledRows`).
 
 Tombstones of rows the device has are stored, with `deletedAt` populated.
 
@@ -820,7 +824,9 @@ their order follows from what each one needs: `OutboxService` and
 `CursorService` need only the database, `ConflictService` the database, the
 transport and the tables, `PushService` the outbox and the conflict service,
 `PullService` the cursor service. The constructor itself only checks the
-database and starts listening to the outbox for the push after a write.
+tables and the `owner` and starts listening to the outbox for the push after a
+write; the database type needs no check at run time — `SyncEngine<DB extends
+SyncDatabaseMixin>` takes no other.
 
 ### Shared Dependencies
 

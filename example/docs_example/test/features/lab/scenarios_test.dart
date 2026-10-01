@@ -227,10 +227,10 @@ void main() {
     }
   });
 
-  /// The Tables page's scenarios — the relations of the checklists (R1–R3)
-  /// and the transport of the readings (T1–T3) — run the way the page runs
-  /// them, against the backend in memory. T3 waits the two seconds the
-  /// server's Retry-After asks for.
+  /// The Tables page's scenarios — the relations of the checklists (R1–R5),
+  /// giving up on old label edits (W9) and the transport of the readings
+  /// (T1–T3) — run the way the page runs them, against the backend in
+  /// memory. T3 waits the two seconds the server's Retry-After asks for.
   group('the table scenarios', () {
     for (final scenario in tableScenarios) {
       test('${scenario.id} passes: ${scenario.title}', () async {

@@ -84,6 +84,19 @@ Nothing to change in code, but the numbers move: a pulled row the pull skips (`S
 
 A push the server took whose answer cannot be written back — `fromJson` throws on it — is acknowledged now (it used to fail the push, and the operation was sent again at every sync); the row is reported as a `SyncErrorEvent` and counted in `SyncStats.errors`.
 
+### 7. What else behaves differently
+
+Nothing to change unless your code relies on the old behaviour; the CHANGELOG's "Changed" and "Fixed" have the details.
+
+- **Edits of one row are one operation.** `SyncWriter` (`db.syncWriter()`, `SyncRepository`) folds an edit into the queued upsert of the same row that no push has taken yet, which goes out under the first edit's `opId`. `coalesce: false` keeps one operation per write; `db.enqueue(op)` never folds.
+- **A row with operations queued shows this device's version.** The pull, the push's write-back, a resolution and `fullResync(clearData: true)` leave it as it is; a pulled version of it is not stored (`CacheUpdateEvent.waiting`) and meets the queued operation as a conflict.
+- **`TableConflictConfig.timestampField` is read** by `lastWriteWins`, and is null by default (it defaulted to `'updatedAt'` and was never read). Set it only for a record that carries its own edit time.
+- **Merges are reported differently.** `MergeInfo.serverFields` and `DataMergedEvent.serverFields` name only the server fields that differ from the local ones, system fields included; `DataMergedEvent` comes for every merge, the `merge` strategy's and a resolver's `AcceptMerged` too.
+- **Stuck operations are all of them.** `getStuckOperations()`, `retryStuckOperations()` and `dropStuckOperations()` cover every stuck operation, not the oldest 100; `getStuckOutbox` / `OutboxService.getStuck` return every one unless given a `limit`.
+- **`purgeOutboxOlderThan` takes `kinds`** and removes the purged operations' `sync_outbox_meta` rows too.
+- **`sync_outbox_meta`:** `last_tried_at` is written when a push takes an operation, not only when it fails; while a conflict waits for a decision, `last_error` holds `Unresolved conflict: ` and the server's row.
+- **`ConflictService.resolve` takes a named `runId`:** a class that implements or overrides it, such as a test double, adds the parameter.
+
 ### Not removed in 0.3
 
 The API deprecated in 0.2 (section 0 below) is still there: `sync(kinds:)`, the four app-flow flags of `SyncConfig`, `SyncCoordinator.outboxPollInterval` and `fromLegacyConfig`, and `SyncDatabaseMixin.onOutboxCommitted` (deprecated in 0.3 for `addOutboxCommittedListener`). Move off them; they go in a later release.
@@ -151,7 +164,7 @@ This section summarizes the user-facing API updates of 0.2.
 
 In earlier versions, `kinds` effectively filtered pull only.
 
-In this release, legacy `kinds` is treated as a shared alias for both push and pull.  
+Since 0.2, legacy `kinds` is treated as a shared alias for both push and pull.  
 Leaving `pushKinds` out does not push every kind: a call syncs the kinds it
 names, so `sync(pullKinds: {'todos'})` pushes and pulls `todos` only. To pull
 `todos` and push everything queued for this engine, name both sides:
@@ -280,7 +293,7 @@ final engine = createRestSyncEngine(
 
 ### Deprecation timeline
 
-- Current release keeps backward compatibility (deprecated API remains available).
+- 0.2 kept backward compatibility (deprecated API remains available), and 0.3 keeps the same deprecated API (see [Not removed in 0.3](#not-removed-in-03)).
 - No immediate major bump is required for introducing these deprecations.
 - Deprecated API is planned for removal together in the next major release.
 - Recommended release plan:

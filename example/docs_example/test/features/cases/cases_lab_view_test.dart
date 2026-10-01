@@ -41,6 +41,61 @@ void main() {
     }, hasLength(syncCases.length));
   });
 
+  /// `docs/cases.md`, entry by entry: each case's heading, the heading of
+  /// the family it sits under, and its text.
+  ({Map<String, String> family, Map<String, String> entry}) casesPage() {
+    final family = <String, String>{};
+    final entry = <String, String>{};
+    String? section;
+    String? heading;
+    for (final line in File('assets/docs/cases.md').readAsLinesSync()) {
+      if (line.startsWith('## ')) {
+        section = line.substring(3);
+        heading = null;
+      } else if (line.startsWith('### ')) {
+        heading = line.substring(4);
+        family[heading] = section!;
+        entry[heading] = '';
+      } else if (heading != null) {
+        entry[heading] = '${entry[heading]}$line\n';
+      }
+    }
+    return (family: family, entry: entry);
+  }
+
+  test('every case sits under the heading of its family in docs/cases.md', () {
+    final page = casesPage();
+    for (final sync in syncCases) {
+      expect(page.family[sync.heading], sync.family.title, reason: sync.id);
+    }
+  });
+
+  test('every API a case of the catalogue names is named in its entry in '
+      'docs/cases.md', () {
+    final page = casesPage();
+    // `SyncWriter.forTable`, `onWakeEvent`, `RestTransport` — a qualified
+    // name, or one with a capital after its first letter; SQL keywords and
+    // header names (`DEFERRABLE`, `X-Force-Update`) are not looked for.
+    final word = RegExp(r'[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*');
+    bool isSymbol(String name) =>
+        name.contains(RegExp('[a-z]')) &&
+        (name.contains('.') || name.substring(1).contains(RegExp('[A-Z]')));
+    for (final sync in syncCases) {
+      final entry = page.entry[sync.heading]!;
+      for (final match in word.allMatches(sync.api)) {
+        final name = match[0]!;
+        if (!isSymbol(name)) continue;
+        expect(
+          entry,
+          contains(
+            RegExp('(?<![A-Za-z0-9_])${RegExp.escape(name)}(?![A-Za-z0-9_])'),
+          ),
+          reason: '${sync.id} names $name',
+        );
+      }
+    }
+  });
+
   Future<TestApp> open(WidgetTester tester) async {
     final app = TestApp(bundle: bundle, signedIn: 'alice');
     await app.pump(tester, location: '/app/lab/cases');
@@ -432,6 +487,30 @@ void main() {
     );
     expect(preference.theme, 'dark');
     expect(preference.id, 'prefs-alice-a');
+
+    await TestApp.letToastsGo(tester);
+    await app.close(tester);
+  });
+
+  testWidgets("clientWins: once the other device changed them, the hint says "
+      'the change here comes first — made after, it is based on the other '
+      "device's, which live updates bring, and nothing conflicts", (
+    tester,
+  ) async {
+    final app = await open(tester);
+    await press(tester, app, inCases(find.text('Set up the cases')));
+
+    await press(
+      tester,
+      app,
+      inCase('C4', find.text('Another device changes them')),
+    );
+
+    expect(
+      find.textContaining('forces the preferences you changed here first'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Change a preference here, and'), findsNothing);
 
     await TestApp.letToastsGo(tester);
     await app.close(tester);

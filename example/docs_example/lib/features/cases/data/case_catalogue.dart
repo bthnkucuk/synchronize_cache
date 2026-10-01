@@ -123,13 +123,15 @@ const syncCases = <SyncCase>[
         'A conflict is handed to the app, which asks the user and answers '
         'with a resolution.',
     api:
-        'ConflictStrategy.manual, conflictResolver, AcceptServer / '
+        'ConflictStrategy.manual, SyncConfig.conflictResolver, AcceptServer / '
         'AcceptClient / AcceptMerged / DeferResolution',
     place: CasePlace.experiment,
     at: '5',
     steps:
-        'Lab, experiment 5: "Another device edits a todo", then edit the same '
-        'todo here and press Send now. The dialog asks.',
+        'Switch live updates off (the sync panel) — on, they pull the other '
+        'device\'s change at once, and the edit here meets no conflict. Then '
+        'Lab, experiment 5: "Another device edits a todo", edit the same todo '
+        'here and press Send now. The dialog asks.',
     log:
         'One page: the edit sent, the other device\'s version, your answer, '
         'and field by field who won — "you changed it here — your choice '
@@ -141,14 +143,16 @@ const syncCases = <SyncCase>[
     family: CaseFamily.conflicts,
     title: 'autoPreserve: the notes merge by themselves',
     feature:
-        'Both versions are merged field by field: the fields this device '
-        'changed from here, every other field from the server.',
-    api: 'ConflictUtils.preservingMerge, MergeInfo, changedFields',
+        'Both versions are merged field by field — the fields this device '
+        'changed from here, every other field from the server — and the '
+        'result is forced onto the server.',
+    api: 'ConflictUtils.preservingMerge, MergeInfo, UpsertOp.changedFields',
     place: CasePlace.experiment,
     at: '5',
     steps:
-        'Lab, experiment 5: "Another device edits a note" (its body), then '
-        'change the note\'s title here and press Send now.',
+        'Switch live updates off (the sync panel), then Lab, experiment 5: '
+        '"Another device edits a note" (its body), change the note\'s title '
+        'here and press Send now.',
     log:
         'title: yours — you changed it here; body: server — changed by the '
         'other device, not here.',
@@ -184,8 +188,10 @@ const syncCases = <SyncCase>[
         '{opId}:force:{fingerprint}',
     place: CasePlace.here,
     steps:
-        'Cases, clientWins: Set up, Edit (a sheet), Another device changes '
-        'them, Send now.',
+        'Cases, clientWins: Set up, Edit here (a sheet), Another device '
+        'changes them, Send now — in this order: the other way round, live '
+        'updates pull the other device\'s change before the edit, and nothing '
+        'conflicts.',
     log:
         'Every field: yours; the other device\'s change to theme and '
         'notifications "is overwritten — the price of this strategy"; the '
@@ -199,15 +205,19 @@ const syncCases = <SyncCase>[
     feature:
         'The later write wins, whole — later by the clocks: the edit\'s time '
         'on the device that made it against the server\'s time of its '
-        'version. A device whose clock runs behind loses with a later edit.',
+        'version. A device whose clock runs behind loses with a later edit; '
+        'one whose clock runs ahead wins with an earlier one.',
     api:
         'ConflictStrategy.lastWriteWins, Conflict.localTimestamp / '
-        'serverTimestamp, SyncWriter(clock:), SyncConfig(clock:)',
+        'serverTimestamp — the edit is queued with localTimestamp: from the '
+        'demo\'s clock; the engine\'s SyncConfig(clock:) plays no part; '
+        'TableConflictConfig.timestampField compares a field instead',
     place: CasePlace.here,
     steps:
         'Cases, lastWriteWins: set this device\'s clock (2 h behind, on '
         'time, 2 h ahead), Read 10 pages here, Another device turns pages, '
-        'Send now.',
+        'Send now. The edit here is the earlier one: behind or on time it '
+        'loses, 2 h ahead it wins.',
     log:
         'Both times side by side and the verdict: "The server\'s is later, '
         'so its version wins, whole" — or this device\'s, forced.',
@@ -275,7 +285,8 @@ const syncCases = <SyncCase>[
     at: '5',
     steps:
         'Start C1, and sign out while the dialog asks: the conflict is '
-        'deferred, and the next Send now asks again.',
+        'deferred. Sign in again: the session asks it again at once, in a run '
+        'named "Unanswered conflicts".',
     log: '"Conflict — left for later": nobody decided.',
     code: 'lib/features/sync/cubit/conflict_handler.dart',
   ),
@@ -288,8 +299,8 @@ const syncCases = <SyncCase>[
         'A local write and the operation that sends it are stored together, '
         'or neither is.',
     api:
-        'SyncWriter.forTable → insertAndEnqueue, replaceAndEnqueue, '
-        'writeAndEnqueueDelete',
+        'SyncWriter.forTable → insertAndEnqueue, writeAndEnqueueOp (an edit, '
+        'through the demo\'s EditWriter), writeAndEnqueueDelete',
     place: CasePlace.experiment,
     at: '1',
     steps:
@@ -353,7 +364,10 @@ const syncCases = <SyncCase>[
     family: CaseFamily.outbox,
     title: 'automatic sync',
     feature: 'A timer runs a sync every interval while the app is open.',
-    api: 'SyncEngine.startAuto, SyncTrigger.auto',
+    api:
+        'SyncTrigger.auto — the timer is the demo\'s sync service\'s '
+        '(SyncService.setAutoSync); the engine\'s own, SyncEngine.startAuto, '
+        'is not used',
     place: CasePlace.syncPanel,
     steps: 'Sync panel: switch on automatic sync, pick an interval.',
     log: 'Runs named "Automatic sync".',
@@ -441,7 +455,10 @@ const syncCases = <SyncCase>[
         'SyncConfig.pageSize, PullPage.nextPageToken, cursors, '
         'PullPageProcessedEvent',
     place: CasePlace.here,
-    steps: 'Cases, many pages: "Another device adds 1,200 tags", Get changes.',
+    steps:
+        'Cases, many pages: "Another device adds 1,200 tags", Get changes. '
+        'With live updates on, their wake is that pull: a "Live update" run '
+        'shows the pages, and Get changes brings nothing more.',
     log:
         '"Pulled page by page — tags: 50 × 24 · 3": the demo asks for 50 '
         "rows a page (the engine's default is 500).",
@@ -474,7 +491,9 @@ const syncCases = <SyncCase>[
     api: 'includeDeleted, deleted_at',
     place: CasePlace.experiment,
     at: '6',
-    steps: 'Lab, experiment 6, then Get changes.',
+    steps:
+        'Lab, experiment 6, then Get changes — a "Live update" run with live '
+        'updates on.',
     log: '"Deleted by the Lab\'s other device".',
     code: 'lib/features/todos/data/todo_repository.dart',
   ),
@@ -485,11 +504,16 @@ const syncCases = <SyncCase>[
     feature:
         'One unreadable row does not stop its kind: it is reported and '
         'skipped, the page is stored, the cursor moves on.',
-    api: 'SyncConfig.skipInvalidPulledRows, ParseException',
+    api:
+        'SyncConfig.skipInvalidPulledRows, ParseException (a row the database '
+        'refuses: DatabaseException), PullStats.errors',
     place: CasePlace.syncScenarios,
     at: 'K1-13',
     steps: 'Sync scenarios, K1-13.',
-    log: 'A "Skipped" page with the reason.',
+    log:
+        'Nothing: K1-13 runs an engine of its own on a scratch database and '
+        'prints what it counted. A pull of the session\'s own that meets such '
+        'a row gets a "Skipped" page with the reason.',
     code: 'lib/features/lab/data/scenarios/sync_scenarios.dart',
   ),
   SyncCase(
@@ -504,8 +528,12 @@ const syncCases = <SyncCase>[
         'SyncEngine.fullResync / fullResyncRun, fullResyncInterval, '
         'FullResyncStarted(reason)',
     place: CasePlace.syncPanel,
-    steps: 'Sync panel: Full resync. Or sign in as a new user and sync.',
-    log: '"Full resync", or "Sync · full resync" when it was due.',
+    steps:
+        'Sync panel: Full resync. Or put the engine\'s clock a week ahead (Lab, '
+        'experiment 17) and press Sync now: a full resync is due.',
+    log:
+        '"Full resync", or "Sync · full resync" when it was due — a new '
+        'user\'s first: "Live updates connected · full resync".',
     code: 'lib/features/sync/cubit/sync_service.dart',
   ),
   SyncCase(
@@ -513,9 +541,12 @@ const syncCases = <SyncCase>[
     family: CaseFamily.pulling,
     title: 'a pull over a change still queued here',
     feature:
-        'The pull writes the server\'s version over the row; the queued '
-        'change stays and meets it as a conflict at the next push.',
-    api: 'pull upsert, the outbox',
+        'A row with a change queued here keeps this device\'s version: the '
+        'pull does not store the server\'s version over it, and the queued '
+        'change meets that version as a conflict at the next push.',
+    api:
+        'the pull (CacheUpdateEvent.waiting, '
+        'SyncDatabaseMixin.queuedEntityIds), the outbox',
     place: CasePlace.experiment,
     at: '5',
     steps:
@@ -540,8 +571,9 @@ const syncCases = <SyncCase>[
     at: 'checklists',
     steps:
         'Tables, Relations: Add a checklist, Send now, Rename elsewhere, Get '
-        'changes — the three items stay. Scenario R1 measures the rowid, and '
-        'what INSERT OR REPLACE would have done.',
+        'changes (a "Live update" run with live updates on) — the three items '
+        'stay. Scenario R1 measures the rowid, and what INSERT OR REPLACE '
+        'would have done.',
     log:
         'A Get changes run: the checklist received, "changed by the Lab\'s '
         'other device"; nothing of its items.',
@@ -578,8 +610,9 @@ const syncCases = <SyncCase>[
     place: CasePlace.tables,
     at: 'checklists',
     steps:
-        'Tables, Relations: Delete elsewhere, Get changes — the checklist and '
-        'its items are tombstones; Restore, Send now; scenario R3.',
+        'Tables, Relations: Delete elsewhere, Get changes (a "Live update" run '
+        'with live updates on) — the checklist and its items are tombstones; '
+        'Restore, Send now; scenario R3.',
     log:
         'A pull with deletions: "Deleted by the Lab\'s other device", the '
         'checklist and each item.',
@@ -590,12 +623,12 @@ const syncCases = <SyncCase>[
     family: CaseFamily.relations,
     title: 'a first pull after many deletions',
     feature:
-        'A device that pulls a kind for the first time lists the live rows '
-        'alone: the tombstones of rows it never had are hidden (and, from '
-        'package round B, not stored at all).',
+        'A device that pulls a kind for the first time stores the live rows '
+        'alone: a tombstone of a row it never had deletes nothing here, so it '
+        'is neither stored nor counted as a deletion.',
     api:
-        'tombstones (deleted_at, includeDeleted); the lists\' deleted_at '
-        'filter',
+        'tombstones (deleted_at, includeDeleted), '
+        'CacheUpdateEvent.unknownDeletes; the lists\' deleted_at filter',
     place: CasePlace.tables,
     at: 'checklists',
     steps:
@@ -603,8 +636,8 @@ const syncCases = <SyncCase>[
         'checklists and deletes 90; a device of its own pulls them for the '
         'first time.',
     log:
-        '"R4 PASS — … received 100 rows: 10 live, 90 tombstone(s) …; a list '
-        'shows 10."',
+        '"R4 PASS — … received 100 rows: 10 live, 0 tombstone(s) of rows it '
+        'never had stored; a list shows 10."',
     code:
         'example/docs_example/lib/features/lab/data/scenarios/'
         'table_scenarios.dart',
@@ -623,9 +656,11 @@ const syncCases = <SyncCase>[
     place: CasePlace.tables,
     at: 'checklists',
     steps:
-        'Tables, Relations: Delete elsewhere, The server forgets its '
-        'tombstones, Get changes — the checklist stays; Full resync, every '
-        'table cleared first — it goes. Scenario R5.',
+        'Switch live updates off (the sync panel) — on, the delete wakes this '
+        'device and its pull brings the tombstones before the server forgets '
+        'them. Then Tables, Relations: Delete elsewhere, The server forgets '
+        'its tombstones, Get changes — the checklist stays; Full resync, '
+        'every table cleared first — it goes. Scenario R5.',
     log:
         'The Get changes run receives nothing; the full resync\'s run reads '
         'every kind again.',
@@ -670,9 +705,11 @@ const syncCases = <SyncCase>[
     family: CaseFamily.transport,
     title: 'Retry-After',
     feature:
-        'A 429 or a 503 that says how long to wait is sent again after that '
-        'long — clamped to backoffMin…backoffMax — not after the transport\'s '
-        'own backoff.',
+        'A 429 or a 5xx that says how long to wait is sent again after that '
+        'long — at least backoffMin — not after the transport\'s own backoff. '
+        'A wait longer than backoffMax fails the request at once, carrying it '
+        '(TransportException.retryAfter), and the engine\'s retry comes back '
+        'no sooner.',
     api:
         'RestTransport (Retry-After in seconds or as an HTTP date), '
         '/simulate/throttle',
@@ -706,9 +743,13 @@ const syncCases = <SyncCase>[
     feature:
         'Wakes are collected for a moment, then one pull runs per kind; '
         'wakes during it cause exactly one more.',
-    api: 'SocketWakeListener(debounce:), onWake',
+    api:
+        'SocketWakeListener.channel(debounce:), onWakeEvent — once per kind '
+        'and burst, with the WakeEvent of its wakes',
     place: CasePlace.here,
-    steps: 'Cases, a burst: "Another device makes 5 changes at once".',
+    steps:
+        'With live updates on, Cases, a burst: "Another device makes 5 '
+        'changes".',
     log: 'One or two "Live update" runs for the five rows, not five.',
     code: 'lib/features/sync/cubit/live_updates.dart',
   ),
@@ -717,11 +758,13 @@ const syncCases = <SyncCase>[
     family: CaseFamily.live,
     title: 'a reconnect catches up',
     feature: 'After every (re)connect one pull of every kind catches up.',
-    api: 'SocketWakeListener catchUp',
+    api: 'the wake listener\'s catchUp',
     place: CasePlace.experiment,
     at: '1',
     steps: 'Switch the connection off and on again (experiment 1).',
-    log: 'A "Live update" run of every kind after the reconnect.',
+    log:
+        'A run named "Live updates connected" — what may have changed while '
+        'they were not listening is pulled, perhaps nothing — of every kind.',
     code: 'lib/features/sync/cubit/live_updates.dart',
   ),
   SyncCase(
@@ -804,12 +847,14 @@ const syncCases = <SyncCase>[
     feature:
         'A 401 is renewed once in the request and never counted against '
         'the change.',
-    api: 'RestTransport(refreshToken:), AuthorizedClient',
+    api:
+        'RestTransport(refreshToken:) — the demo\'s is '
+        'UserCredentials.renewedAuthorization, which signs in again',
     place: CasePlace.experiment,
     at: '2',
     steps: 'Lab, experiment 2.',
     log: 'The attempt\'s HTTP 401 and that it costs nothing.',
-    code: 'lib/features/session/data/authorized_client.dart',
+    code: 'lib/features/session/data/user_credentials.dart',
   ),
   SyncCase(
     id: 'F3',
@@ -846,8 +891,12 @@ const syncCases = <SyncCase>[
     title: 'a database per user on each device',
     feature:
         'Every user has a database of their own; a switch costs no pull, '
-        'and one user\'s queued changes wait for them.',
-    api: 'one SyncEngine per user database',
+        'and one user\'s queued changes wait for them. The database is '
+        'claimed for the user it is first opened for, and refused to anybody '
+        'else.',
+    api:
+        'one SyncEngine per user database; claimSyncOwner, '
+        'createRestSyncEngine(owner:), DatabaseOwnerException',
     place: CasePlace.usersLab,
     steps: 'Users lab, U1–U12, SD-2 and SD-3.',
     log: 'Each user\'s log is their own.',
@@ -874,7 +923,9 @@ const syncCases = <SyncCase>[
     feature:
         'A content callback downloads a note\'s attachment; failures are '
         'retried, the document is never withheld.',
-    api: 'SearchableTable.of(content:), SearchRetryLater, contentTimeout',
+    api:
+        'SearchableTable.of(content:), SearchConfig.isTransient (the demo\'s '
+        'isTransientAttachmentFailure), contentTimeout',
     place: CasePlace.searchLab,
     steps: 'Search lab: the attachments card; scenario S3.',
     log: '—',

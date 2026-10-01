@@ -23,7 +23,7 @@ The `SyncConfig` parameters that affect performance:
 | `pushOnEnqueue` | `bool` | `false` | Push a kind shortly after a local write of it, and retry by itself a push that failed for want of a connection or a server |
 | `enqueuePushDebounce` | `Duration` | `250 ms` | Writes of one kind closer together than this are one push |
 | `retryTransportErrorsInEngine` | `bool` | `false` | Call `transport.push()` again, up to `maxPushRetries` times, when it throws |
-| `skipInvalidPulledRows` | `bool` | `true` | Skip and report a pulled row that cannot be stored instead of failing the pull |
+| `skipInvalidPulledRows` | `bool` | `true` | Skip and report a pulled row that cannot be read or stored instead of failing the pull; it counts in `SyncStats.errors` |
 | `conflictStrategy` | `ConflictStrategy` | `autoPreserve` | Conflict resolution strategy |
 | `maxConflictRetries` | `int` | `3` | Maximum conflict resolution attempts |
 | `conflictRetryDelay` | `Duration` | `500 ms` | Delay between conflict resolution attempts |

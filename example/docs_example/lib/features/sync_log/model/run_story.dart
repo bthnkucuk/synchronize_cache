@@ -397,29 +397,44 @@ OperationStory storyOf(SyncRunOperation op, SyncRun run) =>
 // Pulls
 // ---------------------------------------------------------------------------
 
+/// What happened to a pulled row of [kind] that this device still had a
+/// change of queued, from [who]: the pull does not store a version over
+/// such a row (`CacheUpdateEvent.waiting`) — it keeps this device's until
+/// the change is sent, and the change meets the pulled version as the
+/// conflict it is (case P6, `docs/cases.md`). It used to be written over
+/// the row.
+String _keptForQueued(String who, String kind) =>
+    'This device still had a change of it queued, so the pull did not '
+    "store $who's version over it: the row keeps this device's until the "
+    "change is sent, and the change meets $who's version as a conflict at "
+    'the next push — settled by ${strategyOfKind(kind)}.';
+
 OperationStory _pullStory(SyncRunOperation op, SyncRun run) {
   final self = run.device;
   final from = op.fromDevice;
   final who = deviceName(from, self: self);
   final noun = nounOfKind(op.kind);
-  final queued = op.queuedHere
-      ? 'This device still had a change of it queued: the pull wrote '
-            "$who's version over the row here, and the queued change meets it "
-            'as a conflict at the next push — settled by '
-            '${strategyOfKind(op.kind)}.'
-      : null;
+  final queued = op.queuedHere ? _keptForQueued(who, op.kind) : null;
 
   if (op.outcome == SyncOpOutcome.skipped) {
+    // A row the database refused is a `DatabaseException` ("… could not be
+    // stored") since core 0.3, one `fromJson` cannot read a
+    // `ParseException` ("… could not be read"): both were "cannot read".
+    final refused = op.error?.contains('could not be stored') ?? false;
+    final what = refused
+        ? "The server sent a $noun this device's database refused"
+        : 'The server sent a $noun this app cannot read';
     return OperationStory(
-      headline: 'Skipped: this app cannot read it',
+      headline: refused
+          ? 'Skipped: this device could not store it'
+          : 'Skipped: this app cannot read it',
       verdict: 'Skipped',
       mood: StoryMood.bad,
       sentences: [
-        'The server sent a $noun this app cannot read'
-            '${op.error == null ? '' : ' — ${op.error}'}.',
+        '$what${op.error == null ? '' : ' — ${op.error}'}.',
         'It was skipped (skipInvalidPulledRows) and the rest of the page '
             'was stored: the cursor moved past it, so one bad row never '
-            'stops the kind from syncing.',
+            'stops the kind from syncing. It counts as an error of the run.',
       ],
     );
   }
@@ -459,6 +474,28 @@ OperationStory _pullStory(SyncRunOperation op, SyncRun run) {
       ],
     );
   }
+  if (op.tombstone && op.queuedHere) {
+    return OperationStory(
+      headline: 'Deleted by $who — not stored over a change here',
+      verdict: 'Waiting',
+      mood: StoryMood.caution,
+      from: who,
+      sentences: [
+        '${_capital(who)} deleted this $noun.',
+        _keptForQueued(who, op.kind),
+      ],
+      fields: const [
+        FieldStory(
+          name: 'deleted',
+          here: 'no',
+          server: 'yes',
+          result: 'no',
+          winner: FieldWinner.yours,
+          why: 'a change of it waits here',
+        ),
+      ],
+    );
+  }
   if (op.tombstone) {
     return OperationStory(
       headline: 'Deleted by $who',
@@ -469,7 +506,6 @@ OperationStory _pullStory(SyncRunOperation op, SyncRun run) {
         '${_capital(who)} deleted this $noun. The pull brought its '
             'tombstone — a pull that simply left it out would say nothing — '
             'so it disappears from this device too.',
-        ?queued,
       ],
       fields: [
         FieldStory(
@@ -543,6 +579,29 @@ OperationStory _pullStory(SyncRunOperation op, SyncRun run) {
       ],
     );
   }
+  if (op.queuedHere) {
+    return OperationStory(
+      headline: 'Changed by $who — not stored over a change here',
+      verdict: 'Waiting',
+      mood: StoryMood.caution,
+      from: who,
+      sentences: [
+        '${_capital(who)} changed ${_list(changed.map(fieldName).toList())}.',
+        _keptForQueued(who, op.kind),
+      ],
+      fields: [
+        for (final field in changed)
+          FieldStory(
+            name: fieldName(field),
+            here: showValue(before[field]),
+            server: showValue(pulled[field]),
+            result: showValue(before[field]),
+            winner: FieldWinner.yours,
+            why: 'a change of it waits here',
+          ),
+      ],
+    );
+  }
   return OperationStory(
     headline: 'Changed by $who',
     verdict: 'Changed',
@@ -551,7 +610,6 @@ OperationStory _pullStory(SyncRunOperation op, SyncRun run) {
     sentences: [
       '${_capital(who)} changed ${_list(changed.map(fieldName).toList())}; '
           'the pull wrote its version here.',
-      ?queued,
     ],
     fields: [
       for (final field in changed)

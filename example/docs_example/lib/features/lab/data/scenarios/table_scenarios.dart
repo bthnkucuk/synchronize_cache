@@ -21,10 +21,10 @@ const _device = 'SCENARIO';
 const _other = 'OTHER';
 
 /// The features of the Tables page's feature tables, each measured: the
-/// relations of `checklists` and `checklist_items` (R1–R3) and the
-/// transport of `readings` (T1–T3) — on a scratch database, as a user made
-/// up for the run, against the demo's backend. Every one prints what it
-/// counted, pass or fail.
+/// relations of `checklists` and `checklist_items` (R1–R5), giving up on old
+/// edits of `labels` (W9) and the transport of `readings` (T1–T3) — on a
+/// scratch database, as a user made up for the run, against the demo's
+/// backend. Every one prints what it counted, pass or fail.
 final List<Scenario> tableScenarios = [
   const Scenario(
     id: 'R1',
@@ -63,9 +63,9 @@ final List<Scenario> tableScenarios = [
     title: 'A first pull after many deletions shows the live rows alone',
     expectation:
         'Another device wrote 100 checklists and deleted 90. A device that '
-        'pulls them for the first time lists exactly the 10 live ones; the '
-        '90 tombstones of rows it never had are hidden — and, once package '
-        'round B lands (SE-4), not stored at all.',
+        'pulls them for the first time stores exactly the 10 live ones: the '
+        '90 tombstones of rows it never had delete nothing here, so they are '
+        'neither stored nor counted as deletions.',
     run: _firstPullAfterDeletions,
   ),
   const Scenario(
@@ -387,14 +387,15 @@ Future<ScenarioOutcome> _firstPullAfterDeletions(ScenarioContext ctx) async {
     final evidence =
         'Another device wrote 100 checklists and deleted 90. This device\'s '
         'first pull received ${pulled.pulled} rows: $live live, $stored '
-        'tombstone(s) of rows it never had stored'
-        '${stored == 0 ? '' : ' (package round B\'s SE-4 stops storing them)'}; '
-        'a list shows $live.';
-    return pulled.pulled == 100 && live == 10 && (stored == 90 || stored == 0)
+        'tombstone(s) of rows it never had stored; a list shows $live.';
+    // Package round B (SE-4): a tombstone of a row this device never had is
+    // not stored (`CacheUpdateEvent.unknownDeletes`); this accepted 90
+    // stored while it waited for that round.
+    return pulled.pulled == 100 && live == 10 && stored == 0
         ? ScenarioOutcome.pass(evidence)
         : ScenarioOutcome.fail(
-            'A deleted checklist shows as live, or a live one is missing. '
-            '$evidence',
+            'A deleted checklist shows as live, a live one is missing, or a '
+            'tombstone of a row this device never had was stored. $evidence',
           );
   } finally {
     sync.dispose();

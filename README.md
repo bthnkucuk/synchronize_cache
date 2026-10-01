@@ -141,7 +141,7 @@ Minimal checklist: install packages, prepare a Drift database with `include` for
 
 ```yaml
 dependencies:
-  offline_first_sync_drift: ^0.2.4
+  offline_first_sync_drift: ^0.3.0
   offline_first_sync_drift_rest: ^0.2.2
   drift: ^2.35.0
   json_annotation: ^4.8.0
@@ -213,7 +213,7 @@ MigrationStrategy get migration => MigrationStrategy(
 
 1. Describe your domain tables and add `SyncColumns` to automatically get `updatedAt/deletedAt/deletedAtLocal`.
 2. Include the sync tables via `include` — this adds `sync_outbox`, `sync_outbox_meta` and `sync_cursors` (a database that exists already creates all three in its migration; see [`docs/migration.md`](docs/migration.md)).
-3. Extend `SyncDatabaseMixin`, which provides `enqueue()`, `takeOutbox()`, `setCursor()`, and other utilities.
+3. Mix in `SyncDatabaseMixin`, which provides `enqueue()`, `takeOutbox()`, `setCursor()`, and other utilities. The engine and the writers take only a database with it (`SyncEngine<DB extends SyncDatabaseMixin>`): one without it does not compile.
 
 ```dart
 import 'package:drift/drift.dart';
@@ -259,14 +259,23 @@ final engine = SyncEngine(
   db: db,
   transport: transport,
   tables: [dailyFeelingSync],
+  owner: userId, // optional: the user this database is synced for
 );
 ```
+
+A database holds one user's queue and cursors, with no user column: give every
+user a database of their own (named after the user), and close it at sign-out.
+With `owner`, the engine claims the database for that user the first time it
+syncs, and an engine for anybody else is refused with a
+`DatabaseOwnerException` before it sends anything.
+`await db.claimSyncOwner(userId)` right after opening the database refuses
+before a screen shows it. See [Users](docs/sync-engine.md#users).
 
 ### 4. Data model
 
 To participate in sync a table must:
 
-- have a string id: a single-column primary key (`id` by convention) or, on a table keyed on several columns such as `{userId, id}`, a column named `id`;
+- have a string id: a single-column primary key (`id` by convention) or, on a table keyed on several columns such as `{userId, id}`, a column named `id`. The id is made on the device (a UUID): the writer refuses an empty one (`StateError`) before it writes anything — a server-assigned id cannot be synced;
 - store `updatedAt` in UTC (the server updates this field);
 - optionally have `deletedAt` for soft-delete and `deletedAtLocal` for local marks;
 - contain any of your business fields.
@@ -586,6 +595,8 @@ print('Pushed: ${stats.pushed}');
 print('Pulled: ${stats.pulled}');
 print('Conflicts: ${stats.conflicts}');
 print('Resolved: ${stats.conflictsResolved}');
+// Operations that failed, and rows that could not be read or stored
+// (a pulled row skipped, a push's answer not written back)
 print('Errors: ${stats.errors}');
 ```
 
@@ -637,7 +648,9 @@ Quick reminder:
 
 ## Migration guide
 
-For API migration in the current release and schema migration patterns, see:
+For the API changes of 0.3 (the database type, an engine's own kinds, the owner
+check, ids made on the device, the counts) and of 0.2, and for schema migration
+patterns, see:
 
 - [`docs/migration.md`](docs/migration.md)
 

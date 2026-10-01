@@ -23,10 +23,11 @@ import 'package:offline_first_sync_drift_rest/offline_first_sync_drift_rest.dart
 /// its push after a write leave the readings alone — so it never sends them
 /// one by one.
 ///
-/// **`Retry-After`**: a `429` or a `503` that says how long to wait is
-/// retried after that long — clamped to [backoffMin]…[backoffMax] — not
-/// after the transport's own backoff. While a batch waits, [wire] says
-/// until when, and for which readings.
+/// **`Retry-After`**: a `429` or a `5xx` that says how long to wait is
+/// retried after that long — at least [backoffMin] — not after the
+/// transport's own backoff. A wait longer than [backoffMax] fails the send
+/// at once, carrying it (`TransportException.retryAfter`). While a batch
+/// waits, [wire] says until when, and for which readings.
 ///
 /// **Only sends.** A pull could run into the engine's full-resync gate,
 /// whose markers are the database's, not this engine's: a resync of this

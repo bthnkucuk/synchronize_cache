@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/docs/data/docs_source.dart';
 import 'package:docs_example/features/docs/model/doc_page.dart';
@@ -152,5 +154,27 @@ void main() {
         reason: link,
       );
     }
+  });
+
+  test('every package card names the version its pubspec has, and the quick '
+      "start's pubspec asks for those versions", () {
+    String versionOf(String package) =>
+        RegExp(r'^version: (\S+)$', multiLine: true)
+            .firstMatch(
+              File('../../packages/$package/pubspec.yaml').readAsStringSync(),
+            )!
+            .group(1)!;
+    final rest = versionOf('offline_first_sync_drift_rest');
+
+    for (final package in landingPackages) {
+      expect(package.version, versionOf(package.name), reason: package.name);
+    }
+    final core = landingPackages.singleWhere(
+      (package) => package.name == 'offline_first_sync_drift',
+    );
+    expect(core.companion, startsWith('offline_first_sync_drift_rest $rest '));
+    final (_, _, pubspec) = landingQuickStart.first;
+    expect(pubspec, contains('offline_first_sync_drift: ^${core.version}\n'));
+    expect(pubspec, contains('offline_first_sync_drift_rest: ^$rest\n'));
   });
 }

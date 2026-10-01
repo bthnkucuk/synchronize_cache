@@ -44,9 +44,9 @@ dependencies:
   drift: ^2.35.0
   drift_flutter: ^0.3.1
   json_annotation: ^4.12.0
-  offline_first_sync_drift: ^0.2.4
+  offline_first_sync_drift: ^0.3.0
   offline_first_sync_drift_rest: ^0.2.2
-  # uuid: ^4.5.1 # optional (only if you generate ids on the client)
+  # uuid: ^4.5.1 # optional: ids are made on the device, by this or any generator
 
 dev_dependencies:
   build_runner: ^2.16.1
@@ -224,7 +224,7 @@ class AppDatabase extends $AppDatabase with SyncDatabaseMixin {
 }
 ```
 
-> Open one database per user. The outbox and the pull cursors belong to the database and know no user: with one database for everyone, a change queued by one user would be pushed with the next one's credentials, and the next one's pull would start from the first one's cursors. Name the database after the user (`'app_$userId'` rather than `'app'`; the demo opens one per device and user) and close it at sign-out; see [Users](./sync-engine.md#users).
+> Open one database per user. The outbox and the pull cursors belong to the database and know no user: with one database for everyone, a change queued by one user would be pushed with the next one's credentials, and the next one's pull would start from the first one's cursors. Name the database after the user (`'app_$userId'` rather than `'app'`; the demo opens one per device and user) and close it at sign-out. `await db.claimSyncOwner(userId)` right after opening checks it: the database is claimed for the first user that opens it, and a claim for anybody else throws a `DatabaseOwnerException`; `SyncEngine(owner: userId)` checks the same before it sends anything. See [Users](./sync-engine.md#users).
 
 > `SyncDatabaseMixin` provides the methods `enqueue()`, `takeOutbox()`, `ackOutbox()`, and cursor management. The `include` brings three tables: the outbox (`sync_outbox`), its per-operation metadata (`sync_outbox_meta`) and the pull cursors (`sync_cursors`). Adding sync to an app that already has users needs a migration that creates them — see [Migration Structure](./migration.md#5-migration-structure-and-schemaversion).
 
@@ -334,7 +334,8 @@ A write of a row whose previous edit is still queued, and not yet taken by a pus
 ```dart
 Future<Todo> create({required String title, String? description}) async {
   final now = DateTime.now().toUtc();
-  // Any id generator works. For production apps, consider `package:uuid`.
+  // The id is made here, on the device: any generator works, and an empty id
+  // is refused (StateError). For production apps, consider `package:uuid`.
   final id = 'todo-${now.microsecondsSinceEpoch}';
 
   final todo = Todo(
