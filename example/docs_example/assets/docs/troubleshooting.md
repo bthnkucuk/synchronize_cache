@@ -63,7 +63,9 @@ select(todos).get();
 
 **Cause 2:** Incorrect `fromJson`. It must parse all fields, including `updatedAt` and `deletedAt`.
 
-**Cause 3:** The server returns rows without `updatedAt` (or `updated_at`) or `id`. A row `fromJson` cannot read is skipped and reported as a `SyncErrorEvent` carrying a `ParseException` with its id. The cursor moves to the last row of the page that names both, and stays where it was when none does. With `SyncConfig(skipInvalidPulledRows: false)` the pull fails with a `ParseException` instead, which is useful while developing.
+**Cause 3:** The server returns rows without `updatedAt` (or `updated_at`) or `id`. A row `fromJson` cannot read is skipped and reported as a `SyncErrorEvent` carrying a `ParseException` with its id ("… could not be read"), and counted in `SyncStats.errors`. The cursor moves to the last row of the page that names both, and stays where it was when none does. With `SyncConfig(skipInvalidPulledRows: false)` the pull fails with a `ParseException` instead, which is useful while developing.
+
+**Cause 4:** The database refuses the row — a constraint, a value longer than its column allows. The row is skipped the same way, as a `SyncErrorEvent` carrying a `DatabaseException` with its id ("… could not be stored"), counted in `SyncStats.errors`; the rest of the page is stored.
 
 ---
 
@@ -130,7 +132,7 @@ Check the server: `await transport.health()` (GET `/health` -> 2xx).
 
 ## 6. Data Gets Duplicated
 
-**Cause 1:** No primary key defined. The engine writes the rows it gets from the server (pulled, written back after a push, chosen in a conflict) with an upsert on the primary key (`insertOnConflictUpdate`). Without a key drift cannot build that upsert ("Table has no primary key, so a conflict target is needed"): every pulled row is skipped and reported as a `SyncErrorEvent`, and a push whose answer carries the row fails. Declare the key.
+**Cause 1:** No primary key defined. The engine writes the rows it gets from the server (pulled, written back after a push, chosen in a conflict) with an upsert on the primary key (`insertOnConflictUpdate`). Without a key drift cannot build that upsert ("Table has no primary key, so a conflict target is needed"): every pulled row is skipped and reported as a `SyncErrorEvent` (a `DatabaseException`, "… could not be stored"), and the server's answer to a push is not written back — the operation is acknowledged, the row keeps what this device wrote, and the answer is reported the same way. Both count in `SyncStats.errors`. Declare the key.
 
 ```dart
 class Todos extends Table with SyncColumns {
@@ -368,6 +370,48 @@ or a kind another engine on the same database syncs. Reads such as
 lifecycle handler fired after a sign-out disposed the engine: check
 `engine.isDisposed`, or cancel the handler when you dispose the engine.
 
+## 15. DatabaseOwnerException: "This database is synced for …"
+
+`This database is synced for "alice", and "bob" may not sync it: its outbox and
+cursors are that user's.` The database was claimed for another user than the
+one the app opened it for — by `db.claimSyncOwner(user)`, or by an engine made
+with `SyncEngine(owner:)` (`createRestSyncEngine(owner:)`), which claims it
+before it first sends or changes anything. Nothing was changed and nothing was
+sent: an engine refuses before any request, and also says so on `events` as a
+`SyncErrorEvent`.
+
+- **The app opened the wrong database.** One database per user: name it after
+  the user (and the device), and open the signed-in user's own — see
+  [Users](./sync-engine.md#users).
+- **The owner is not a stable id.** Claim with the user's id, not an e-mail or a
+  display name that can change; an empty one is an `ArgumentError`.
+- **A database handed to another user on purpose.** Wipe the first user's data
+  and every row of `sync_cursors` (their cursors are no good to the next user
+  either): the claim goes with them, and the next claim is the new user's.
+
+It is a `DatabaseException`, not retried: a retry would meet the same claim.
+
+## 16. StateError: "The entity id of a … row is empty"
+
+A writer was given an entity whose id is empty (`getId` returned `''`, or the
+model's `id` was never set). The engine keys a row, its operations and its
+version on the id, and an empty one is a server-assigned id that is not
+assigned yet: nothing would put the server's id into the local row. Nothing was
+written. Make the id on the device before the first write — a UUID
+(`package:uuid`) or any generator of your own. Without `getId`, an entity whose
+`id` is empty or missing fails the same way, with "Cannot determine entity id
+for kind …".
+
+## 17. "doesn't conform to the bound 'SyncDatabaseMixin'"
+
+`SyncEngine`, `SyncWriter`, `SyncRepository`, `createRestSyncEngine` and the
+wake listener's classes take a database `with SyncDatabaseMixin` since 0.3
+(`DB extends SyncDatabaseMixin`). Add the mixin to the database class (see §2);
+in generic code, bound the type parameter the same way; a mock or an
+engine-less listener typed `GeneratedDatabase` takes `SyncDatabaseMixin`. The
+same cause makes `syncWriter` or `insertAndEnqueue` "isn't defined" for a
+database without the mixin. See [From 0.2 to 0.3](./migration.md#from-02-to-03).
+
 ---
 
 ## Diagnostics via Events
@@ -394,10 +438,11 @@ engine.events.listen((event) {
 |---|---|
 | `NetworkException` | Server unreachable, timeout |
 | `TransportException` | Invalid HTTP response (`statusCode`) |
-| `DatabaseException` | Error writing to local DB |
+| `DatabaseException` | Error writing to local DB; on `events`, a pulled row or a push's answer the database refused (skipped, counted in `SyncStats.errors`) |
+| `DatabaseOwnerException` | A `DatabaseException`: the database is synced for another user (§15) |
 | `ConflictException` | Not thrown by the engine: an unresolved conflict is a `ConflictUnresolvedEvent`, and its operation stays queued (`engine.getUnresolvedConflicts()`) |
 | `MaxRetriesExceededException` | Only with `SyncConfig(retryTransportErrorsInEngine: true)`: the engine's own retries of a throwing `transport.push` ran out (`attempts`, `maxRetries`) |
-| `ParseException` | JSON parsing error |
+| `ParseException` | JSON parsing error; on `events`, a pulled row or a push's answer the app could not read (skipped, counted in `SyncStats.errors`) |
 | `SyncOperationException` | General sync error (`phase`) |
 
 ```dart

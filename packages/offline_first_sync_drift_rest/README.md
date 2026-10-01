@@ -41,8 +41,14 @@ final engine = createRestSyncEngine(
   token: () async => 'Bearer ${await getAccessToken()}',
   tables: [/* ... */],
   pushConcurrency: 5,
+  owner: userId, // optional: the user this database is synced for
 );
 ```
+
+`createRestSyncEngine<DB extends SyncDatabaseMixin>` takes the database the
+engine does, and passes `owner` on to `SyncEngine(owner:)`: an engine for
+another user's database is refused with a `DatabaseOwnerException` before it
+sends anything.
 
 > **Performance Tip**: `pushConcurrency: 5` sends five requests at a time, which pays off with high network latency. With 50 ms added to every request, ten operations take at least 500 ms one at a time and at least 100 ms five at a time; `test/e2e/parallel_push_test.dart` requires the parallel push to take less than 60 % of the sequential one.
 

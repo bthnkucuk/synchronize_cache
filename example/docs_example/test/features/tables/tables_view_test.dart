@@ -4,6 +4,7 @@ import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/cases/views/cases_lab_view.dart';
 import 'package:docs_example/features/demo/model/demo_section.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
+import 'package:docs_example/features/lab/data/scenarios/table_scenarios.dart';
 import 'package:docs_example/features/tables/data/feature_repository.dart';
 import 'package:docs_example/features/tables/model/table_catalogue.dart';
 import 'package:docs_example/features/tables/views/tables_purge_dialog_view.dart';
@@ -130,6 +131,18 @@ void main() {
       expect(find.text(group.title), findsWidgets, reason: group.title);
     }
     expect(find.byType(AppTableSection), findsNWidgets(shownTables.length));
+    // The scenarios' line names every scenario the page runs, family by
+    // family: R1–R5, W9, T1–T3 (it said R1–R3 and T1–T3).
+    final ids = <String, List<String>>{};
+    for (final scenario in tableScenarios) {
+      ids.putIfAbsent(scenario.id[0], () => []).add(scenario.id);
+    }
+    for (final family in ids.values) {
+      final range = family.length == 1
+          ? family.single
+          : '${family.first}–${family.last}';
+      expect(find.textContaining('($range)'), findsOneWidget, reason: range);
+    }
     expect(tester.takeException(), isNull);
 
     await app.close(tester);

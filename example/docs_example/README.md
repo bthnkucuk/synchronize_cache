@@ -32,9 +32,12 @@ dart_frog dev                     # http://localhost:8080
 `dart_frog` is `dart pub global activate dart_frog_cli`. Its data is in
 memory: a restart empties it and signs everybody out, and the app signs in
 again. Any name signs in — there are no passwords — and every user has a
-database of their own on every device; the backend's README has its routes,
-its users and every `/simulate/*` hook the lab arms. `?device=B` in the URL
-makes the tab a second device, with databases of its own.
+database of their own on every device (`docs_example_<device>_<user>`), claimed
+for them when the session opens it (`claimSyncOwner`; the session's engine
+names the same `owner`), so it is never synced for anybody else; the backend's
+README has its routes, its users and every `/simulate/*` hook the lab arms.
+`?device=B` in the URL makes the tab a second device, with databases of its
+own.
 
 The docs are assets: after `tool/sync_docs.dart` wrote new ones — or after
 `pubspec.yaml` gained an asset or a font — stop `flutter run` and start it

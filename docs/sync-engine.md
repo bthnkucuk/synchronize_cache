@@ -38,7 +38,7 @@ Creation ──► Service initialization ──► startAuto() ──► Sync c
           ┌──────────┐
           │ Created  │
           └────┬─────┘
-               │ constructor: checks db, listens to the outbox
+               │ constructor: checks tables and owner, listens to the outbox
                ▼
           ┌──────────┐    startAuto()    ┌─────────────────┐
           │  Ready   │ ───────────────► │  Auto-sync       │
@@ -66,20 +66,30 @@ Creation ──► Service initialization ──► startAuto() ──► Sync c
 ### Constructor Parameters
 
 ```dart
+// class SyncEngine<DB extends SyncDatabaseMixin>
 SyncEngine({
-  required DB db,                                    // Drift database (must implement SyncDatabaseMixin)
+  required DB db,                                    // Drift database with SyncDatabaseMixin
   required TransportAdapter transport,               // Adapter for network requests
   required List<SyncableTable<dynamic>> tables,      // List of syncable tables
   SyncConfig config = const SyncConfig(),            // Sync configuration
   Map<String, TableConflictConfig>? tableConflictConfigs,  // Per-table conflict settings
+  String? owner,                                     // The user the database is synced for; null checks nothing
 })
 ```
 
+`DB` is a database `with SyncDatabaseMixin`: one without it does not compile.
+(Before 0.3 it compiled, and the constructor threw an `ArgumentError`.) `owner`
+is the owner check of [Users](#users).
+
 When creating a `SyncEngine`, the constructor:
 
-1. Verifies that `db` implements `SyncDatabaseMixin` (throws `ArgumentError` if not)
-2. Creates a `Map<String, SyncableTable>` from the table list, keyed by `kind`; an empty or repeated `kind` is an `ArgumentError`
+1. Creates a `Map<String, SyncableTable>` from the table list, keyed by `kind`; an empty or repeated `kind` is an `ArgumentError`
+2. Refuses an empty `owner` with an `ArgumentError`, before anything else is set up
 3. Starts listening to the database's outbox (`addOutboxCommittedListener`) for the push after a write; `dispose()` stops it
+
+It reads nothing from the database: the owner is claimed by the first call that
+sends or changes something, and the outbox indexes are created by the first
+sync.
 
 The internal services are created on first use:
    - `OutboxService` — manages the outgoing operations queue
@@ -220,6 +230,9 @@ a wake announced for the next change of its kind.
 
 ```
 sync(pushKinds, pullKinds, trigger)
+  │
+  ├─ With an owner: the database is claimed for it, or checked (once per engine)
+  │   another user's ──► DatabaseOwnerException, nothing sent
   │
   ├─ Check: is a full resync due? (only when the call pulls)
   │   lastFullResync == null ──► yes ──► full resync (one run of every kind)
@@ -489,12 +502,14 @@ database's very first sync.
 ### Rows the App Cannot Read
 
 A pulled row that `fromJson` cannot parse, or that the database rejects, is
-skipped and reported as a `SyncErrorEvent` with a `ParseException` naming its
-id; the rest of the page is stored and the cursor moves on. Without this a
-single bad row on the server would stop the kind from syncing: the cursor
-could never get past it. The same goes for a page item that is not a JSON
-object at all, and for a row without `updated_at` or `id` at the end of a
-page: the cursor goes to the last row that names both. Set
+skipped and reported as a `SyncErrorEvent` naming its kind and id — a
+`ParseException` ("… could not be read") for the first, a `DatabaseException`
+("… could not be stored") for the second — and counted in `SyncStats.errors`
+and `PullStats.errors`; the rest of the page is stored and the cursor moves
+on. Without this a single bad row on the server would stop the kind from
+syncing: the cursor could never get past it. The same goes for a page item
+that is not a JSON object at all, and for a row without `updated_at` or `id`
+at the end of a page: the cursor goes to the last row that names both. Set
 `SyncConfig(skipInvalidPulledRows: false)` while developing, when such a row
 means your model is wrong.
 
@@ -1051,7 +1066,7 @@ engine.events.listen((event) {
 | `SyncStarted(phase)` | Start of a push or pull phase |
 | `SyncProgress(phase, done, total)` | After each pull page: the rows of the kind received so far (`total` is `done`: a pull is not told how many are coming) |
 | `SyncCompleted(took, at, stats, runId, kinds, push, pull, trigger)` | Successful end of the run `runId` |
-| `SyncErrorEvent(phase, error, stackTrace, runId, kind)` | A run failed (it ends with this instead of `SyncCompleted`), or a row of a run could not be stored or restored; `dropStuckOperations` reports without a `runId` |
+| `SyncErrorEvent(phase, error, stackTrace, runId, kind)` | A run failed (it ends with this instead of `SyncCompleted`), or a row of a run could not be read, stored or restored — a pulled row, the server's answer to a push; `dropStuckOperations`, and an engine refused another user's database (`DatabaseOwnerException`), report without a `runId` |
 | `FullResyncStarted(reason)` | Start of a full resynchronization |
 | `ConflictDetectedEvent(conflict, strategy)` | Data conflict detected |
 | `ConflictResolvedEvent(conflict, resolution, resultData, alreadyOnServer)` | Conflict resolved; `alreadyOnServer` when the server had the change already and nothing was sent |
@@ -1099,8 +1114,8 @@ void dispose() {
 
 ## Users
 
-A device can be shared: one person signs out, another one signs in. The engine
-itself knows nothing about users. It keeps **one pull cursor per kind**
+A device can be shared: one person signs out, another one signs in. The
+engine's bookkeeping knows no user. It keeps **one pull cursor per kind**
 (`sync_cursors`) and **one outbox** (`sync_outbox`) without a user column, and
 it sends whatever is queued with the token the transport returns at that
 moment. Several users in one database would therefore share both:
@@ -1115,7 +1130,8 @@ moment. Several users in one database would therefore share both:
 
 **Give every user a database of their own on each device.** Name it after the
 device and the user — the example app uses `docs_example_<device>_<user>` —
-and treat a switch as closing one database and opening another:
+treat a switch as closing one database and opening another, and let the
+library check that a database is opened for its user:
 
 ```dart
 Future<void> closeUser(
@@ -1133,8 +1149,19 @@ Future<void> closeUser(
   await db.close();
 }
 
-SyncEngine<AppDatabase> openUser(String userId, Credentials credentials) {
+Future<SyncEngine<AppDatabase>> openUser(
+  String userId,
+  Credentials credentials,
+) async {
   final db = AppDatabase.open(name: 'docs_example_${deviceId}_$userId');
+  try {
+    // Claims the database for this user, or throws a DatabaseOwnerException
+    // when another user claimed it first: before any screen shows it.
+    await db.claimSyncOwner(userId);
+  } on DatabaseOwnerException {
+    await db.close();
+    rethrow;
+  }
   return SyncEngine<AppDatabase>(
     db: db,
     transport: RestTransport(
@@ -1146,9 +1173,25 @@ SyncEngine<AppDatabase> openUser(String userId, Credentials credentials) {
       refreshToken: () async => 'Bearer ${await credentials.refresh()}',
     ),
     tables: [/* the same registrations as before */],
+    owner: userId, // the engine checks the same before it sends anything
   );
 }
 ```
+
+**The owner check.** `db.claimSyncOwner(userId)` claims the database for that
+user the first time and checks it every time after: a claim for anybody else
+throws a `DatabaseOwnerException` — a `DatabaseException`, not retried — that
+names both users, and changes nothing. `db.getSyncOwner()` reads the claim. It
+is a row of `sync_cursors` (`CursorKinds.owner`), so there is no new table, and
+a database synced before it existed is claimed by the first claim. An engine
+made with `owner` does the same before the first call that would send or change
+something — `sync`, `syncRun`, `fullResync`, `fullResyncRun`, `resumeConflicts`,
+`retryStuckOperations`, `dropStuckOperations` — and refuses another user's
+database there, before any request. Every refusal also comes as a
+`SyncErrorEvent` on `events`, which is how the push after a write, the
+automatic sync and the retries — calls nobody awaits — report it. A claim that
+held is read once per engine. Without `owner` the engine checks and claims nothing. Name the user by
+a stable id, not a display name; an empty one is an `ArgumentError`.
 
 What that keeps:
 
@@ -1172,15 +1215,17 @@ nothing but the renewal.
 
 Removing a user from a device is closing their database and deleting it —
 the file natively, the IndexedDB or OPFS database on the web
-(`WasmDatabase.probe(...).deleteDatabase`). What was never sent goes with it;
-what reached the server comes back with the first sync after the next
-sign-in, which is a full resync of an empty database.
+(`WasmDatabase.probe(...).deleteDatabase`). What was never sent goes with it,
+the claim too; what reached the server comes back with the first sync after
+the next sign-in, which is a full resync of an empty database.
 
-> A per-user namespace inside one database — a user column on the outbox and
-> the cursors, and an engine bound to one user — would let users share a
-> database. It is a possible feature of the engine, not something it does
-> today; until then, one database per user is what keeps the guarantees
-> above.
+> The engine has no per-user namespace inside one database — no user column
+> on the outbox or the cursors to keep two users apart. One database per user
+> is what keeps the guarantees above, and the owner check turns a database
+> opened for the wrong user into an error instead of a sync. To hand a
+> database to another user, wipe the first one's data and every row of
+> `sync_cursors`, which says where that user's pulls got to; the claim is one
+> of those rows and goes with them.
 
 ---
 
@@ -1205,7 +1250,7 @@ const SyncConfig({
   Duration conflictRetryDelay = Duration(milliseconds: 500),  // Delay between attempts
   bool skipConflictingOps = false,                     // Skip unresolved conflicts
   int maxOutboxTryCount = 5,                           // Retry budget of an operation
-  bool skipInvalidPulledRows = true,                   // Skip a pulled row the app cannot store
+  bool skipInvalidPulledRows = true,                   // Skip (report, count) a pulled row the app cannot read or store
   bool retryTransportErrorsInEngine = false,           // Retry a throwing transport.push
   bool pushOnEnqueue = false,                          // Push after every write (and retry failed sends)
   Duration enqueuePushDebounce = Duration(milliseconds: 250),  // Debounce of pushOnEnqueue

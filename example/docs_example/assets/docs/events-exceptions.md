@@ -206,25 +206,33 @@ class SyncErrorEvent implements SyncEvent {
 | `error`      | `Object`      | Error object (typically `SyncException`)   |
 | `stackTrace` | `StackTrace?` | Stack trace                                |
 | `errorInfo`  | `SyncErrorInfo` | The error sorted for a UI or a log (see [SyncErrorInfo](#syncerrorinfo)) |
-| `runId`      | `int?`        | The run it happened in: the `SyncRunStarted` with the same id. Null outside a run (`dropStuckOperations`) and for an event made by hand |
+| `runId`      | `int?`        | The run it happened in: the `SyncRunStarted` with the same id. Null outside a run (`dropStuckOperations`, an owner check that refused the database) and for an event made by hand |
 | `kind`       | `String?`     | The kind it is about: a run's kind; for a full resync, which runs every kind, the kind it was pulling when it failed (null when its push failed); a row's kind |
 
 **When emitted:**
 - When a run fails: instead of its `SyncCompleted`, with the run's `runId`,
   and **before** the exception is rethrown to the caller.
 - For a single row that could not be handled while the sync went on, which does
-  not fail the run: a pulled row that cannot be stored (a `ParseException` with
-  its id), a row that could not be restored from the server. With the row's
-  `kind`, and the `runId` of the run when there is one.
+  not fail the run: a pulled row the pull skipped — a `ParseException` ("…
+  could not be read") when the app cannot read it, a `DatabaseException` ("…
+  could not be stored") when the database refuses it, both with its id — the
+  server's answer to a pushed operation that could not be written back into its
+  row (the operation is acknowledged all the same), a row that could not be
+  restored from the server. With the row's `kind`, and the `runId` of the run
+  when there is one. The skipped rows and the answers not written back count in
+  `SyncStats.errors`.
 - By `dropStuckOperations()`, outside any run (no `runId`): a row whose server
   version could not be fetched (its operations are kept), could not be read, or
   could not be removed (a table without `SyncableTable.entityIdColumn`: a
   `DatabaseException` naming the table).
+- By an engine made with `owner` that finds the database claimed by another
+  user: a `DatabaseOwnerException`, before any run starts (no `runId`, no
+  `kind`), and the call that asked throws it.
 
-The event alone does not say that a run is over: a row the run could not store
-or restore is reported the same way, with the same `runId` and `kind`, and its
-run goes on to its `SyncCompleted`. What ends every run, however it ends, is the
-`sync()` / `syncRun()` / `fullResync()` call returning or throwing.
+The event alone does not say that a run is over: a row the run could not read,
+store or restore is reported the same way, with the same `runId` and `kind`, and
+its run goes on to its `SyncCompleted`. What ends every run, however it ends, is
+the `sync()` / `syncRun()` / `fullResync()` call returning or throwing.
 
 ---
 
@@ -593,7 +601,7 @@ class SyncStats {
 | `pulled`            | `int` | Records the pull received, stored or not   |
 | `conflicts`         | `int` | Conflicts the push met                     |
 | `conflictsResolved` | `int` | Conflicts settled — by the strategy, the resolver, or by themselves (`alreadyOnServer`) |
-| `errors`            | `int` | Operations whose push failed, and conflicts whose resolution threw: one `OperationFailedEvent` each |
+| `errors`            | `int` | Operations whose push failed, and conflicts whose resolution threw (an `OperationFailedEvent` each); answers to a push that could not be written back, and pulled rows the pull skipped (a `SyncErrorEvent` each) |
 
 ### Interpreting statistics
 
@@ -608,18 +616,21 @@ if (stats.conflicts > stats.conflictsResolved) {
   print('${stats.conflicts - stats.conflictsResolved} conflicts unresolved');
 }
 
-// Push errors occurred, but sync completed
-// This means some operations failed to push,
-// but pull succeeded. Failed operations remain in the outbox.
+// Errors occurred, but sync completed: single operations failed to push
+// (they remain in the outbox), or single rows could not be read or stored.
 if (stats.errors > 0) {
-  print('${stats.errors} operations failed to push');
+  print('${stats.errors} errors');
 }
 ```
 
 `errors > 0` with a successful `sync()` means that single operations were
-turned down (`PushError`, or a `404` for an edit). The run still pulled, but its
-push stopped after the batch the failure was in, and the rest of the queue waits
-for the next sync. Failed operations always stay in the outbox, whatever
+turned down (`PushError`, or a `404` for an edit), or that single rows could not
+be read or stored: a pulled row the pull skipped, a server's answer the push
+could not write back. `syncRun()` splits the count: `push.errors` (operations,
+answers) and `pull.errors` (pulled rows) of its `SyncRunResult`. After a failed
+operation the run still pulled, but its push stopped after the batch the
+failure was in, and the rest of the queue waits for the next sync. Failed
+operations always stay in the outbox, whatever
 `skipConflictingOps` says (that setting is about conflicts). A failure the
 operation is to blame for counts against `SyncConfig.maxOutboxTryCount`
 (default 5); after that many failures the operation is stuck and no longer sent
@@ -675,11 +686,11 @@ SyncStarted(pull)
 SyncErrorEvent(phase, error, stackTrace, runId, kind)
 ```
 
-An operation the server turns down does not fail the run: the run goes on to
-its pull and ends with `SyncCompleted` (`stats.errors` counts it). A run fails
-when its push or its pull throws. It then ends with a `SyncErrorEvent` carrying
-its `runId` instead of a `SyncCompleted`, and the exception is rethrown to the
-caller.
+An operation the server turns down does not fail the run, nor does a pulled row
+the pull skips: the run goes on to its pull and ends with `SyncCompleted`
+(`stats.errors` counts both). A run fails when its push or its pull throws. It
+then ends with a `SyncErrorEvent` carrying its `runId` instead of a
+`SyncCompleted`, and the exception is rethrown to the caller.
 
 ### Full resync
 
@@ -841,8 +852,8 @@ class SyncStatusNotifier extends ChangeNotifier {
         lastStats = stats;
       case SyncErrorEvent(:final runId, :final error):
         // A failed run ends with this instead of its SyncCompleted. (A row the
-        // run could not store is reported with the run's id too, and that run
-        // goes on: it ends with its SyncCompleted.)
+        // run could not read or store is reported with the run's id too, and
+        // that run goes on: it ends with its SyncCompleted.)
         _runs.remove(runId);
         lastError = error.toString();
       default:
@@ -997,10 +1008,15 @@ minified on the web; it adds `Caused by: …` when there is a cause.
 | `NetworkException`           | Network errors (server unreachable, timeout)  |
 | `TransportException`         | Transport layer errors (HTTP)                 |
 | `DatabaseException`          | Database errors                               |
+| ↳ `DatabaseOwnerException`   | The database is synced for another user (a `DatabaseException`) |
 | `ConflictException`          | Unresolved data conflict                      |
 | `SyncOperationException`     | General sync operation error                  |
 | `MaxRetriesExceededException`| Maximum retry count exceeded                  |
 | `ParseException`             | Data parsing error                            |
+
+`DatabaseOwnerException` extends `DatabaseException`, so a `switch` that names
+the seven direct subtypes is still exhaustive, and code that handles a
+`DatabaseException` handles it too.
 
 ### SyncErrorInfo
 
@@ -1113,9 +1129,46 @@ class DatabaseException extends SyncException {
 | `DatabaseException.fromError(e)` | Create from original DB error             |
 
 **Caused by:** Constraint errors, DB corruption, insufficient disk space, migration errors.
+The engine reports these on `events` without throwing: a pulled row the
+database refuses — a constraint, a value too long for its column — is skipped
+("Skipped a pulled "todos" row (id 42) that could not be stored: …", with its
+`kind` and the run's `runId`), and the server's answer to a push that the
+database refuses is not written back ("… its answer could not be stored: …";
+the operation is acknowledged). Both count in `SyncStats.errors`. Before 0.3 a
+refused pulled row was a `ParseException`.
 
 **Recovery:** Depends on the cause. Usually not transient. May require
 data cleanup or database reinitialization.
+
+---
+
+### DatabaseOwnerException
+
+The database is synced for another user than the one it was asked for: the
+owner check of [Users](./sync-engine.md#users).
+
+```dart
+class DatabaseOwnerException extends DatabaseException {
+  const DatabaseOwnerException({required this.owner, required this.requestedBy});
+
+  final String owner;        // the user the database was first claimed for
+  final String requestedBy;  // the user it was asked for, and refused
+}
+```
+
+**Thrown by:** `db.claimSyncOwner(user)` for a database another user claimed
+first, and by an engine made with `SyncEngine(owner:)` (or
+`createRestSyncEngine(owner:)`) before it sends or changes anything — `sync`,
+`syncRun`, `fullResync`, `fullResyncRun`, `resumeConflicts`,
+`retryStuckOperations`, `dropStuckOperations`. Nothing is changed and no
+request is made. The engine also emits it as a `SyncErrorEvent` (phase `push`,
+or `pull` for a pull-only call; no `runId`), which is how the push after a
+write, the automatic sync and the retries report it.
+
+**Recovery:** not a retry. `SyncErrorInfo` files it under `database`, not
+retryable, not environmental, so the engine schedules no retry of it. The app
+opened the wrong database for the signed-in user: close it and open the user's
+own. One database per user and device never meets it.
 
 ---
 
@@ -1257,16 +1310,20 @@ class ParseException extends SyncException {
 | `ParseException(message)`     | Base constructor                     |
 | `ParseException.fromError(e)` | Create from parsing error            |
 
-**Raised when:** a pulled row cannot be read or stored. By default
+**Raised when:** a pulled row cannot be read. By default
 (`SyncConfig.skipInvalidPulledRows: true`) nothing is thrown: the row is
-skipped, the rest of the page is stored, and a `SyncErrorEvent` carries a
-`ParseException` naming the kind and the row's id. With
+skipped, the rest of the page is stored, a `SyncErrorEvent` carries a
+`ParseException` ("… could not be read") naming the kind and the row's id, and
+`SyncStats.errors` counts it. A row the database refuses is a
+`DatabaseException` instead (it was a `ParseException` before 0.3). With
 `skipInvalidPulledRows: false` the pull fails instead: the last row of a page
 with no `updated_at` or id fails it with a `ParseException`, and a row
 `fromJson` cannot read fails it with a `SyncOperationException` (phase
 `"pull"`) wrapping your error. `dropStuckOperations()` reports a server row it
-cannot read the same way. A response body that is not JSON is a
-`TransportException.parseError` (status `0`).
+cannot read the same way, and so does the push for a server's answer it cannot
+read (the operation is acknowledged; the answer counts in `SyncStats.errors`).
+A response body that is not JSON is a `TransportException.parseError` (status
+`0`).
 
 **Recovery:** Not transient. Indicates a server API issue
 or version incompatibility. Check the data format.
@@ -1297,6 +1354,11 @@ try {
         // Client error — log, don't retry
         reportError(e);
       }
+
+    case DatabaseOwnerException(:final owner, :final requestedBy):
+      // The database is another user's: the app opened the wrong one
+      reportError(e);
+      showError('This data belongs to $owner, not to $requestedBy');
 
     case DatabaseException():
       // Local DB error — critical situation
@@ -1341,6 +1403,7 @@ try {
 | `TransportException` (401/403)| Partially | Retry after refreshing the token             |
 | `TransportException` (408/425/429) | Yes  | "Not now": retry with delay (after `retryAfter` when the server said) |
 | `DatabaseException`           | No        | Usually a permanent error                    |
+| `DatabaseOwnerException`      | No        | Another user's database: open the signed-in user's own |
 | `ConflictException`           | —         | Not thrown by the engine; `SyncErrorInfo` calls it retryable |
 | `SyncOperationException`      | Depends   | Check `cause`                                |
 | `MaxRetriesExceededException` | Yes       | Retry later with a longer delay              |
@@ -1413,6 +1476,8 @@ try {
 } on ParseException {
   // Don't retry — server data is invalid
   // Wait for a server-side fix
+} on DatabaseOwnerException {
+  // Don't retry — the database is another user's: open the user's own
 } on DatabaseException {
   // Don't retry — local issue
   // Database reinitialization may be needed
@@ -1458,12 +1523,12 @@ class SyncMonitor {
       case SyncCompleted(:final stats):
         _logInfo('Sync OK: $stats');
         if (stats != null && stats.errors > 0) {
-          _logWarning('Sync completed with ${stats.errors} push errors');
+          _logWarning('Sync completed with ${stats.errors} errors');
         }
 
       case SyncErrorEvent(:final phase, :final error, :final stackTrace):
-        // A failed run, or a row a run could not store (its run goes on):
-        // logged here, counted where a call throws (syncWithRetry).
+        // A failed run, or a row a run could not read or store (its run goes
+        // on): logged here, counted where a call throws (syncWithRetry).
         _logError('Sync error ($phase): $error', stackTrace);
 
       case ConflictDetectedEvent(:final conflict, :final strategy):

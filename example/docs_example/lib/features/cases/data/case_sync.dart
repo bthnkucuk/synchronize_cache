@@ -100,8 +100,9 @@ final caseConflictConfigs = <String, TableConflictConfig>{
   ),
   // Case "lastWriteWins": the edit's time on this device's clock against
   // the server's time of its version — the later one wins, whole.
-  // (`TableConflictConfig.timestampField` is not set: the engine does not
-  // read it; it compares `Conflict.localTimestamp` and `serverTimestamp`.)
+  // (`TableConflictConfig.timestampField` is not set, so the engine compares
+  // `Conflict.localTimestamp` and `serverTimestamp`; set, it would compare
+  // that field of both rows instead.)
   CaseKinds.progress: const TableConflictConfig(
     strategy: ConflictStrategy.lastWriteWins,
   ),

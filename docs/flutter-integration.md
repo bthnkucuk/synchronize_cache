@@ -13,13 +13,13 @@ Integration patterns for `offline_first_sync_drift` with Flutter: Provider/River
 dependencies:
   drift: ^2.35.0
   drift_flutter: ^0.3.1
-  offline_first_sync_drift: ^0.2.4
+  offline_first_sync_drift: ^0.3.0
   offline_first_sync_drift_rest: ^0.2.2
   provider: ^6.1.5
   connectivity_plus: ^7.3.1
   # optional: live updates, lifecycle and network handlers (section 6)
   # sync_socket_wake_listener: ^0.2.0
-  # uuid: ^4.5.1 # optional (only if you generate ids on the client)
+  # uuid: ^4.5.1 # optional: ids are made on the device, by this or any generator
 ```
 
 ---
@@ -404,6 +404,10 @@ final network = NetworkSyncHandler<AppDatabase>(engine: engine);
 await network.start(); // asks checkConnectivity() once
 ```
 
+The listener and both handlers take the engine's database type, with the
+engine's bound (`DB extends SyncDatabaseMixin`): `AppDatabase` here, and
+`SyncDatabaseMixin` for a listener made without an engine.
+
 The package README describes the server side of both connections and what can
 and cannot happen while the app is in the background.
 
@@ -615,7 +619,7 @@ final syncServiceProvider = ChangeNotifierProvider<SyncService>((ref) {
 });
 ```
 
-**Account switching:** `stopAuto()` -> `dispose()` -> `db.close()` -> open new DB -> create new SyncService -> `sync()` -> `startAuto()`.
+**Account switching:** `stopAuto()` -> wait for the sync under way -> `dispose()` -> `db.close()` -> open the next user's own database -> `db.claimSyncOwner(userId)` -> create a new SyncService, its engine made with `owner: userId` -> `sync()` -> `startAuto()`. The claim refuses a database another user claimed first with a `DatabaseOwnerException` (close it and open the right one); see [Users](./sync-engine.md#users).
 
 A wake listener and the lifecycle and network handlers belong to one engine:
 dispose them with it and build new ones for the next user's engine. A
@@ -664,9 +668,9 @@ What to tell the user:
 A browser that runs out of storage fails a write with a `QuotaExceededError`;
 it reaches you as the exception of that write. On `engine.events`, a pulled row
 the database refuses arrives as a `SyncErrorEvent` whose error is a
-`ParseException` ("could not be stored") with the browser's error as its
-`cause`, and a page that cannot be committed ends its run with a
-`SyncErrorEvent`. Say that space ran out rather than showing a generic sync
+`DatabaseException` ("could not be stored") with the browser's error as its
+`cause`, counted in `SyncStats.errors`, and a page that cannot be committed
+ends its run with a `SyncErrorEvent`. Say that space ran out rather than showing a generic sync
 error.
 
 ---

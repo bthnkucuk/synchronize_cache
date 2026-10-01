@@ -244,7 +244,9 @@ final class SyncRunCounts {
   final int resolved;
   final int errors;
 
-  /// Pulled rows the app could not read.
+  /// Pulled rows the app could not read or this device could not store:
+  /// skipped. Since core 0.3 each one is an error of the run too
+  /// (`SyncStats.errors`), so [errors] counts them as well.
   final int skipped;
 
   /// Pulled tombstones of rows that were not on this device, or were
@@ -423,10 +425,12 @@ enum SyncOpOutcome {
   /// Refused for the last time its retry budget allowed: stuck.
   stuck,
 
-  /// Pulled and stored.
+  /// Pulled and stored — or, for a row this device still had a change of
+  /// queued ([SyncRunOperation.queuedHere]), pulled and not stored over it.
   received,
 
-  /// Pulled, but the app could not read it: skipped.
+  /// Pulled, but the app could not read it or this device could not store
+  /// it: skipped.
   skipped,
 }
 
@@ -574,8 +578,9 @@ final class SyncRunOperation {
   /// A pull: whether it was a tombstone.
   final bool tombstone;
 
-  /// A pull: whether this device still had a change of it queued, which
-  /// the pull's row went over.
+  /// A pull: whether this device still had a change of it queued — the
+  /// pull's row was then not stored over it, and the change meets it at
+  /// its push.
   final bool queuedHere;
 
   /// The device the pulled row, or the server's version, came from.

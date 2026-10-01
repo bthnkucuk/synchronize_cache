@@ -234,8 +234,9 @@ class _TablesState extends State<_Tables> {
       ..add(
         Text(
           'Each feature of the tables above, measured — the relations of the '
-          'checklists (R1–R3), the transport of the readings (T1–T3) — as a '
-          'user made up for the run, on a scratch database, against '
+          'checklists (R1–R5), giving up on old label edits (W9), the '
+          'transport of the readings (T1–T3) — as a user made up for the '
+          'run, on a scratch database, against '
           '${widget.session.environment.backendUrl}. Every run prints what '
           'it counted; `?run=all` runs them from a link.',
           style: theme.textTheme.bodyMedium,

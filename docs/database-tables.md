@@ -24,7 +24,10 @@ Three required steps:
    fraction, never equals the server's version, and every edit is rejected as a
    conflict.
 2. In the `@DriftDatabase` annotation, add `include` with the system tables file.
-3. Add `with SyncDatabaseMixin` to the database class.
+3. Add `with SyncDatabaseMixin` to the database class. `SyncEngine`, `SyncWriter`
+   and `SyncRepository` take only such a database (`DB extends
+   SyncDatabaseMixin`), and the one-liners such as `db.insertAndEnqueue(…)`
+   exist only on it: a database without the mixin does not compile with them.
 
 ```dart
 import 'package:drift/drift.dart';
@@ -53,7 +56,11 @@ Open one database per user. The outbox and the pull cursors belong to the
 database and know no user: with one database for everyone, a change queued by
 one user would be pushed with the next one's credentials, and the next one's
 pull would start from the first one's cursors. Name the database after the
-user (the demo opens one per device and user) and close it at sign-out; see
+user (the demo opens one per device and user) and close it at sign-out. Then
+let the library check it: `await db.claimSyncOwner(userId)` right after
+opening claims the database for that user, and throws a
+`DatabaseOwnerException` when another user claimed it first;
+`SyncEngine(owner: userId)` checks the same before it sends anything. See
 [Users](./sync-engine.md#users).
 
 ### SyncDatabaseMixin Methods
@@ -69,6 +76,8 @@ user (the demo opens one per device and user) and close it at sign-out; see
 | `queuedEntityIds` | `Future<Set<String>> queuedEntityIds(String kind, Iterable<String> ids, {Iterable<String> exceptOpIds})` | Which of these rows have operations queued — the rows a pull, a write-back or a resolution leaves alone |
 | `getStuckOutbox` | `Future<List<Op>> getStuckOutbox({required int minTryCount, int? limit, Set<String>? kinds})` | Stuck operations, oldest first: all of them, or the oldest `limit` |
 | `resetStuckOutbox` | `Future<int> resetStuckOutbox({required int minTryCount, Set<String>? kinds})` | A new retry budget for every stuck operation, in one statement; returns how many |
+| `claimSyncOwner` | `Future<void> claimSyncOwner(String owner)` | Claim the database's sync for a user — a stable id — the first time, and check it every time after: a claim for anybody else throws a `DatabaseOwnerException` and changes nothing. An empty `owner` is an `ArgumentError` |
+| `getSyncOwner` | `Future<String?> getSyncOwner()` | The user the database was claimed for, or null while nobody claimed it |
 | `getCursor` | `Future<Cursor?> getCursor(String kind)` | Get the sync cursor for an entity type |
 | `setCursor` | `Future<void> setCursor(String kind, Cursor cursor)` | Save a sync cursor |
 | `purgeOutboxOlderThan` | `Future<int> purgeOutboxOlderThan(DateTime threshold, {Set<String>? kinds})` | Give up every queued operation with `ts <= threshold` — of `kinds` when given, of every engine's kinds otherwise — with its metadata; returns how many. Those edits never reach the server, while the local rows keep them and look synced: this is not routine cleanup. `dropStuckOperations()` gets rid of operations that keep failing and puts their rows back the way the server has them |
@@ -295,8 +304,10 @@ Stores the last synchronization position (cursor-based pagination).
 | `last_id` | TEXT | `String` | ID of the last item (for resolving collisions with identical ts) |
 
 Besides one row per kind, it holds `__full_resync__` (when the last full
-resync finished) and, while one runs, `__full_resync_in_progress__`
-(`CursorKinds`).
+resync finished), while one runs `__full_resync_in_progress__`, and once the
+database is claimed `__owner__`, the user it is synced for in `last_id`
+(`claimSyncOwner`) — all three `CursorKinds`. A wipe that hands the database to
+another user deletes every row here, the claim with the cursors.
 
 Table definition (`cursors.dart`):
 
@@ -399,7 +410,7 @@ class SyncableTable<T> {
 | `fromJson` | `T Function(Map<String, dynamic>)` | Yes | Create an object from server JSON |
 | `toJson` | `Map<String, dynamic> Function(T)` | Yes | Serialize an object to JSON for the server |
 | `toInsertable` | `Insertable<T> Function(T)?` | No | Convert entity to `Insertable` for DB writes |
-| `getId` | `String Function(T)?` | No | Get entity ID. Without it, the id is read from `toJson(entity)` under `id`, `ID` or `uuid` |
+| `getId` | `String Function(T)?` | No | Get entity ID. Without it, the id is read from `toJson(entity)` under `id`, `ID` or `uuid`. An empty id is a `StateError` |
 | `getUpdatedAt` | `DateTime Function(T)?` | No | Get `updatedAt`. Without it, from `toJson(entity)` under `updatedAt` or `updated_at` |
 
 ### Which Column Holds the Entity Id
@@ -414,6 +425,14 @@ one, the engine cannot pick a row out:
   got, and reports a `DatabaseException` that names the table;
 - `fullResync(clearData: true)` clears the table whole, unsent edits included;
 - a pull stores the tombstones of rows this device never had.
+
+The id is made on the device (a UUID), before the first write. An empty one is
+a server-assigned id that is not assigned yet, which the engine cannot follow:
+`SyncableTable.idOf` throws a `StateError` for it — `getId`'s too — and the
+writes that take an entity (`insertAndEnqueue`, `replaceAndEnqueue`,
+`replaceAndEnqueueDiff`) read the id before their transaction, so nothing is
+written. An operation you build yourself (`db.enqueue`, `writeAndEnqueueOp`) is
+not checked.
 
 ### When toInsertable Is Needed
 
@@ -659,6 +678,8 @@ abstract final class CursorKinds {
   static const fullResync = '__full_resync__';
   // Present while a full resync runs; an interrupted one is continued
   static const fullResyncInProgress = '__full_resync_in_progress__';
+  // The user the database's sync was claimed for, in its last_id
+  static const owner = '__owner__';
 }
 ```
 

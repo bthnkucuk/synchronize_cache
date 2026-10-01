@@ -158,7 +158,7 @@ final class LandingPackage {
 const landingPackages = [
   LandingPackage(
     name: 'offline_first_sync_drift',
-    version: '0.2.4',
+    version: '0.3.0',
     companion: 'offline_first_sync_drift_rest 0.2.2 — the REST transport',
     summary:
         'Local cache on drift, an outbox, and a sync engine that pushes, pulls '
@@ -229,7 +229,7 @@ const landingQuickStart = [
     'pubspec.yaml',
     'yaml',
     '''dependencies:
-  offline_first_sync_drift: ^0.2.4
+  offline_first_sync_drift: ^0.3.0
   offline_first_sync_drift_rest: ^0.2.2
   drift: ^2.35.0
 
