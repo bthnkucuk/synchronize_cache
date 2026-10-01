@@ -54,14 +54,20 @@ void main() {
     final app = TestApp(bundle: bundle);
     await app.pump(tester, location: '/app/sign-in', screen: TestScreen.phone);
 
+    // The field's rule wraps (DESIGN.md, Inputs): Sign in is scrolled to.
+    final signIn = find.widgetWithText(FilledButton, 'Sign in');
     await tester.enterText(find.byType(TextField), 'no spaces please');
-    await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
+    await tester.ensureVisible(signIn);
+    await tester.pump();
+    await tester.tap(signIn);
     await app.settle(tester);
     expect(find.textContaining('A user name is'), findsOneWidget);
     expect(app.session.value.signedIn, isFalse);
 
     await tester.enterText(find.byType(TextField), 'dora');
-    await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
+    await tester.ensureVisible(signIn);
+    await tester.pump();
+    await tester.tap(signIn);
     await app.settle(tester);
     expect(app.session.value.userId, 'dora');
     expect(app.location.path, '/app/todos');

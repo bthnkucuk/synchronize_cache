@@ -159,6 +159,43 @@ void main() {
         });
       }
 
+      // iOS round, 2026-10-01: on an iPhone the keyboard lifted the bottom
+      // bar above itself — the window is in the page's Scaffold, which
+      // shrinks it — and the search tab had 29 pt left between its kind
+      // chips and the bar.
+      testWidgets('on a phone the keyboard covers the bottom bar, as it '
+          "covers a phone's own tab bar: the body keeps the room above it", (
+        tester,
+      ) async {
+        await pumpDesign(
+          tester,
+          _window(),
+          size: phone,
+          brightness: brightness,
+        );
+        final withBar = tester.getRect(find.byKey(_body));
+        expect(find.byType(AppWindowBottomBar), findsOneWidget);
+
+        tester.view.viewInsets = const FakeViewPadding(bottom: 336);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.byType(AppWindowBottomBar), findsNothing);
+        expect(
+          tester.getRect(find.byKey(_body)).bottom,
+          _frameRect(tester).bottom - AppTokens.borderWidth,
+          reason: 'the body reaches the window frame, above the keyboard',
+        );
+        expect(
+          _frameRect(tester).bottom,
+          phone.height - 336 - AppTokens.spaceSm,
+        );
+
+        tester.view.resetViewInsets();
+        await tester.pumpAndSettle();
+        expect(find.byType(AppWindowBottomBar), findsOneWidget);
+        expect(tester.getRect(find.byKey(_body)), withBar);
+      });
+
       testWidgets('900 wide is a tablet: 16 px around, the sidebar as a '
           'rail', (tester) async {
         await pumpDesign(

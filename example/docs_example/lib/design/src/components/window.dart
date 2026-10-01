@@ -34,7 +34,9 @@ import 'package:zentoast/zentoast.dart';
 /// - [sidebar] — an `AppSidebar` — at the start, from
 ///   [AppTokens.compactBreakpoint] on; on a phone [bottomBar] — an
 ///   `AppWindowBottomBar` — under the body instead. Given only one of the
-///   two, the window shows it at every width.
+///   two, the window shows it at every width. While the keyboard is up the
+///   bottom bar steps aside — the keyboard covers it, as it covers a
+///   phone's own tab bar — and the body keeps the room above the keyboard.
 ///
 /// The width decides, not the platform. Below
 /// [AppTokens.compactBreakpoint] the window keeps [AppTokens.spaceSm] of
@@ -180,7 +182,15 @@ class AppWindow extends StatelessWidget {
       );
       final height = math.max(0.0, constraints.maxHeight - outer.vertical);
       final showSidebar = sidebar != null && (!compact || bottomBar == null);
-      final showBottomBar = bottomBar != null && !showSidebar;
+      // The keyboard covers the bottom bar, as it covers a phone's own tab
+      // bar: the page's Scaffold shrinks the window to the room above the
+      // keyboard, and the bar would take that room from the body (an
+      // iPhone's search tab had 29 pt left under its kind chips). The
+      // Scaffold also takes the keyboard out of the body's MediaQuery, so
+      // the view says whether it is up — read at every layout, which the
+      // keyboard's coming and going cause.
+      final keyboard = View.maybeOf(context)?.viewInsets.bottom ?? 0;
+      final showBottomBar = bottomBar != null && !showSidebar && keyboard == 0;
 
       // One tree in every state: a resize or a maximize changes the
       // chrome around the body, never the body's place in the tree.
