@@ -204,4 +204,14 @@ void main() {
     expect(environment.followLifecycle, isTrue);
     expect(environment.connectivity, same(Connectivity()));
   });
+
+  // The socket.io round, case L6: the readings' wakes over socket.io.
+  test("the platform's sessions follow the backend's socket.io feed for the "
+      'readings, beside /ws', () {
+    final environment = DeviceSessions.platformEnvironment(device);
+    addTearDown(environment.auth.close);
+
+    expect(environment.liveUpdates, isTrue);
+    expect(environment.socketIoUpdates, isTrue);
+  });
 }

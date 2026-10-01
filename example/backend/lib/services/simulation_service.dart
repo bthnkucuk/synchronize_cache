@@ -67,10 +67,12 @@ class SimulationService {
   /// Disarms everything [user] armed. Part of `POST /reset`.
   void resetUser(String user) => _armed.remove(user);
 
-  /// Makes [user]'s next [count] `/ws` handshakes be refused as a token the
-  /// server does not know is refused — closed at once with `4401` — while
-  /// the token stays good for everything else: the REST API answers as
-  /// always.
+  /// Makes [user]'s next [count] live feed handshakes be refused as a token
+  /// the server does not know is refused — `/ws`'s closed at once with
+  /// `4401`, a socket.io CONNECT on `/socket_io/` answered with its
+  /// CONNECT_ERROR — while the token stays good for everything else: the REST
+  /// API answers as always. One count for both feeds: each handshake uses up
+  /// one, whichever feed it is.
   ///
   /// What a server does to a live feed whose sign-in it forgot, without
   /// any request of the sync in between to notice it first and sign in
@@ -81,8 +83,8 @@ class SimulationService {
   void refuseNextFeeds({required String user, int count = 1}) =>
       _of(user).refusedFeeds = count;
 
-  /// Whether [user]'s current `/ws` handshake must be refused, using up
-  /// one slot.
+  /// Whether [user]'s current live feed handshake — a `/ws` upgrade, a
+  /// socket.io CONNECT — must be refused, using up one slot.
   bool takeFeedRefusal({required String user}) {
     final armed = _armed[user];
     if (armed == null || armed.refusedFeeds <= 0) return false;

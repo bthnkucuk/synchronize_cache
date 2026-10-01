@@ -4,7 +4,8 @@
 docs app's demo — `example/docs_example`, `/app/**`. It speaks the REST
 contract `RestTransport` expects ([`docs/backend-transport.md`](../../docs/backend-transport.md))
 for ten kinds, tells the apps of a user when one of their records changed
-(`GET /ws`), signs users in by name, and keeps a set of `/simulate/*` hooks
+(`GET /ws`, and the same in socket.io's shape on `/socket_io/`), signs users
+in by name, and keeps a set of `/simulate/*` hooks
 that make a real server's bad days reproducible: failures, stalls, awkward
 answers, another device's edits. The demo's Sync lab, its Tables page and
 its scenarios drive those hooks; its end-to-end tests start this server
@@ -47,7 +48,11 @@ and tombstones, the version check and its `409`, the force and idempotency
 headers, titles and records no client can store refused with a `400`; the
 checklist's delete that tombstones its items, `POST /batch`; every hook —
 armed, used up, listed by `/simulate/state`, disarmed and reset per user; the
-change hub, `/ws` signed in and its frames.
+change hub, `/ws` signed in and its frames; the socket.io feed over real
+sockets (`test/routes/socket_io_test.dart`) — Engine.IO's handshake and its
+errors, the heartbeat, the signed-in CONNECT and its refusals, `sync:wake`
+to the user's apps alone — and the wake listener's own client,
+`socket_io_client`, against it.
 
 The docs app's end-to-end tests (`example/docs_example/test/e2e/`, tag `e2e`)
 start this backend with `dart_frog dev` on a free port and run the lab
@@ -87,7 +92,9 @@ POST /auth/login
   Another user's record answers `404` on `GET`, `PUT`, `DELETE` and its
   attachment — what an id nobody ever used answers.
 - `/ws` is signed in too: `/ws?token=<token>` (a browser cannot put headers
-  on a WebSocket) or the `Authorization` header.
+  on a WebSocket) or the `Authorization` header. So is `/socket_io/`: the
+  token in the CONNECT's auth payload, `{"token": "<token>"}` — or `/ws`'s
+  two ways.
 - `/health`, `/reset` and `/simulate/*` need no token, and `/reset` and the
   hooks act for a user all the same: the one whose token they carry, or else
   the one their body names, `{"user": "alice"}` (`?user=alice` for
@@ -111,6 +118,7 @@ POST /auth/login
 | `GET` | `/attachments/{id}` | the text behind a note's `attachment_url` |
 | `POST` | `/reset` | clears the caller's data |
 | `GET` | `/ws` | the live change feed (WebSocket) |
+| `GET` | `/socket_io/` | the same feed in socket.io's shape (Engine.IO 4, the websocket transport) |
 | | `/simulate/*` | the hooks, below |
 
 ### The kinds
@@ -243,6 +251,48 @@ closed at once with `4401`. Two frames, JSON text, server to client:
 websocat "ws://localhost:8080/ws?token=<token>"
 ```
 
+### The same feed in socket.io's shape: `/socket_io/`
+
+For an app that listens through a socket.io client — the demo's readings do,
+through the wake listener's `SocketIoWakeChannel` (case L6). The same changes
+as `/ws`, to the same rooms, signed in with the same token; what differs is
+the wire: a socket.io server's (Engine.IO v4, Socket.IO v5 — socket.io 3 and
+4 servers speak it), small enough to read
+(`lib/services/socket_io_feed.dart`):
+
+- **The websocket transport only**, on the backend's own port: a client sets
+  `transports: ['websocket']` and the path `/socket_io` — not socket.io's
+  usual `/socket.io`, which cannot be a dart_frog route (a route's directory
+  names its import, and a dot is no name). Long-polling, another Engine.IO
+  version or a session to carry on is answered with Engine.IO's error, `400
+  {"code", "message"}`, and no upgrade.
+- **Signed in at the CONNECT**: the auth payload's `token`, else the
+  upgrade's `?token=` or `Authorization: Bearer`. A token the server does not
+  know — and an armed `POST /simulate/refuse_feed` — is refused with
+  CONNECT_ERROR, `{"message": "Sign in first: …"}`: the client's
+  `connect_error`, which the wake listener reads as a refused sign-in.
+- **`sync:wake`**, the wake listener's event, after every write the server
+  applies, to that user's apps only: `{"kind", "userId", "id", "at",
+  "device"}` — the fields of `/ws`'s `changed`. The hub that sends `/ws`'s
+  frames tells this feed of every change (`ChangeHub(alsoTell:)`), so a write
+  is announced once and said on both. No `hello`: the count of apps online
+  is `/ws`'s.
+- **Engine.IO's heartbeat**: a ping (`2`) every 25 s, and an app that has not
+  answered (`3`) within 20 s is closed; a transport that connects no
+  namespace within 45 s is closed too. Only the namespace `/`.
+
+```dart
+final socket = io.io('http://localhost:8080', io.OptionBuilder()
+    .setTransports(['websocket'])
+    .setPath('/socket_io')
+    .setAuth({'token': token})
+    .build());
+socket.on('sync:wake', (change) => print(change));
+```
+
+Or by hand: `websocat "ws://localhost:8080/socket_io/?EIO=4&transport=websocket"`,
+then send `40{"token":"<token>"}` — and `3` whenever the server sends `2`.
+
 ### `POST /reset`
 
 Clears the caller's records of every kind (tombstones included), the
@@ -278,7 +328,7 @@ Armed for later:
 | `POST /simulate/empty_page` | `{"pages"?: 1, "kind"?: "notes"}` | the next pulls answer an empty page that still names a next page |
 | `POST /simulate/poison_row` | `{"lists"?: 1, "kind"?: "todos"}` | the next non-empty pages carry one record whose required fields are `null` |
 | `POST /simulate/poison_conflict` | `{"id": "…", "requests"?: 1}` | the next `409`s about that record carry a `current` whose fields are `null` |
-| `POST /simulate/refuse_feed` | `{"handshakes"?: 1}` | the next `/ws` handshakes are closed with `4401`, as an unknown token's are, while the token stays good for everything else |
+| `POST /simulate/refuse_feed` | `{"handshakes"?: 1}` | the next live feed handshakes are refused as an unknown token's are — `/ws` closed with `4401`, a socket.io CONNECT answered with `connect_error`; each uses up one — while the token stays good for everything else |
 
 Another device, now — nothing is armed: the change is made at once, stamped
 with the device the request names (`X-Device-Id`, or `"device"` in the body),

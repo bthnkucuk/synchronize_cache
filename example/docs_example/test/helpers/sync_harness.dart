@@ -13,6 +13,7 @@ import 'package:docs_example/features/sync/data/sync_settings.dart';
 import 'package:docs_example/features/sync_log/cubit/sync_run_log.dart';
 import 'package:docs_example/features/sync_log/data/sync_run_store.dart';
 import 'package:docs_example/features/sync_log/data/sync_wire.dart';
+import 'package:docs_example/features/tables/data/feature_sync.dart';
 import 'package:docs_example/features/todos/data/todo_sync.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -20,6 +21,9 @@ import 'fake_backend.dart';
 
 /// The backend the harness talks to.
 final backendUrl = Uri.parse('http://backend.test');
+
+/// [backendUrl], under a name `TestSync`'s parameter does not hide.
+final _harnessBackendUrl = backendUrl;
 
 /// Signs [user] in with [backend] and returns the `Authorization` header its
 /// requests carry.
@@ -44,6 +48,11 @@ Future<String> signIn(FakeBackend backend, String user) async {
 ///
 /// With [followLifecycle] it follows the app's lifecycle through the
 /// binding, and with [connectivity] the network, as the app's sessions do.
+///
+/// With [socketIo] the readings are woken over socket.io, as the app's
+/// sessions' are: the backend is then at [backendUrl] — a
+/// `SocketIoTestServer`'s, where the socket goes; the requests still go to
+/// [backend], whatever their host.
 final class TestSync {
   new(
     this.db,
@@ -58,20 +67,24 @@ final class TestSync {
     SyncLeadership? leadership,
     bool followLifecycle = false,
     Connectivity? connectivity,
+    Uri? backendUrl,
+    bool socketIo = false,
   }) {
+    final url = backendUrl ?? _harnessBackendUrl;
     conflicts = ConflictHandler(log: log);
     final device = this.device;
     if (device != null) {
       runs = SyncRunLog(device: device, store: SyncRunStore(db), clock: clock);
       wire = SyncWire(
-        backendUrl: backendUrl,
-        kinds: {'todos', 'notes', ...CaseKinds.all},
+        backendUrl: url,
+        kinds: {'todos', 'notes', ...CaseKinds.all, FeatureKinds.readings},
         inner: backend.client,
         device: device,
         reads: SyncWireReads(db, {
           'todos': rowReaderOf(db, todoSyncTable(db)),
           'notes': rowReaderOf(db, noteSyncTable(db)),
           ...caseRowReaders(db),
+          FeatureKinds.readings: rowReaderOf(db, readingSyncTable(db)),
         }),
         onFact: (fact) {
           runs!.recordWire(fact);
@@ -85,7 +98,7 @@ final class TestSync {
     }
     sync = SyncService(
       db: db,
-      backendUrl: backendUrl,
+      backendUrl: url,
       token: () async => authorization,
       todoTable: todoSyncTable(db),
       noteTable: noteSyncTable(db),
@@ -104,6 +117,7 @@ final class TestSync {
       leadership: leadership,
       followLifecycle: followLifecycle,
       connectivity: connectivity,
+      socketIoTables: socketIo ? [readingSyncTable(db)] : const [],
     );
     runs
       ?..follow(sync.events)

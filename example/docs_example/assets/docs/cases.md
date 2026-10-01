@@ -22,8 +22,9 @@ link to where they run — a Lab experiment, a scenario, the sync panel.
 ## How to read a run
 
 Every sync is one row of the **Sync log** (`/app/sync-log`): what started it — you ("Sync", "Send
-now", "Get changes"), the automatic sync, a change sent right after it was made, a live update, a
-retry, the app back on screen ("Back on screen"), the network back ("The network is back") — what it
+now", "Get changes"), the automatic sync, a change sent right after it was made, a live update — over
+socket.io, "Live update (socket.io)" — a retry, the app back on screen ("Back on screen"), the network
+back ("The network is back") — what it
 sent and received, how long it took. A row opens the run's sheet
 (`/app/sync-log/<run>`): the run's cause and counts, then **a page per record it touched**, turned
 with the arrows, a swipe or ← →. A page tells the record in words and, field by field, what each side
@@ -457,7 +458,8 @@ transport, and an engine has one transport: the readings have an engine of their
 over the same database with `RestTransport(enableBatch: true, pushConcurrency: 2, batchSize: 25)`.
 The session's engine does not know the kind, and the readings are queued without waking it, so it
 never sends them one by one. That engine only sends: a pull could run into the full-resync gate,
-whose markers are the database's.
+whose markers are the database's. Another device's readings arrive over the backend's socket.io feed
+(L6), pulled by an engine of their own once this device has finished its full sync.
 
 ### T1 batch push
 
@@ -567,6 +569,33 @@ whose markers are the database's.
   changed, of …" — with the tag received.
 - **Code:** `example/docs_example/lib/features/sync/cubit/sync_service.dart` (the handler),
   `example/docs_example/lib/core/demo_connectivity.dart` (the demo's network).
+
+### L6 the readings, woken over socket.io
+
+- **Feature:** the backend says every change on two feeds — `GET /ws`, a plain WebSocket, and the same in
+  socket.io's shape on `/socket_io/` — and an app listens through whichever client it has. The demo's
+  readings are woken over socket.io, through the wake listener's default channel: signed in with the
+  user's token in the CONNECT's auth payload, `sync:wake` events that name the kind, the record and the
+  device that wrote it. An engine of the readings' own pulls them — their sends stay the Tables page's
+  batches (T1–T3) — and `/ws` keeps waking everything else. A wake of this device's own write pulls
+  nothing; a refused sign-in is renewed and connected again at once, as on `/ws` (P28); every
+  (re)connect catches up. Such a pull waits for this device's first full sync: the full resync's markers
+  are the database's, and a pull of the readings alone would be taken for it.
+- **API:** `SocketWakeListener.channel(channel: SocketIoWakeChannel(urlProvider:, pathProvider:,
+  authProvider:), onWakeEvent:, catchUp:, onRefused:)`, `WakeEvent.onlyFrom`; the backend's
+  `SocketIoFeed` — Engine.IO v4 and Socket.IO v5 over the websocket transport.
+- **Table / flow:** `readings`: the Lab's other device writes one (`/simulate/seed`, stamped `LAB`).
+- **Run it:** `/app/lab/cases`, the readings over socket.io: **Another device writes a reading** — `/ws`
+  is off for the moment, so the wake that brings the reading can only be socket.io's. The sync panel's
+  Live updates switch is socket.io's too, and so is the Lab's airplane switch (experiment 1). Scenario L6
+  (`/app/lab/sync?run=L6`), which also has the feed's first sign-in refused (`/simulate/refuse_feed`).
+- **The sync log shows:** a run named "Live update (socket.io)" — "The server said, over socket.io, that
+  something changed elsewhere (a live update): it pulled what changed, of readings." — with the reading
+  received, "Changed by the Lab's other device"; after the feed (re)connects, "Live updates connected
+  (socket.io)".
+- **Code:** `example/docs_example/lib/features/sync/cubit/socket_io_updates.dart` (the feed),
+  `example/docs_example/lib/features/sync/cubit/sync_service.dart` (`_pullOverSocketIo`),
+  `example/backend/lib/services/socket_io_feed.dart` (the server).
 
 ## Failures
 
@@ -711,7 +740,6 @@ own, as a user made up for it; each prints what it measured:
 
 | Feature | API | Why there is no case |
 |---|---|---|
-| socket.io wakes | `SocketWakeListener(...)` | the example backend speaks plain WebSocket |
 | `412` / `428`, `If-Match` | `RestTransport(sendIfMatch:)` | the example backend compares `_baseUpdatedAt`; probe P10 puts a precondition-checking layer in front of it and proves both codes settle as conflicts |
 
 ## Probes

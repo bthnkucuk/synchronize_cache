@@ -160,6 +160,44 @@ void main() {
       // The broken one was dropped, so it is not tried again.
       expect(hub.clientCount, 1);
     });
+
+    // The socket.io round: the live feed's second shape, `/socket_io/`.
+    test('every change is told to the feeds it was given besides — whether a '
+        '/ws app listens or not — and they count in no hello', () {
+      final told = <(String, String, String, String, String?)>[];
+      final both = ChangeHub(
+        alsoTell: [
+          ({
+            required String kind,
+            required String id,
+            required String userId,
+            required DateTime at,
+            String? device,
+          }) => told.add((kind, id, userId, at.toIso8601String(), device)),
+        ],
+      );
+
+      both
+        ..recordChanged(
+          kind: 'readings',
+          id: 'reading-1',
+          userId: 'alice',
+          at: DateTime.utc(2026, 10),
+          device: 'LAB',
+        )
+        ..recordChanged(
+          kind: 'todos',
+          id: 'todo-1',
+          userId: 'bob',
+          at: DateTime.utc(2026, 10),
+        );
+
+      expect(told, [
+        ('readings', 'reading-1', 'alice', '2026-10-01T00:00:00.000Z', 'LAB'),
+        ('todos', 'todo-1', 'bob', '2026-10-01T00:00:00.000Z', null),
+      ]);
+      expect(decode(both.helloFrame('alice')), {'type': 'hello', 'clients': 0});
+    });
   });
 
   group('repositories wired to the hub', () {

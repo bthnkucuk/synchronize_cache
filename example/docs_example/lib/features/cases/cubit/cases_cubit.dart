@@ -10,6 +10,7 @@ import 'package:docs_example/features/cases/data/case_sync.dart';
 import 'package:docs_example/features/lab/data/lab_actions.dart';
 import 'package:docs_example/features/lab/failures/lab_message.dart';
 import 'package:docs_example/features/sync/cubit/sync_service.dart';
+import 'package:docs_example/features/tables/data/feature_sync.dart';
 import 'package:flutter/foundation.dart' show immutable, listEquals;
 import 'package:signals_core/signals_core.dart' show SignalOptions;
 
@@ -402,6 +403,73 @@ final class CasesCubit extends CubitSignal<CasesState> {
         'updates were off for the moment, so nothing else could.',
   );
 
+  /// Case L6 (docs/cases.md): the readings are woken over the backend's
+  /// socket.io feed. `/ws` is off for the moment — it would not wake the
+  /// readings anyway, but nothing but socket.io should be listening — the
+  /// Lab's other device writes a reading, and the first pull over socket.io
+  /// after it brings it: "Live update (socket.io)" — or the catch-up after
+  /// connecting, when the feed had just connected. With live updates off in
+  /// the sync panel the socket.io feed is off too, and the button says so
+  /// instead. In a tab that follows, the lead tab's feed pulls it: nothing
+  /// to wait for.
+  Future<void> readingOverSocketIo() async {
+    final socketIo = _sync.socketIo;
+    final follower = _sync.value.follower;
+    if (!follower && (socketIo == null || !socketIo.enabled)) {
+      _emit(
+        value.withMessage(
+          LabNeedsMessage(
+            'Switch live updates on first',
+            detail:
+                "The readings' wakes come over socket.io, which the sync "
+                "panel's Live updates switch turns on and off with /ws.",
+          ),
+        ),
+      );
+      return;
+    }
+    String? run;
+    await _act(
+      'Writing a reading elsewhere',
+      () async {
+        final live = _sync.live;
+        final wasLive = live.enabled;
+        if (wasLive) await live.setEnabled(enabled: false);
+        try {
+          Future<void> write() => _actions.seed(
+            FeatureKinds.readings,
+            1,
+            prefix: 'socket-io-${DateTime.now().millisecondsSinceEpoch}',
+            fields: {
+              'sensor': 'thermometer',
+              'value': 21.5,
+              'taken_at': DateTime.now().toUtc().toIso8601String(),
+            },
+          );
+          if (follower) {
+            await write();
+            return;
+          }
+          run =
+              await _pulledOverSocketIo(write) ??
+              (throw StateError(
+                'nothing was pulled over socket.io within 30 s — see the sync '
+                'log',
+              ));
+        } finally {
+          if (wasLive) await live.setEnabled(enabled: true);
+        }
+      },
+      done: follower
+          ? 'Another device wrote a reading'
+          : 'A reading arrived over socket.io',
+      nextOf: () => run == null
+          ? 'The tab that runs the sync pulls it, over its socket.io feed.'
+          : 'Open the last run: "$run" brought it. /ws was off for the '
+                'moment, so nothing else could.',
+    );
+  }
+
   /// The demo's network: installed at bootstrap — and by a test of L5.
   static DemoConnectivity get _network =>
       DemoConnectivity.installed ??
@@ -443,6 +511,38 @@ final class CasesCubit extends CubitSignal<CasesState> {
       .firstWhere((note) => note.what == what && note.ended)
       .timeout(const Duration(seconds: 30))
       .then<void>((_) {}, onError: (Object _) {});
+
+  /// Runs [write], and waits for the first pull over socket.io that started
+  /// since — a live update, or the catch-up after connecting when it had not
+  /// started yet (a wake before a catch-up starts is part of it) — to end:
+  /// that one brought what [write] wrote. Its name, or `null` when none came
+  /// within a while.
+  Future<String?> _pulledOverSocketIo(Future<void> Function() write) async {
+    const overSocketIo = {
+      SyncService.socketIoUpdateRun,
+      SyncService.socketIoCatchUpRun,
+    };
+    // The calls that start from now on: the write follows at once.
+    final since = <int>{};
+    final pulled = Completer<String?>();
+    final calls = _sync.calls.listen((note) {
+      if (!overSocketIo.contains(note.what) || pulled.isCompleted) return;
+      if (!note.ended) {
+        since.add(note.id);
+      } else if (since.contains(note.id)) {
+        pulled.complete(note.what);
+      }
+    });
+    try {
+      await write();
+      return await pulled.future.timeout(
+        const Duration(seconds: 30),
+        onTimeout: () => null,
+      );
+    } finally {
+      await calls.cancel();
+    }
+  }
 
   // --- Sending
 
@@ -494,18 +594,21 @@ final class CasesCubit extends CubitSignal<CasesState> {
     _emit(value.copyWith(busy: false));
   }
 
+  /// Runs [action] as the button's work, and says how it went: [done] and
+  /// [next] — or, for what only the work knows, [nextOf], asked after it.
   Future<void> _act(
     String what,
     Future<void> Function() action, {
     required String done,
     String next = '',
+    String Function()? nextOf,
   }) async {
     if (isClosed || value.busy) return;
     _emit(value.copyWith(busy: true));
     Message message;
     try {
       await action();
-      message = LabDoneMessage(done, next: next);
+      message = LabDoneMessage(done, next: nextOf?.call() ?? next);
     } on Object catch (error) {
       message = LabFailedMessage(what, error);
     }

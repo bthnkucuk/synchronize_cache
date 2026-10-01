@@ -197,6 +197,12 @@ String runCause(SyncRun run) {
       'Conflicts left without an answer before were asked again',
     SyncService.liveUpdateRun =>
       'The server said something changed elsewhere (a live update)',
+    SyncService.socketIoUpdateRun =>
+      'The server said, over socket.io, that something changed elsewhere (a '
+          'live update)',
+    SyncService.socketIoCatchUpRun =>
+      'Live updates over socket.io connected: what may have changed while '
+          'they were not listening is pulled — perhaps nothing',
     SyncService.autoSyncRun => 'The automatic sync started it',
     SyncService.backOnScreenRun =>
       'The app came back on screen, and caught up on what it missed while '
