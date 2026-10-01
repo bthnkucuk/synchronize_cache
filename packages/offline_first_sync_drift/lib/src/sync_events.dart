@@ -163,7 +163,10 @@ class SyncStats {
 
   /// Operations whose push failed — the server turned them down, or it or
   /// the connection could not be reached — and conflicts whose resolution
-  /// threw: one [OperationFailedEvent] each.
+  /// threw: one [OperationFailedEvent] each. With them, the pull's: every
+  /// row it skipped (`SyncConfig.skipInvalidPulledRows` — one the app could
+  /// not read, one the database refused; one [SyncErrorEvent] each), and a
+  /// push answer that could not be written back.
   final int errors;
 
   /// A copy with the given counts replaced.
