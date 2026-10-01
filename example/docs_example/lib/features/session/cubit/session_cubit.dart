@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:bloc_signals/bloc_signals.dart';
+import 'package:connectivity_plus/connectivity_plus.dart' show Connectivity;
 import 'package:docs_example/config/env/env.dart';
 import 'package:docs_example/config/router/coordinator.dart';
 import 'package:docs_example/core/device.dart';
@@ -377,24 +378,35 @@ final class DeviceSessions {
     await di.unregister<SessionCubit>();
   }
 
+  /// What the platform's sessions of [device] are opened with: the backend
+  /// of the build, sign-ins through the device's network switch like every
+  /// other request of the demo, the tabs of the device taking turns — and,
+  /// as an app's sessions do, the app's lifecycle and the device's network
+  /// followed: back on screen, or the network back, a session catches up
+  /// (cases L4 and L5).
+  static SessionEnvironment platformEnvironment(Device device) =>
+      SessionEnvironment(
+        backendUrl: Uri.parse(Env.backendUrl),
+        device: device,
+        // Two tabs of one device share its databases: one of them sends.
+        leadership: acquireSyncLeadership,
+        followLifecycle: true,
+        // The plugin's, over the demo's platform (`DemoConnectivity`,
+        // installed at bootstrap).
+        connectivity: Connectivity(),
+      );
+
   /// The platform's sessions: the page's own device's settings, or a
   /// database of its own for another device; sign-ins and syncs against
   /// the backend of the build ([Env.backendUrl]), each device through a
-  /// network switch of its own. Whoever was signed in last on the device
-  /// is signed in again at once.
+  /// network switch of its own ([platformEnvironment]). Whoever was signed
+  /// in last on the device is signed in again at once.
   static OpenedDevice platform(Device device, {required bool page}) {
     final di = GetIt.I;
     final deviceDb = page
         ? null
         : DeviceDatabase.open(name: device.settingsDatabaseName);
-    // Sign-ins go through the device's network switch, like every other
-    // request of the demo.
-    final environment = SessionEnvironment(
-      backendUrl: Uri.parse(Env.backendUrl),
-      device: device,
-      // Two tabs of one device share its databases: one of them sends.
-      leadership: acquireSyncLeadership,
-    );
+    final environment = platformEnvironment(device);
     final session = SessionCubit(
       device: device,
       settings: deviceDb == null

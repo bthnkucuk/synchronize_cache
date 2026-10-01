@@ -198,6 +198,12 @@ String runCause(SyncRun run) {
     SyncService.liveUpdateRun =>
       'The server said something changed elsewhere (a live update)',
     SyncService.autoSyncRun => 'The automatic sync started it',
+    SyncService.backOnScreenRun =>
+      'The app came back on screen, and caught up on what it missed while '
+          'it was away',
+    SyncService.networkBackRun =>
+      'The network came back after it was lost, and the app caught up on '
+          'what it missed meanwhile',
     SyncService.syncRun ||
     SyncService.sendNowRun ||
     SyncService.getChangesRun ||

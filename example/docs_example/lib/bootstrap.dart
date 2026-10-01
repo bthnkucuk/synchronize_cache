@@ -4,6 +4,7 @@ import 'package:docs_example/app.dart';
 import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/env/env.dart';
 import 'package:docs_example/config/router/sticky_query.dart';
+import 'package:docs_example/core/demo_connectivity.dart';
 import 'package:docs_example/core/device.dart';
 import 'package:docs_example/core/logging/log_store_observer.dart';
 import 'package:docs_example/core/logging/logging.dart';
@@ -18,9 +19,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:zentoast/zentoast.dart';
 
 /// Everything that runs before `runApp` — ire's `bootstrap()`: the URL
-/// strategy, the binding, the log, the error hooks, which device this tab
-/// is, the storage of what is remembered at once (the theme), and the
-/// services in `DI`. Then the app, then the background work.
+/// strategy, the binding, the network the demo's sessions hear, the log,
+/// the error hooks, which device this tab is, the storage of what is
+/// remembered at once (the theme), and the services in `DI`. Then the app,
+/// then the background work.
 ///
 /// URLs are paths (`/docs/sync-engine#users`), with the anchor of a docs
 /// heading kept through a refresh. A path URL asks the server to answer
@@ -31,6 +33,12 @@ Future<void> bootstrap() async {
   // the hash kept. Nothing happens off the web.
   setUrlStrategy(PathUrlStrategy(BrowserPlatformLocation(), true));
   WidgetsFlutterBinding.ensureInitialized();
+
+  // The network as the demo's sessions hear it: the platform's — the web
+  // plugin registered itself before `main` — and what case L5 pretends.
+  // Before any session: a session's network handler follows the platform
+  // it finds when it starts.
+  DemoConnectivity.install();
 
   // On the web Flutter builds the accessibility tree only after the user
   // opts in through its own hidden control, and screen readers do. Building

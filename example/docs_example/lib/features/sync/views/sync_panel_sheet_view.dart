@@ -191,8 +191,10 @@ final class SyncPanelView extends StatelessWidget {
                                       ? _starting
                                       : 'Next automatic sync in '
                                             '${formatCountdown(remaining)}')
-                                : 'Off — changes stay on this device until you '
-                                      'press Send now',
+                                // Back on screen or online again, the
+                                // app catches up too (cases L4, L5).
+                                : 'Off — changes wait for Send now, or for '
+                                      'the app to catch up',
                             isPending: _isStarting,
                             builder: (context, line) => Text(line),
                           ),

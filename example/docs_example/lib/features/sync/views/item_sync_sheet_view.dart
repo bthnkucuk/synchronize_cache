@@ -191,7 +191,8 @@ final class ItemSyncSheetView extends StatelessWidget {
       return 'Automatic sync is off and ${syncState.pushOnChange ? 'the next '
                     'change sends it again' : 'changes are not sent as they are '
                     'made'}, so this stays on this device until you press Send '
-          'now in the sync panel.';
+          'now in the sync panel, or the app catches up: back on screen, the '
+          'network back.';
     }
     final sentence = parts.join('; ');
     return '${sentence[0].toUpperCase()}${sentence.substring(1)}. Send now '

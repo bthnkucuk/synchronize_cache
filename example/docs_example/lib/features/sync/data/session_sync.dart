@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:connectivity_plus/connectivity_plus.dart' show Connectivity;
 import 'package:docs_example/database/database.dart';
 import 'package:docs_example/features/cases/data/case_sync.dart';
 import 'package:docs_example/features/notes/data/note_sync.dart';
@@ -47,7 +48,11 @@ final class SessionSync {
   /// sync panel's switches; with [liveUpdates] false the live feed stays off
   /// (tests), and [connectLiveFeed] opens its socket (a fake, in tests).
   /// [device] is this device (`Device.id`): every request of the sync says
-  /// it (`X-Device-Id`), and the sync log tells runs from its side.
+  /// it (`X-Device-Id`), and the sync log tells runs from its side. With
+  /// [followLifecycle] the sync catches up when the app comes back on
+  /// screen, and its automatic sync waits while it is hidden; with
+  /// [connectivity], it catches up when the network comes back
+  /// (`SyncService`).
   new({
     required this._db,
     required Uri backendUrl,
@@ -60,6 +65,8 @@ final class SessionSync {
     WebSocketChannel Function(Uri url)? connectLiveFeed,
     this.device,
     SyncLeadership? leadership,
+    bool followLifecycle = false,
+    Connectivity? connectivity,
   }) : todoTable = todoSyncTable(_db),
        noteTable = noteSyncTable(_db),
        caseTables = caseSyncTables(_db) {
@@ -117,6 +124,8 @@ final class SessionSync {
       extraTables: caseTables,
       extraConflictConfigs: caseConflictConfigs,
       leadership: leadership,
+      followLifecycle: followLifecycle,
+      connectivity: connectivity,
     );
     runs
       ..follow(service.events)

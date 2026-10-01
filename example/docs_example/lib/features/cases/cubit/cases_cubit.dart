@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:bloc_signals/bloc_signals.dart';
+import 'package:docs_example/core/app_away.dart';
+import 'package:docs_example/core/demo_connectivity.dart';
 import 'package:docs_example/core/message/message.dart';
 import 'package:docs_example/database/database.dart';
 import 'package:docs_example/features/cases/data/case_repository.dart';
@@ -361,6 +363,86 @@ final class CasesCubit extends CubitSignal<CasesState> {
     done: 'Another device made $burst changes at once',
     next: 'With live updates on, watch the sync log: one pull, not five.',
   );
+
+  // --- Catching up
+
+  /// Case L4 (docs/cases.md): the app is taken off screen through the
+  /// binding — what switching to another browser tab does — the Lab's other
+  /// device adds a tag meanwhile, and a moment later the app is back: the
+  /// session's `AppLifecycleSyncHandler` sets off its catch-up, the run
+  /// named "Back on screen", which brings the tag.
+  Future<void> awayAndBack() => _act(
+    'Taking the app away',
+    () => _catchingUp(
+      SyncService.backOnScreenRun,
+      whileAway,
+      tag: 'While the app was away',
+    ),
+    done: 'Back on screen: the app caught up',
+    next:
+        'Open the last run: "Back on screen" brought the tag. Live updates '
+        'were off for the moment, so nothing else could.',
+  );
+
+  /// Case L5 (docs/cases.md): the network drops — as the demo's platform
+  /// says it (`DemoConnectivity`), not the machine's — the Lab's other
+  /// device adds a tag meanwhile, and the network is back: the session's
+  /// `NetworkSyncHandler` sets off its catch-up, the run named "The network
+  /// is back", which brings the tag.
+  Future<void> dropTheNetwork() => _act(
+    'Dropping the network',
+    () => _catchingUp(
+      SyncService.networkBackRun,
+      (meanwhile) => _network.whileOffline(meanwhile),
+      tag: 'While the network was down',
+    ),
+    done: 'The network is back: the app caught up',
+    next:
+        'Open the last run: "The network is back" brought the tag. Live '
+        'updates were off for the moment, so nothing else could.',
+  );
+
+  /// The demo's network: installed at bootstrap — and by a test of L5.
+  static DemoConnectivity get _network =>
+      DemoConnectivity.installed ??
+      (throw StateError("The demo's network is not installed"));
+
+  /// The Lab's other device adds a tag named [tag] while [around] keeps the
+  /// app away or offline, and this waits for the catch-up — the service's
+  /// call of [what] — to end. Live updates are off meanwhile, when they
+  /// were on: a wake would pull the tag before the catch-up could, and the
+  /// case would show nothing. A tab that follows waits for nothing: the
+  /// lead tab runs its catch-ups.
+  Future<void> _catchingUp(
+    String what,
+    Future<void> Function(Future<void> Function() meanwhile) around, {
+    required String tag,
+  }) async {
+    final live = _sync.live;
+    final wasLive = live.enabled;
+    if (wasLive) await live.setEnabled(enabled: false);
+    try {
+      final caughtUp = _sync.value.follower ? null : _callEnded(what);
+      await around(
+        () => _actions.seed(
+          CaseKinds.tags,
+          1,
+          prefix: 'catch-up-${DateTime.now().millisecondsSinceEpoch}',
+          fields: {..._tagFields, 'name': tag},
+        ),
+      );
+      await caughtUp;
+    } finally {
+      if (wasLive) await live.setEnabled(enabled: true);
+    }
+  }
+
+  /// Completes when the service's next call of [what] ends — or, when none
+  /// comes, after a while.
+  Future<void> _callEnded(String what) => _sync.calls
+      .firstWhere((note) => note.what == what && note.ended)
+      .timeout(const Duration(seconds: 30))
+      .then<void>((_) {}, onError: (Object _) {});
 
   // --- Sending
 

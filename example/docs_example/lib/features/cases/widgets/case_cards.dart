@@ -56,7 +56,7 @@ Future<void> openCaseDocs(SyncCase sync) => DI.site.openLink(
 /// The table of the Tables page the case [id] runs on, or `null` for a
 /// case that touches none of them.
 String? tableOfCase(String id) => switch (id) {
-  'C3' || 'P1' || 'P2' || 'L2' => CaseKinds.tags,
+  'C3' || 'P1' || 'P2' || 'L2' || 'L4' || 'L5' => CaseKinds.tags,
   'C4' => CaseKinds.preferences,
   'C5' => CaseKinds.progress,
   'C6' => CaseKinds.counters,
@@ -471,6 +471,46 @@ Widget? runnableCase(BuildContext context, SyncCase sync, Session session) {
           context,
           cubit.burstElsewhere,
           'Another device makes 5 changes',
+          filled: true,
+        ),
+      ],
+    ),
+    'L4' => CaseCard(
+      sync: sync,
+      session: session,
+      value: line(
+        'Switching to another browser tab and back does this for real. The '
+        'button goes through the same binding: the app is hidden for a '
+        'moment — its frames stop, its automatic sync waits — the Lab\'s '
+        'other device adds a tag meanwhile, and the app is back. Live '
+        'updates are off for the moment, so only the catch-up can bring the '
+        'tag.',
+      ),
+      controls: [
+        caseButton(
+          context,
+          cubit.awayAndBack,
+          'Take the app away and back',
+          filled: true,
+        ),
+      ],
+    ),
+    'L5' => CaseCard(
+      sync: sync,
+      session: session,
+      value: line(
+        'The browser\'s network, every window\'s — not the Lab\'s airplane '
+        'switch, which is this device\'s alone and stops its requests. The '
+        'Wi-Fi off and on, or DevTools → Network → Offline, does this for '
+        'real. The button pretends: the network drops, the Lab\'s other '
+        'device adds a tag, and the network is back — with live updates off '
+        'for the moment, so only the catch-up can bring the tag.',
+      ),
+      controls: [
+        caseButton(
+          context,
+          cubit.dropTheNetwork,
+          'Drop the network and bring it back',
           filled: true,
         ),
       ],

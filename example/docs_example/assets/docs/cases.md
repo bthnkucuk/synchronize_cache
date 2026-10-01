@@ -23,7 +23,8 @@ link to where they run — a Lab experiment, a scenario, the sync panel.
 
 Every sync is one row of the **Sync log** (`/app/sync-log`): what started it — you ("Sync", "Send
 now", "Get changes"), the automatic sync, a change sent right after it was made, a live update, a
-retry — what it sent and received, how long it took. A row opens the run's sheet
+retry, the app back on screen ("Back on screen"), the network back ("The network is back") — what it
+sent and received, how long it took. A row opens the run's sheet
 (`/app/sync-log/<run>`): the run's cause and counts, then **a page per record it touched**, turned
 with the arrows, a swipe or ← →. A page tells the record in words and, field by field, what each side
 had, what it is now, **who won and why**.
@@ -495,6 +496,52 @@ whose markers are the database's.
 - **The sync log shows:** a "Live update" run of every kind after the reconnect.
 - **Code:** `example/docs_example/lib/features/sync/cubit/live_updates.dart`.
 
+### L4 back on screen, the app catches up
+
+- **Feature:** while the app is off screen its automatic sync waits; when it is back, one sync
+  catches up on what it missed — it sends what waited here and pulls what changed elsewhere — and the
+  automatic sync starts again after it. A glance away — the window unfocused (`inactive`), the app
+  switcher — is still on screen and costs nothing.
+- **API:** `AppLifecycleSyncHandler(engine:, onPause:, onResume:)`, a `WidgetsBindingObserver`:
+  `onResume` is the demo's own catch-up, a sync named for its cause (`SyncTrigger.auto`); `onPause`
+  pauses the demo's automatic sync. No `autoSyncInterval`: the demo's automatic sync is a timer of its
+  sync service's, not `SyncEngine.startAuto`, so the service pauses and restarts it itself. In a
+  second tab of the same device the catch-up is asked of the tab that runs the sync.
+- **Table / flow:** `tags`: the Lab's other device adds one while the app is away.
+- **Run it:** `/app/lab/cases`, back on screen: **Take the app away and back** — the app is taken off
+  screen through the binding (`WidgetsBinding.handleAppLifecycleStateChanged`: inactive, hidden), the
+  other device adds a tag, and a moment later the app is back (inactive, resumed). Live updates are
+  off for the moment, so no wake brings the tag first. Switching to another browser tab and back does
+  the same for real. Scenario L4 (`/app/lab/sync?run=L4`).
+- **The sync log shows:** a run named "Back on screen" — "The app came back on screen, and caught up
+  on what it missed while it was away: it sent what was queued and pulled what changed, of todos,
+  notes, …" — with the tag received, "Changed by the Lab's other device".
+- **Code:** `example/docs_example/lib/features/sync/cubit/sync_service.dart` (`_wentOffScreen`,
+  `_cameBackOnScreen`, `_catchUp`).
+
+### L5 the network is back, the app catches up
+
+- **Feature:** when the network returns after a loss, one sync catches up on what was missed. A
+  change of network with no loss before it — Wi-Fi to mobile data — costs nothing. A connection is a
+  hint, not a promise that the server can be reached: the sync finds out.
+- **API:** `NetworkSyncHandler(engine:, connectivity:, onReconnect:)` over connectivity_plus's
+  `Connectivity` (on the web `navigator.onLine` and the `online` / `offline` events): `onReconnect` is
+  the demo's own catch-up, a sync named for its cause (`SyncTrigger.auto`). The demo installs a
+  `ConnectivityPlatform` of its own at bootstrap, over the plugin's: the plugin's network, and what
+  the demo pretends.
+- **Table / flow:** `tags`: the Lab's other device adds one while the network is down.
+- **Run it:** `/app/lab/cases`, the network is back: **Drop the network and bring it back** — the
+  demo's platform says the network dropped, the other device adds a tag, and the network is back;
+  live updates are off for the moment. The Wi-Fi off and on, or DevTools → Network → Offline, does
+  the same for real. The browser's network is every window's: every session on the page catches up.
+  It is not the Lab's airplane switch (experiment 1), which is one device's and stops its requests.
+  Scenario L5 (`/app/lab/sync?run=L5`).
+- **The sync log shows:** a run named "The network is back" — "The network came back after it was
+  lost, and the app caught up on what it missed meanwhile: it sent what was queued and pulled what
+  changed, of …" — with the tag received.
+- **Code:** `example/docs_example/lib/features/sync/cubit/sync_service.dart` (the handler),
+  `example/docs_example/lib/core/demo_connectivity.dart` (the demo's network).
+
 ## Failures
 
 ### F1 no connection
@@ -635,7 +682,6 @@ own, as a user made up for it; each prints what it measured:
 | Feature | API | Why there is no case |
 |---|---|---|
 | socket.io wakes | `SocketWakeListener(...)` | the example backend speaks plain WebSocket |
-| Lifecycle and network handlers | `AppLifecycleSyncHandler`, `NetworkSyncHandler` | the demo drives its engine through its own service |
 | `412` / `428`, `If-Match` | `RestTransport(sendIfMatch:)` | the example backend compares `_baseUpdatedAt`; probe P10 puts a precondition-checking layer in front of it and proves both codes settle as conflicts |
 
 ## Probes

@@ -7,6 +7,7 @@ import 'package:docs_example/features/sync_log/widgets/sync_log_row.dart';
 import 'package:docs_example/features/sync_log/widgets/sync_run_row.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
     show FullResyncReason, SyncTrigger;
 
@@ -176,6 +177,33 @@ void main() {
       reason: label,
     );
     semantics.dispose();
+  });
+
+  // Round H: the two catch-ups — back on screen, the network back — carry
+  // the automatic sync's trigger; drawn by it, "Back on screen" had the
+  // timer beside it.
+  test('a catch-up is drawn by its cause, not by the trigger it shares '
+      'with the automatic sync', () {
+    SyncRun run(String what) => SyncRun(
+      id: 'run',
+      trigger: SyncTrigger.auto,
+      kinds: const {'todos'},
+      push: true,
+      pull: true,
+      startedAt: DateTime.utc(2026, 10),
+      device: 'A',
+      what: what,
+    );
+
+    expect(
+      SyncRunRow.iconOf(run(SyncService.backOnScreenRun)),
+      LucideIcons.monitorUp,
+    );
+    expect(
+      SyncRunRow.iconOf(run(SyncService.networkBackRun)),
+      LucideIcons.wifi,
+    );
+    expect(SyncRunRow.iconOf(run(SyncService.autoSyncRun)), LucideIcons.timer);
   });
 
   testWidgets('a phone at 320 wide shows the runs and the lines without an '

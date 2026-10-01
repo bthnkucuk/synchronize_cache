@@ -262,7 +262,8 @@ final class SyncStatusCubit extends CubitSignal<SyncStatus> {
       ? 'the engine tries it again by itself'
       : _autoSync
       ? 'it is tried again at the next automatic sync'
-      : 'it stays queued until you press Send now';
+      : 'it stays queued until you press Send now, or the app catches up — '
+            'back on screen, the network back';
 
   /// Syncs now — a tap on the status — and says how it went.
   Future<void> syncNow() async {

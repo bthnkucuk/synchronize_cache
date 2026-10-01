@@ -1,3 +1,4 @@
+import 'package:connectivity_plus/connectivity_plus.dart' show Connectivity;
 import 'package:docs_example/core/device.dart';
 import 'package:docs_example/database/database.dart';
 import 'package:docs_example/database/device_database.dart';
@@ -191,4 +192,16 @@ void main() {
       expect(opened, ['docs_example_b_alice']);
     },
   );
+
+  // Round H, cases L4 and L5: the app's sessions — not a test's, which say
+  // so themselves — catch up when the app is back on screen and when the
+  // network is back.
+  test("the platform's sessions follow the app's lifecycle and the "
+      "device's network, through the plugin", () {
+    final environment = DeviceSessions.platformEnvironment(device);
+    addTearDown(environment.auth.close);
+
+    expect(environment.followLifecycle, isTrue);
+    expect(environment.connectivity, same(Connectivity()));
+  });
 }

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:connectivity_plus_platform_interface/connectivity_plus_platform_interface.dart';
 import 'package:docs_example/database/database.dart';
 import 'package:docs_example/database/device_database.dart';
 import 'package:docs_example/features/lab/data/scenarios/edge_scenarios.dart';
@@ -15,6 +16,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/fake_backend.dart';
 import '../../helpers/fake_feed_channel.dart';
+import '../../helpers/fake_network.dart';
 import '../../helpers/probe_findings.dart';
 import '../../helpers/scenario_database.dart';
 import '../../helpers/test_database.dart';
@@ -311,6 +313,57 @@ void main() {
         expect(files.listSync(), isEmpty);
       });
     }
+  });
+
+  /// Cases L4 and L5 — the wake listener's two handlers, through a session's
+  /// own sync on the scratch database — in the Sync lab's list, run the way
+  /// the lab runs them, against the backend in memory: L4 through the real
+  /// binding, L5 through the demo's network, installed here over a platform
+  /// of the test's as bootstrap installs it over the plugin's.
+  group('the handler scenarios', () {
+    setUpAll(TestWidgetsFlutterBinding.ensureInitialized);
+
+    for (final id in ['L4', 'L5']) {
+      test('$id passes, as one of the Sync lab\'s', () async {
+        installDemoNetwork();
+        final backend = FakeBackend();
+        final db = createTestDatabase();
+        addTearDown(db.close);
+        final runner = ScenarioRunner(
+          db: db,
+          backendUrl: '$backendUrl',
+          wipe: wipeScenarioDatabase,
+          client: backend.client,
+        );
+        addTearDown(runner.close);
+        final scenario = syncScenarios.singleWhere((s) => s.id == id);
+
+        final outcome = await runner.run(scenario);
+
+        printOnFailure('$id: ${outcome.details}');
+        expect(outcome.passed, isTrue, reason: outcome.details);
+      });
+    }
+
+    test("L5 says so when the demo's network is not installed, rather than "
+        'waiting for a catch-up that cannot come', () async {
+      ConnectivityPlatform.instance = FakeNetworkPlatform();
+      final db = createTestDatabase();
+      addTearDown(db.close);
+      final l5 = syncScenarios.singleWhere((s) => s.id == 'L5');
+
+      final outcome = await l5.run(
+        ScenarioContext(
+          db: db,
+          backendUrl: 'http://localhost:0',
+          user: 'alice',
+          token: 'unused',
+        ),
+      );
+
+      expect(outcome.passed, isFalse);
+      expect(outcome.details, contains("The demo's network is not installed"));
+    });
   });
 
   /// The edge cases of the app review of 2026-09-28 and the proofs of the
