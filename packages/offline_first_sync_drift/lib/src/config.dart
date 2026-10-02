@@ -97,10 +97,14 @@ class SyncConfig {
   /// If not specified, [ConflictUtils.defaultMerge] is used.
   final MergeFunction? mergeFunction;
 
-  /// Maximum number of conflict resolution attempts.
+  /// Rounds a conflict is resolved in before it is left for the next sync: a
+  /// resolution's write that meets a newer record is resolved again, against
+  /// it, this many times (at least one); also the attempts of a forced push
+  /// (`clientWins`).
   final int maxConflictRetries;
 
-  /// Delay between conflict resolution attempts.
+  /// Delay between the attempts of a forced push (`clientWins`); a conditional
+  /// resolution's rounds follow each other at once.
   final Duration conflictRetryDelay;
 
   /// Skip operations with unresolved conflicts.

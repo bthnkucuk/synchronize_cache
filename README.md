@@ -66,11 +66,12 @@ The Flutter ecosystem has several offline-first solutions. Each has real strengt
 1. Client → PUT /todos/123  {data, _baseUpdatedAt: "..."}
 2. Server checks _baseUpdatedAt → 409 + current server data
 3. Client merges (autoPreserve / chosen strategy)
-4. Client → PUT /todos/123  {merged}  + X-Force-Update: true
+4. Client → PUT /todos/123  {merged, _baseUpdatedAt: <the 409's version>}
+   (X-Force-Update: true only under clientWins)
 5. Server validates and accepts — or rejects if business rules are violated
 ```
 
-The server retains the final say — it can reject a force-update if needed (e.g., no seats left, budget exceeded). But you don't need to write merge logic on the backend — just detect the conflict (`409`) and validate the result.
+The server retains the final say — it can reject the resolution's write if needed, or answer `409` again when the record moved meanwhile (e.g., no seats left, budget exceeded). But you don't need to write merge logic on the backend — just detect the conflict (`409`) and validate the result.
 
 > **Client-side vs server-side — when to use what:**
 > For most CRUD apps (notes, tasks, CRM, health tracking) client-side resolution is simpler and faster to ship. For financial transactions, bookings, or multi-platform products with 5+ clients — server-side resolution (PowerSync's approach) is more reliable, because only the server knows the full state.

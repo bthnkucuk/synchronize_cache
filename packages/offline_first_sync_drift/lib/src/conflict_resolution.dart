@@ -37,10 +37,12 @@ sealed class const ConflictResolution();
 /// Accept server version.
 class const AcceptServer() extends ConflictResolution;
 
-/// Accept client version (retry push with force).
+/// Accept client version: pushed again, based on the version the conflict
+/// was decided against — a `409` to it asks again; forced under `clientWins`.
 class const AcceptClient() extends ConflictResolution;
 
-/// Use merged data: [mergedData] is force-pushed for an upsert. [mergeInfo]
+/// Use merged data: [mergedData] is pushed for an upsert, based on the
+/// version it was merged against. [mergeInfo]
 /// says which fields came from which side, for `DataMergedEvent`; without
 /// it the engine works that out ([ConflictUtils.mergeInfoOf]). For a
 /// delete, nothing can be merged into: the server's version is kept and the

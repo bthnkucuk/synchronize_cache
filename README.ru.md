@@ -298,7 +298,7 @@ await engine.sync(kinds: {'daily_feeling', 'health_record'});
 3. Списки объединяет без дубликатов
 4. Вложенные объекты мержит рекурсивно
 5. Системные поля (`id`, `updatedAt`, `createdAt`) берёт с сервера
-6. Отправляет результат с `X-Force-Update: true`
+6. Отправляет результат обычной записью на версии из `409` (`_baseUpdatedAt`); `X-Force-Update: true` — только у `clientWins`
 
 ### Ручное разрешение
 
