@@ -277,11 +277,11 @@ final class SyncCallNote {
 /// until its future completes. It is syncing while any of them is under
 /// way; nothing is guessed from which run happened to report last.
 ///
-/// A run that fails ends with a [SyncErrorEvent] that does not carry its
-/// `runId`. The service's own calls know their end from their future, and
-/// with it the runs they were made over; that is why the automatic sync is
-/// a timer of the service's own ([setAutoSync]) and not the engine's
-/// `startAuto`, whose failed runs would say nothing about which one ended.
+/// A run that fails ends with a [SyncErrorEvent], which names its `runId`
+/// since core 0.3.0 (before, it did not). The service's own calls know
+/// their end from their future all the same, and with it the runs they
+/// were made over; that is why the automatic sync is a timer of the
+/// service's own ([setAutoSync]) and not the engine's `startAuto`.
 /// What is left — the engine's pushes after a write, which fail only when
 /// something is very wrong, since a failed operation is counted, not
 /// thrown — ends with its `SyncCompleted`, with the next run of its kind
