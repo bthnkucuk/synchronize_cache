@@ -62,6 +62,17 @@ The `pageSize` parameter determines the number of records requested per HTTP cal
 - **Pull:** determines the `limit` parameter in the server request. Larger pages mean fewer HTTP requests but higher memory consumption for JSON parsing and DB writes.
 - **Push:** determines the `limit` for `OutboxService.take()`. Operations from the outbox are fetched in batches of `pageSize` and sent to the server.
 
+A page is `pageSize` rows, however big they are, and the device holds a whole
+page at once: the answer's bytes, its text and the rows decoded from it — four
+to five times the page on the wire. 100,000 todos in pages of 500 (120 kB a
+page) raise the memory of the device that pulls them by 33 MB; 50 notes of
+5 MB in one page of 500 (288 MB on the wire) raise it by 1.3 GB, which a phone
+does not have. A push pass holds the payloads of the `pageSize` operations it
+takes the same way: pushing those 50 notes took 1.2 GB. With rows of more than
+a few kilobytes, keep `pageSize × row size` to a few megabytes — `pageSize: 5`
+for notes of a megabyte. Keep what is big out of the row instead when it can be
+(an attachment the row only names, as the demo's notes do).
+
 ### Trade-offs
 
 | Size | HTTP Calls | Memory | Single Page Latency |
@@ -450,6 +461,17 @@ To get rid of operations that keep failing, use `dropStuckOperations()`, which a
 
 A large outbox does not slow a sync down by itself: `OutboxService.take()` reads the next batch through the `(kind, ts)` index, so taking a batch costs the batch, not the queue: with 20,000 operations queued, 0.09 ms instead of 9.4 ms without the index. What a large queue costs is the requests it takes to drain. A pass takes `pageSize` operations, at most one per row, and sends each as a request of its own (`batchSize` of them per request with `enableBatch`). A pass in which one of them fails is the last of that sync.
 
+The operations of one row go one per pass, each based on the version the one
+before produced, so a row with n operations queued takes n passes whatever
+`pageSize` says; the other rows are not held behind it. Every operation of the
+row that goes through also re-carries the server's answer into the row's
+operations still queued, so such a backlog costs more than its requests. 2,000
+edits of one row queued with `coalesce: false`, beside 1,000 other rows: the
+other rows go out in the first two passes, the row's own in the next 1,998,
+and the push takes 25 s on the soak's device for 3,000 requests of a
+millisecond each. Keep coalescing on (the default) unless the server has to
+see every edit.
+
 ### Fewer Operations, Fewer Commits
 
 `SyncWriter` folds an edit into the operation already queued for its row, as
@@ -656,6 +678,40 @@ final transport = RestTransport(
   backoffMax: Duration(minutes: 5),
 );
 ```
+
+---
+
+## Measured at Scale
+
+`example/soak` runs devices of the demo's schema against the demo backend for
+as long as it is told — each device a process with a database file of its own —
+and reports memory, timers, latencies, requests and whether every device ended
+with the server's rows (`fvm dart run soak --help` in `example/soak`). These are
+its numbers on a laptop (Apple M3 Pro; a device is a debug build under
+`flutter test`, the demo backend runs on the same machine), and the bounds a
+release keeps. A phone is slower and its network is not a loopback: the shapes
+carry over, the milliseconds do not.
+
+| What | Measured | Bound |
+|---|---|---|
+| First sync of 100,000 rows of one kind (201 pages of 500, 26 MB) | 4.6 s; memory +33 MB | under a minute; memory grows by the page, not by the table |
+| The same rows again: `fullResync()` / `fullResync(clearData: true)` | 3.7 s / 5.2 s | as the first sync |
+| The search engine over those 100,000 rows | 4.5 s; a search 20 ms | |
+| 50 kinds × 2,000 rows, first sync | 1.7 s, 250 requests | a sync costs a request per kind even when nothing changed |
+| 10,000 operations queued offline, then one sync | coalesced into 2,000: 1.7 s (0.3 s with `enableBatch`); one per edit: 8.8 s (3.4 s) | |
+| 50 notes of 5 MB | everything arrives whole; memory +1.2 GB pushing, +1.3 GB pulling one page | `pageSize × row size` of a few megabytes (see [Page Size](#page-size-pagesize)) |
+| 1,200 writes a minute on one device, another listening to the live feed | 1,151 wakes made 117 pulls; the listener held every row 0.5 s after the writer's last push | a stream of writes sets `enqueuePushMaxWait`: without it, nothing is pushed until the stream stops |
+| The backend restarted every 30 s for 5 minutes | one sign-in renewal per device per restart; converged | the live feed is back within `reconnectionDelayMax` of the server (29 s with 30 s) |
+| A device database of 2 GB (10.7 million rows) | an ordinary sync of 10 edits: 51 ms, against 21 ms on a few megabytes | an ordinary sync stays in tens of milliseconds whatever the database's size: it reads through indexes, never a table whole |
+| Two hours: four devices each writing a row a second and editing one every 5 s, the live feed on, `startAuto` every 5 s, a minute of delays and `503`s every 15 minutes | converged at every check (28,668 rows on each device at the end); 22,000 runs and 34,000 wakes a device; the Dart heap 73 → 76 MB; timers, stream subscriptions, sockets and HTTP connections as many at the end as after the warm-up | memory flat (+15 MB in two hours, not in the Dart heap); nothing left behind by a run, a wake or a retry |
+| Ten minutes of three devices writing, editing and deleting one another's rows (357 deletes; now and then an edit merged over a delete brings a row back) | converged at every check (1,645 todos and 1,610 notes on each device at the end) | every device ends with the server's rows, a row brought back included |
+| Two engines on one database (the readings with a batch transport of their own), an hour at 10 rows a second on each of two devices | 72,000 rows converged; each engine sent only its own kinds; memory and timers flat | |
+| Eight days on a fake clock (`SyncConfig.clock`) | the timer fired 2,304 times of 2,304; full resyncs at 0 h and 168 h; 18 retries in an hour of outage; no retry within a `Retry-After` of a day; one token renewal per expiry; at most 4 timers pending | nothing fires twice or never; timers do not accumulate |
+
+A device that kept a cursor through a server that lost its data keeps the rows
+the server forgot: nothing pushes them again and no tombstone removes them, and
+the rows written after the loss arrive as usual. `fullResync(clearData: true)`
+makes it the server's again (see `docs/cases.md`, P39).
 
 ---
 

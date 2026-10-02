@@ -328,7 +328,7 @@ final class PullService<DB extends SyncDatabaseMixin> {
             if (i == 0) firstRow = json;
             position = _positionOf(json) ?? position;
             entity = tableConfig.fromJson(json);
-            row = tableConfig.getInsertable(entity);
+            row = tableConfig.serverRow(entity);
           } on Object catch (e, st) {
             if (!_config.skipInvalidPulledRows) rethrow;
             skippedRows++;

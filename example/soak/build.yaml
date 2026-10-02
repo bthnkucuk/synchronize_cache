@@ -1,0 +1,24 @@
+targets:
+  $default:
+    builders:
+      # The device's tables, lib/src/device/device_database.dart. Modular, as
+      # the docs app builds its own: the sync package's tables are imported
+      # from its generated files, not generated a second time here. The
+      # generated file is committed next to the database, so `dart run soak`
+      # needs no build step.
+      drift_dev:
+        enabled: false
+
+      drift_dev:analyzer:
+        enabled: true
+        options: &options
+          # The server's `updated_at` must survive a round trip to the
+          # database: as unix seconds (drift's default) every edit would be
+          # based on a version the server never had.
+          store_date_time_values_as_text: true
+          named_parameters: true
+          fatal_warnings: true
+
+      drift_dev:modular:
+        enabled: true
+        options: *options

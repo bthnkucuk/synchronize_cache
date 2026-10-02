@@ -518,7 +518,7 @@ final class PushService {
     final entity = tableConfig.fromJson(serverData);
     await _db
         .into(tableConfig.table)
-        .insertOnConflictUpdate(tableConfig.getInsertable(entity));
+        .insertOnConflictUpdate(tableConfig.serverRow(entity));
   }
 
   /// [_applyServerRow] for the answer to a pushed operation of `(kind, id)`:
@@ -534,7 +534,7 @@ final class PushService {
     if (tableConfig == null) return null;
     final Insertable<dynamic> row;
     try {
-      row = tableConfig.getInsertable(tableConfig.fromJson(serverData));
+      row = tableConfig.serverRow(tableConfig.fromJson(serverData));
     } on Object catch (e, st) {
       return ParseException(
         'The server took the push of "$kind" $id, and its answer could not '

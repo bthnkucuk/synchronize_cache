@@ -1,4 +1,5 @@
 import 'package:drift/drift.dart';
+import 'package:meta/meta.dart';
 import 'package:offline_first_sync_drift/src/constants.dart';
 
 /// Configuration for a syncable table.
@@ -68,6 +69,21 @@ class SyncableTable<T> {
     return entity as Insertable<T>;
   }
 
+  /// [entity] — a row the server sent, read by [fromJson] — as the sync
+  /// writes it into [table]: every column [getInsertable] maps, nulls
+  /// included, however drift asks for them.
+  ///
+  /// Every write of a server row is an upsert (`insertOnConflictUpdate`), and
+  /// an upsert asks for the row's columns with `nullToAbsent`. Drift's own
+  /// data classes (a table without `@UseRowClass`) then leave a null field
+  /// out, and the column kept its old value: a field the server set to null
+  /// stayed set here, and a row the server brought back stayed deleted
+  /// (`deleted_at`, `deleted_at_local`) — silently, for good. The insertable
+  /// `@UseRowClass(generateInsertable: true)` generates writes its nulls
+  /// already; this makes every other one do the same.
+  @internal
+  Insertable<T> serverRow(T entity) => _WholeRow<T>(getInsertable(entity));
+
   /// Gets an entity ID.
   ///
   /// Prefer providing [getId] for best performance and correctness.
@@ -125,6 +141,14 @@ class SyncableTable<T> {
       'Provide getUpdatedAt: (e) => e.updatedAt (recommended).',
     );
   }
+}
+
+/// An [Insertable] that gives every column of [_row], nulls included,
+/// however it is asked: see [SyncableTable.serverRow].
+final class const _WholeRow<T>(final Insertable<T> _row)
+    implements Insertable<T> {
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) => _row.toColumns(false);
 }
 
 /// Sugar for concise table registration.

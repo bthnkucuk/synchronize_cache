@@ -51,8 +51,6 @@ abstract class SyncRepository<T, DB extends SyncDatabaseMixin> {
 
   /// Apply server state locally without enqueue (used during pull).
   Future<void> upsertFromServer(T entity) async {
-    await db
-        .into(table)
-        .insertOnConflictUpdate(syncTable.getInsertable(entity));
+    await db.into(table).insertOnConflictUpdate(syncTable.serverRow(entity));
   }
 }

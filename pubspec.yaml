@@ -13,5 +13,6 @@ workspace:
   - packages/sync_socket_wake_listener
   - example/backend
   - example/docs_example
+  - example/soak
 dev_dependencies:
   lints: ^6.1.0
