@@ -192,10 +192,19 @@ Future<Verdict> _format(CheckContext ctx) async {
   final wrong = <String>[];
   final shapes = <String, String>{};
   var zoneless = 0;
+  var integers = 0;
   for (final raw in seen) {
+    if (raw is int && parsedTimestamp(raw) != null) {
+      integers++;
+      // Milliseconds since the epoch: the client reads an integer so (core
+      // 0.3.0), though it writes every version back as ISO 8601 text.
+      shapes.putIfAbsent('milliseconds since the epoch', () => '$raw');
+      continue;
+    }
     if (raw is! String) {
       wrong.add(
-        '${jsonEncode(raw)} is not a text: the client reads ISO 8601 text',
+        '${jsonEncode(raw)} is not a text: the client reads ISO 8601 text, '
+        'or an integer as milliseconds since the epoch',
       );
       continue;
     }
@@ -234,6 +243,14 @@ Future<Verdict> _format(CheckContext ctx) async {
       '$summary. $zoneless of them carry no zone: the client reads them as '
       'UTC, which they are (the fresh one matches the answer\'s Date) — say '
       'it with a Z.',
+      decisive: put,
+    );
+  }
+  if (integers > 0) {
+    return Verdict.pass(
+      '$summary. $integers of them are integers: milliseconds since the '
+      'epoch, which the client reads — and writes back as ISO 8601 text, the '
+      'documented form.',
       decisive: put,
     );
   }

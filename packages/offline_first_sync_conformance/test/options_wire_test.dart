@@ -123,7 +123,12 @@ void main() {
         isTrue,
         reason: 'zone-less is read as UTC',
       );
-      expect(parsedTimestamp(1736942400000), isNull);
+      expect(
+        parsedTimestamp(1736942400000),
+        DateTime.utc(2025, 1, 15, 12),
+        reason: 'an integer is milliseconds since the epoch (core 0.3.0)',
+      );
+      expect(parsedTimestamp('not a time'), isNull);
     });
   });
 }

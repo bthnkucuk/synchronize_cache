@@ -42,10 +42,10 @@ void main() {
         fails(['180 minutes off', 'writes its local time']),
       );
     });
-    test('FAIL: numbers', () async {
+    test('PASS, said: integers, milliseconds since the epoch', () async {
       expect(
         await checkWith('timestamps.format', {Fault.timestampsNumbers}),
-        fails(['is not a text']),
+        passes(['integers: milliseconds since the epoch', 'ISO 8601 text']),
       );
     });
   });
