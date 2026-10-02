@@ -566,6 +566,18 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     if (pullKinds != null) _ownKinds(pullKinds, 'pullKinds');
   }
 
+  /// When the last full resync was done, as of [now]: a stamp ahead of [now]
+  /// — written while the clock ran ahead, the clock set back since — counts
+  /// as done [now], and is stamped so. It used to switch the periodic resync
+  /// off until the clock caught up with it: a year and a week, for a clock a
+  /// year ahead.
+  Future<DateTime?> _lastFullResyncBy(DateTime now) async {
+    final last = await _cursorService.getLastFullResync();
+    if (last == null || !last.isAfter(now)) return last;
+    await _cursorService.setLastFullResync(now);
+    return now;
+  }
+
   /// Core dispatch: full-resync gate → per-kind incremental.
   Future<SyncRunResult> _runSync({
     Set<String>? pushKinds,
@@ -590,8 +602,8 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     //    outlive the work, or the next scheduled resync would "continue" a
     //    resync that incremental pulls finished long ago instead of starting
     //    from zero.
-    final lastFullResync = await _cursorService.getLastFullResync();
     final now = _config.now();
+    final lastFullResync = await _lastFullResyncBy(now);
     final needsFullResync =
         lastFullResync == null ||
         now.difference(lastFullResync) >= _config.fullResyncInterval ||
@@ -811,9 +823,12 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
         holdBack(event.kind, event.errorInfo.retryAfter);
       }
       if (firstError != null) return;
-      if (event is SyncErrorEvent) {
+      // This run's own: a run of another kind going at the same time reports
+      // on the same stream, and its failure used to be this run's firstError.
+      if (event is SyncErrorEvent && event.runId == runId) {
         firstError = event.errorInfo;
-      } else if (event is OperationFailedEvent) {
+      } else if (event is OperationFailedEvent &&
+          kindsPushed.contains(event.kind)) {
         firstError = event.errorInfo;
       }
     });

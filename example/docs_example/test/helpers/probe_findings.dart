@@ -5,14 +5,34 @@ import 'package:flutter_test/flutter_test.dart';
 /// failures of the probes — with what their evidence says.
 ///
 /// A probe here is expected to fail, and to say why. The day it passes, the
-/// engine was fixed: take it off this list.
+/// engine — or the protocol, or the demo's backend — was fixed: take it off
+/// this list.
 ///
-/// None today. P7 and P12 — found by the probe round of 2026-09-28
+/// The edge-cases round of 2026-10-02 (`.claude/reviews/2026-10-02/
+/// edge_cases.md`) found four:
+///
+/// - P36: half an emoji (a lone surrogate) is stored as U+FFFD on every
+///   device — SQLite keeps UTF-8 — and as written on the server: the two
+///   disagree, silently, until the next edit of the row.
+/// - P40: the demo's backend applies a write whose `_baseUpdatedAt` is not a
+///   date, or not a string, as if it carried none; a delete too.
+/// - P43: C-3 of the core review (2026-09-27), deferred: a resolution is a
+///   forced push without a version, so a dialog answered after another
+///   device resolved the same conflict writes over that resolution unseen.
+/// - P44: a creation carries no version, so the same id created on two
+///   devices is a silent overwrite, not a conflict.
+///
+/// Before: P7 and P12 — found by the probe round of 2026-09-28
 /// (`.claude/reviews/2026-09-28/probe_scenarios.md`, F2): the push wrote the
 /// server's answer to an operation over a row that still had an operation
 /// queued behind it — were here until package round B (2026-09-29), which
 /// made a row with operations queued show this device's version.
-const probeFindings = <String, String>{};
+const probeFindings = <String, String>{
+  'P36': 'half an emoji: written',
+  'P40': 'applied as if no version had been sent',
+  'P43': 'wrote over A\'s resolution',
+  'P44': 'replaced the first without a conflict',
+};
 
 /// The probes that only the demo's backend (`example/backend`)
 /// can exercise: against the backend in memory they are not run — it stamps
@@ -23,7 +43,9 @@ const probeFindings = <String, String>{};
 /// written in the same millisecond as a page's last row; it pages by
 /// `(updatedSince, afterId)` since, and P19 passes against it. P28 and P34
 /// need its live feed (`/ws`), which the backend in memory does not have.
-const probesOfTheRealBackend = {'P19', 'P28', 'P34'};
+/// P41 needs its idempotency keys: the backend in memory keeps none, so a
+/// write it answered too late is stored twice there.
+const probesOfTheRealBackend = {'P19', 'P28', 'P34', 'P41'};
 
 /// [outcome] is what [probe] must come to: a pass, or — for one of
 /// [findings] — the failure that finding is.
