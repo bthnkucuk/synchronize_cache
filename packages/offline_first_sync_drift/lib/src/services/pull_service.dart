@@ -7,6 +7,7 @@ import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/cursor.dart';
 import 'package:offline_first_sync_drift/src/exceptions.dart';
 import 'package:offline_first_sync_drift/src/internal/event_emitter.dart';
+import 'package:offline_first_sync_drift/src/internal/json_depth.dart';
 import 'package:offline_first_sync_drift/src/internal/sql_limits.dart';
 import 'package:offline_first_sync_drift/src/internal/sqlite_errors.dart';
 import 'package:offline_first_sync_drift/src/server_timestamp.dart';
@@ -37,7 +38,8 @@ final class PullService<DB extends SyncDatabaseMixin> {
   final StreamController<SyncEvent> _events;
 
   /// Empty pages followed in a row before a pull gives up on a server that
-  /// never returns rows.
+  /// never returns rows — and pages that did not move the cursor, before it
+  /// gives up on one that never returns new ones.
   static const _maxConsecutiveEmptyPages = 32;
 
   /// Pull changes for specified kinds, and add up what [pullKind] says of
@@ -262,6 +264,8 @@ final class PullService<DB extends SyncDatabaseMixin> {
     var skippedRows = 0;
     String? token;
     var emptyPages = 0;
+    // Pages in a row that did not move the cursor, and named a next page.
+    var standingPages = 0;
 
     try {
       final cursor = await _cursorService.get(kind);
@@ -270,11 +274,12 @@ final class PullService<DB extends SyncDatabaseMixin> {
       var afterId = cursor?.lastId;
 
       while (true) {
+        final asked = token;
         final page = await _transport.pull(
           kind: kind,
           updatedSince: since,
           pageSize: _config.pageSize,
-          pageToken: token,
+          pageToken: asked,
           afterId: afterId,
           includeDeleted: true,
         );
@@ -327,6 +332,13 @@ final class PullService<DB extends SyncDatabaseMixin> {
             json = page.items[i];
             if (i == 0) firstRow = json;
             position = _positionOf(json) ?? position;
+            // Read, stored, encoded into an edit's operation, compared or
+            // printed, it would run out of stack.
+            if (nestsDeeperThan(json, maxRowDepth)) {
+              throw const FormatException(
+                'The row nests deeper than $maxRowDepth levels',
+              );
+            }
             entity = tableConfig.fromJson(json);
             row = tableConfig.getInsertable(entity);
           } on Object catch (e, st) {
@@ -488,6 +500,17 @@ final class PullService<DB extends SyncDatabaseMixin> {
         // A full page that neither moved the cursor nor names a next page
         // would be asked for again, and answered the same way, without end.
         if (token == null && !moved) break;
+        // Nor does one that names a next page: the same rows under a new
+        // token every time, or the page naming itself again, kept the pull —
+        // and the sync — going for good (security pass, 2026-10-02). Followed
+        // like an empty page: a bounded number of times in a row, and never
+        // again under the token it was asked with.
+        if (moved) {
+          standingPages = 0;
+        } else if (token == asked ||
+            ++standingPages > _maxConsecutiveEmptyPages) {
+          break;
+        }
       }
     } on SyncException {
       rethrow;

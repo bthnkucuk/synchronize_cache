@@ -77,28 +77,38 @@ class SyncRepository<T extends SyncRecord> {
 
   final Map<String, T> _records = {};
 
-  /// What each applied write answered, per user: `userId` + NUL + key → the
-  /// record it answered (`null` for a delete). A request sent again under
-  /// its key gets the answer it got then — not the record as it is now,
-  /// which a later write may have changed: the client takes the answer for
-  /// its own write's version and re-bases its queued edits onto it. A key
-  /// replayed by somebody else is a different request.
-  final Map<String, T?> _answers = {};
+  /// What each applied write answered, per user: user → key → the record
+  /// it answered (`null` for a delete). A request sent again under its key
+  /// gets the answer it got then — not the record as it is now, which a
+  /// later write may have changed: the client takes the answer for its own
+  /// write's version and re-bases its queued edits onto it. A key replayed
+  /// by somebody else is a different request.
+  final Map<String, Map<String, T?>> _answers = {};
 
-  /// Maximum number of idempotency keys to retain (prevents memory leak).
+  /// How many answers are kept per user; past that, the user's oldest goes.
+  ///
+  /// Per user: when the whole server kept 1000 and then forgot them all at
+  /// once, any user's thousand writes made it forget every other user's —
+  /// and a write of theirs sent again was taken for a new one, a conflict
+  /// with itself (security pass, 2026-10-02).
   static const _maxIdempotencyKeys = 1000;
 
-  static String _scopedKey(String userId, String key) => '$userId\u0000$key';
+  /// The answer [userId]'s write under [key] got, if it is remembered.
+  ({T? answer})? _answerOf(String userId, String key) {
+    final answers = _answers[userId];
+    if (answers == null || !answers.containsKey(key)) return null;
+    return (answer: answers[key]);
+  }
 
-  /// Remembers what the write under [key] answered, and cleans up if over
-  /// the limit.
+  /// Remembers what the write under [key] answered, forgetting the user's
+  /// oldest answer when they have [_maxIdempotencyKeys].
   void _remember(String userId, String key, T? answer) {
-    final scoped = _scopedKey(userId, key);
-    if (_answers.length >= _maxIdempotencyKeys) {
-      // Simple cleanup: clear all when over limit (acceptable for demo)
-      _answers.clear();
+    final answers = _answers[userId] ??= {};
+    answers.remove(key);
+    if (answers.length >= _maxIdempotencyKeys) {
+      answers.remove(answers.keys.first);
     }
-    _answers[scoped] = answer;
+    answers[key] = answer;
   }
 
   /// The last version this kind gave a write.
@@ -268,15 +278,13 @@ class SyncRepository<T extends SyncRecord> {
       return OperationNotFound<T>();
     }
 
-    final scoped = idempotencyKey == null
-        ? null
-        : _scopedKey(userId, idempotencyKey);
-    if (scoped != null && _answers.containsKey(scoped)) {
-      final answered = _answers[scoped];
-      if (answered != null) return OperationSuccess<T>(answered);
-      return stored != null
-          ? OperationSuccess<T>(stored)
-          : OperationNotFound<T>();
+    if (idempotencyKey != null) {
+      if (_answerOf(userId, idempotencyKey) case (:final answer)) {
+        if (answer != null) return OperationSuccess<T>(answer);
+        return stored != null
+            ? OperationSuccess<T>(stored)
+            : OperationNotFound<T>();
+      }
     }
 
     final current = stored;
@@ -315,8 +323,7 @@ class SyncRepository<T extends SyncRecord> {
     String? idempotencyKey,
     String? deviceId,
   }) {
-    if (idempotencyKey != null &&
-        _answers.containsKey(_scopedKey(userId, idempotencyKey))) {
+    if (idempotencyKey != null && _answerOf(userId, idempotencyKey) != null) {
       return OperationSuccess<T>(null);
     }
 
@@ -340,7 +347,7 @@ class SyncRepository<T extends SyncRecord> {
 
   /// Checks if [userId] already had an idempotency key processed.
   bool isIdempotencyKeyProcessed(String key, {required String userId}) {
-    return _answers.containsKey(_scopedKey(userId, key));
+    return _answerOf(userId, key) != null;
   }
 
   /// Forgets [userId]'s tombstones — what a server does that keeps them
@@ -369,8 +376,7 @@ class SyncRepository<T extends SyncRecord> {
     for (final record in removed) {
       _records.remove(record.id);
     }
-    final prefix = _scopedKey(userId, '');
-    _answers.removeWhere((key, _) => key.startsWith(prefix));
+    _answers.remove(userId);
     return removed;
   }
 

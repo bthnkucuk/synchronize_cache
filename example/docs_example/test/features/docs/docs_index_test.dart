@@ -38,9 +38,9 @@ void main() {
     final index = await started(AssetDocsSource(bundle: bundle));
 
     expect(index.value.phase, DocsIndexPhase.ready);
-    expect(index.value.pages, 17);
-    expect(index.value.written, 17);
-    expect(await db.select(db.docs).get(), hasLength(17));
+    expect(index.value.pages, 18);
+    expect(index.value.written, 18);
+    expect(await db.select(db.docs).get(), hasLength(18));
 
     // "Flushing" is in the last fifth of the sync engine's page, in no
     // title or first paragraph: only the body can have found it. (It used
@@ -94,12 +94,12 @@ void main() {
     );
     final again = await started(edited);
 
-    expect(again.value.pages, 16);
+    expect(again.value.pages, 17);
     expect(again.value.written, 1);
     final hits = (await again.search('quokka')).hits;
     expect(hits.map((hit) => hit.id), ['testing']);
     expect((await again.search('compression')).hits, isEmpty);
-    expect(await db.select(db.docs).get(), hasLength(16));
+    expect(await db.select(db.docs).get(), hasLength(17));
 
     // One of each, in the singular (QA 2026-09-28 #12).
     final lines = [for (final line in talker.history) line.message ?? ''];

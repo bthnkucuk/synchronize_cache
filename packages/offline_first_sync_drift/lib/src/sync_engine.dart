@@ -416,16 +416,18 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   /// multiplied by [SyncConfig.backoffMultiplier] for every retry of it that
   /// failed in a row, up to [SyncConfig.backoffMax] — or after [notBefore],
   /// when the server asked for longer (`Retry-After`,
-  /// [TransportException.retryAfter]). The engine used to come back after
-  /// its own backoff, before the server allowed it.
+  /// [TransportException.retryAfter]), [_longestServerWait] at most. The
+  /// engine used to come back after its own backoff, before the server
+  /// allowed it.
   void _scheduleRetry(String kind, {Duration? notBefore}) {
     final previous = _retries[kind];
     previous?.timer.cancel();
     final attempts = (previous?.attempts ?? 0) + 1;
     final backoff = _retryDelay(attempts);
-    final delay = notBefore != null && notBefore > backoff
-        ? notBefore
-        : backoff;
+    final asked = notBefore != null && notBefore > _longestServerWait
+        ? _longestServerWait
+        : notBefore;
+    final delay = asked != null && asked > backoff ? asked : backoff;
     late final _Retry retry;
     retry = _Retry(
       attempts: attempts,
@@ -446,6 +448,15 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     _retries[kind] = retry;
     _retryChanges.add(null);
   }
+
+  /// The longest a server's `Retry-After` holds the automatic retry back.
+  ///
+  /// A longer wait used to be the timer's: on the web a timer keeps its
+  /// delay in 32 bits of milliseconds (24.8 days), and one past that fires
+  /// at once — a server that answered `Retry-After` with a month was asked
+  /// again as fast as it answered, for good (security pass, 2026-10-02). A
+  /// sync the app starts is not held back by it at all.
+  static const _longestServerWait = Duration(days: 1);
 
   Duration _retryDelay(int attempts) {
     final max = _config.backoffMax;

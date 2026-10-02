@@ -110,7 +110,10 @@ What the server does:
   (`WebSocketAuth.query`, the one way a browser can sign in a WebSocket) or,
   on dart:io, from the headers (`WebSocketAuth.headers`); `authProvider` is
   asked again before every connection, so a renewed token is the one the
-  next handshake carries. Refuse by accepting the upgrade and closing with
+  next handshake carries. A URL is written into the access logs of the
+  server and of every proxy on the way: for the query, hand out a ticket
+  that is good for one connection and a minute rather than the token every
+  request carries (`docs/security.md`, "Live feed tokens"). Refuse by accepting the upgrade and closing with
   4401, 4403 or 1008 (policy violation); every platform reads that as a
   refusal. Answering the upgrade with HTTP 401 or 403 counts as one on dart:io
   only: a browser does not tell the page why a handshake failed, so a web build

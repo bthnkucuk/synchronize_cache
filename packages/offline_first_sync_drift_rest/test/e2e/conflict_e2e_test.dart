@@ -2193,10 +2193,31 @@ void main() {
 
         await sub.cancel();
 
-        final conflictEvents = events
-            .whereType<ConflictDetectedEvent>()
-            .toList();
-        expect(conflictEvents.length, 1);
+        // The record a 409 reports is another one: nothing can be settled
+        // against it (security pass, 2026-10-02). It was taken for
+        // entity-1's — merged with the edit and pushed, or written as a row
+        // of its own. Now the op fails as the protocol error it is, and
+        // stays queued.
+        expect(events.whereType<ConflictDetectedEvent>(), isEmpty);
+        final failed = events.whereType<OperationFailedEvent>().single;
+        expect(failed.entityId, 'entity-1');
+        expect(
+          failed.error,
+          isA<TransportException>().having(
+            (e) => e.message,
+            'message',
+            contains('"wrong-entity-id"'),
+          ),
+        );
+        final ids = [
+          for (final row in await db.select(db.testEntities).get()) row.id,
+        ];
+        expect(ids, isNot(contains('wrong-entity-id')));
+        expect(await db.takeOutbox(), hasLength(1));
+        expect(
+          server.get('test_entity', 'entity-1')!['name'],
+          'Server Modified',
+        );
 
         server.returnWrongEntity(false);
         engine.dispose();

@@ -12,6 +12,9 @@ import 'dart:async';
 ///   second run the change waits for the next sync.
 /// - A catch-up ([wakeAll]) covers every kind. It waits until no run is
 ///   going, and a wake that arrives before it starts is part of it.
+/// - More than [maxKinds] kinds waiting at once are one catch-up: a server
+///   that names ten thousand kinds in a burst set off ten thousand runs at
+///   once (security pass, 2026-10-02).
 final class WakeCoalescer {
   WakeCoalescer({
     required this.window,
@@ -22,6 +25,10 @@ final class WakeCoalescer {
 
   /// How long wakes are collected before a run starts.
   final Duration window;
+
+  /// The most kinds that wait for a run of their own; past that, every kind
+  /// waits for one catch-up. No app syncs anywhere near this many.
+  static const maxKinds = 256;
 
   final Future<void> Function(String kind) _runKind;
   final Future<void> Function() _runAll;
@@ -41,11 +48,23 @@ final class WakeCoalescer {
     if (_pendingAll || _dirtyAll) return;
     if (_runningAll || _running.contains(kind)) {
       _dirty.add(kind);
+      if (_dirty.length > maxKinds) {
+        _dirty.clear();
+        _dirtyAll = true;
+      }
       return;
     }
     _pending.add(kind);
+    if (_pending.length > maxKinds) {
+      _pending.clear();
+      wakeAll();
+      return;
+    }
     _timer ??= Timer(window, _flush);
   }
+
+  /// Whether every kind waits for a catch-up, which [wake] adds nothing to.
+  bool get catchingUp => _pendingAll || _dirtyAll;
 
   /// Pull every kind: the connection was down, anything may have changed.
   void wakeAll() {

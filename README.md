@@ -48,6 +48,7 @@ Built on [Drift](https://drift.simonbinder.eu/) (best Flutter ORM) + Outbox patt
   - [Events and stats](#events-and-stats)
   - [Full-text search](#full-text-search)
   - [Server requirements](#server-requirements)
+  - [Security](#security)
   - [Migration guide](#migration-guide)
   - [CI/CD](#cicd)
   - [Detailed comparison](#detailed-comparison)
@@ -645,6 +646,19 @@ Quick reminder:
 - on PUT, validate `_baseUpdatedAt`, return `409` with current data, and support `X-Force-Update` + `X-Idempotency-Key`;
 - return lists as `{ "items": [...], "nextPageToken": "..." }`, building the cursor from `(updatedAt, id)`;
 - refer to the e2e example in `packages/offline_first_sync_drift_rest/test/e2e` for a reference implementation.
+
+---
+
+## Security
+
+What a hostile server, another user of the same backend, the device and an
+integration can do — what the library guarantees against each, and what it
+leaves to the app and to the server:
+
+- [`docs/security.md`](docs/security.md) — the threat model, the answers the
+  client survives, the token and the database at rest, TLS, logs, feed tokens,
+  CORS, what a server must scope and bound, and why the demo backend is not a
+  server to deploy
 
 ---
 

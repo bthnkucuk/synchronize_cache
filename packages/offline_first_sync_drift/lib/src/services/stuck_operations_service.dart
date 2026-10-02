@@ -8,6 +8,7 @@ import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/exceptions.dart';
 import 'package:offline_first_sync_drift/src/internal/event_emitter.dart';
 import 'package:offline_first_sync_drift/src/internal/own_kinds.dart';
+import 'package:offline_first_sync_drift/src/internal/server_rows.dart';
 import 'package:offline_first_sync_drift/src/internal/timestamp_codec.dart';
 import 'package:offline_first_sync_drift/src/op.dart';
 import 'package:offline_first_sync_drift/src/services/outbox_service.dart';
@@ -250,6 +251,11 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
         return;
       case FetchSuccess(:final data):
         try {
+          // Asked for this row, the server may answer with another: it is
+          // not written over that one (security pass, 2026-10-02).
+          if (whyNotTheRow(tableConfig, id, data) case final why?) {
+            throw FormatException('The server\'s answer is not the row: $why');
+          }
           serverRow = tableConfig.getInsertable(tableConfig.fromJson(data));
           serverJson = data;
         } on Object catch (e, st) {

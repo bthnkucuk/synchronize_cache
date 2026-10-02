@@ -7,6 +7,7 @@ import 'package:offline_first_sync_drift/src/config.dart';
 import 'package:offline_first_sync_drift/src/conflict_resolution.dart';
 import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/internal/event_emitter.dart';
+import 'package:offline_first_sync_drift/src/internal/server_rows.dart';
 import 'package:offline_first_sync_drift/src/op.dart';
 import 'package:offline_first_sync_drift/src/server_timestamp.dart';
 import 'package:offline_first_sync_drift/src/sync_database.dart';
@@ -524,6 +525,11 @@ class ConflictService<DB extends SyncDatabaseMixin> {
         // write produced. Merged data still has the version it replaced.
         await _writeServerRow(op, success.serverData ?? merged);
         return (done: success, newer: null);
+      // A newer record that cannot be this one's: nothing to resolve
+      // against, and the resolution did not go through.
+      case final PushConflict newer
+          when whyNotTheRow(_tables[op.kind], op.id, newer.serverData) != null:
+        return (done: null, newer: null);
       case final PushConflict newer:
         final version = _versionOf(newer.serverData);
         if (version != null && version.isAtSameMomentAs(base)) return forced();
@@ -601,9 +607,14 @@ class ConflictService<DB extends SyncDatabaseMixin> {
   /// them makes it the server's. They carry [row] meanwhile (the push
   /// re-bases them onto it). The check and the write are one transaction,
   /// so an edit made between them cannot be written over.
+  ///
+  /// Nor a row that cannot be taken for [op]'s ([whyNotTheRow]): another
+  /// record, or one nested too deep. The row stays as it is until a pull
+  /// brings the server's.
   Future<void> _writeServerRow(Op op, Map<String, Object?>? row) async {
     final tableConfig = _tables[op.kind];
     if (row == null || tableConfig == null) return;
+    if (whyNotTheRow(tableConfig, op.id, row) != null) return;
 
     final insertable = tableConfig.getInsertable(tableConfig.fromJson(row));
     await _db.transaction(() async {

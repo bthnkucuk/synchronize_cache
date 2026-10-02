@@ -47,6 +47,7 @@ class RestTransport implements TransportAdapter {
   /// [sendIfMatch] sends the base version as `If-Match`; see its field.
   /// [sendIfNoneMatch] sends a creation with `If-None-Match: *`; see its
   /// field.
+  /// [maxResponseBytes] bounds the answers it reads; see its field.
   RestTransport({
     required this.base,
     required this.token,
@@ -62,6 +63,7 @@ class RestTransport implements TransportAdapter {
     this.batchSize = 100,
     this.batchPath = 'batch',
     this.requestTimeout = const Duration(seconds: 30),
+    this.maxResponseBytes = 32 * 1024 * 1024,
   }) : client = client ?? http.Client(),
        _ownsClient = client == null {
     // Chunks of no operations never get to the end of the queue: the push
@@ -178,6 +180,22 @@ class RestTransport implements TransportAdapter {
   /// do. Pass `null` to disable.
   final Duration? requestTimeout;
 
+  /// The largest answer this transport reads, in bytes: 32 MiB by default,
+  /// `null` for any size.
+  ///
+  /// An answer is read whole into memory before it is decoded. One that is
+  /// larger — a `Content-Length` that says so, or a body that goes on past
+  /// it — is not read on: the request is aborted and fails with a
+  /// [TransportException] that names this limit, and it is not sent again,
+  /// since the server would answer it the same way. Without a bound a server
+  /// that streamed a body without end — broken, hostile, or something
+  /// between the app and it — was read until the app ran out of memory.
+  ///
+  /// A page is as large as its rows: raise this for rows that carry a lot
+  /// (images as base64, long documents), or ask for fewer rows at a time
+  /// (`SyncConfig.pageSize`).
+  final int? maxResponseBytes;
+
   /// Closes the HTTP client this transport created.
   ///
   /// A [client] passed to the constructor belongs to the caller and stays
@@ -225,7 +243,7 @@ class RestTransport implements TransportAdapter {
     final request = _TimedRequest(
       method,
       url,
-      abortTrigger: limit == null ? null : abort.future,
+      abortTrigger: abort.future,
       onSent: () {
         established = true;
         heard();
@@ -245,12 +263,33 @@ class RestTransport implements TransportAdapter {
           : await Future.any([sent, stalled.future]);
       answered = response;
       heard();
+      final cap = maxResponseBytes;
+      TransportException tooLarge() => TransportException(
+        'The answer to $method ${url.path} is larger than maxResponseBytes '
+        '($cap bytes): it was not read. Raise maxResponseBytes, or ask for '
+        'fewer rows at a time (SyncConfig.pageSize)',
+        statusCode: response.statusCode,
+      );
+      if (cap != null && (response.contentLength ?? 0) > cap) {
+        // Not read at all, and the connection let go — by a client that
+        // cannot abort as well.
+        if (!abort.isCompleted) abort.complete();
+        unawaited(response.stream.listen(null).cancel());
+        throw tooLarge();
+      }
       final bytes = BytesBuilder(copy: false);
       final read = Completer<void>();
-      final subscription = response.stream.listen(
+      late final StreamSubscription<List<int>> subscription;
+      subscription = response.stream.listen(
         (part) {
           bytes.add(part);
           heard();
+          if (cap != null && bytes.length > cap && !read.isCompleted) {
+            // Not read on, and the connection let go.
+            read.completeError(tooLarge());
+            unawaited(subscription.cancel());
+            if (!abort.isCompleted) abort.complete();
+          }
         },
         onError: (Object error, StackTrace stackTrace) {
           if (!read.isCompleted) read.completeError(error, stackTrace);
@@ -1223,6 +1262,10 @@ class RestTransport implements TransportAdapter {
           continue;
         }
         return res;
+      } on TransportException {
+        // An answer larger than maxResponseBytes: the same request gets the
+        // same answer.
+        rethrow;
       } catch (e, st) {
         if (attempt > maxRetries) {
           throw NetworkException(
