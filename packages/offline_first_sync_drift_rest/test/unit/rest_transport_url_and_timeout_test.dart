@@ -286,7 +286,8 @@ void main() {
       },
     );
 
-    test('the timeout covers reading the body, not just the headers', () async {
+    test('the timeout covers reading the body, not just the headers: a body '
+        'that stops arriving is cut', () async {
       final transport = buildTransport(
         _StalledBodyClient(),
         requestTimeout: short,
@@ -295,6 +296,94 @@ void main() {
       final result = await transport.push([upsert('a')]).timeout(guard);
 
       expect(result.results.single.result, isA<PushError>());
+    });
+
+    // F-12 of the edge-case round (2026-10-02): requestTimeout bounded the
+    // whole attempt, so a page or a write longer than it never got through
+    // a slow link that kept delivering. It bounds a silence now.
+    test('a body that keeps coming is not cut, though it takes longer than '
+        'requestTimeout: the bound starts again with every part', () async {
+      final transport = buildTransport(
+        MockClient.streaming((request, body) async {
+          await body.drain<void>();
+          return http.StreamedResponse(
+            Stream.periodic(
+              const Duration(milliseconds: 15),
+              (i) => utf8.encode(i == 0 ? '{"items": [' : (i < 9 ? ' ' : ']}')),
+            ).take(10),
+            200,
+          );
+        }),
+        requestTimeout: short,
+      );
+
+      final clock = Stopwatch()..start();
+      final page = await transport
+          .pull(kind: 'todos', updatedSince: DateTime.utc(2024), pageSize: 10)
+          .timeout(guard);
+
+      expect(page.items, isEmpty);
+      expect(clock.elapsed, greaterThan(short * 2));
+    });
+
+    test(
+      'a timeout of a request whose connection was there does not stop '
+      'the rest of the push: the op waits for the next sync, under its key',
+      () async {
+        final sent = <String>[];
+        final transport = buildTransport(
+          MockClient((request) {
+            sent.add(request.url.pathSegments.last);
+            if (request.url.pathSegments.last == 'a') {
+              return Completer<http.Response>().future;
+            }
+            return Future.value(jsonResponse({'id': 'x'}));
+          }),
+          requestTimeout: short,
+        );
+
+        final result = await transport
+            .push([upsert('a'), upsert('b'), upsert('c')])
+            .timeout(guard);
+
+        expect(sent, ['a', 'b', 'c']);
+        final first = result.results[0].result;
+        expect(
+          first,
+          isA<PushError>().having(
+            (e) => e.error,
+            'error',
+            isA<NetworkException>().having(
+              (e) => e.cause,
+              'cause',
+              isA<TimeoutException>(),
+            ),
+          ),
+        );
+        expect(
+          SyncErrorInfo.fromError((first as PushError).error).isEnvironmental,
+          isTrue,
+        );
+        expect(result.results[1].result, isA<PushSuccess>());
+        expect(result.results[2].result, isA<PushSuccess>());
+      },
+    );
+
+    test('a request that gets no connection within requestTimeout stops the '
+        'rest of the push: the network may be gone', () async {
+      final client = _NeverConnects();
+      final transport = buildTransport(client, requestTimeout: short);
+
+      final result = await transport
+          .push([upsert('a'), upsert('b')])
+          .timeout(guard);
+
+      expect(client.sent, ['a']);
+      expect(result.results[1].result, same(result.results[0].result));
+      expect(
+        (result.results[0].result as PushError).error,
+        isA<NetworkException>(),
+      );
     });
 
     test('requestTimeout: null disables the bound', () async {
@@ -450,6 +539,19 @@ class _ClosingSpy extends http.BaseClient {
 
   @override
   void close() => _onClose();
+}
+
+/// A client that never gets a connection: it neither reads the request's
+/// body nor answers.
+class _NeverConnects extends http.BaseClient {
+  /// The entity of every request it was handed.
+  final List<String> sent = [];
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    sent.add(request.url.pathSegments.last);
+    return Completer<http.StreamedResponse>().future;
+  }
 }
 
 /// Sends the response headers immediately, then never delivers the body.

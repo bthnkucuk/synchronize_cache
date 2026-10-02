@@ -87,8 +87,8 @@ void main() {
     expect(lead.sync.value.lastSync?.what, 'Sent for another tab');
   });
 
-  test("a conflict is asked in the lead tab only: one question, one forced "
-      'PUT', () async {
+  test('a conflict is asked in the lead tab only: one question, one PUT of '
+      'its answer', () async {
     final todo = await leadTodos.create(title: 'Contested');
     await lead.sync.sync();
     backend.write('todos', {
@@ -113,13 +113,15 @@ void main() {
     );
     await Future<void>.delayed(const Duration(milliseconds: 200));
 
-    final forced = [
+    // The answer is written based on the version the dialog showed, under
+    // a key of its own.
+    final resolutions = [
       for (final request in backend.requests)
         if (request.method == 'PUT' &&
-            request.headers['X-Force-Update'] == 'true')
+            (request.headers['X-Idempotency-Key'] ?? '').contains(':resolve:'))
           request.url.path,
     ];
-    expect(forced, ['/todos/${todo.id}']);
+    expect(resolutions, ['/todos/${todo.id}']);
     expect(backend.records['todos/${todo.id}']!['title'], 'Changed in tab 2');
   });
 

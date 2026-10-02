@@ -106,8 +106,8 @@ final caseConflictConfigs = <String, TableConflictConfig>{
   CaseKinds.progress: const TableConflictConfig(
     strategy: ConflictStrategy.lastWriteWins,
   ),
-  // Case "merge": [mergeCounts] decides, and the result is forced onto the
-  // server.
+  // Case "merge": [mergeCounts] decides, and the result is written onto the
+  // server based on the version it was decided against.
   CaseKinds.counters: const TableConflictConfig(
     strategy: ConflictStrategy.merge,
     mergeFunction: mergeCounts,

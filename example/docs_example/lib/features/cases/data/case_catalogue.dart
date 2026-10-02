@@ -145,7 +145,8 @@ const syncCases = <SyncCase>[
     feature:
         'Both versions are merged field by field — the fields this device '
         'changed from here, every other field from the server — and the '
-        'result is forced onto the server.',
+        'result is written onto the server based on the version it was '
+        'merged with.',
     api: 'ConflictUtils.preservingMerge, MergeInfo, UpsertOp.changedFields',
     place: CasePlace.experiment,
     at: '5',
@@ -229,7 +230,8 @@ const syncCases = <SyncCase>[
     title: 'merge: a tally both devices add to',
     feature:
         'The table\'s own merge function decides, field by field, and the '
-        'result is forced onto the server. Each device counts in its own '
+        'result is written onto the server based on the version it was '
+        'decided against. Each device counts in its own '
         'slot, the merge keeps every slot\'s higher count: no increment is '
         'lost.',
     api: 'ConflictStrategy.merge, TableConflictConfig.mergeFunction',
@@ -419,7 +421,7 @@ const syncCases = <SyncCase>[
         '409.',
     api: 'X-Force-Update, X-Force-Delete, X-Idempotency-Key',
     place: CasePlace.here,
-    steps: 'Run C4 or C6.',
+    steps: 'Run C4.',
     log: '"forced onto the server (X-Force-Update, key …:force:…)".',
     code: 'lib/features/sync_log/data/sync_wire.dart',
   ),

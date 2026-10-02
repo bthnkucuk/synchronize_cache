@@ -785,7 +785,7 @@ OperationStory _conflictStory(SyncRunOperation op, SyncRun run) {
     SyncOpOutcome.unresolved when resolution == 'deferred' =>
       'Conflict — left for later',
     SyncOpOutcome.unresolved => 'Conflict — not settled yet',
-    _ => 'Conflict — ${_resolutionWords(resolution, who)}',
+    _ => 'Conflict — ${_resolutionWords(resolution, who, forced: op.forced)}',
   };
   final mood = switch (op.outcome) {
     SyncOpOutcome.resolved => StoryMood.conflict,
@@ -857,6 +857,13 @@ List<String> _decision(SyncRunOperation op, SyncRun run, String who) {
       ? ' (X-Force-${op.isDelete ? 'Delete' : 'Update'}'
             '${op.forceKey == null ? '' : ', key ${_shortKey(op.forceKey!)}'})'
       : '';
+  // Every resolution but clientWins's is written based on the version it was
+  // decided against: the server takes it only if nobody wrote the record
+  // meanwhile, and a newer record is decided against again.
+  final onto = op.forced
+      ? 'forced onto the server$forced'
+      : 'written onto the server, based on the version it was decided '
+            'against${op.resolveKey == null ? '' : ' (key ${_shortKey(op.resolveKey!)})'}';
   if (op.outcome == SyncOpOutcome.conflict) {
     return [
       if (strategy == ConflictStrategy.manual && op.kind == 'todos')
@@ -905,7 +912,7 @@ List<String> _decision(SyncRunOperation op, SyncRun run, String who) {
             '${mine == null ? '?' : clockTime(mine)} by this device\'s clock, '
             'the server\'s version at '
             '${theirs == null ? '?' : clockTime(theirs)} by the server\'s. '
-            '${mineLater ? 'This device\'s is later, so its version wins, whole: forced onto the server$forced.' : 'The server\'s is later, so its version wins, whole, and this edit is dropped.'}',
+            '${mineLater ? 'This device\'s is later, so its version wins, whole: $onto.' : 'The server\'s is later, so its version wins, whole, and this edit is dropped.'}',
         'The clocks decide, not the order the edits really happened in: a '
             'device whose clock runs behind loses to an earlier edit, one '
             'whose clock runs ahead wins with a later one.',
@@ -913,7 +920,7 @@ List<String> _decision(SyncRunOperation op, SyncRun run, String who) {
     case ConflictStrategy.merge:
       return [
         'The table\'s strategy is merge: its merge function decided, field '
-            'by field, and the result was forced onto the server$forced.',
+            'by field, and the result was $onto.',
         if (op.kind == 'counters')
           'Each device counts in a slot of its own, and the merge keeps '
               'every slot\'s higher count — so no device\'s increment is lost.',
@@ -922,7 +929,7 @@ List<String> _decision(SyncRunOperation op, SyncRun run, String who) {
       return [
         'Merged by itself (autoPreserve): the fields this device changed are '
             'this device\'s, every other field the server\'s, and the result '
-            'was forced onto the server$forced.',
+            'was $onto.',
       ];
     case ConflictStrategy.manual || null:
       if (op.kind == 'notes' || op.kind != 'todos' && resolution == 'merged') {
@@ -936,11 +943,11 @@ List<String> _decision(SyncRunOperation op, SyncRun run, String who) {
                   'version.',
             'client' =>
               'The notes settled it by themselves by keeping this device\'s '
-                  'version, forced onto the server$forced.',
+                  'version, $onto.',
             _ =>
               'The notes merge by themselves (autoPreserve): the fields this '
                   'device changed are this device\'s, every other field the '
-                  'server\'s; the result was forced onto the server$forced.',
+                  'server\'s; the result was $onto.',
           },
         ];
       }
@@ -953,14 +960,11 @@ List<String> _decision(SyncRunOperation op, SyncRun run, String who) {
             "You chose $who's version in the dialog: this device's edit is "
                 'dropped.',
           'client' when op.isDelete =>
-            'You deleted it anyway: the delete was forced onto the '
-                'server$forced.',
-          'client' =>
-            "You kept this device's version: it was forced onto the "
-                'server$forced.',
+            'You deleted it anyway: the delete was $onto.',
+          'client' => "You kept this device's version: it was $onto.",
           'merged' =>
             'You merged it field by field in the dialog; the result was '
-                'forced onto the server$forced.',
+                '$onto.',
           'discarded' => 'The change was thrown away.',
           _ => 'It was settled.',
         },
@@ -968,9 +972,14 @@ List<String> _decision(SyncRunOperation op, SyncRun run, String who) {
   }
 }
 
-String _resolutionWords(String? resolution, String who) => switch (resolution) {
+String _resolutionWords(
+  String? resolution,
+  String who, {
+  required bool forced,
+}) => switch (resolution) {
   'server' => "$who's version kept",
-  'client' => "this device's version forced",
+  'client' when forced => "this device's version forced",
+  'client' => "this device's version kept",
   'merged' => 'merged',
   'discarded' => 'change thrown away',
   _ => 'settled',
@@ -1137,7 +1146,8 @@ String _shortError(String error) {
 }
 
 String _shortKey(String key) {
-  final at = key.indexOf(':force:');
+  var at = key.indexOf(':force:');
+  if (at < 0) at = key.indexOf(':resolve:');
   if (at < 0 || at < 8) return key;
   return '${key.substring(0, 8)}…${key.substring(at)}';
 }

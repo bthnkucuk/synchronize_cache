@@ -42,6 +42,7 @@ void main() {
   (RestTransport, List<http.BaseRequest>) transport(
     http.Response Function(http.BaseRequest request) answer, {
     bool sendIfMatch = false,
+    bool sendIfNoneMatch = true,
     bool enableBatch = false,
   }) {
     final requests = <http.BaseRequest>[];
@@ -56,6 +57,7 @@ void main() {
         client: client,
         maxRetries: 0,
         sendIfMatch: sendIfMatch,
+        sendIfNoneMatch: sendIfNoneMatch,
         enableBatch: enableBatch,
       ),
       requests,
@@ -189,5 +191,120 @@ void main() {
         expect(request.headers['If-Match'], isNull);
       }
     });
+  });
+
+  // F-5 of the edge-case round (2026-10-02): a creation carried no version,
+  // so one id created on two devices — an id made from the date, a natural
+  // key — was a silent overwrite of the first. It says what it is now.
+  group('If-None-Match on a creation', () {
+    test('a creation — an upsert without a base version — carries '
+        'If-None-Match: *', () async {
+      final (t, requests) = transport(
+        (_) => http.Response(jsonEncode(_current), 200),
+      );
+
+      await t.push([upsert()]);
+
+      expect(requests.single.method, 'PUT');
+      expect(requests.single.headers['If-None-Match'], '*');
+    });
+
+    test('an edit — an upsert with a base — does not, nor does it with '
+        'sendIfMatch on', () async {
+      for (final sendIfMatch in [false, true]) {
+        final (t, requests) = transport(
+          (_) => http.Response(jsonEncode(_current), 200),
+          sendIfMatch: sendIfMatch,
+        );
+
+        await t.push([upsert(baseUpdatedAt: base)]);
+
+        expect(requests.single.headers['If-None-Match'], isNull);
+      }
+    });
+
+    test('nor a force push, a delete, a POST without an id or a batch '
+        'request', () async {
+      final (t, requests) = transport((request) {
+        if (request.url.path == '/batch') {
+          return http.Response(
+            jsonEncode({
+              'results': [
+                {'opId': 'op-1', 'statusCode': 200},
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response('', 204);
+      });
+      final (batch, batchRequests) = transport(
+        (_) => http.Response(
+          jsonEncode({
+            'results': [
+              {'opId': 'op-1', 'statusCode': 200},
+            ],
+          }),
+          200,
+        ),
+        enableBatch: true,
+      );
+
+      await t.forcePush(upsert());
+      await t.push([delete()]);
+      await t.push([
+        UpsertOp(
+          opId: 'op-2',
+          kind: 'todos',
+          id: '',
+          localTimestamp: DateTime.utc(2026),
+          payloadJson: const {'title': 'new'},
+        ),
+      ]);
+      await batch.push([upsert()]);
+
+      expect([for (final r in requests) r.method], ['PUT', 'DELETE', 'POST']);
+      for (final request in [...requests, ...batchRequests]) {
+        expect(
+          request.headers['If-None-Match'],
+          isNull,
+          reason: '${request.method} ${request.url}',
+        );
+      }
+    });
+
+    test('is not sent with sendIfNoneMatch: false', () async {
+      final (t, requests) = transport(
+        (_) => http.Response(jsonEncode(_current), 200),
+        sendIfNoneMatch: false,
+      );
+
+      await t.push([upsert()]);
+
+      expect(requests.single.headers['If-None-Match'], isNull);
+    });
+
+    for (final status in [409, 412]) {
+      test('a creation answered $status with the record the server holds is '
+          'a conflict over that record', () async {
+        final (t, _) = transport(
+          (_) => http.Response(
+            jsonEncode({'error': 'conflict', 'current': _current}),
+            status,
+          ),
+        );
+
+        final result = (await t.push([upsert()])).results.single.result;
+
+        expect(
+          result,
+          isA<PushConflict>().having(
+            (c) => c.serverData,
+            'serverData',
+            _current,
+          ),
+        );
+      });
+    }
   });
 }

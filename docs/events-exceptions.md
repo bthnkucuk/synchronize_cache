@@ -325,7 +325,8 @@ class ConflictUnresolvedEvent implements SyncEvent {
 **When emitted:**
 - With the `manual` strategy, when neither the table's `resolver` nor `SyncConfig.conflictResolver` is set: `"No conflict resolver provided for manual strategy"`, then a second event, `"Resolution deferred"`
 - When `DeferResolution` is chosen: `"Resolution deferred"`. The conflict stays listed by `getUnresolvedConflicts()`
-- When the forced push of an `AcceptClient` or `AcceptMerged` did not go through: `"The forced push of the resolution did not go through; the operation stays queued and the conflict is resolved again at the next sync."`
+- When the push of an `AcceptClient` or `AcceptMerged` did not go through: `"The push of the resolution did not go through; the operation stays queued and the conflict is resolved again at the next sync."`
+- When the resolution's write met a newer record in every one of `maxConflictRetries` rounds (another device kept writing the record while it was being resolved): `"The record changed on the server again while the conflict was being resolved, 3 time(s) in a row; …"`. The event carries the newest record the server answered with
 
 A resolver that throws is not one of these: it is an `OperationFailedEvent`.
 
@@ -1476,8 +1477,8 @@ do `setPushOnEnqueue(false)` and `dispose()`.
 
 ### Conflict backoff
 
-For the forced push of a resolution (`AcceptClient`, `AcceptMerged`),
-separate parameters are used:
+For the push of a resolution (`AcceptClient`, `AcceptMerged`), separate
+parameters are used:
 
 ```dart
 SyncConfig(
@@ -1486,10 +1487,15 @@ SyncConfig(
 )
 ```
 
-The same forced push is sent again only when the answer is another conflict;
-any other failure ends it at once. Nothing is fetched, and the strategy is not
-asked again in that run. If the forced push does not go through after
-`maxConflictRetries` attempts, a `ConflictUnresolvedEvent` says so, and:
+A resolution's write is based on the version of the record it was decided
+against; answered with a newer record (another device wrote it meanwhile), the
+conflict is decided again against that one — the strategy runs again, a
+resolver is asked again — up to `maxConflictRetries` rounds, with no delay
+between them. A forced push (`clientWins`; a server that cannot match its own
+versions) is sent again, `conflictRetryDelay` apart, only when the answer is
+another conflict, up to `maxConflictRetries` attempts; any other failure ends
+either at once. Nothing is fetched. If the resolution does not go through, a
+`ConflictUnresolvedEvent` says so, and:
 - If `skipConflictingOps = true` — the operation is removed from the outbox.
 - If `skipConflictingOps = false` — the operation remains in the outbox for the next cycle (its `last_error` says why; it costs no attempt).
 

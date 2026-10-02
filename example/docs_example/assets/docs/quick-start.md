@@ -192,7 +192,7 @@ final engine = SyncEngine(
 | `enableBatch` | `bool` | `false` | Enable batch API |
 | `batchSize` | `int` | `100` | Max operations per batch request |
 | `maxRetries` | `int` | `5` | Max retry count |
-| `requestTimeout` | `Duration?` | 30 s | Bound on one attempt |
+| `requestTimeout` | `Duration?` | 30 s | How long one attempt may send and receive nothing |
 
 ## Working with Data
 

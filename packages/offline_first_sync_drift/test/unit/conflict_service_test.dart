@@ -5,6 +5,7 @@ import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:test/test.dart' hide isNull, isNotNull;
 
 import '../fixtures/test_database.dart';
+import '../fixtures/versioned_server.dart';
 
 // Behavioral tests for ConflictService that complement
 // conflict_service_types_test.dart (which only covers value types).
@@ -43,6 +44,8 @@ DeleteOp _delete({String id = 'item-1', String kind = 'test_item'}) => DeleteOp(
   localTimestamp: DateTime.utc(2024, 6, 1),
 );
 
+PushResult _success(Op op) => const PushSuccess();
+
 PushConflict _conflict({
   Map<String, Object?>? serverData,
   DateTime? serverTimestamp,
@@ -60,6 +63,7 @@ PushConflict _conflict({
 void main() {
   setUpAll(() {
     registerFallbackValue(_upsert());
+    registerFallbackValue(<Op>[]);
   });
 
   late TestDatabase db;
@@ -88,6 +92,22 @@ void main() {
     await db.close();
     await events.close();
   });
+
+  /// Answers every op of every `push` — the write of a resolution, based on
+  /// the server's version — with what [result] says; the ops it was sent.
+  List<Op> answerPushes([PushResult Function(Op op) result = _success]) {
+    final sent = <Op>[];
+    when(() => transport.push(any())).thenAnswer((call) async {
+      final ops = call.positionalArguments.first as List<Op>;
+      sent.addAll(ops);
+      return BatchPushResult(
+        results: [
+          for (final op in ops) OpPushResult(opId: op.opId, result: result(op)),
+        ],
+      );
+    });
+    return sent;
+  }
 
   ConflictService<TestDatabase> buildService({
     SyncConfig? config,
@@ -203,9 +223,9 @@ void main() {
   });
 
   group('strategy: lastWriteWins', () {
-    test('accepts client when local timestamp is newer', () async {
-      when(() => transport.forcePush(any()))
-          .thenAnswer((_) async => const PushSuccess());
+    test('accepts client when local timestamp is newer: the edit goes out '
+        'based on the server\'s version', () async {
+      final sent = answerPushes();
 
       final service = buildService(
         config: const SyncConfig(
@@ -219,7 +239,10 @@ void main() {
       final result = await service.resolve(op, conflict);
 
       expect(result.resolved, isTrue);
-      verify(() => transport.forcePush(op)).called(1);
+      final write = sent.single as UpsertOp;
+      expect(write.payloadJson, op.payloadJson);
+      expect(write.baseUpdatedAt, DateTime.utc(2024, 6, 2, 10));
+      verifyNever(() => transport.forcePush(any()));
     });
 
     test('accepts server when server timestamp is newer or equal', () async {
@@ -242,9 +265,8 @@ void main() {
   });
 
   group('strategy: merge', () {
-    test('uses global mergeFunction, force-pushes merged data', () async {
-      when(() => transport.forcePush(any()))
-          .thenAnswer((_) async => const PushSuccess());
+    test('uses global mergeFunction, pushes merged data', () async {
+      final sent = answerPushes();
 
       final service = buildService(
         config: SyncConfig(
@@ -257,14 +279,14 @@ void main() {
 
       expect(result.resolved, isTrue);
       expect(result.resultData!['extra'], 'merged');
-      verify(() => transport.forcePush(any())).called(1);
+      expect((sent.single as UpsertOp).payloadJson['extra'], 'merged');
+      verifyNever(() => transport.forcePush(any()));
     });
 
     test(
       'falls back to ConflictUtils.defaultMerge when no merge function set',
       () async {
-        when(() => transport.forcePush(any()))
-            .thenAnswer((_) async => const PushSuccess());
+        answerPushes();
 
         final service = buildService(
           config: const SyncConfig(conflictStrategy: ConflictStrategy.merge),
@@ -280,8 +302,7 @@ void main() {
     );
 
     test('per-table merge config overrides global', () async {
-      when(() => transport.forcePush(any()))
-          .thenAnswer((_) async => const PushSuccess());
+      answerPushes();
 
       final service = buildService(
         config: SyncConfig(
@@ -307,9 +328,20 @@ void main() {
       expect(result.resultData!['src'], 'per-table');
     });
 
-    test('returns unresolved if force-push keeps conflicting', () async {
-      when(() => transport.forcePush(any()))
-          .thenAnswer((_) async => _conflict());
+    test('returns unresolved if the record keeps changing: '
+        'maxConflictRetries rounds', () async {
+      var version = DateTime.utc(2024, 6, 2, 10);
+      final sent = answerPushes((_) {
+        version = version.add(const Duration(seconds: 1));
+        return _conflict(
+          serverData: {
+            'id': 'item-1',
+            'updated_at': version.toIso8601String(),
+            'name': 'Server',
+          },
+          serverTimestamp: version,
+        );
+      });
 
       final service = buildService(
         config: SyncConfig(
@@ -323,7 +355,8 @@ void main() {
       final result = await service.resolve(_upsert(), _conflict());
 
       expect(result.resolved, isFalse);
-      verify(() => transport.forcePush(any())).called(2);
+      expect(sent, hasLength(2));
+      verifyNever(() => transport.forcePush(any()));
     });
 
     test('a conflicting delete keeps the server version instead of staying '
@@ -457,10 +490,9 @@ void main() {
 
   group('strategy: autoPreserve', () {
     test(
-      'merges local and server, force-pushes, emits DataMergedEvent',
+      'merges local and server, pushes the merge, emits DataMergedEvent',
       () async {
-        when(() => transport.forcePush(any()))
-            .thenAnswer((_) async => const PushSuccess());
+        answerPushes();
 
         final captured = <SyncEvent>[];
         final sub = events.stream.listen(captured.add);
@@ -504,8 +536,7 @@ void main() {
     ) async {
       final captured = <SyncEvent>[];
       final sub = events.stream.listen(captured.add);
-      when(() => transport.forcePush(any()))
-          .thenAnswer((_) async => const PushSuccess());
+      answerPushes();
       await service.resolve(op, _conflict());
       await Future<void>.delayed(Duration.zero);
       await sub.cancel();
@@ -643,8 +674,7 @@ void main() {
 
     test('without one the operation\'s time and the server\'s version '
         'decide', () async {
-      when(() => transport.forcePush(any()))
-          .thenAnswer((_) async => const PushSuccess());
+      answerPushes();
       final result = await lww(null).resolve(op, conflict);
       expect(result.resolution, isA<AcceptClient>());
     });
@@ -655,14 +685,299 @@ void main() {
     });
 
     test('a side without a readable value falls back to the times', () async {
-      when(() => transport.forcePush(any()))
-          .thenAnswer((_) async => const PushSuccess());
+      answerPushes();
       final result = await lww('reviewed_at').resolve(op, conflict);
       expect(result.resolution, isA<AcceptClient>());
     });
 
     test('it is null unless set', () {
       expect(const TableConflictConfig().timestampField, equals(null));
+    });
+  });
+
+  // F-4 of the edge-case round (2026-10-02), C-3 of the core review
+  // (2026-09-27): a resolution was a forced push without a version, so a
+  // write another device made between the 409 and the resolution — another
+  // device's resolution of the same conflict, a dialog answered later — was
+  // written over unseen. A resolution is a push conditional on the version
+  // of the record it was made against now, and a newer record is resolved
+  // against again: `maxConflictRetries` rounds at most.
+  group('a resolution is a push based on the record it was made against', () {
+    late VersionedServer server;
+    late List<SyncEvent> captured;
+    late StreamSubscription<SyncEvent> sub;
+
+    setUp(() {
+      server = VersionedServer();
+      captured = [];
+      sub = events.stream.listen(captured.add);
+    });
+
+    tearDown(() => sub.cancel());
+
+    ConflictService<TestDatabase> serviceOn(SyncConfig config) =>
+        ConflictService<TestDatabase>(
+          db: db,
+          transport: server,
+          tables: tables,
+          config: config,
+          tableConflictConfigs: const {},
+          events: events,
+        );
+
+    /// What the push of an edit of item-1 met: the record another device
+    /// wrote since the edit's base.
+    PushConflict conflictWith(Map<String, Object?> fields) {
+      final row = server.writeAsAnotherDevice('item-1', fields);
+      return PushConflict(
+        serverData: row,
+        serverTimestamp: server.versionOf('item-1'),
+      );
+    }
+
+    UpsertOp edit({DateTime? at}) => _upsert(
+      payload: {
+        'id': 'item-1',
+        'updated_at': '2026-05-01T12:00:00.000Z',
+        'name': 'Local',
+      },
+      changedFields: {'name'},
+      localTimestamp: at,
+    );
+
+    /// Another device writes [fields] while the next [times] pushes are on
+    /// their way.
+    void writtenMeanwhile(Map<String, Object?> fields, {int times = 1}) {
+      var left = times;
+      server.onPush = (_) async {
+        if (left-- > 0) server.writeAsAnotherDevice('item-1', fields);
+      };
+    }
+
+    test('autoPreserve: the merge goes out based on the version the conflict '
+        'reported, under a key of its own, not forced', () async {
+      final conflict = conflictWith({'name': 'Server', 'note': 'theirs'});
+      final version = server.versionOf('item-1');
+
+      final result = await serviceOn(const SyncConfig())
+          .resolve(edit(), conflict);
+
+      expect(result.resolved, isTrue);
+      expect(server.forced, isEmpty);
+      final sent = server.batches.single.single as UpsertOp;
+      expect(sent.baseUpdatedAt, version);
+      expect(sent.opId, startsWith('op-item-1:resolve:'));
+      expect(sent.payloadJson, containsPair('name', 'Local'));
+      expect(sent.payloadJson, containsPair('note', 'theirs'));
+      expect(server.rows['item-1'], containsPair('note', 'theirs'));
+      expect(server.rows['item-1'], containsPair('name', 'Local'));
+      expect(result.serverData, server.rows['item-1']);
+    });
+
+    test('a record written again meanwhile is resolved against again: the '
+        'merge keeps what was written meanwhile', () async {
+      final conflict = conflictWith({'name': 'Server', 'note': 'theirs'});
+      writtenMeanwhile({'note': 'written meanwhile'});
+
+      final result = await serviceOn(const SyncConfig())
+          .resolve(edit(), conflict);
+
+      expect(result.resolved, isTrue);
+      expect(server.batches, hasLength(2));
+      expect(server.forced, isEmpty);
+      expect(server.rows['item-1'], containsPair('note', 'written meanwhile'));
+      expect(server.rows['item-1'], containsPair('name', 'Local'));
+      await Future<void>.delayed(Duration.zero);
+      expect(captured.whereType<ConflictDetectedEvent>(), hasLength(2));
+      expect(captured.whereType<DataMergedEvent>(), hasLength(2));
+      expect(captured.whereType<ConflictResolvedEvent>(), hasLength(1));
+      expect(captured.whereType<ConflictUnresolvedEvent>(), isEmpty);
+    });
+
+    test('manual: the resolver is asked again, against the newer record — '
+        'what another device resolved meanwhile (P43)', () async {
+      final asked = <Conflict>[];
+      final conflict = conflictWith({'name': 'Server', 'note': 'theirs'});
+      writtenMeanwhile({'name': 'Title by A'});
+
+      final result = await serviceOn(
+        SyncConfig(
+          conflictStrategy: ConflictStrategy.manual,
+          conflictResolver: (conflict) async {
+            asked.add(conflict);
+            return AcceptMerged({
+              ...conflict.serverData,
+              'name': 'Title by B, who saw ${conflict.serverData['name']}',
+            });
+          },
+        ),
+      ).resolve(edit(), conflict);
+
+      expect(result.resolved, isTrue);
+      expect(
+        [for (final c in asked) c.serverData['name']],
+        ['Server', 'Title by A'],
+      );
+      expect(server.rows['item-1']!['name'], 'Title by B, who saw Title by A');
+      expect(server.forced, isEmpty);
+    });
+
+    test('a record that keeps changing: maxConflictRetries rounds, then '
+        'unresolved and reported — never forced', () async {
+      final conflict = conflictWith({'name': 'Server'});
+      writtenMeanwhile({'note': 'again'}, times: 100);
+
+      final result = await serviceOn(const SyncConfig())
+          .resolve(edit(), conflict);
+
+      expect(result.resolved, isFalse);
+      expect(result.resolution, isA<AcceptMerged>());
+      expect(server.batches, hasLength(3));
+      expect(server.forced, isEmpty);
+      expect(server.rows['item-1'], containsPair('name', 'Server'));
+      await Future<void>.delayed(Duration.zero);
+      expect(captured.whereType<ConflictUnresolvedEvent>(), hasLength(1));
+      expect(captured.whereType<ConflictResolvedEvent>(), isEmpty);
+    });
+
+    test('maxConflictRetries: 1 is one round', () async {
+      final conflict = conflictWith({'name': 'Server'});
+      writtenMeanwhile({'note': 'again'}, times: 100);
+
+      final result = await serviceOn(const SyncConfig(maxConflictRetries: 1))
+          .resolve(edit(), conflict);
+
+      expect(result.resolved, isFalse);
+      expect(server.batches, hasLength(1));
+    });
+
+    test(
+      'lastWriteWins: an edit later than the record it met goes out on '
+      'its version; against a newer write later still, the server wins',
+      () async {
+        final conflict = conflictWith({'name': 'Server'});
+        final editedAt = server
+            .versionOf('item-1')
+            .add(const Duration(milliseconds: 500));
+        // Written a second after the conflict's version: after the edit.
+        writtenMeanwhile({'name': 'Written last'});
+
+        final result = await serviceOn(
+          const SyncConfig(conflictStrategy: ConflictStrategy.lastWriteWins),
+        ).resolve(edit(at: editedAt), conflict);
+
+        expect(result.resolved, isTrue);
+        expect(result.resolution, isA<AcceptServer>());
+        expect(server.forced, isEmpty);
+        expect(server.rows['item-1']!['name'], 'Written last');
+        final rows = await db.select(db.testItems).get();
+        expect(rows.single.name, 'Written last');
+      },
+    );
+
+    test('clientWins stays a force push: this device\'s version wins over '
+        'whatever the server holds', () async {
+      final conflict = conflictWith({'name': 'Server'});
+
+      final result = await serviceOn(
+        const SyncConfig(conflictStrategy: ConflictStrategy.clientWins),
+      ).resolve(edit(), conflict);
+
+      expect(result.resolved, isTrue);
+      expect(server.forced, hasLength(1));
+      expect(server.batches, isEmpty);
+      expect(server.rows['item-1']!['name'], 'Local');
+    });
+
+    test('a 409 carrying the very version the resolution was based on — a '
+        'server that cannot match its own version as the client sends it '
+        'back — is forced, as before', () async {
+      final conflict = conflictWith({'name': 'Server', 'note': 'theirs'});
+      server.answer = (op) => PushConflict(
+        serverData: server.rows['item-1']!,
+        serverTimestamp: server.versionOf('item-1'),
+      );
+
+      final result = await serviceOn(const SyncConfig())
+          .resolve(edit(), conflict);
+
+      expect(result.resolved, isTrue);
+      expect(server.batches, hasLength(1));
+      expect(server.forced, hasLength(1));
+      expect(server.rows['item-1'], containsPair('name', 'Local'));
+      expect(server.rows['item-1'], containsPair('note', 'theirs'));
+    });
+
+    test('a conflict whose record carries no readable version is forced, as '
+        'before: there is nothing to base a push on', () async {
+      final row = server.writeAsAnotherDevice('item-1', {'name': 'Server'});
+      final conflict = PushConflict(
+        serverData: {...row}..remove('updated_at'),
+        serverTimestamp: server.versionOf('item-1'),
+      );
+
+      final result = await serviceOn(
+        const SyncConfig(conflictStrategy: ConflictStrategy.lastWriteWins),
+      ).resolve(edit(at: DateTime.utc(2030)), conflict);
+
+      expect(result.resolved, isTrue);
+      expect(server.batches, isEmpty);
+      expect(server.forced, hasLength(1));
+    });
+
+    test('a delete that wins (lastWriteWins) is a delete based on the '
+        'record\'s version', () async {
+      final conflict = conflictWith({'name': 'Server'});
+      final version = server.versionOf('item-1');
+
+      final result =
+          await serviceOn(
+            const SyncConfig(conflictStrategy: ConflictStrategy.lastWriteWins),
+          ).resolve(
+            DeleteOp(
+              opId: 'op-del-item-1',
+              kind: 'test_item',
+              id: 'item-1',
+              localTimestamp: DateTime.utc(2030),
+            ),
+            conflict,
+          );
+
+      expect(result.resolved, isTrue);
+      expect(server.forced, isEmpty);
+      final sent = server.batches.single.single as DeleteOp;
+      expect(sent.baseUpdatedAt, version);
+      expect(sent.opId, startsWith('op-del-item-1:resolve:'));
+      expect(server.rows['item-1']!['deleted_at'], isA<String>());
+    });
+
+    test('the key of a resolution is the same for the same request — a '
+        'retry — and another for another body or base', () async {
+      final conflict = conflictWith({'name': 'Server'});
+      final keys = <String>[];
+      server.answer = (op) {
+        keys.add(op.opId);
+        return const PushError('lost');
+      };
+      final service = serviceOn(const SyncConfig());
+
+      await service.resolve(edit(), conflict);
+      await service.resolve(edit(), conflict);
+      await service.resolve(
+        _upsert(
+          payload: {
+            'id': 'item-1',
+            'updated_at': '2026-05-01T12:00:00.000Z',
+            'name': 'Local, edited again',
+          },
+          changedFields: {'name'},
+        ),
+        conflict,
+      );
+
+      expect(keys, hasLength(3));
+      expect(keys[1], keys[0]);
+      expect(keys[2], isNot(keys[0]));
     });
   });
 }

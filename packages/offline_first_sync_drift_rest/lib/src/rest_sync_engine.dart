@@ -8,15 +8,18 @@ import 'package:offline_first_sync_drift_rest/src/rest_transport.dart';
 /// HTTP client it creates: pass a [client] of your own, and close it, when
 /// the engine does not live as long as the app.
 ///
-/// [refreshToken] and [sendIfMatch]: see [RestTransport.refreshToken] and
-/// [RestTransport.sendIfMatch]. [owner]: see [SyncEngine.owner] — the user
-/// the database is synced for, which an engine of anybody else is refused.
+/// [refreshToken], [sendIfMatch] and [sendIfNoneMatch]: see
+/// [RestTransport.refreshToken], [RestTransport.sendIfMatch] and
+/// [RestTransport.sendIfNoneMatch]. [owner]: see [SyncEngine.owner] — the
+/// user the database is synced for, which an engine of anybody else is
+/// refused.
 SyncEngine<DB> createRestSyncEngine<DB extends SyncDatabaseMixin>({
   required DB db,
   required Uri base,
   required AuthTokenProvider token,
   AuthTokenProvider? refreshToken,
   bool sendIfMatch = false,
+  bool sendIfNoneMatch = true,
   required List<SyncableTable<dynamic>> tables,
   SyncConfig config = const SyncConfig(),
   Map<String, TableConflictConfig>? tableConflictConfigs,
@@ -36,6 +39,7 @@ SyncEngine<DB> createRestSyncEngine<DB extends SyncDatabaseMixin>({
     token: token,
     refreshToken: refreshToken,
     sendIfMatch: sendIfMatch,
+    sendIfNoneMatch: sendIfNoneMatch,
     client: client,
     backoffMin: backoffMin,
     backoffMax: backoffMax,

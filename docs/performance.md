@@ -47,7 +47,7 @@ Additional `RestTransport` parameters:
 | `backoffMin` | `Duration` | `1 second` | Minimum transport-level retry delay |
 | `backoffMax` | `Duration` | `2 minutes` | Maximum transport-level retry delay |
 | `maxRetries` | `int` | `5` | Maximum HTTP-level retries |
-| `requestTimeout` | `Duration?` | `30 seconds` | Bound on one attempt; `null` disables it |
+| `requestTimeout` | `Duration?` | `30 seconds` | How long one attempt may send and receive nothing; `null` disables it |
 
 ---
 
@@ -241,8 +241,11 @@ flag off with `RestTransport`, which has its own retries: on, a batch can be sen
 
 A request that gets no answer costs `requestTimeout` (30 s) for each of its
 `maxRetries + 1` attempts, plus the waits between them. With the defaults that
-is 6 × 30 s + 31 s, about three and a half minutes, before the operation fails
-and the rest of that push is not sent.
+is 6 × 30 s + 31 s, about three and a half minutes, before the operation fails.
+Without a connection the rest of that push is not sent; once the connection was
+there it is — a write too big for the link, or a slow answer, holds back no
+other operation. `requestTimeout` bounds a silence, not an attempt: a page or a
+write that keeps moving on a slow link is not cut.
 
 ### Default Values
 
@@ -634,7 +637,7 @@ final transport = RestTransport(
 
 ```dart
 // Fast failure on unstable network: lower requestTimeout too, which bounds
-// every attempt (30 s by default)
+// how long an attempt may send and receive nothing (30 s by default)
 final transport = RestTransport(
   base: Uri.parse('https://api.example.com'),
   token: () async => 'Bearer $token',

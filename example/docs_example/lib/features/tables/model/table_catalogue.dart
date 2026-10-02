@@ -136,8 +136,8 @@ const shownTables = <ShownTable>[
     features: [
       TableFeature(
         'merge',
-        'The table\'s mergeFunction decides; the result is forced onto the '
-            'server.',
+        'The table\'s mergeFunction decides; the result is written onto '
+            'the server based on the version it was decided against.',
         caseId: 'C6',
       ),
     ],

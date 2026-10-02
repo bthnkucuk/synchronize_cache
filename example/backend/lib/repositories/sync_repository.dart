@@ -246,7 +246,12 @@ class SyncRepository<T extends SyncRecord> {
   ///
   /// If [baseUpdatedAt] is provided, checks that current.updatedAt matches.
   /// Returns [OperationConflict] if there's a mismatch.
-  /// If [forceUpdate] is true, skips conflict check.
+  /// With [onlyIfNew] — a creation, sent with `If-None-Match: *` — a live
+  /// record under [id] is an [OperationConflict] with that record: another
+  /// device created it, and it is not written over. A tombstone is not live.
+  /// A key that was applied already is answered first, so a creation sent
+  /// again after it went through is no conflict with itself.
+  /// If [forceUpdate] is true, skips both checks.
   /// A record under [id] that belongs to another user is
   /// [OperationNotFound] — a client cannot write for somebody else.
   OperationResult<T> update(
@@ -254,6 +259,7 @@ class SyncRepository<T extends SyncRecord> {
     T updated, {
     DateTime? baseUpdatedAt,
     bool forceUpdate = false,
+    bool onlyIfNew = false,
     String? idempotencyKey,
   }) {
     final userId = updated.userId;
@@ -274,6 +280,12 @@ class SyncRepository<T extends SyncRecord> {
     }
 
     final current = stored;
+    if (onlyIfNew &&
+        !forceUpdate &&
+        current != null &&
+        current.deletedAt == null) {
+      return OperationConflict<T>(current);
+    }
     if (current != null && !forceUpdate && baseUpdatedAt != null) {
       if (current.updatedAt != baseUpdatedAt) {
         return OperationConflict<T>(current);

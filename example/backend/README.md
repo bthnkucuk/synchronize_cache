@@ -209,8 +209,9 @@ and is applied over a live record of that id — the last creation wins.
 
 | Header | |
 |---|---|
-| `X-Idempotency-Key` | the operation's id: a write the server has seen is answered again — with what it answered then, not the record as a later write left it — and not applied again |
-| `X-Force-Update: true` | skips the version check of a `PUT` — after a resolution |
+| `X-Idempotency-Key` | the operation's id: a write the server has seen is answered again — with what it answered then, not the record as a later write left it — and not applied again; checked before anything else |
+| `If-None-Match: *` | a creation (a `PUT` without `_baseUpdatedAt`): a live record under the id — another device created it — is a `409` with that record, not written over; a tombstone is not live |
+| `X-Force-Update: true` | skips the version checks of a `PUT` — `clientWins`'s resolution |
 | `X-Force-Delete: true` | skips the version check of a `DELETE` |
 | `X-Base-Updated-At` | the version a `DELETE` was made on, when its query does not say (`?_baseUpdatedAt=`) |
 | `X-Device-Id` | the device the request comes from, kept as the record's `device_id` |

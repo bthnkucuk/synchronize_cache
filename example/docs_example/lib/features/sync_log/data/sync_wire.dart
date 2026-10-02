@@ -48,6 +48,7 @@ final class PushFact extends WireFact {
     super.status,
     super.error,
     this.forceKey,
+    this.resolveKey,
     this.sent,
     this.base,
     this.response,
@@ -64,6 +65,10 @@ final class PushFact extends WireFact {
   /// A forced push's own key (`{opId}:force:{fingerprint}`); `null` for an
   /// ordinary push.
   final String? forceKey;
+
+  /// The key of a resolution's write based on the version the conflict
+  /// reported (`{opId}:resolve:{fingerprint}`); `null` for an ordinary push.
+  final String? resolveKey;
 
   /// The record as sent, without `_baseUpdatedAt`; `null` for a delete.
   final Map<String, Object?>? sent;
@@ -84,6 +89,10 @@ final class PushFact extends WireFact {
   final String? title;
 
   bool get forced => forceKey != null;
+
+  /// Whether this request wrote the resolution of a conflict: forced, or
+  /// based on the version the conflict reported.
+  bool get resolves => forceKey != null || resolveKey != null;
 }
 
 /// A page pulled: `GET /{kind}?updatedSince=…`, with each row as the server
@@ -284,10 +293,14 @@ final class SyncWire extends http.BaseClient {
     void Function(WireFact fact) tell,
   ) async {
     // Case W8 (docs/cases.md): a forced push carries a key of its own,
-    // `{opId}:force:{fingerprint}` — the log shows it.
+    // `{opId}:force:{fingerprint}` — the log shows it; so does the write of
+    // a resolution based on the version the conflict reported,
+    // `{opId}:resolve:{fingerprint}`.
     final key = request.headers['X-Idempotency-Key'] ?? '';
     final forced = key.indexOf(':force:');
-    final opId = forced < 0 ? key : key.substring(0, forced);
+    final resolves = forced < 0 ? key.indexOf(':resolve:') : -1;
+    final suffix = forced >= 0 ? forced : resolves;
+    final opId = suffix < 0 ? key : key.substring(0, suffix);
     final isDelete = request.method == 'DELETE';
     Map<String, Object?>? sent;
     DateTime? base;
@@ -314,6 +327,7 @@ final class SyncWire extends http.BaseClient {
           status: status,
           error: error,
           forceKey: forced < 0 ? null : key,
+          resolveKey: resolves < 0 ? null : key,
           sent: sent,
           base: base,
           response: body,

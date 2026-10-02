@@ -2271,4 +2271,122 @@ void main() {
       engine.dispose();
     });
   });
+
+  // F-5 of the edge-case round (2026-10-02): a creation carried no version,
+  // and the server wrote it over the record another device had created under
+  // the same id. It is sent with `If-None-Match: *` now, and the server
+  // answers 409 with its record.
+  group('One id created on two devices', () {
+    const id = 'day-2026-10-02';
+
+    /// Device B: a database of its own, on the same server.
+    Future<(TestDatabase, SyncEngine)> deviceB(SyncConfig config) async {
+      final dbB = TestDatabase();
+      addTearDown(dbB.close);
+      final engine = SyncEngine(
+        db: dbB,
+        transport: transport,
+        tables: [
+          SyncableTable<TestEntity>(
+            kind: 'test_entity',
+            table: dbB.testEntities,
+            fromJson: TestEntity.fromJson,
+            toJson: (item) => item.toJson(),
+            toInsertable: (item) => item.toInsertable(),
+          ),
+        ],
+        config: config,
+      );
+      addTearDown(engine.dispose);
+      return (dbB, engine);
+    }
+
+    UpsertOp creation(String opId, String name) => UpsertOp(
+      opId: opId,
+      kind: 'test_entity',
+      id: id,
+      localTimestamp: DateTime.now().toUtc(),
+      payloadJson: {'id': id, 'name': name},
+    );
+
+    test('the second creation is a conflict the table\'s resolver is asked '
+        'about, and the first stays on the server', () async {
+      final asked = <Conflict>[];
+      final config = SyncConfig(
+        conflictStrategy: ConflictStrategy.manual,
+        conflictResolver: (conflict) async {
+          asked.add(conflict);
+          return const DeferResolution();
+        },
+      );
+      final engineA = createEngine(config: config);
+      addTearDown(engineA.dispose);
+      final (dbB, engineB) = await deviceB(config);
+
+      await db.enqueue(creation('op-a', 'As A wrote it'));
+      await dbB.enqueue(creation('op-b', 'As B wrote it'));
+      final statsA = await engineA.sync();
+      final statsB = await engineB.sync();
+
+      expect(statsA.pushed, 1);
+      expect(statsB.pushed, 0);
+      expect(statsB.conflicts, 1);
+      expect(asked, hasLength(1));
+      expect(asked.single.serverData['name'], 'As A wrote it');
+      expect(asked.single.localData['name'], 'As B wrote it');
+      expect(server.get('test_entity', id)!['name'], 'As A wrote it');
+      // Deferred: B's creation waits for an answer.
+      expect((await dbB.getOutboxEntries()).map((e) => e.opId), ['op-b']);
+    });
+
+    test(
+      'serverWins: the second device takes the first one\'s record',
+      () async {
+        const config = SyncConfig(
+          conflictStrategy: ConflictStrategy.serverWins,
+        );
+        final engineA = createEngine(config: config);
+        addTearDown(engineA.dispose);
+        final (dbB, engineB) = await deviceB(config);
+
+        await db.enqueue(creation('op-a', 'As A wrote it'));
+        await dbB.enqueue(creation('op-b', 'As B wrote it'));
+        await engineA.sync();
+        final statsB = await engineB.sync();
+
+        expect(statsB.conflicts, 1);
+        expect(statsB.conflictsResolved, 1);
+        expect(server.get('test_entity', id)!['name'], 'As A wrote it');
+        expect(await dbB.getOutboxEntries(), isEmpty);
+      },
+    );
+
+    test('a creation the server applied already — its answer lost, a server '
+        'that keeps no keys — settles without asking or writing: the server '
+        'has what it would send', () async {
+      final engineA = createEngine();
+      addTearDown(engineA.dispose);
+
+      await db.enqueue(creation('op-a', 'As A wrote it'));
+      // The server has it already, from an attempt whose answer was lost.
+      server.seed('test_entity', {
+        'id': id,
+        'name': 'As A wrote it',
+        'updated_at': DateTime.utc(2026, 10, 2).toIso8601String(),
+      });
+      final events = <SyncEvent>[];
+      final sub = engineA.events.listen(events.add);
+      addTearDown(sub.cancel);
+
+      final stats = await engineA.sync();
+
+      expect(stats.conflicts, 1);
+      expect(stats.conflictsResolved, 1);
+      expect(
+        events.whereType<ConflictResolvedEvent>().single.alreadyOnServer,
+        isTrue,
+      );
+      expect(await db.getOutboxEntries(), isEmpty);
+    });
+  });
 }

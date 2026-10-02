@@ -249,6 +249,33 @@ void main() {
 
       expect(response.statusCode, 204);
     });
+
+    // A browser sends no request whose headers the preflight did not allow:
+    // a creation of the web app carries `If-None-Match: *`.
+    test('a preflight allows every header RestTransport sends', () async {
+      final response = await request(
+        '/todos',
+        method: 'OPTIONS',
+        signedIn: false,
+      );
+
+      final allowed = [
+        for (final header
+            in response.headers['Access-Control-Allow-Headers']!.split(','))
+          header.trim().toLowerCase(),
+      ];
+      expect(allowed, containsAll(['authorization', 'content-type', 'accept']));
+      expect(
+        allowed,
+        containsAll([
+          'x-idempotency-key',
+          'x-force-update',
+          'x-force-delete',
+          'if-match',
+          'if-none-match',
+        ]),
+      );
+    });
   });
 
   test('an attachment download gets the same CORS headers as a pull', () async {

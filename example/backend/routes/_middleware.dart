@@ -174,10 +174,11 @@ Middleware _corsMiddleware() {
 const _corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-  // RestTransport always sends Authorization (and If-Match once versions are
-  // used); without them here every browser request fails its CORS preflight.
+  // RestTransport always sends Authorization (If-Match once versions are
+  // used, and If-None-Match: * with a creation); without them here every
+  // browser request fails its CORS preflight.
   'Access-Control-Allow-Headers':
-      'Origin, Content-Type, Accept, Authorization, If-Match, '
+      'Origin, Content-Type, Accept, Authorization, If-Match, If-None-Match, '
       'X-Idempotency-Key, X-Force-Update, X-Force-Delete, X-Base-Updated-At, '
       // The device a request comes from, which the server keeps as the
       // record's `device_id` (`deviceOf`).

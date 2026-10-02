@@ -133,7 +133,7 @@ final List<Scenario> edgeRoundProbes = [
         '0.5 s and sends it again under the same idempotency key: the server '
         'stores it once, this device holds the version the server holds, no '
         'conflict, and the next edit goes through on it. Needs the demo\'s '
-        'backend (the one in memory keeps no keys).',
+        'backend.',
     run: aWriteAnsweredTooLate,
   ),
   const Scenario(

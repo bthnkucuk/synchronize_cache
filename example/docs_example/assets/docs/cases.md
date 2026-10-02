@@ -93,7 +93,8 @@ to change.
 ### C2 autoPreserve: the notes merge by themselves
 
 - **Feature:** both versions are merged field by field — the fields this device changed from here,
-  every other field from the server — and the result is forced onto the server.
+  every other field from the server — and the result is written onto the server based on the version
+  it was merged with.
 - **API:** `ConflictUtils.preservingMerge`, `MergeInfo`, `UpsertOp.changedFields`.
 - **Table / flow:** `notes`.
 - **Run it:** switch live updates off (the sync panel), then `/app/lab`, experiment 5 — "Another
@@ -156,9 +157,10 @@ to change.
 
 ### C6 merge: a tally both devices add to
 
-- **Feature:** the table's own merge function decides, field by field, and the result is forced onto
-  the server. Each device counts in a slot of its own and the function keeps every slot's higher
-  count: no increment is lost, where `serverWins` or `lastWriteWins` would drop one.
+- **Feature:** the table's own merge function decides, field by field, and the result is written onto
+  the server based on the version it was decided against. Each device counts in a slot of its own and
+  the function keeps every slot's higher count: no increment is lost, where `serverWins` or
+  `lastWriteWins` would drop one.
 - **API:** `ConflictStrategy.merge`, `TableConflictConfig.mergeFunction`.
 - **Table / flow:** `counters` (`name`, `counts`: device → count).
 - **Run it:** `/app/lab/cases`, merge: **+1 here**, **Another device +2**, **Send now**.
@@ -281,7 +283,7 @@ to change.
 - **Feature:** a resolution forced onto the server carries an idempotency key of its own, so a
   server that replays answers by key cannot replay the `409`.
 - **API:** `X-Force-Update`, `X-Force-Delete`, `X-Idempotency-Key`.
-- **Run it:** run C4 or C6.
+- **Run it:** run C4.
 - **The sync log shows:** "forced onto the server (X-Force-Update, key …:force:…)".
 - **Code:** `example/docs_example/lib/features/sync_log/data/sync_wire.dart`.
 
@@ -756,8 +758,8 @@ requests, timings, event counts — and prints every number it saw, PASS or FAIL
 the Sync scenarios page (`/app/lab/sync`, or `/app/lab/sync?run=P4,P5`), and from
 `test/e2e/lab_probes_e2e_test.dart` against the real backend. A probe that finds something wrong
 is listed in `test/helpers/probe_findings.dart` with what its evidence says, and its test goes red
-once the finding is fixed (P7, P12, P19 and P36 were findings until they were). Three fail today,
-as the findings they are: P40, P43 and P44.
+once the finding is fixed (P7, P12, P19, P36, P43 and P44 were findings until they were). One fails
+today, as the finding it is: P40.
 
 - P1 — the outbox is read through its indexes, also on a database created before them.
 - P3 — a pushed batch costs two commits: marked as taken, written back.
@@ -800,6 +802,6 @@ as the findings they are: P40, P43 and P44.
 - P40 — a version the server cannot use: one from the future is a conflict. A finding of the demo's backend: one that is not a date (or not a string) is applied as if none had been sent.
 - P41 — a write the server answered after the client gave up is stored once, under its idempotency key, and the next edit goes through on it (the real backend only).
 - P42 — three devices of one user, two of them offline: each edit meets the newer version as a conflict and merges; a note deleted on one and edited on another comes back; all three end alike.
-- P43 — a finding (C-3 of the core review, deferred): a conflict answered in a dialog on one device after another device resolved it writes over that resolution unseen — a resolution is a forced push without a version.
-- P44 — a finding: one id created on two devices is a silent overwrite, not a conflict — a creation carries no version.
+- P43 — a conflict answered in a dialog on one device after another device resolved it does not write over that resolution unseen: the answer is written based on the version the dialog showed, the server answers it with A's resolution, and B is asked again (a finding — C-3 of the core review — until the REST edge fixes of 2026-10-02: a resolution was a forced push without a version).
+- P44 — one id created on two devices is a conflict, not a silent overwrite: a creation is sent with `If-None-Match: *`, and the server answers one over a live record `409` (a finding until the REST edge fixes of 2026-10-02).
 - P45 — the search index keeps up while 1,000 rows are pulled fifty a page, a page every 40 ms: indexing passes run between the pages, and each row is found once.
