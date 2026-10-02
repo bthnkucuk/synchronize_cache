@@ -19,6 +19,7 @@ Built on [Drift](https://drift.simonbinder.eu/) (best Flutter ORM) + Outbox patt
 | [`offline_first_sync_drift_rest`](packages/offline_first_sync_drift_rest/README.md) | The REST transport |
 | [`sync_socket_wake_listener`](packages/sync_socket_wake_listener/README.md) | Wakes the engine when the server says a kind changed (socket.io or a plain WebSocket), when the app comes back on screen and when the network returns |
 | [`search_engine`](packages/search_engine/README.md) | Full-text search over your own tables (drift + FTS5), kept up to date by SQLite triggers |
+| [`offline_first_sync_conformance`](packages/offline_first_sync_conformance/README.md) | Checks any backend against the sync contract from a URL and a token — the HTTP contract, then the real client — and reports what to fix first; the demo backend is its reference |
 | [`drift_helpers`](packages/drift_helpers/README.md) | drift `TypeConverter`s for JSON kept in TEXT columns; part of the workspace, not published |
 
 ## Table of contents
@@ -658,7 +659,7 @@ patterns, see:
 
 ## CI/CD
 
-The GitHub Actions pipeline `.github/workflows/ci.yml` runs on every push and pull request to `main`/`master`: `dart analyze .` over the whole workspace; the tests of the five packages (`packages/drift_helpers`, `packages/offline_first_sync_drift`, `packages/offline_first_sync_drift_rest`, `packages/search_engine`, `packages/sync_socket_wake_listener`), and the pub.dev examples of the core and REST packages, which run without a server; and the tests of the apps (`example/backend`, the demo's server, and `example/docs_example`, which is also built for the web and runs every scenario of its lab — the probes and every list — against that backend, which the tests start themselves). `.github/workflows/docs.yml` deploys the docs app to GitHub Pages on every push to `main`. Locally you can mirror the same checks with (the apps and the REST, search and drift_helpers packages run `dart run build_runner build` first; `ci.yml` has every step):
+The GitHub Actions pipeline `.github/workflows/ci.yml` runs on every push and pull request to `main`/`master`: `dart analyze .` over the whole workspace; the tests of the six packages (`packages/drift_helpers`, `packages/offline_first_sync_drift`, `packages/offline_first_sync_drift_rest`, `packages/offline_first_sync_conformance`, `packages/search_engine`, `packages/sync_socket_wake_listener`), and the pub.dev examples of the core and REST packages, which run without a server; and the tests of the apps (`example/backend`, the demo's server, which then passes the conformance kit — its e2e starts the backend itself; and `example/docs_example`, which is also built for the web and runs every scenario of its lab — the probes and every list — against that backend, which the tests start themselves). `.github/workflows/docs.yml` deploys the docs app to GitHub Pages on every push to `main`. Locally you can mirror the same checks with (the apps and the REST, search, conformance and drift_helpers packages run `dart run build_runner build` first; `ci.yml` has every step):
 
 ```bash
 flutter pub get
@@ -668,7 +669,9 @@ dart analyze .
 (cd packages/search_engine && dart test)
 (cd packages/sync_socket_wake_listener && flutter test)
 (cd packages/drift_helpers && dart test)
+(cd packages/offline_first_sync_conformance && dart test)
 (cd example/backend && dart test)
+(cd packages/offline_first_sync_conformance && dart test --run-skipped --tags e2e test/e2e)  # needs dart_frog on the PATH
 (cd example/docs_example && dart run tool/sync_docs.dart --check && flutter test)
 (cd example/docs_example && flutter test --run-skipped --tags e2e --concurrency=1 test/e2e)  # needs dart_frog on the PATH
 ```

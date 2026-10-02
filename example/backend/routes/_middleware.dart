@@ -183,8 +183,10 @@ const _corsHeaders = {
       // record's `device_id` (`deviceOf`).
       'X-Device-Id',
   // A browser hands a cross-origin response's headers to the page only
-  // when they are listed here: the transport reads `Retry-After`.
-  'Access-Control-Expose-Headers': 'X-Next-Page-Token, Retry-After',
+  // when they are listed here: the transport reads `Retry-After`, the `Date`
+  // a Retry-After date is measured from, and a record's `ETag`
+  // (docs/backend-transport.md, "Automatic Retries").
+  'Access-Control-Expose-Headers': 'X-Next-Page-Token, Retry-After, Date, ETag',
 };
 
 Middleware _requestLogger() {

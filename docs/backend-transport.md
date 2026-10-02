@@ -1466,3 +1466,33 @@ with the same token:
 `POST /simulate/refuse_feed` refuses the next handshakes of either, as an expired sign-in is refused.
 The demo listens to `/ws` for every kind but the readings, which are woken over socket.io (case L6,
 `docs/cases.md`).
+
+---
+
+## Checking Your Backend
+
+`offline_first_sync_conformance` (`packages/offline_first_sync_conformance` in
+this repository) checks a server against this page from its URL and a test
+user's token:
+
+```sh
+cd packages/offline_first_sync_conformance
+dart run offline_first_sync_conformance --base-url https://api.example.com \
+  --token <token> --kind tasks --sample '{"title": "Conformance check"}' \
+  --report report.md
+```
+
+It checks the HTTP contract request by request — paging by `(updatedSince,
+afterId)`, versions and `409`s, force pushes, tombstones, idempotency,
+`POST /batch`, timestamps, CORS, `Retry-After`, If-Match — then syncs with
+`RestTransport` and `SyncEngine` themselves, and with `--feed ws` or
+`--feed socketio` checks the live feed. It writes only records of its own
+(`conformance-<run>-…`) and deletes them at the end.
+
+A **PASS** means the server answered as this page says, in that run. A
+**FAIL** comes with what came back, the sentence of this page it breaks, what
+it costs your app, and the curl that shows it. A **SKIP** is something your
+server does not offer — no `POST /batch`, no CORS, If-Match not checked, no
+`--throttle` request that provokes a `429` — and the report says what your
+app then has to set. The example backend passes every check but `if-match`,
+which it does not implement. The package's README lists the checks.

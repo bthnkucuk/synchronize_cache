@@ -114,7 +114,7 @@ POST /auth/login
 | `GET` | `/{kind}/{id}` | one record |
 | `PUT` | `/{kind}/{id}` | upsert, with the version check — what the client sends |
 | `DELETE` | `/{kind}/{id}` | soft delete: a tombstone (`deleted_at`) |
-| `POST` | `/batch` | many writes of the generic kinds, each answered on its own |
+| `POST` | `/batch` | many writes of any kind, each answered on its own |
 | `GET` | `/attachments/{id}` | the text behind a note's `attachment_url` |
 | `POST` | `/reset` | clears the caller's data |
 | `GET` | `/ws` | the live change feed (WebSocket) |
@@ -173,8 +173,8 @@ server holds.
 
 | Parameter | Default | |
 |---|---|---|
-| `updatedSince` | — | only records with `updated_at` after it |
-| `afterId` | — | the client's cursor beside `updatedSince`: the id of the last record it stored, whose `updated_at` is `updatedSince`; records of that same millisecond with a greater id are served too |
+| `updatedSince` | — | only records with `updated_at` at or after it |
+| `afterId` | — | the client's cursor beside `updatedSince`: the id of the last record it stored, whose `updated_at` is `updatedSince`; with it the page starts after that record — the records of that same millisecond with a greater id, then the later ones |
 | `limit` | `500` | clamped to 1…1000 |
 | `pageToken` | — | the `nextPageToken` of the page before |
 | `includeDeleted` | `true` | tombstones are part of a page unless `false` |
@@ -192,24 +192,41 @@ X-Next-Page-Token: note-9
 ### Writing: versions, conflicts, headers
 
 `PUT /{kind}/{id}` carries the version it was made on in its body,
-`_baseUpdatedAt`; `DELETE` in `X-Base-Updated-At`. Any other version than the
-server's — newer or older — is a conflict, `409` with the server's record:
+`_baseUpdatedAt`; `DELETE` in its query, `?_baseUpdatedAt=` (what
+`RestTransport` sends; `X-Base-Updated-At` is read too). Any other version
+than the server's — newer or older — is a conflict, `409` with the server's
+record:
 
 ```json
 {"error": "conflict", "current": {"id": "note-1", "title": "Groceries", "updated_at": "2026-09-19T20:59:44.071Z", "deleted_at": null}}
 ```
 
+A version that is not a time — `"not-a-date"`, a number, an empty text — is a
+`400` (`{"error": "_baseUpdatedAt is not a time: …"}`), in a `PUT`, a `DELETE`
+and a batch operation alike: it cannot be compared, and taken for no version
+the write would skip its check. A write with no version at all is a creation,
+and is applied over a live record of that id — the last creation wins.
+
 | Header | |
 |---|---|
-| `X-Idempotency-Key` | the operation's id: a write the server has seen is answered again, not applied again |
+| `X-Idempotency-Key` | the operation's id: a write the server has seen is answered again — with what it answered then, not the record as a later write left it — and not applied again |
 | `X-Force-Update: true` | skips the version check of a `PUT` — after a resolution |
 | `X-Force-Delete: true` | skips the version check of a `DELETE` |
-| `X-Base-Updated-At` | the version a `DELETE` was made on |
+| `X-Base-Updated-At` | the version a `DELETE` was made on, when its query does not say (`?_baseUpdatedAt=`) |
 | `X-Device-Id` | the device the request comes from, kept as the record's `device_id` |
 
 A successful write answers with the saved record (a delete with `204`), so
 the client can re-base the edits still queued for it. The id in the path is
 percent-decoded: `checklist_items/c1%3A2` is the item `c1:2`.
+
+The server, not the request, gives a write its version — the clock, but
+always later than the version it replaces (two writes of a record in one
+millisecond are two versions), never before the last version it gave the
+kind, and never at or before a version a pull may already have served: a
+record written after a pull never sorts behind the cursor of the client that
+pulled. Writes between two pulls may share a version — a burst, the
+operations of one `POST /batch`, a `/simulate/seed` — which the paging by
+`(updated_at, id)` serves in full.
 
 ### `POST /batch`
 
@@ -218,8 +235,9 @@ percent-decoded: `checklist_items/c1%3A2` is the item `c1:2`.
          {"opId": "…", "kind": "readings", "id": "…", "type": "delete"}]}
 ```
 
-What `RestTransport(enableBatch: true)` sends, for the eight generic kinds.
-Every operation is answered on its own — `{"results": [{"opId": "…",
+What `RestTransport(enableBatch: true)` sends, for every kind — `todos`,
+`notes` and the eight generic ones; an operation of another kind is answered
+`404`. Every operation is answered on its own — `{"results": [{"opId": "…",
 "statusCode": 200, "data": {…}}, …]}` — so one refused operation is refused
 alone: `409` with `error.current`, `400` for a record the kind's checks
 refuse, an armed `fail_writes` for the record it names. Each `opId` is its

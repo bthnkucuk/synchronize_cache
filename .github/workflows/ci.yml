@@ -56,6 +56,14 @@ jobs:
             coverage: false
             codegen_dir: ""
             run_example: false
+          - package: offline_first_sync_conformance
+            test_cmd: dart test
+            coverage: false
+            # Its one drift table is committed with the package (so that
+            # `dart run` needs no build step), and regenerated here all the
+            # same: fatal_warnings fails a drift_dev that stops taking it.
+            codegen_dir: packages/offline_first_sync_conformance
+            run_example: false
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -184,13 +192,13 @@ jobs:
         run: flutter pub get
 
       - name: Install dart_frog_cli
-        # Needed by docs_example's e2e tests (tag e2e), which spawn the demo
-        # backend, example/backend, with `dart_frog dev`. The backend's own
-        # tests need no CLI (dart_frog_test).
+        # Needed by the e2e tests (tag e2e) that spawn the demo backend,
+        # example/backend, with `dart_frog dev`: docs_example's, and the
+        # conformance kit's in the backend's job. The backend's own tests
+        # need no CLI (dart_frog_test).
         # `dart pub global activate` places the binary at
         # $HOME/.pub-cache/bin which subosito/flutter-action already adds
         # to PATH.
-        if: matrix.app == 'example/docs_example'
         run: dart pub global activate dart_frog_cli
 
       - name: Generate code
@@ -220,6 +228,15 @@ jobs:
       - name: Run tests
         run: flutter test
         working-directory: ${{ matrix.app }}
+
+      - name: The conformance kit against the demo backend
+        # The demo backend is the kit's reference: the kit's e2e spawns it
+        # with `dart_frog dev` on a free port and runs every check of
+        # packages/offline_first_sync_conformance against it (todos, then
+        # readings; the feed over /ws and socket.io; the CLI as a process).
+        if: matrix.app == 'example/backend'
+        run: dart test --run-skipped --tags e2e test/e2e
+        working-directory: packages/offline_first_sync_conformance
 
       - name: E2E against the real backend (the lab's lists)
         # Skipped in the default run. Each file spawns example/backend on a
