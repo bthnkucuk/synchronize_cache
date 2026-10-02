@@ -169,6 +169,7 @@ jobs:
         app:
           - example/backend
           - example/docs_example
+          - example/soak
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -209,11 +210,12 @@ jobs:
           (cd "${{ matrix.app }}" && dart run build_runner build --delete-conflicting-outputs)
           echo "::endgroup::"
 
-          # docs_example's e2e tests spawn the demo backend via dart_frog dev.
-          # Without its generated .g.dart files the backend won't compile,
-          # dart_frog will never bind a port, and BackendServer._waitUntilReady
-          # times out. Generate the backend's code too.
-          if [[ "${{ matrix.app }}" == "example/docs_example" ]]; then
+          # docs_example's e2e tests spawn the demo backend via dart_frog dev,
+          # and so does the soak harness's smoke. Without its generated
+          # .g.dart files the backend won't compile, dart_frog will never
+          # bind a port, and BackendServer._waitUntilReady times out.
+          # Generate the backend's code too.
+          if [[ "${{ matrix.app }}" == "example/docs_example" || "${{ matrix.app }}" == "example/soak" ]]; then
             echo "::group::build_runner in example/backend (the demo backend)"
             (cd example/backend && dart run build_runner build --delete-conflicting-outputs)
             echo "::endgroup::"
@@ -247,6 +249,16 @@ jobs:
         if: matrix.app == 'example/docs_example'
         run: flutter test --run-skipped --tags e2e --concurrency=1 test/e2e/lab_probes_e2e_test.dart test/e2e/lab_scenarios_e2e_test.dart
         working-directory: example/docs_example
+
+      - name: The soak harness's smoke
+        # Skipped in the default run (tag soak). The CLI as a user runs it:
+        # the demo backend with `dart_frog dev` on a free port, two device
+        # processes under `flutter test`, the live feed, one minute, a
+        # convergence check. The long runs (hours, gigabytes) never run here:
+        # .claude/reviews/2026-10-02/soak_scale.md §4.
+        if: matrix.app == 'example/soak'
+        run: dart test --run-skipped --tags soak
+        working-directory: example/soak
 
       - name: Web build (catches web-only compile errors)
         # The tests run on the VM; only a web build compiles the code that
