@@ -192,108 +192,89 @@ void main() {
     expect(clock.elapsed, greaterThan(slowTimeout * 2), reason: evidence);
   }, timeout: const Timeout(Duration(seconds: 30)));
 
-  test(
-    'SP4 a pull page that streams steadily for about 2 s arrives, '
-    'although that is longer than requestTimeout (500 ms)',
-    () async {
-      final server = await _SlowPageServer.start(
-        page,
-        chunkSize: chunkSize,
-        pause: chunkPause,
-      );
-      addTearDown(server.stop);
-      final transport = pullTransport(server.url);
+  test('SP4 a pull page that streams steadily for about 2 s arrives, '
+      'although that is longer than requestTimeout (500 ms)', () async {
+    final server = await _SlowPageServer.start(
+      page,
+      chunkSize: chunkSize,
+      pause: chunkPause,
+    );
+    addTearDown(server.stop);
+    final transport = pullTransport(server.url);
 
-      server.restartClock();
-      final clock = Stopwatch()..start();
-      PullPage? result;
-      Object? failure;
-      try {
-        result = await pullFrom(transport);
-      } on Object catch (error) {
-        failure = error;
-      }
-      clock.stop();
-      await _settle(() => server.answers.every((a) => a.endedMs != null));
+    server.restartClock();
+    final clock = Stopwatch()..start();
+    PullPage? result;
+    Object? failure;
+    try {
+      result = await pullFrom(transport);
+    } on Object catch (error) {
+      failure = error;
+    }
+    clock.stop();
+    await _settle(() => server.answers.every((a) => a.endedMs != null));
 
-      final outcome = failure == null
-          ? 'arrived: ${result!.items.length} rows'
-          : 'failed: ${_oneLine(failure)}';
-      final attempts = [
-        for (final (i, answer) in server.answers.indexed) '#${i + 1} $answer',
-      ];
-      final evidence =
-          'requestTimeout ${slowTimeout.inMilliseconds} ms, maxRetries 1; '
-          '${page.length} bytes in $chunks chunks, '
-          '${chunkPause.inMilliseconds} ms apart; $outcome after '
-          '${clock.elapsedMilliseconds} ms; ${attempts.length} attempt(s): '
-          '${attempts.join('; ')}';
-      _report('SP4 slow page: $evidence');
-      expect(failure, isNull, reason: evidence);
-      expect(result!.items, hasLength(pageRows), reason: evidence);
-    },
-    timeout: const Timeout(Duration(seconds: 30)),
-    skip:
-        'Finding SP4 (.claude/reviews/2026-10-02/edge_cases.md): '
-        'requestTimeout bounds the whole attempt, body included: each attempt '
-        'is cut off at 500 ms after 53 KB of the 205 KB page, the pull fails '
-        'with NetworkException after 2 attempts',
-  );
+    final outcome = failure == null
+        ? 'arrived: ${result!.items.length} rows'
+        : 'failed: ${_oneLine(failure)}';
+    final attempts = [
+      for (final (i, answer) in server.answers.indexed) '#${i + 1} $answer',
+    ];
+    final evidence =
+        'requestTimeout ${slowTimeout.inMilliseconds} ms, maxRetries 1; '
+        '${page.length} bytes in $chunks chunks, '
+        '${chunkPause.inMilliseconds} ms apart; $outcome after '
+        '${clock.elapsedMilliseconds} ms; ${attempts.length} attempt(s): '
+        '${attempts.join('; ')}';
+    _report('SP4 slow page: $evidence');
+    expect(failure, isNull, reason: evidence);
+    expect(result!.items, hasLength(pageRows), reason: evidence);
+  }, timeout: const Timeout(Duration(seconds: 30)));
 
   // ---------------------------------------------------------------------------
   // SP5 — a slow link on a push.
   // ---------------------------------------------------------------------------
 
-  test(
-    'SP5 a slow link on a push: the two small ops behind a big one that '
-    'cannot be uploaded within requestTimeout still get through',
-    () async {
-      const bytesPerSecond = 1024 * 1024;
-      final server = await _SlowReadServer.start(
-        bytesPerSecond: bytesPerSecond,
-      );
-      addTearDown(server.stop);
-      final transport = RestTransport(
-        base: server.url,
-        token: () async => 'Bearer test-token',
-        requestTimeout: slowTimeout,
-        maxRetries: 1,
-        backoffMin: const Duration(milliseconds: 10),
-        backoffMax: const Duration(milliseconds: 20),
-      );
-      addTearDown(transport.close);
-      final big = _upsert(
-        1,
-        payload: {'id': 'id-1', 'title': 'x' * (2 * 1024 * 1024)},
-      );
+  test('SP5 a slow link on a push: the two small ops behind a big one that '
+      'cannot be uploaded within requestTimeout still get through', () async {
+    const bytesPerSecond = 1024 * 1024;
+    final server = await _SlowReadServer.start(bytesPerSecond: bytesPerSecond);
+    addTearDown(server.stop);
+    final transport = RestTransport(
+      base: server.url,
+      token: () async => 'Bearer test-token',
+      requestTimeout: slowTimeout,
+      maxRetries: 1,
+      backoffMin: const Duration(milliseconds: 10),
+      backoffMax: const Duration(milliseconds: 20),
+    );
+    addTearDown(transport.close);
+    final big = _upsert(
+      1,
+      payload: {'id': 'id-1', 'title': 'x' * (2 * 1024 * 1024)},
+    );
 
-      server.restartClock();
-      final clock = Stopwatch()..start();
-      final pushed = await transport.push([big, _upsert(2), _upsert(3)]);
-      clock.stop();
-      await _settle(() => server.log.length == server.requested.length);
+    server.restartClock();
+    final clock = Stopwatch()..start();
+    final pushed = await transport.push([big, _upsert(2), _upsert(3)]);
+    clock.stop();
+    await _settle(() => server.log.length == server.requested.length);
 
-      final results = pushed.results;
-      final evidence =
-          'requestTimeout ${slowTimeout.inMilliseconds} ms, maxRetries 1, '
-          'pushConcurrency 1; the server reads '
-          '${bytesPerSecond ~/ 1024} KiB/s; op-1 carries '
-          '${utf8.encode(jsonEncode(big.payloadJson)).length} bytes; push '
-          'took ${clock.elapsedMilliseconds} ms; ${_results(results)}; op-2 '
-          'and op-3 carry the very result of op-1: ${_carried(results)}; '
-          'the server saw ${server.requested.length} request(s) '
-          '${server.requested}: ${server.log.join('; ')}';
-      _report('SP5: $evidence');
-      expect(server.requested, containsAll(['id-2', 'id-3']), reason: evidence);
-      expect(results[1].result, isA<PushSuccess>(), reason: evidence);
-      expect(results[2].result, isA<PushSuccess>(), reason: evidence);
-    },
-    timeout: const Timeout(Duration(seconds: 30)),
-    skip:
-        'Finding SP5 (.claude/reviews/2026-10-02/edge_cases.md): op-1 times '
-        'out twice (NetworkException) and _firstBlocking hands that error to '
-        'op-2 and op-3 unsent; the server saw only [id-1, id-1]',
-  );
+    final results = pushed.results;
+    final evidence =
+        'requestTimeout ${slowTimeout.inMilliseconds} ms, maxRetries 1, '
+        'pushConcurrency 1; the server reads '
+        '${bytesPerSecond ~/ 1024} KiB/s; op-1 carries '
+        '${utf8.encode(jsonEncode(big.payloadJson)).length} bytes; push '
+        'took ${clock.elapsedMilliseconds} ms; ${_results(results)}; op-2 '
+        'and op-3 carry the very result of op-1: ${_carried(results)}; '
+        'the server saw ${server.requested.length} request(s) '
+        '${server.requested}: ${server.log.join('; ')}';
+    _report('SP5: $evidence');
+    expect(server.requested, containsAll(['id-2', 'id-3']), reason: evidence);
+    expect(results[1].result, isA<PushSuccess>(), reason: evidence);
+    expect(results[2].result, isA<PushSuccess>(), reason: evidence);
+  }, timeout: const Timeout(Duration(seconds: 30)));
 
   // ---------------------------------------------------------------------------
   // FA4 — a pull answered 200 with JSON that is not the documented page.
@@ -605,53 +586,51 @@ void main() {
     HttpStatus.permanentRedirect,
     HttpStatus.movedPermanently,
   ]) {
-    test(
-      'FA12 a PUT answered $status (the API moved) is followed, or fails '
-      'in a way that costs the op no attempt',
-      () async {
-        final server = await _RedirectServer.start(status);
-        addTearDown(server.stop);
-        final transport = RestTransport(
-          base: server.url,
-          token: () async => 'Bearer test-token',
-          maxRetries: 1,
-          backoffMin: const Duration(milliseconds: 1),
-          backoffMax: const Duration(milliseconds: 2),
-          requestTimeout: const Duration(seconds: 5),
-        );
-        addTearDown(transport.close);
+    test('FA12 a PUT answered $status (the API moved) is followed, or fails '
+        'in a way that costs the op no attempt', () async {
+      final server = await _RedirectServer.start(status);
+      addTearDown(server.stop);
+      final transport = RestTransport(
+        base: server.url,
+        token: () async => 'Bearer test-token',
+        maxRetries: 1,
+        backoffMin: const Duration(milliseconds: 1),
+        backoffMax: const Duration(milliseconds: 2),
+        requestTimeout: const Duration(seconds: 5),
+      );
+      addTearDown(transport.close);
 
-        final result = (await transport.push([_upsert(1)]))
-            .results
-            .single
-            .result;
+      final result = (await transport.push([_upsert(1)])).results.single.result;
 
-        final environmental = result is PushError
-            ? ', environmental: '
-                  '${SyncErrorInfo.fromError(result.error).isEnvironmental}'
-            : '';
-        final evidence =
-            'PUT answered $status with Location '
-            '${server.url.replace(path: '/moved/todos/id-1')}: '
-            '${_describe(result)}$environmental; '
-            'the server saw ${server.requests} (followed: '
-            '${server.requests.any((r) => r.contains('/moved/'))})';
-        _report('FA12 transport: $evidence');
-        final costsNoAttempt = switch (result) {
-          PushSuccess() => true,
-          PushError(:final error) => SyncErrorInfo.fromError(
-            error,
-          ).isEnvironmental,
-          _ => false,
-        };
-        expect(costsNoAttempt, isTrue, reason: evidence);
-      },
-      skip:
-          'Finding FA12 (.claude/reviews/2026-10-02/edge_cases.md): the '
-          'redirect of a PUT is not followed and comes back as '
-          'TransportException(status 3xx), which is not environmental: the op '
-          'is charged an attempt',
-    );
+      final environmental = result is PushError
+          ? ', environmental: '
+                '${SyncErrorInfo.fromError(result.error).isEnvironmental}'
+          : '';
+      final evidence =
+          'PUT answered $status with Location '
+          '${server.url.replace(path: '/moved/todos/id-1')}: '
+          '${_describe(result)}$environmental; '
+          'the server saw ${server.requests} (followed: '
+          '${server.requests.any((r) => r.contains('/moved/'))})';
+      _report('FA12 transport: $evidence');
+      final costsNoAttempt = switch (result) {
+        PushSuccess() => true,
+        PushError(:final error) => SyncErrorInfo.fromError(
+          error,
+        ).isEnvironmental,
+        _ => false,
+      };
+      expect(costsNoAttempt, isTrue, reason: evidence);
+      // A 308 on the same origin is followed, with the write's method and
+      // body; a 301 is not: a write that answers it changes its method.
+      expect(
+        server.requests,
+        status == HttpStatus.permanentRedirect
+            ? ['PUT /todos/id-1', 'PUT /moved/todos/id-1']
+            : ['PUT /todos/id-1'],
+        reason: evidence,
+      );
+    });
   }
 }
 

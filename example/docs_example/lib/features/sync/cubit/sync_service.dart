@@ -584,7 +584,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   /// The calls of this service's own that are in flight.
   final List<_Call> _calls = [];
 
-  /// The resolutions forced onto the server since the call of their kind
+  /// The resolutions written onto the server since the call of their kind
   /// last ended, by kind — what [LastSyncSummary.forced] counts: a kind's
   /// pushes run one at a time, so what a kind's call finds here is its own.
   final Map<String, int> _forcedSent = {};
@@ -1801,7 +1801,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
           level: SyncLogLevel.warning,
         );
       case ConflictResolvedEvent(:final conflict, :final resolution):
-        // This device's version or a merge is forced onto the server, and
+        // This device's version or a merge is written onto the server, and
         // the event comes once the server took it: sent.
         if (resolution is AcceptClient || resolution is AcceptMerged) {
           _forcedSent.update(conflict.kind, (n) => n + 1, ifAbsent: () => 1);

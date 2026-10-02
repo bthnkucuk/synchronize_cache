@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
@@ -43,11 +45,14 @@ class RestTransport implements TransportAdapter {
   /// [batchPath] is the batch endpoint path (default: 'batch').
   /// [refreshToken] renews the credentials after a `401`; see its field.
   /// [sendIfMatch] sends the base version as `If-Match`; see its field.
+  /// [sendIfNoneMatch] sends a creation with `If-None-Match: *`; see its
+  /// field.
   RestTransport({
     required this.base,
     required this.token,
     this.refreshToken,
     this.sendIfMatch = false,
+    this.sendIfNoneMatch = true,
     http.Client? client,
     this.backoffMin = const Duration(seconds: 1),
     this.backoffMax = const Duration(minutes: 2),
@@ -100,6 +105,21 @@ class RestTransport implements TransportAdapter {
   /// or not.
   final bool sendIfMatch;
 
+  /// Whether a creation — an upsert without a base version, a `PUT` to the
+  /// record's URL — carries `If-None-Match: *`: the server is to store it
+  /// only when it holds no live record under that id, and to answer `409`
+  /// with the record it holds otherwise, which the engine resolves by the
+  /// table's strategy. Without it one id created on two devices — an id
+  /// made from a date or a natural key — was a silent overwrite of the
+  /// first.
+  ///
+  /// On by default. A server that ignores the header writes as before: the
+  /// last creation wins. Turn it off for a server that cannot take it — in a
+  /// browser, a server whose CORS `Access-Control-Allow-Headers` does not
+  /// list it fails every creation's preflight. Never a force push, a delete,
+  /// a `POST` (an upsert without an id) or the ops of a batch request.
+  final bool sendIfNoneMatch;
+
   /// HTTP client used for requests.
   final http.Client client;
 
@@ -131,13 +151,27 @@ class RestTransport implements TransportAdapter {
   /// Batch endpoint path (relative to [base]).
   final String batchPath;
 
-  /// Upper bound for a single HTTP attempt: connecting, sending the request
-  /// and reading the **whole** response body.
+  /// How long one HTTP attempt may go without sending or receiving
+  /// anything: getting a connection, then between the parts of the request
+  /// body the connection takes, until the head of the answer, and between
+  /// the parts of its body.
   ///
   /// Without a bound a half-open connection (captive portal, carrier NAT
   /// drop, app suspended mid-request) never completes and never fails, so no
   /// retry is triggered and `SyncEngine.sync()` never returns. A timed-out
   /// attempt counts as a network failure and is retried like one.
+  ///
+  /// It used to bound the whole attempt: on a slow link that kept
+  /// delivering, a page or a write that took longer never got through — at
+  /// 30 seconds and 32 kB/s, no page over a megabyte. A link that keeps
+  /// moving bytes is not cut now. What the request body hands to the
+  /// connection counts as sent; a client that reads the whole body before it
+  /// sends any of it (a browser's) counts the upload as one silence.
+  ///
+  /// A timeout once the connection was there does not stop the rest of a
+  /// push: the op stays queued, not counted against it, and goes again
+  /// under its `X-Idempotency-Key`. A timeout while getting the connection
+  /// does, like a refused one — the network may be gone.
   ///
   /// The timed-out request is aborted, which closes its connection, when
   /// [client] supports it ([http.Abortable]) — `package:http`'s own clients
@@ -154,37 +188,110 @@ class RestTransport implements TransportAdapter {
   }
 
   /// One attempt at a request: connecting, sending it and reading the whole
-  /// response body, within [requestTimeout].
+  /// response body, none of it silent for longer than [requestTimeout].
   ///
   /// An attempt that runs out of time is aborted. Without that its request
   /// stayed in flight after the transport had given up on it, and so did its
-  /// connection — one more open socket for every timeout.
+  /// connection — one more open socket for every timeout. It fails with a
+  /// [_Stalled] that says whether the connection was there.
   Future<http.Response> _attempt(
     String method,
     Uri url,
     Map<String, String> headers, [
     String? body,
-  ]) {
+  ]) async {
     final limit = requestTimeout;
     final abort = Completer<void>();
-    final request = http.AbortableRequest(
+    final stalled = Completer<Never>();
+    // Its error is read by the waits below; a silence that ends the attempt
+    // between them must not be an unhandled error.
+    stalled.future.ignore();
+    Timer? watchdog;
+    var established = false;
+    var over = false;
+
+    // Something was sent or received: the silence starts again.
+    void heard() {
+      if (limit == null || over || stalled.isCompleted) return;
+      watchdog?.cancel();
+      watchdog = Timer(limit, () {
+        // The silence first: the abort makes the request fail too, and the
+        // attempt is to fail with what happened to it.
+        stalled.completeError(_Stalled(limit, established: established));
+        if (!abort.isCompleted) abort.complete();
+      });
+    }
+
+    final request = _TimedRequest(
       method,
       url,
       abortTrigger: limit == null ? null : abort.future,
+      onSent: () {
+        established = true;
+        heard();
+      },
     )..headers.addAll(headers);
     if (body != null) request.body = body;
 
-    final response = client.send(request).then(http.Response.fromStream);
-    if (limit == null) return response;
-    // Still bounded by the timeout for a client that cannot abort: the
-    // attempt fails on time, and the request is left to that client.
-    return response.timeout(
-      limit,
-      onTimeout: () {
-        abort.complete();
-        throw TimeoutException('No response within $limit', limit);
-      },
-    );
+    heard();
+    Future<http.StreamedResponse>? sent;
+    http.StreamedResponse? answered;
+    try {
+      sent = client.send(request);
+      // Still bounded for a client that cannot abort: the attempt fails on
+      // time, and the request is left to that client.
+      final response = limit == null
+          ? await sent
+          : await Future.any([sent, stalled.future]);
+      answered = response;
+      heard();
+      final bytes = BytesBuilder(copy: false);
+      final read = Completer<void>();
+      final subscription = response.stream.listen(
+        (part) {
+          bytes.add(part);
+          heard();
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          if (!read.isCompleted) read.completeError(error, stackTrace);
+        },
+        onDone: () {
+          if (!read.isCompleted) read.complete();
+        },
+        cancelOnError: true,
+      );
+      try {
+        await (limit == null
+            ? read.future
+            : Future.any([read.future, stalled.future]));
+      } finally {
+        if (!read.isCompleted) unawaited(subscription.cancel());
+      }
+      return http.Response.bytes(
+        bytes.takeBytes(),
+        response.statusCode,
+        request: response.request,
+        headers: response.headers,
+        isRedirect: response.isRedirect,
+        persistentConnection: response.persistentConnection,
+        reasonPhrase: response.reasonPhrase,
+      );
+    } on _Stalled {
+      // An answer that comes after the attempt gave up on it is read by
+      // nobody: its connection is let go.
+      if (sent != null && answered == null) {
+        unawaited(
+          sent.then(
+            (late) => late.stream.listen(null).cancel(),
+            onError: (Object _) {},
+          ),
+        );
+      }
+      rethrow;
+    } finally {
+      over = true;
+      watchdog?.cancel();
+    }
   }
 
   /// URL below [base] for a developer-supplied [path]: a kind or a configured
@@ -302,6 +409,20 @@ class RestTransport implements TransportAdapter {
           const FormatException('The page\'s "items" is not a list'),
         ),
       };
+      if (_subMicrosecondVersion(body['items'])
+          case (final id, final version)?) {
+        throw TransportException.parseError(
+          res.body,
+          FormatException(
+            'The version of "$kind" ${jsonEncode(id)} is $version: finer than '
+            'a microsecond. A client keeps microseconds (a browser '
+            'milliseconds) and can never send it back as it is: every edit '
+            'of the row would be a conflict with its own base, and every pull '
+            'would read it again. Store and compare versions at microseconds '
+            'at most (Go: Truncate(time.Microsecond)).',
+          ),
+        );
+      }
       // The token is the server's to make up: a number names the next page
       // as well as a string does.
       final next = switch (body['nextPageToken']) {
@@ -317,6 +438,38 @@ class RestTransport implements TransportAdapter {
     }
     throw _httpError(res);
   }
+
+  /// The first of [rows] whose version — `updated_at` / `updatedAt`, as a
+  /// string — is finer than a microsecond, as (its id, its version); null
+  /// when there is none.
+  ///
+  /// A seventh fractional digit or later that is not `0` is what makes it
+  /// finer: `.1234560Z` (.NET's round-trip format of a microsecond value)
+  /// is a microsecond. A server that keeps nanoseconds — Go's `time.Now()`,
+  /// Java's `Instant.now()` — used to make every edit a conflict with its own
+  /// base, silently: Dart's `DateTime` drops the digits past the sixth.
+  static (Object?, String)? _subMicrosecondVersion(Object? rows) {
+    if (rows is! List<Object?>) return null;
+    for (final row in rows) {
+      if (row is! Map<String, Object?>) continue;
+      for (final field in SyncFields.updatedAtFields) {
+        final version = row[field];
+        if (version is! String) continue;
+        final digits = _fraction.firstMatch(version)?.group(1);
+        if (digits != null &&
+            digits.length > 6 &&
+            digits.substring(6).contains(_nonZero)) {
+          return (row[SyncFields.id], version);
+        }
+      }
+    }
+    return null;
+  }
+
+  /// The fractional digits of the seconds of an ISO 8601 time.
+  static final _fraction = RegExp(r':\d\d[.,](\d+)');
+
+  static final _nonZero = RegExp('[1-9]');
 
   /// Pushes operations to the server.
   ///
@@ -385,11 +538,16 @@ class RestTransport implements TransportAdapter {
   /// Sending them anyway costs every op its own retries and timeouts: with
   /// the defaults more than half a minute per op, for a queue that cannot go
   /// anywhere. A `403` or a `5xx` may be about one op and does not stop the
-  /// batch.
+  /// batch; nor does a [requestTimeout] once the connection was there — a
+  /// write too big for the link, a slow answer — which used to hold every
+  /// op behind it.
   PushError? _firstBlocking(Iterable<PushResult> results) {
     for (final result in results) {
       if (result is! PushError) continue;
       final error = result.error;
+      if (error case NetworkException(cause: _Stalled(established: true))) {
+        continue;
+      }
       if (error is NetworkException ||
           (error is TransportException && error.statusCode == 401)) {
         return result;
@@ -556,20 +714,35 @@ class RestTransport implements TransportAdapter {
   /// apart:
   ///
   /// * `2xx` — done ([success]);
+  /// * `3xx` — a redirect that was not followed ([_redirectOf] says which
+  ///   are): the API is elsewhere, which says nothing about the op;
   /// * `404` — the server has no such record;
   /// * `409`, `412 Precondition Failed`, `428 Precondition Required` — a
   ///   conflict ([conflict]): the server says the op's base version is not
   ///   its version, the latter two when it checks versions with HTTP
   ///   preconditions (see [sendIfMatch]);
   /// * anything else — an error of the op, with its status.
+  ///
+  /// [request] (`PUT /todos/1`) and [location] name the write and where a
+  /// `3xx` sent it, for the error's message.
   PushResult _classify(
     int status, {
     required PushResult Function() success,
     required PushResult Function() conflict,
     required String? errorBody,
     Duration? retryAfter,
+    String? request,
+    String? location,
   }) => switch (status) {
     >= 200 && < 300 => success(),
+    >= 300 && < 400 => PushError(
+      _notFollowed(
+        status,
+        request: request,
+        location: location,
+        body: errorBody,
+      ),
+    ),
     404 => const PushNotFound(),
     409 || 412 || 428 => conflict(),
     _ => PushError(
@@ -581,6 +754,61 @@ class RestTransport implements TransportAdapter {
       ),
     ),
   };
+
+  /// The error of a write answered with a redirect it did not follow.
+  ///
+  /// A [NetworkException] — the API was not where the write went, which is
+  /// nothing the op can be blamed for: it is not counted against the op, and
+  /// the rest of the push is held back, as every write would meet the same
+  /// redirect. It used to be an error of the op: five syncs, and every write
+  /// queued behind an API that moved was parked as stuck.
+  NetworkException _notFollowed(
+    int status, {
+    String? request,
+    String? location,
+    String? body,
+  }) => NetworkException(
+    '${request ?? 'A write'} was answered $status '
+    '${location == null ? 'without a Location' : 'to $location'}, which a '
+    'write does not follow: it follows a 307 or a 308 to the same origin '
+    'only. Has the API moved? Point the transport\'s base at it.',
+    TransportException(
+      'HTTP error $status',
+      statusCode: status,
+      responseBody: body,
+    ),
+  );
+
+  /// How many redirects of one request are followed at most — as many as
+  /// `package:http` follows for a `GET`.
+  static const _maxRedirects = 5;
+
+  /// Where a `307` or `308` answer [res] to a write sends it — the same
+  /// method, body and headers, to another URL (RFC 9110 §15.4.8, §15.4.9) —
+  /// when that is on the origin of [url]; null for anything else.
+  ///
+  /// dart:io follows no redirect of a `PUT`, a `DELETE` or a `POST` (a `GET`
+  /// it follows by itself, a browser every one). Another origin is not
+  /// followed: the request carries the credentials, which go where [base]
+  /// points only. Nor is a `301`, `302` or `303`, after which a client may
+  /// send the write again as a `GET`.
+  Uri? _redirectOf(String method, Uri url, http.Response res) {
+    if (method == 'GET' || method == 'HEAD') return null;
+    if (res.statusCode != 307 && res.statusCode != 308) return null;
+    final location = res.headers['location']?.trim();
+    if (location == null || location.isEmpty) return null;
+    final Uri next;
+    try {
+      next = url.resolve(location);
+    } on FormatException {
+      return null;
+    }
+    final sameOrigin =
+        next.scheme == url.scheme &&
+        next.host.toLowerCase() == url.host.toLowerCase() &&
+        next.port == url.port;
+    return sameOrigin ? next : null;
+  }
 
   /// The error of an unsuccessful [res], with the wait it asked for when it
   /// is a `429` or a `5xx` that says (`Retry-After`).
@@ -671,11 +899,15 @@ class RestTransport implements TransportAdapter {
     );
     if (force) {
       headers['X-Force-Update'] = 'true';
+    } else if (sendIfNoneMatch && op.baseUpdatedAt == null && id.isNotEmpty) {
+      // A creation: nothing of the server's to base it on, so it must not
+      // write over a record another device created under the same id.
+      headers['If-None-Match'] = '*';
     }
 
     final res = await _withRetry(method, uri, headers: headers, body: body);
 
-    return _parseResponse(res);
+    return _parseResponse(res, '$method ${uri.path}');
   }
 
   Future<PushResult> _pushDelete(
@@ -704,35 +936,90 @@ class RestTransport implements TransportAdapter {
 
     final res = await _withRetry('DELETE', deleteUri, headers: headers);
 
+    final request = 'DELETE ${deleteUri.path}';
     return _classify(
       res.statusCode,
-      success: () => const PushSuccess(),
+      success: () => switch (_successBody(res, request)) {
+        (body: _, error: final error?) => PushError(error),
+        _ => const PushSuccess(),
+      },
       conflict: () => _parseConflict(res),
       errorBody: res.body,
       retryAfter: _waitAskedBy(res),
+      request: request,
+      location: res.headers['location'],
     );
   }
 
-  PushResult _parseResponse(http.Response res) => _classify(
+  /// [res], the answer to the write [request] (`PUT /todos/1`), as a
+  /// [PushResult].
+  PushResult _parseResponse(http.Response res, String request) => _classify(
     res.statusCode,
-    success: () {
-      Object? body;
-      if (res.body.isNotEmpty) {
-        try {
-          body = jsonDecode(res.body);
-        } on FormatException {
-          body = null;
-        }
-      }
-      return PushSuccess(
+    success: () => switch (_successBody(res, request)) {
+      (body: _, error: final error?) => PushError(error),
+      (:final body, error: _) => PushSuccess(
         serverData: _record(body),
         serverVersion: res.headers['etag'],
-      );
+      ),
     },
     conflict: () => _parseConflict(res),
     errorBody: res.body,
     retryAfter: _waitAskedBy(res),
+    request: request,
+    location: res.headers['location'],
   );
+
+  /// The body of [res], a `2xx` answer to the write [request], decoded —
+  /// null when it has none — or the error that says the answer is not the
+  /// API's.
+  ///
+  /// A `2xx` whose body is not JSON, or that is labelled `text/html`, comes
+  /// from something between the app and the API: a captive portal's sign-in
+  /// page, a proxy's, a static host that serves its `index.html` at every
+  /// path. It used to be a success without a version: the op left the
+  /// queue, and the server never had it. It is a [NetworkException] — the
+  /// API was not reached, which says nothing about the op — so it is not
+  /// counted against the op, and the rest of the push is held back: every
+  /// request would meet the same page. An empty body is an answer whatever
+  /// its label (a `204`; a server that labels every answer `text/html`).
+  ({Object? body, NetworkException? error}) _successBody(
+    http.Response res,
+    String request,
+  ) {
+    if (res.bodyBytes.isEmpty) return (body: null, error: null);
+    final type = res.headers['content-type'];
+    final html =
+        type != null &&
+        type.split(';').first.trim().toLowerCase() == 'text/html';
+    if (!html) {
+      final text = res.body;
+      try {
+        // A byte order mark in front of JSON is still JSON.
+        return (
+          body: jsonDecode(
+            text.startsWith('\uFEFF') ? text.substring(1) : text,
+          ),
+          error: null,
+        );
+      } on FormatException {
+        // Not JSON: not the API's answer.
+      }
+    }
+    final what = html ? 'labelled $type' : 'that is not JSON';
+    return (
+      body: null,
+      error: NetworkException(
+        'The answer to $request is not the API\'s: a ${res.statusCode} with '
+        'a body $what (${res.bodyBytes.length} bytes) — a captive portal, a '
+        'proxy, a static host\'s page. The write is not taken for done.',
+        TransportException(
+          'HTTP ${res.statusCode} with a body $what',
+          statusCode: res.statusCode,
+          responseBody: res.body,
+        ),
+      ),
+    );
+  }
 
   /// Turns a conflict response (`409`, `412`, `428`) into a [PushConflict],
   /// or into a [PushError] when the response does not carry the server's
@@ -884,7 +1171,9 @@ class RestTransport implements TransportAdapter {
   /// it can tell. The credentials are the exception: a request answered
   /// `401` is sent once more with renewed ones ([refreshToken]), which is
   /// not counted as a retry, and a request whose credentials were renewed
-  /// meanwhile for another one carries the new ones from the start.
+  /// meanwhile for another one carries the new ones from the start. A write
+  /// answered `307` or `308` to the same origin is sent there, as it was
+  /// ([_redirectOf]); that is not a retry either.
   Future<http.Response> _withRetry(
     String method,
     Uri url, {
@@ -894,12 +1183,21 @@ class RestTransport implements TransportAdapter {
     var attempt = 0;
     var delay = backoffMin;
     var renewed = false;
+    var target = url;
+    var redirects = 0;
 
     while (true) {
       attempt++;
       _useRenewedAuth(headers);
       try {
-        final res = await _attempt(method, url, headers, body);
+        final res = await _attempt(method, target, headers, body);
+        if (_redirectOf(method, target, res) case final next?
+            when redirects < _maxRedirects) {
+          redirects++;
+          target = next;
+          attempt--;
+          continue;
+        }
         if (res.statusCode == 401 && !renewed) {
           renewed = true;
           if (await _renewAuth(headers)) {
@@ -1080,3 +1378,60 @@ const _months = [
   'Nov',
   'Dec',
 ];
+
+/// A request whose body is handed over in parts, telling [onSent] when the
+/// first is asked for — the connection is there — and after each one the
+/// connection took: what [RestTransport.requestTimeout] counts as sent.
+///
+/// Still an [http.Request]: a client of the app's own that reads
+/// `request.body` (a log, an interceptor) reads it as before.
+final class _TimedRequest extends http.Request with http.Abortable {
+  _TimedRequest(
+    super.method,
+    super.url, {
+    required this.abortTrigger,
+    required this.onSent,
+  });
+
+  @override
+  final Future<void>? abortTrigger;
+
+  final void Function() onSent;
+
+  /// How much of the body is handed over at a time.
+  static const _part = 64 * 1024;
+
+  @override
+  http.ByteStream finalize() {
+    super.finalize();
+    return http.ByteStream(_parts(bodyBytes));
+  }
+
+  Stream<List<int>> _parts(Uint8List body) async* {
+    onSent();
+    for (var start = 0; start < body.length; start += _part) {
+      yield Uint8List.sublistView(
+        body,
+        start,
+        math.min(start + _part, body.length),
+      );
+      onSent();
+    }
+  }
+}
+
+/// An attempt that sent and received nothing for [duration]: while getting
+/// a connection, or once it was [established].
+final class _Stalled extends TimeoutException {
+  _Stalled(Duration limit, {required this.established})
+    : super(
+        established
+            ? 'Nothing sent or received for $limit'
+            : 'No connection within $limit',
+        limit,
+      );
+
+  /// Whether the connection was there: the request was being sent, or
+  /// answered.
+  final bool established;
+}

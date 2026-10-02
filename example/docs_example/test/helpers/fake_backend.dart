@@ -14,8 +14,9 @@ import 'package:http/testing.dart';
 /// (`CaseKinds.all`) and the feature tables' (`FeatureKinds.all`: a
 /// checklist's delete tombstones its items) — pull with
 /// `updatedSince` / `limit` / `pageToken`, upsert and delete with the
-/// `_baseUpdatedAt` version check (`409` with the `current` record), the
-/// force headers, tombstones. Every record belongs to the user whose token
+/// `_baseUpdatedAt` version check (`409` with the `current` record), a
+/// creation's `If-None-Match: *` (`409` over a live record), the force
+/// headers, tombstones. Every record belongs to the user whose token
 /// wrote it, and nobody else sees it.
 ///
 /// `POST /reset` forgets what the caller wrote, and an attachment is as
@@ -169,6 +170,7 @@ final class FakeBackend {
       // What the caller wrote, armed and attached goes; nobody else's.
       records.removeWhere((_, record) => record['user_id'] == caller);
       armed.remove(caller);
+      _appliedKeys.removeWhere((key) => key.startsWith('$caller\u0000'));
       return _json({'message': 'reset'});
     }
     if (segments.first == 'attachments' && segments.length == 2) {
@@ -259,6 +261,18 @@ final class FakeBackend {
     return _json(record);
   }
 
+  /// The `X-Idempotency-Key`s of the writes applied, per user (`user` NUL
+  /// `key`): a write sent again under its key is answered with the record as
+  /// it is, as the backend's `SyncRepository` answers it — before any check,
+  /// so that a creation sent again after it went through does not meet its
+  /// own `If-None-Match: *`.
+  final Set<String> _appliedKeys = {};
+
+  String? _appliedKey(String caller, http.Request request) {
+    final key = request.headers['X-Idempotency-Key'];
+    return key == null ? null : '$caller\u0000$key';
+  }
+
   http.Response _upsert(
     String kind,
     String id,
@@ -274,7 +288,22 @@ final class FakeBackend {
     if (current != null && current['user_id'] != caller) {
       return _json({'error': 'not found'}, 404);
     }
+    final key = _appliedKey(caller, request);
+    if (key != null && _appliedKeys.contains(key)) {
+      return current == null
+          ? _json({'error': 'not found'}, 404)
+          : _json(current);
+    }
     final force = request.headers['X-Force-Update'] == 'true';
+    // A creation (`If-None-Match: *`) over a live record: another device
+    // created one under this id, and it is not written over.
+    final onlyIfNew = request.headers['If-None-Match'] == '*';
+    if (current != null &&
+        !force &&
+        onlyIfNew &&
+        current['deleted_at'] == null) {
+      return _json({'error': 'conflict', 'current': current}, 409);
+    }
     if (current != null &&
         !force &&
         base != null &&
@@ -289,6 +318,7 @@ final class FakeBackend {
       'updated_at': _tick().toIso8601String(),
     };
     records['$kind/$id'] = stored;
+    if (key != null) _appliedKeys.add(key);
     return _json(stored);
   }
 
@@ -298,6 +328,10 @@ final class FakeBackend {
     String caller,
     http.Request request,
   ) {
+    final key = _appliedKey(caller, request);
+    if (key != null && _appliedKeys.contains(key)) {
+      return http.Response('', 204);
+    }
     final current = _find(kind, id, caller);
     if (current == null) return _json({'error': 'not found'}, 404);
     final base = DateTime.tryParse(
@@ -308,6 +342,7 @@ final class FakeBackend {
       return _json({'error': 'conflict', 'current': current}, 409);
     }
     _tombstone(kind, current, device: _deviceOf(request, current['device_id']));
+    if (key != null) _appliedKeys.add(key);
     return http.Response('', 204);
   }
 

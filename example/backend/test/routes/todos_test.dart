@@ -497,6 +497,128 @@ void main() {
     });
   });
 
+  // F-5 of the edge-case round (2026-10-02): a creation carries no
+  // version, so the same id created on two devices was a silent overwrite.
+  // RestTransport sends a creation with `If-None-Match: *`.
+  group('PUT /todos/:id with If-None-Match: * (a creation)', () {
+    Future<Response> create(
+      String title, {
+      Map<String, String> headers = const {},
+    }) {
+      when(() => context.request).thenReturn(
+        Request.put(
+          Uri.parse('http://localhost/todos/todo-1'),
+          body: jsonEncode({'title': title}),
+          headers: {'if-none-match': '*', ...headers},
+        ),
+      );
+      return todos_id.onRequest(context, 'todo-1');
+    }
+
+    test('stores a record nobody has created yet', () async {
+      final response = await create('Mine');
+
+      expect(response.statusCode, HttpStatus.ok);
+      expect(repository.get('todo-1')!.title, 'Mine');
+    });
+
+    test('answers 409 with the record another device created under the '
+        'id, and writes nothing', () async {
+      repository.create(
+        Todo(
+          id: 'todo-1',
+          userId: 'alice',
+          title: 'Theirs',
+          updatedAt: DateTime.now().toUtc(),
+        ),
+      );
+
+      final response = await create('Mine');
+
+      expect(response.statusCode, HttpStatus.conflict);
+      final body = jsonDecode(await response.body()) as Map<String, dynamic>;
+      expect(body['error'], 'conflict');
+      expect(body['current']['title'], 'Theirs');
+      expect(repository.get('todo-1')!.title, 'Theirs');
+    });
+
+    test('creates the record again over a tombstone', () async {
+      final now = DateTime.now().toUtc();
+      repository.create(
+        Todo(
+          id: 'todo-1',
+          userId: 'alice',
+          title: 'Deleted',
+          updatedAt: now,
+          deletedAt: now,
+        ),
+      );
+
+      final response = await create('Mine');
+
+      expect(response.statusCode, HttpStatus.ok);
+      expect(repository.get('todo-1')!.title, 'Mine');
+      expect(repository.get('todo-1')!.deletedAt, isNull);
+    });
+
+    test(
+      'a creation sent again under its key after it was applied is '
+      'answered with the record, not with a conflict against itself',
+      () async {
+        final first = await create(
+          'Mine',
+          headers: {'x-idempotency-key': 'k1'},
+        );
+        final again = await create(
+          'Mine',
+          headers: {'x-idempotency-key': 'k1'},
+        );
+
+        expect(first.statusCode, HttpStatus.ok);
+        expect(again.statusCode, HttpStatus.ok);
+        final body = jsonDecode(await again.body()) as Map<String, dynamic>;
+        expect(body['title'], 'Mine');
+      },
+    );
+
+    test('X-Force-Update writes over the record all the same', () async {
+      repository.create(
+        Todo(
+          id: 'todo-1',
+          userId: 'alice',
+          title: 'Theirs',
+          updatedAt: DateTime.now().toUtc(),
+        ),
+      );
+
+      final response = await create(
+        'Mine',
+        headers: {'x-force-update': 'true'},
+      );
+
+      expect(response.statusCode, HttpStatus.ok);
+      expect(repository.get('todo-1')!.title, 'Mine');
+    });
+
+    test(
+      'another user\'s record under the id is not found, as always',
+      () async {
+        repository.create(
+          Todo(
+            id: 'todo-1',
+            userId: 'bob',
+            title: 'Bob\'s',
+            updatedAt: DateTime.now().toUtc(),
+          ),
+        );
+
+        final response = await create('Mine');
+
+        expect(response.statusCode, HttpStatus.notFound);
+      },
+    );
+  });
+
   group('DELETE /todos/:id', () {
     test('soft deletes todo', () async {
       final now = DateTime.now().toUtc();

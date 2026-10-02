@@ -32,6 +32,91 @@ void main() {
     batchSize: batchSize,
   );
 
+  // F-3 of the edge-case round (2026-10-02): a server that keeps
+  // nanoseconds (Go's time.Now(), Java's Instant.now()) hands out versions no
+  // client can send back — Dart keeps microseconds — so every edit was a
+  // conflict with its own base and every pull read the last row again,
+  // silently. The pull says so now.
+  group('Pull: a version finer than a microsecond', () {
+    Future<Object?> pullOf(List<Map<String, Object?>> items) async {
+      final transport = buildTransport(
+        MockClient(
+          (req) async => http.Response(
+            jsonEncode({'items': items}),
+            200,
+            headers: {'content-type': 'application/json'},
+          ),
+        ),
+        maxRetries: 0,
+      );
+      try {
+        return await transport.pull(
+          kind: 'thing',
+          updatedSince: DateTime.utc(2026),
+          pageSize: 10,
+        );
+      } on Object catch (error) {
+        return error;
+      }
+    }
+
+    for (final field in ['updated_at', 'updatedAt']) {
+      test('fails the pull with a TransportException that names the '
+          'precision ($field)', () async {
+        const version = '2026-10-02T12:00:01.123456796Z';
+
+        final result = await pullOf([
+          {'id': 'a', field: '2026-10-02T12:00:00.000Z'},
+          {'id': 'b', field: version},
+        ]);
+
+        expect(
+          result,
+          isA<TransportException>()
+              .having((e) => e.statusCode, 'statusCode', 0)
+              .having(
+                (e) => e.message,
+                'message',
+                allOf(
+                  contains('"b"'),
+                  contains(version),
+                  contains('finer than a microsecond'),
+                ),
+              ),
+        );
+      });
+    }
+
+    for (final version in [
+      '2026-10-02T12:00:01.1234560Z',
+      '2026-10-02T12:00:01.123456000+00:00',
+      '2026-10-02T12:00:01.123456Z',
+      '2026-10-02T12:00:01.123Z',
+      '2026-10-02T12:00:01Z',
+      '2026-10-02 12:00:01.5',
+    ]) {
+      test(
+        '$version is no finer than a microsecond: the page arrives',
+        () async {
+          final result = await pullOf([
+            {'id': 'a', 'updated_at': version},
+          ]);
+
+          expect(result, isA<PullPage>());
+          expect((result! as PullPage).items, hasLength(1));
+        },
+      );
+    }
+
+    test('a version that is not a string is not this check\'s', () async {
+      final result = await pullOf([
+        {'id': 'a', 'updated_at': 1777636801000},
+      ]);
+
+      expect(result, isA<PullPage>());
+    });
+  });
+
   group('Pull parsing edge cases', () {
     test(
       'malformed JSON body on 200 surfaces as TransportException (parseError)',
@@ -188,23 +273,169 @@ void main() {
       expect(ok.serverVersion, 'v7');
     });
 
-    test('upsert 2xx with non-JSON body returns PushSuccess and serverData stays null', () async {
-      final client = MockClient((req) async => http.Response('not-json', 201));
-      final transport = buildTransport(client);
+    // A 2xx whose body is not JSON is not the API's answer: a captive
+    // portal's sign-in page, a proxy's error page, a static host that serves
+    // its index.html at every path. It used to be a success without a
+    // version: the op left the queue, and the server never had it (F-1 of
+    // the edge-case round, 2026-10-02).
+    group('a 2xx that is not the API\'s answer', () {
+      UpsertOp upsertOp([int n = 1]) => UpsertOp(
+        opId: 'op-$n',
+        kind: 'thing',
+        id: 'e$n',
+        localTimestamp: DateTime.now().toUtc(),
+        payloadJson: const {'name': 'x'},
+      );
 
-      final res = await transport.push([
-        UpsertOp(
-          opId: 'op-1',
-          kind: 'thing',
-          id: 'e1',
-          localTimestamp: DateTime.now().toUtc(),
-          payloadJson: const {'name': 'x'},
-        ),
-      ]);
+      DeleteOp deleteOp() => DeleteOp(
+        opId: 'op-1',
+        kind: 'thing',
+        id: 'e1',
+        localTimestamp: DateTime.now().toUtc(),
+      );
 
-      expect(res.results[0].isSuccess, isTrue);
-      final ok = res.results[0].result as PushSuccess;
-      expect(ok.serverData, isNull);
+      /// The error of [result]: environmental, with the answer's status and
+      /// body in its cause.
+      void expectNotTheApi(
+        PushResult result, {
+        required int status,
+        required String body,
+      }) {
+        expect(
+          result,
+          isA<PushError>().having(
+            (r) => r.error,
+            'error',
+            isA<NetworkException>().having(
+              (e) => e.cause,
+              'cause',
+              isA<TransportException>()
+                  .having((e) => e.statusCode, 'statusCode', status)
+                  .having((e) => e.responseBody, 'responseBody', body),
+            ),
+          ),
+        );
+        final error = (result as PushError).error;
+        expect(SyncErrorInfo.fromError(error).isEnvironmental, isTrue);
+      }
+
+      test('upsert 2xx with a body that is not JSON is an environmental '
+          'PushError that keeps the status and the body', () async {
+        final transport = buildTransport(
+          MockClient((req) async => http.Response('not-json', 201)),
+        );
+
+        final res = await transport.push([upsertOp()]);
+
+        expectNotTheApi(
+          res.results.single.result,
+          status: 201,
+          body: 'not-json',
+        );
+      });
+
+      test('a non-empty 2xx labelled text/html is not taken, even when it '
+          'reads as JSON', () async {
+        const body = '{"id": "e1"}';
+        final transport = buildTransport(
+          MockClient(
+            (req) async => http.Response(
+              body,
+              200,
+              headers: {'content-type': 'text/html; charset=utf-8'},
+            ),
+          ),
+        );
+
+        final res = await transport.push([upsertOp()]);
+
+        expectNotTheApi(res.results.single.result, status: 200, body: body);
+      });
+
+      test('JSON behind a byte order mark is JSON', () async {
+        final transport = buildTransport(
+          MockClient(
+            (req) async => http.Response.bytes(
+              [0xEF, 0xBB, 0xBF, ...utf8.encode('{"id": "e1"}')],
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            ),
+          ),
+        );
+
+        final res = await transport.push([upsertOp()]);
+
+        expect((res.results.single.result as PushSuccess).serverData, {
+          'id': 'e1',
+        });
+      });
+
+      test('an empty 2xx is a success, whatever it is labelled', () async {
+        final transport = buildTransport(
+          MockClient(
+            (req) async =>
+                http.Response('', 200, headers: {'content-type': 'text/html'}),
+          ),
+        );
+
+        final res = await transport.push([upsertOp()]);
+
+        expect(res.results.single.result, isA<PushSuccess>());
+      });
+
+      test('the ops behind it are not sent: every request would get the '
+          'same page', () async {
+        final sent = <String>[];
+        final transport = buildTransport(
+          MockClient((req) async {
+            sent.add(req.url.path);
+            return http.Response(
+              '<!doctype html><title>Sign in</title>',
+              200,
+              headers: {'content-type': 'text/html'},
+            );
+          }),
+        );
+
+        final res = await transport.push([upsertOp(), upsertOp(2)]);
+
+        expect(sent, ['/thing/e1']);
+        expect(res.results[1].result, same(res.results[0].result));
+      });
+
+      test('a delete answered 2xx with a body that is not JSON is not taken '
+          'either', () async {
+        const page = '<html><body>Sign in to the Wi-Fi</body></html>';
+        final transport = buildTransport(
+          MockClient(
+            (req) async => http.Response(
+              page,
+              200,
+              headers: {'content-type': 'text/html'},
+            ),
+          ),
+        );
+
+        final res = await transport.push([deleteOp()]);
+
+        expectNotTheApi(res.results.single.result, status: 200, body: page);
+      });
+
+      test('a delete answered 200 with JSON is done', () async {
+        final transport = buildTransport(
+          MockClient(
+            (req) async => http.Response(
+              '{"id": "e1", "deleted_at": "2026-01-01T00:00:00Z"}',
+              200,
+              headers: {'content-type': 'application/json'},
+            ),
+          ),
+        );
+
+        final res = await transport.push([deleteOp()]);
+
+        expect(res.results.single.result, isA<PushSuccess>());
+      });
     });
 
     // The engine writes `serverData` into the local row. Anything that is not

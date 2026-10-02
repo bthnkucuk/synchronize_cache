@@ -15,14 +15,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   engine was made; now it does not compile. A call with a concrete database
   (`createRestSyncEngine(db: appDatabase, …)`) needs no change; code generic
   over the database bounds it with `SyncDatabaseMixin`.
+- **Contract: a write's `2xx` body is the record as JSON, or nothing** (F-1
+  of the edge-case round, 2026-10-02). A non-empty `2xx` body that is not
+  JSON, or one labelled `text/html` — a captive portal's sign-in page, a
+  proxy's error page, a static host's `index.html` at every path — is not
+  taken for the API's answer: a `PushError` whose error is a
+  `NetworkException` (its cause the `TransportException` with the status and
+  the body), not counted against the operation, and the rest of the push is
+  held back. It was a success without a version: the operation left the
+  queue, and the server never had it. An empty body (`204`, or a `200`
+  labelled anything) and a JSON body — a record or not — are what they were;
+  a `DELETE` is read the same way. **Migration:** a server that answers a
+  write with plain text (`OK`), or with JSON labelled `text/html` (PHP's
+  default when a script echoes `json_encode` without a header), has every
+  such write refused now — label JSON as JSON, or answer `204`.
+- **Contract: a creation is sent with `If-None-Match: *`** (F-5). An upsert
+  without a base version — a `PUT` to the record's URL, not a force push —
+  asks the server to store it only when no live record has that id, and to
+  answer `409` with the one it holds otherwise: one id created on two devices
+  (an id made from a date or a natural key) is a conflict, resolved by the
+  table's strategy (`manual` asks), not a silent overwrite of the first. A
+  server that ignores the header keeps the last creation, as before.
+  **Migration:** a browser app whose server's CORS does not allow
+  `If-None-Match` fails every creation's preflight — allow it, or pass
+  `sendIfNoneMatch: false`. A server that evaluates `If-None-Match` itself
+  answers `412`; with the record in the body that is the same conflict.
+- **Contract: a pull page whose versions are finer than a microsecond is
+  refused** (F-3). A row whose `updated_at` / `updatedAt` has a seventh or
+  later fractional digit that is not `0` (a Go or Java server's nanoseconds)
+  fails the pull of its kind with a `TransportException.parseError` that names
+  the row, the version and the rule. Such a version can never be sent back as
+  it is — Dart keeps microseconds — so every edit of the row was a conflict
+  with its own base and every pull read the row again, silently.
+  `.1234560Z` (.NET's round-trip form of a microsecond value) passes.
+  **Migration:** store and compare versions at microseconds at most (Go:
+  `Truncate(time.Microsecond)`).
 
 ### Added
 
 - `createRestSyncEngine(owner:)`: the user the database is synced for,
   passed on to `SyncEngine(owner:)` — an engine for anybody else is refused
   with a `DatabaseOwnerException` before it sends anything.
+- `RestTransport(sendIfNoneMatch:)` and `createRestSyncEngine(sendIfNoneMatch:)`
+  (default `true`): whether a creation carries `If-None-Match: *` (see
+  Breaking).
 
 ### Changed
+
+- **A write answered with a redirect** (F-15). A `307` or `308` whose
+  `Location` is on the same origin (scheme, host, port) is followed — the
+  same method, body and headers, `X-Idempotency-Key`, `If-Match` and the
+  credentials included — five times at most, not counted as a retry; a
+  `POST /batch` too. Any other `3xx` — `301`, `302`, `303`, another origin,
+  no `Location` — is a `NetworkException` (its cause the
+  `TransportException` with the status) that names the write and the
+  `Location`: not counted against the operation, and the rest of the push is
+  held back. dart:io follows no redirect of a `PUT` or a `DELETE`, and a
+  `3xx` was an error of the operation: five syncs, and every write queued
+  behind an API that moved was parked as stuck.
+- **`requestTimeout` bounds a silence, not an attempt** (F-12). An attempt
+  fails when it sent and received nothing for that long — while getting a
+  connection, between the parts of the request body the connection takes
+  (64 KiB at a time), until the answer's head, between the parts of its
+  body. A page or a write that keeps moving on a slow link is not cut: with
+  the defaults (30 s, 500 rows a page) a link under ~32 kB/s could never pull
+  a page over ~960 kB. What the body hands to the connection counts as sent:
+  a client that reads the whole body before it sends any (a browser's) counts
+  the upload as one silence, and the operating system's send buffer drains
+  unseen. And a timeout once the connection was there does not stop the rest
+  of the push any more — the operation stays queued, not counted, and goes
+  again under its key; a timeout while getting the connection still does, like
+  a refused one. A big write used to hold every operation behind it. The
+  request is still an `http.Request` (an `AbortableRequest` before): a client
+  of the app's own that reads `request.body` reads it as before.
 
 - **A `Retry-After` longer than `backoffMax` is not cut short** (QA RT-2).
   The transport cut the server's wait to `backoffMax` and sent the request
@@ -116,6 +181,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   use the `POST` path.
 - README: the fake e2e server is not importable (`test/` is not published);
   `batchPath`, `requestTimeout` and `close()` are listed.
+- `docs/backend-transport.md`, the contract of the edge fixes (2026-10-02):
+  a write's `2xx` body (JSON, or nothing); redirects; `If-None-Match: *` on a
+  creation — in the `PUT` headers, the validation pseudo-code (the
+  idempotency key first, then a live record, then the base), CORS; "The
+  Precision of a Version" — every write moves `updated_at` strictly forward,
+  whole seconds are too coarse, microseconds at most (the Go row of the
+  comparison table fixed); a conflict's resolution is a write based on the
+  version the `409` reported, under `{opId}:resolve:{fingerprint}`, and only
+  `clientWins` forces (`offline_first_sync_drift` 0.3.0); `requestTimeout` as a
+  silence, and which timeouts stop the rest of a push.
 
 ## [0.2.2] - 2026-09-19
 

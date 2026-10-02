@@ -797,7 +797,7 @@ A **conflict that cannot be resolved** uses the budget too: the server's
 `mergeFunction` throws. It is reported as an `OperationFailedEvent`, the other
 conflicts of the batch are settled as usual (each one is acknowledged as soon
 as it is resolved), and after `maxOutboxTryCount` attempts the operation is
-stuck instead of failing every sync of its kind. A resolution whose forced push
+stuck instead of failing every sync of its kind. A resolution whose push
 does not go through (`clientWins`, a merge) uses none of the budget: it is
 reported as a `ConflictUnresolvedEvent` that says so and recorded as the
 operation's `last_error`, and the conflict is resolved again at the next

@@ -383,7 +383,7 @@ const AcceptServer()
 
 ### AcceptClient
 
-Accept the client version. The operation is retried via `forcePush`. If `forcePush` returns a conflict again, there will be up to `maxConflictRetries` retries (default 3) with a `conflictRetryDelay` (default 500ms).
+Accept the client version. The operation is written again, based on the version of the record the conflict carried, under an idempotency key of its own; if the server holds a newer record by then, the conflict is decided again against it (a resolver is asked again), up to `maxConflictRetries` rounds (default 3). Under `clientWins` it is forced instead (`forcePush`), and a forced push that meets a conflict again is sent again, up to `maxConflictRetries` times, `conflictRetryDelay` (default 500ms) apart.
 
 ```dart
 const AcceptClient()
@@ -391,7 +391,7 @@ const AcceptClient()
 
 ### AcceptMerged
 
-Use the merged data. It is force-pushed under the operation's own `opId`. On success, the row the server returns (the merged data when it returns none) is written to the local DB, unless a later operation of the row is queued. A `DataMergedEvent` names the fields taken from each side. For a delete there is nothing to merge: `AcceptMerged` is applied as `AcceptServer`.
+Use the merged data. It is written based on the version of the record it was merged with, under an idempotency key of its own (`{opId}:resolve:{fingerprint}`); a newer record on the server is merged with again, up to `maxConflictRetries` rounds. On success, the row the server returns (the merged data when it returns none) is written to the local DB, unless a later operation of the row is queued. A `DataMergedEvent` names the fields taken from each side, once a round. For a delete there is nothing to merge: `AcceptMerged` is applied as `AcceptServer`.
 
 ```dart
 AcceptMerged(
@@ -521,8 +521,8 @@ Retry settings for conflict resolution (for `AcceptClient` and `AcceptMerged`) a
 
 ```dart
 const SyncConfig(
-  maxConflictRetries: 3,                      // forcePush attempts
-  conflictRetryDelay: Duration(milliseconds: 500), // Delay between them
+  maxConflictRetries: 3,                      // rounds; forcePush attempts
+  conflictRetryDelay: Duration(milliseconds: 500), // between forced pushes
 )
 ```
 
@@ -538,8 +538,8 @@ const SyncConfig(
 ```
 
 It applies to every conflict that ends unresolved, a `DeferResolution` and a
-forced push that did not go through included: with it on, nothing waits in the
-outbox for a decision.
+resolution whose write did not go through included: with it on, nothing waits
+in the outbox for a decision.
 
 ---
 

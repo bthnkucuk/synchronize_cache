@@ -224,7 +224,7 @@ void main() {
     expect(await e.getUnresolvedConflicts(), isEmpty);
     final entry = (await e.getOutboxEntries()).single;
     expect(entry.hasUnresolvedConflict, isFalse);
-    expect(entry.lastError, contains('forced push'));
+    expect(entry.lastError, contains('push of the resolution'));
     expect(entry.tryCount, 0, reason: 'not the operation\'s fault');
   });
 }

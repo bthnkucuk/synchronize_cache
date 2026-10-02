@@ -449,23 +449,27 @@ void main() {
     });
 
     test('lastWriteWins (progress): an edit dated after it wins, whole, and '
-        'is forced onto the server', () async {
+        'is written onto the server based on the version it met', () async {
       final run = await lastWriteWins(
         offByAgainstServer: const Duration(hours: 2),
       );
 
       final op = run.operations.single;
       expect(op.resolution, 'client');
-      expect(op.forced, isTrue);
+      expect(op.forced, isFalse);
+      expect(op.resolveKey, contains(':resolve:'));
       expect(
         storyOf(op, run).sentences.join(' '),
-        contains("This device's is later, so its version wins, whole"),
+        contains(
+          "This device's is later, so its version wins, whole: written onto "
+          'the server, based on the version it was decided against',
+        ),
       );
       expect(backend.records['progress/${cases.bookId}']!['page'], 60);
     });
 
     test('merge (counters): the merge function keeps every device\'s count, '
-        'and the result is forced onto the server', () async {
+        'and the result is written onto the server', () async {
       await cases.ensureCounter();
       await firstSync();
       await elsewhere('counters', cases.tallyId, {
@@ -479,6 +483,7 @@ void main() {
       final op = run.operations.single;
       expect(op.strategy, ConflictStrategy.merge);
       expect(op.resolution, 'merged');
+      expect(op.resolveKey, contains(':resolve:'));
       expect(backend.records['counters/${cases.tallyId}']!['counts'], {
         'A': 1,
         'LAB': 2,
@@ -495,7 +500,8 @@ void main() {
     });
 
     test('manual (todos): the dialog\'s answer — this device\'s version, '
-        'forced — and every field it took', () async {
+        'written on the version the dialog showed — and every field it '
+        'took', () async {
       final todo = await todos.create(title: 'Buy milk');
       await firstSync();
       await backend.client.post(
@@ -525,8 +531,8 @@ void main() {
       expect(
         story.sentences.last,
         startsWith(
-          "You kept this device's version: it was forced onto the "
-          'server (X-Force-Update',
+          "You kept this device's version: it was written onto the server, "
+          'based on the version it was decided against (key ',
         ),
       );
       final byName = {for (final field in story.fields) field.name: field};
@@ -605,8 +611,9 @@ void main() {
         byName['body']!.why,
         "changed by the Lab's other device, not here — the server's value",
       );
-      // QA 2026-09-28 F16: forced onto the server, so sent.
-      expect(op.forced, isTrue);
+      // QA 2026-09-28 F16: written onto the server, so sent.
+      expect(op.forced, isFalse);
+      expect(op.resolveKey, contains(':resolve:'));
       expect(run.counts.sent, 1);
       expect(runCounts(run), startsWith('1 sent'));
       // QA round 3's N16: and so say the panel's "Last:", the toast and the

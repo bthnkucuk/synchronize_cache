@@ -405,33 +405,40 @@ After determining the strategy, `_applyResolution()` performs the specific actio
 | Resolution | Action |
 |-----------|----------|
 | `AcceptServer` | Write the server's row into the local row via `insertOnConflictUpdate` — unless newer operations of the row are queued: the row keeps this device's version and they carry the server's row |
-| `AcceptClient` | Resend the operation via `TransportAdapter.forcePush()` with retry; the row the server returns is written the same way |
-| `AcceptMerged` | Force-push the merged data under the operation's `opId`, then write the row the server returns (the merged data without one) the same way |
+| `AcceptClient` | Write the operation again, based on the version of the record the conflict carried (`TransportAdapter.push`, a key of its own); `clientWins` forces it (`TransportAdapter.forcePush()`). The row the server returns is written the same way |
+| `AcceptMerged` | Write the merged data, based on that version, then write the row the server returns (the merged data without one) the same way |
 | `DeferResolution` | Defer resolution; operation remains in outbox |
 | `DiscardOperation` | Remove operation from outbox and write the server's version into the local row (data loss by user decision) |
 
-### forcePush with Retry
+### A Resolution's Write, in Rounds
 
-Both `AcceptClient` and `AcceptMerged` use `forcePush` with a limited number of attempts:
+`AcceptClient` and `AcceptMerged` write their result based on the version the
+`409` reported — the `updated_at` of the record it carried — under an
+idempotency key of their own (`{opId}:resolve:{fingerprint}`). A server that
+holds a newer record by then answers `409` with it, and `resolve()` runs
+another round against that record: the strategy decides again, a resolver is
+asked again. `maxConflictRetries` rounds at most (default 3), then the
+conflict is left unresolved for the next sync:
 
 ```dart
-Future<bool> _forcePushOp(Op op) async {
-  var retries = 0;
-  while (retries < _config.maxConflictRetries) { // default 3
-    final result = await _transport.forcePush(op);
-    if (result is PushSuccess) return true;
-    if (result is PushConflict) {
-      retries++;
-      if (retries < _config.maxConflictRetries) {
-        await Future.delayed(_config.conflictRetryDelay); // 500ms
-      }
-      continue;
-    }
-    return false; // PushError or PushNotFound
+for (var round = 1; ; round++) {
+  final conflict = _conflictOf(op, reported);    // ConflictDetectedEvent
+  final resolution = await _determineResolution(conflict, …);
+  switch (await _applyResolution(op, conflict, resolution, …)) {
+    case _Settled(:final result):
+      return result;
+    case _Superseded(:final newer) when round < rounds:
+      reported = newer;                            // decide again against it
+    case _Superseded():
+      return unresolved;                           // ConflictUnresolvedEvent
   }
-  return false;
 }
 ```
+
+Forced (`forcePush`, retried on a conflict up to `maxConflictRetries` times,
+`conflictRetryDelay` apart): `clientWins`, a record without a readable
+`updated_at`, and a write the server answers with the very version it was
+based on (it cannot match its own versions).
 
 ### autoPreserve: Smart Lossless Merge
 
@@ -665,10 +672,13 @@ It waits for the per-kind runs under way, then:
   │  │ │                   │
   │  ▼ ▼                   ▼
   │ AcceptServer       AcceptClient
-  │ (apply local)      (forcePush)
+  │ (apply local)      (push on the 409's
+  │                     version; clientWins:
+  │                     forcePush)
   │                        │
   │                    AcceptMerged
-  │                    (forcePush merged)
+  │                    (push merged on the
+  │                     409's version)
   │                        │
   └────────────────────────┘
              │
@@ -771,10 +781,10 @@ Accept  Accept        Accept         Defer/
 Server  Client        Merged         Discard
   │      │              │              │
   ▼      ▼              ▼              ▼
-apply  forcePush    forcePush       Defer: keep;
-server  (retry)     merged          Discard: remove
-data     │         (retry)          from outbox, apply
-(local   │            │             server data
+apply  push on the  push merged     Defer: keep;
+server  version     on the version  Discard: remove
+data   (newer: re-  (newer: re-     from outbox, apply
+(local  solve)      solve)          server data
  DB)     │            ▼
   │      │         update
   │      │         local DB

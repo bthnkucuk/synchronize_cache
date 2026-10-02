@@ -1448,7 +1448,8 @@ Future<ScenarioOutcome> everyRunIsReportedOnce(ScenarioContext ctx) async {
         '(${transport.pushedOps} ops), successes $batchSuccesses = pushed '
         '${stats.pushed}; conflicts: $batchConflicts in the batch events, '
         '$detected detected, $resolved resolved = counted ${stats.conflicts} / '
-        '${stats.conflictsResolved}, ${transport.forcePushes} forced push(es). '
+        '${stats.conflictsResolved}, ${transport.resolutions} resolution '
+        'write(s), ${transport.forcePushes} forced push(es). '
         'The next sync(): runs ${second.ids}, paired: ${second.paired}.';
 
     if (resyncStarts == 1 &&
@@ -1495,10 +1496,16 @@ final class _CountingTransport implements TransportAdapter {
   int pushedOps = 0;
   int forcePushes = 0;
 
+  /// The writes of conflicts' resolutions: a push of its own, based on the
+  /// version the conflict reported, under a key of its own
+  /// (`{opId}:resolve:…`) — not one of the engine's batches.
+  int resolutions = 0;
+
   void reset() {
     pushes = 0;
     pushedOps = 0;
     forcePushes = 0;
+    resolutions = 0;
   }
 
   @override
@@ -1520,6 +1527,10 @@ final class _CountingTransport implements TransportAdapter {
 
   @override
   Future<BatchPushResult> push(List<Op> ops) async {
+    if (ops.isNotEmpty && ops.every((op) => op.opId.contains(':resolve:'))) {
+      resolutions++;
+      return _inner.push(ops);
+    }
     pushes++;
     pushedOps += ops.length;
     await onPush?.call(ops);

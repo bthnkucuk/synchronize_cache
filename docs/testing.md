@@ -110,7 +110,13 @@ class MockTransport implements TransportAdapter {
 
 ### Mock with Conflicts
 
-For testing conflict scenarios — push always returns `PushConflict`:
+For testing conflict scenarios — push always returns `PushConflict`. A
+conflict's resolution is written through `push` too, based on the version the
+conflict reported: this transport answers it with the same record — the very
+version it was based on — so the engine forces it (`forcePush`), as it does for
+a server that cannot match its own versions. To test the conditional write
+itself, answer a push whose `opId` contains `:resolve:` with a `PushSuccess`,
+or a `PushConflict` with a newer record for another round:
 
 ```dart
 class ConflictingTransport implements TransportAdapter {
@@ -896,7 +902,8 @@ test('lastWriteWins accepts client when local is newer', () async {
 
   await engine.sync();
 
-  // Client is newer -- forcePush called
+  // Client is newer: its version is written; this transport answers that
+  // write with the same record, so it is forced
   expect(transport.forcePushCalled, isTrue);
 
   engine.dispose();
@@ -908,7 +915,7 @@ test('lastWriteWins accepts client when local is newer', () async {
 Automatic data merging without loss:
 
 ```dart
-test('autoPreserve merges and force-pushes', () async {
+test('autoPreserve merges and writes the merge', () async {
   final serverData = {
     'id': 'item-1',
     'name': 'Server Name',
@@ -954,7 +961,7 @@ test('autoPreserve merges and force-pushes', () async {
 
   await sub.cancel();
 
-  // forcePush was called with merged data
+  // The merge was written, met the same record, and was forced
   expect(transport.forcePushCalled, isTrue);
   expect(events.whereType<ConflictDetectedEvent>().length, 1);
   expect(events.whereType<DataMergedEvent>().length, 1);

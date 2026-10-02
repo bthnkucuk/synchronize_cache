@@ -93,6 +93,8 @@ Creates or updates an entity (upsert). The client generates the `id` (UUID) itse
 | `Content-Type` | `application/json` |
 | `X-Idempotency-Key` | Names this request: the operation's `opId`, or `{opId}:force:{fingerprint}` for a force push (see [Idempotency](#idempotency)) |
 | `X-Force-Update` | `true` — skip conflict checks (after client-side merge) |
+| `If-None-Match` | `*` — on a creation: an upsert without `_baseUpdatedAt`. Store it only when you hold no live record under this `id`; otherwise answer `409` with the record you hold (see [the validation](#server-side-validation-algorithm)) |
+| `If-Match` | The base version, with `RestTransport(sendIfMatch: true)` (see [Status Codes](#status-codes)) |
 
 **Request Body:**
 
@@ -104,7 +106,7 @@ Creates or updates an entity (upsert). The client generates the `id` (UUID) itse
 }
 ```
 
-- `_baseUpdatedAt` — timestamp of the version the client based its changes on. The server compares it with the current `updated_at` of the record to detect conflicts. Absent for new records.
+- `_baseUpdatedAt` — timestamp of the version the client based its changes on. The server compares it with the current `updated_at` of the record to detect conflicts. Absent for new records, which carry `If-None-Match: *` instead: an id made from a date or a natural key can be created on two devices, and the second creation must not write over the first.
 
 > **Version precision.** The comparison is an equality check, so `updated_at` must survive a round trip through every client unchanged. Compare the two values as points in time, not as strings (see [Comparing Versions](#comparing-versions)). Dart VM clients keep microseconds (the outbox stores them since 0.2.0), but browsers — JavaScript `Date`, and therefore Dart on the web — only keep **milliseconds**. If web clients talk to your API, generate `updated_at` with millisecond precision (or compare at millisecond precision); otherwise no web client can ever echo a version back and each of its edits is a conflict. Always return the saved record from a successful write: the client re-bases its queued edits of that record onto the returned `updated_at`.
 
@@ -119,7 +121,7 @@ Creates or updates an entity (upsert). The client generates the `id` (UUID) itse
 }
 ```
 
-The body must be the record itself. A body that is not a record — `{"ok": true}`, a `{"data": {…}}` envelope, an empty body — is taken as a success without a version: the client acknowledges the operation, leaves the local row as it is and gets the record with the next pull. A body that looks like a record (it has an `id` or an `updated_at`) but that the app's `fromJson` cannot read, or the local database refuses, acknowledges the operation too: the row keeps what the device wrote, the edits queued behind it are based on the version the body names, and the client reports the answer (a `SyncErrorEvent`, counted in `SyncStats.errors`).
+The body must be the record itself, as JSON (`Content-Type: application/json`). A JSON body that is not a record — `{"ok": true}`, a `{"data": {…}}` envelope — and an empty body are taken as a success without a version: the client acknowledges the operation, leaves the local row as it is and gets the record with the next pull. A non-empty body that is not JSON, or one labelled `text/html`, is not taken for the API's answer: it is what a captive portal's sign-in page, a proxy's error page or a static host that serves its `index.html` at every path answers. The operation stays queued without using up an attempt, the rest of the push is held back, and the next sync sends it again (up to 0.2.2 it was acknowledged, and the server never had it). Label JSON as JSON: a record sent as `text/html` is not taken either. A body that looks like a record (it has an `id` or an `updated_at`) but that the app's `fromJson` cannot read, or the local database refuses, acknowledges the operation too: the row keeps what the device wrote, the edits queued behind it are based on the version the body names, and the client reports the answer (a `SyncErrorEvent`, counted in `SyncStats.errors`).
 
 Optional `ETag` header with record version:
 
@@ -136,7 +138,7 @@ Content-Type: application/json
 | 200 | Updated |
 | 201 | Created (upsert of a new record) |
 | 404 | The record does not exist and was not created: an error that uses up one of the operation's attempts |
-| 409 | Version conflict (see "Conflicts" section) |
+| 409 | Version conflict, or a creation (`If-None-Match: *`) over a live record (see [Server-Side Conflicts](#server-side-conflicts)) |
 | 429 | Rate limit |
 | 5xx | Server error |
 
@@ -195,7 +197,7 @@ X-Force-Update: true
 }
 ```
 
-When the server sees `X-Force-Update: true`, it **skips** the `_baseUpdatedAt` check and saves the data unconditionally. The client sends a force push after merging conflicting data on its side.
+When the server sees `X-Force-Update: true`, it **skips** the `_baseUpdatedAt` check and saves the data unconditionally. The client sends one to resolve a conflict under `ConflictStrategy.clientWins` — this device's version wins whatever the server holds — and in two cases where a conditional write cannot work: the record the `409` carried has no readable `updated_at`, or the server answered the resolution's conditional write with that very version (it cannot match its own versions as the client sends them back; see [Comparing Versions](#comparing-versions)). Every other resolution is an ordinary write based on the version the `409` reported (see [What Happens After a 409](#what-happens-after-a-409-on-the-client)).
 
 A force push is a request of its own, with its own `X-Idempotency-Key` — not the key of the request that was answered with the `409` (see [Idempotency](#idempotency)). It goes to this endpoint in batch mode as well.
 
@@ -238,7 +240,7 @@ X-Idempotency-Key: op-456
 | 404 | Not found (the client takes it as done) |
 | 409 | Version conflict |
 
-Any `2xx` answers a delete, `202` included (up to 0.2.2 only `200` and `204` did).
+Any `2xx` answers a delete, `202` included (up to 0.2.2 only `200` and `204` did) — with no body or with JSON: a non-empty body that is not JSON, or one labelled `text/html`, is not the API's answer, as for a push.
 
 ---
 
@@ -321,6 +323,9 @@ How the client handles each answer to a push. *Counted* means the failure uses u
 | Answer | Upsert (`PUT` / `POST`) | `DELETE` | Retried at once by the transport | Rest of the push | Counted |
 |--------|-------------------------|----------|:---:|---|:---:|
 | `2xx` | Success; a body that is the record is written to the local row | Success | — | Continues | — |
+| `2xx` with a non-empty body that is not JSON, or labelled `text/html` | Error: not the API's answer (a captive portal's, a proxy's, a static host's page) | The same | No | **Stops** | No |
+| `307`, `308` to the same origin | Sent there: the same method, body and headers, the key included (5 redirects at most) | The same | — | As the answer there | As the answer there |
+| Any other `3xx`: `301`, `302`, `303`, a `307` / `308` to another origin or without `Location` | Error: the API is not where the write went | The same | No | **Stops** | No |
 | `404` | Error | Success: already gone | No | Continues | Upsert: yes |
 | `409`, `412`, `428` with the record | Conflict, resolved by the `ConflictStrategy` | Conflict | No | Continues | No |
 | `409`, `412`, `428` without the record, `400`, `410`, `413`, `422` and other `4xx` | Error | Error | No | Continues | Yes |
@@ -328,9 +333,20 @@ How the client handles each answer to a push. *Counted* means the failure uses u
 | `403` | Error | Error | No | Continues | No |
 | `408`, `425` | Error | Error | No | Continues | No |
 | `429`, `5xx` | Error, once the retries are used up | Error, once the retries are used up | Yes, honouring `Retry-After` | Continues | No |
-| No answer (network error, `requestTimeout`) | Error, once the retries are used up | Error, once the retries are used up | Yes | **Stops** | No |
+| No connection: refused, a host that does not resolve, `requestTimeout` while connecting, a connection lost mid-answer | Error, once the retries are used up | Error, once the retries are used up | Yes | **Stops** | No |
+| `requestTimeout` once the connection was there: nothing sent or received for that long (a write too big for the link, a slow answer) | Error, once the retries are used up | The same | Yes | Continues | No |
 
 - A `403` is not counted. To reject one record for good, answer `404` or `422`.
+- **Redirects:** a write answered `307` or `308` with a `Location` on the same
+  origin (scheme, host and port) is sent there as it was — the method, the
+  body, `X-Idempotency-Key`, `If-Match` and the credentials. Any other `3xx`
+  is not followed: another origin would get the credentials, and after a
+  `301`, `302` or `303` a client may send the write again as a `GET`. It
+  is not counted against the operation — the API moved, the operation did
+  nothing wrong — and it stops the rest of the push; move `base` to where
+  the API is. Up to 0.2.2 any `3xx` was an error of the operation, and an
+  API that moved parked every queued write as stuck after five syncs. A
+  `GET` (a pull, a fetch) is redirected by the HTTP client, as before.
 - `412 Precondition Failed` and `428 Precondition Required` are read like a
   `409`: a server that checks versions with HTTP preconditions answers them
   for a stale write, or for one without `If-Match`. With
@@ -368,6 +384,7 @@ RestTransport({
   required AuthTokenProvider token,
   AuthTokenProvider? refreshToken,
   bool sendIfMatch = false,
+  bool sendIfNoneMatch = true,
   http.Client? client,
   Duration backoffMin = const Duration(seconds: 1),
   Duration backoffMax = const Duration(minutes: 2),
@@ -386,6 +403,7 @@ RestTransport({
 | `token` | `Future<String> Function()` | — | Function returning the `Authorization` header value |
 | `refreshToken` | `Future<String> Function()?` | `null` | Renews the credentials after a `401`: the request is sent once more with what it returns. Without it `token` is asked again |
 | `sendIfMatch` | `bool` | `false` | Send a write's base version as `If-Match` (for servers that answer `412`) |
+| `sendIfNoneMatch` | `bool` | `true` | Send a creation (an upsert without a base version) with `If-None-Match: *`, so that a server answers `409` rather than write it over a record another device created under the same id. Off for a server that cannot take the header (a browser app's server whose CORS does not allow it) |
 | `client` | `http.Client?` | `http.Client()` | HTTP client. Useful for tests or adding interceptors |
 | `backoffMin` | `Duration` | 1 second | Minimum delay between retries |
 | `backoffMax` | `Duration` | 2 minutes | Maximum delay between retries |
@@ -394,7 +412,7 @@ RestTransport({
 | `enableBatch` | `bool` | `false` | Enable batch API (multiple operations in one request) |
 | `batchSize` | `int` | 100 | Maximum number of operations per batch request (at least 1) |
 | `batchPath` | `String` | `'batch'` | Batch endpoint path (relative to `base`) |
-| `requestTimeout` | `Duration?` | 30 seconds | Bound on one attempt: connecting, sending and reading the whole body. A timed-out attempt is aborted, which closes its connection, and retried like a network error. `null` disables it |
+| `requestTimeout` | `Duration?` | 30 seconds | How long one attempt may go without sending or receiving anything: getting a connection, between the parts of the request body the connection takes, until the answer's head, between the parts of its body. A slow link that keeps delivering is not cut (up to 0.2.2 it bounded the whole attempt: at 30 s and 32 kB/s no page over a megabyte arrived). A timed-out attempt is aborted, which closes its connection, and retried like a network error; once the connection was there, a timeout does not stop the rest of the push. `null` disables it |
 
 `close()` closes the HTTP client the transport created; a `client` you pass in stays yours to close. `SyncEngine.dispose()` does not call it. `createRestSyncEngine(...)` takes the same parameters, but does not hand out the transport it creates: pass your own `client` when you need to close it.
 
@@ -490,12 +508,23 @@ A conflict occurs when a client attempts to update a record that has already bee
 ### Server-Side Validation Algorithm
 
 ```
+if (X-Idempotency-Key was applied before)
+  return the answer it got then           -- a creation sent again is no conflict with itself
+
+if (X-Force-Update != true)
+  AND (If-None-Match == *)
+  AND (existing record is live: not deleted)
+then
+  return 409 Conflict with the record      -- created on another device under the same id
+
 if (X-Force-Update != true)
   AND (_baseUpdatedAt exists)
   AND (instant(existing.updated_at) != instant(_baseUpdatedAt))
 then
-  return 409 Conflict
+  return 409 Conflict with the record
 ```
+
+`If-None-Match: *` comes with a creation — an upsert without `_baseUpdatedAt` — and never with a force push, a delete or a `POST` to a collection. The client resolves the `409` like any other conflict, by the table's `ConflictStrategy`: `manual` asks the resolver, `serverWins` takes your record, `autoPreserve` merges the creation's fields into it and sends the merge. A tombstone is not a live record: a creation over it is stored. A `412 Precondition Failed` with the record — what HTTP prescribes for a failed `If-None-Match` — is read the same way. A server that ignores the header keeps what it did before: the last creation of an id wins, silently. In batch mode an operation carries no headers, so a creation in `POST /batch` is not checked; use ids that are unique per creation (UUIDs) there, or single requests. A browser app's server must allow the header in CORS (see [Automatic Retries](#server-recommendations)); one that cannot is served with `RestTransport(sendIfNoneMatch: false)`, as before.
 
 ### Comparing Versions
 
@@ -504,11 +533,26 @@ then
 | Server | Comparison |
 |--------|------------|
 | Node.js | `new Date(base).getTime() === row.updated_at.getTime()` |
-| Go | `t, err := time.Parse(time.RFC3339Nano, base)`, then `t.Equal(row.UpdatedAt)` |
+| Go | `t, err := time.Parse(time.RFC3339Nano, base)`, then `t.Equal(row.UpdatedAt)` — with `UpdatedAt` written at microseconds (`time.Now().UTC().Truncate(time.Microsecond)`): a nanosecond `UpdatedAt` never equals what a client sends back |
 | PostgreSQL | `… WHERE id = $1 AND updated_at = $2::timestamptz` — the database parses the value |
 | Zone-less SQL types | Store UTC; convert `_baseUpdatedAt` to UTC before comparing |
 
 Compare at the precision you store: a column that keeps milliseconds is compared with the value cut to milliseconds.
+
+#### The Precision of a Version
+
+A version is compared for equality, and pages are cut by it, so it has to tell every write of a record from the one before:
+
+- **Every write moves `updated_at` strictly forward**, at the precision you store and compare it. Two writes of a record within one tick carry one version: an edit based on the first is taken over the second, and a device whose cursor is on that version never pulls the second.
+- **Whole seconds are too coarse.** MySQL's `DATETIME` and `TIMESTAMP` keep whole seconds unless declared `DATETIME(6)` / `TIMESTAMP(6)`: two writes of a record in one second are one version.
+- **Microseconds at most.** A client keeps microseconds — a browser milliseconds, see [the precision note](#push-creatingupdating-a-single-entity) — and sends the version back as it read it. Go's `time.Now()` and Java's `Instant.now()` keep nanoseconds: cut them before you store, or no edit ever matches its base and every pull reads the newest row again. `RestTransport` refuses a page whose versions are finer than a microsecond (a seventh fractional digit that is not `0`): the pull of that kind fails with a `TransportException` that says so, instead of every edit becoming a conflict.
+
+| Server | A version that moves forward |
+|--------|------------------------------|
+| PostgreSQL | `updated_at = GREATEST(clock_timestamp(), updated_at + interval '1 microsecond')` — `timestamptz` keeps microseconds; a new record `clock_timestamp()` |
+| MySQL | A `DATETIME(6)` column; `updated_at = GREATEST(NOW(6), updated_at + INTERVAL 1 MICROSECOND)` |
+| Go | `v := time.Now().UTC().Truncate(time.Microsecond)`; `if !v.After(prev) { v = prev.Add(time.Microsecond) }` |
+| Node.js | `let v = new Date(); if (v <= prev) v = new Date(prev.getTime() + 1);` — milliseconds |
 
 ### 409 Conflict Response Format
 
@@ -550,10 +594,12 @@ Depending on the configured `ConflictStrategy`:
 |----------|----------|
 | `serverWins` | Accepts the server version, discards local changes |
 | `clientWins` | Retries push with `X-Force-Update: true` |
-| `lastWriteWins` | Compares timestamps, the later one wins |
-| `merge` | Calls `mergeFunction`, sends the result with force |
-| `autoPreserve` | Smart merge without data loss, then force push |
-| `manual` | Calls `conflictResolver` callback |
+| `lastWriteWins` | Compares timestamps, the later one wins: the local version is written based on the server's version |
+| `merge` | Calls `mergeFunction`, writes the result based on the server's version |
+| `autoPreserve` | Smart merge without data loss, written based on the server's version |
+| `manual` | Calls `conflictResolver` callback; what it answers is written based on the server's version |
+
+A write that resolves a conflict is an ordinary `PUT` (or `DELETE`): its `_baseUpdatedAt` is the `updated_at` of the record the `409` carried, and its `X-Idempotency-Key` is `{opId}:resolve:{fingerprint}` — a request of its own. Your server needs nothing new for it. If the record changed again in the meantime — another device wrote it, or resolved the same conflict — answer `409` with the newer record, as for any stale write: the client resolves again against it (`manual` asks again), up to `maxConflictRetries` rounds (3 by default), and then leaves the conflict for the next sync. Up to 0.2.x every resolution was a force push without a version, and wrote over such a record unseen. Only `clientWins` forces, and the two cases under [Force Push](#force-push-forced-update).
 
 ---
 
@@ -566,9 +612,10 @@ Every `PUT` and `DELETE`, and a `POST` to a collection, carries an `X-Idempotenc
 | Request | `X-Idempotency-Key` |
 |---------|---------------------|
 | Push of an operation | The operation's `opId` (a UUID) |
+| Resolution of that operation's conflict: a write based on the version the `409` reported | `{opId}:resolve:{fingerprint}`, the fingerprint taken from the base version and the body |
 | Force push of that operation after a conflict (`X-Force-Update` / `X-Force-Delete`) | `{opId}:force:{fingerprint}`, the fingerprint taken from the request body |
 
-A retry carries the key of the request it repeats — the transport's own retries after a network error or a `5xx`, and a later sync's attempt when no answer arrived. A force push is a different request: it has no `_baseUpdatedAt`, and after a merge a different body. It has a key of its own, and a merge with another result has another key. Treat keys as opaque strings.
+A retry carries the key of the request it repeats — the transport's own retries after a network error or a `5xx`, and a later sync's attempt when no answer arrived. A resolution is a different request from the push that met the conflict: another base, after a merge another body. It has a key of its own, and a resolution against another version, or with another result, has another key; a force push likewise. Treat keys as opaque strings.
 
 ```http
 PUT /tasks/abc-123
@@ -1397,7 +1444,7 @@ async function handleDeleteOp(op) {
 
 - `429 Too Many Requests` — respecting the `Retry-After` header
 - `500-599` — server errors
-- No answer: a network error, or an attempt that ran out of `requestTimeout` (it is aborted first)
+- No answer: a network error, or an attempt that sent and received nothing for `requestTimeout` (it is aborted first)
 
 ### Exponential Backoff
 
@@ -1423,7 +1470,7 @@ Retry-After: 30
 
 A wait up to `backoffMax` is waited for inside the call (at least `backoffMin`), and the request is sent again. A longer one is not waited out there — a sync would hang for as long as the server says: the request fails at once with a `TransportException` whose `retryAfter` is the wait, and the engine's own retry (`SyncConfig.pushOnEnqueue`) comes back no sooner than that (`OutboxEntry.nextAttemptAt` says when). The wait costs the operation no attempt. It used to be cut to `backoffMax`, and the retry went out before the server allowed it.
 
-In a browser the client can read `Retry-After`, `Date` and `ETag` only when your server lists them in `Access-Control-Expose-Headers`. The requests carry `Authorization`, `Content-Type`, `X-Idempotency-Key`, `X-Force-Update` and `X-Force-Delete`, plus `If-Match` with `sendIfMatch: true` and any header your own `client` adds (an `X-Device-Id`, say); `Access-Control-Allow-Headers` has to allow them.
+In a browser the client can read `Retry-After`, `Date` and `ETag` only when your server lists them in `Access-Control-Expose-Headers`. The requests carry `Authorization`, `Content-Type`, `X-Idempotency-Key`, `X-Force-Update`, `X-Force-Delete` and — on a creation — `If-None-Match`, plus `If-Match` with `sendIfMatch: true` and any header your own `client` adds (an `X-Device-Id`, say); `Access-Control-Allow-Headers` has to allow them. A preflight that does not allow `If-None-Match` fails every creation of a browser app: allow it, or turn it off with `sendIfNoneMatch: false`.
 
 ---
 

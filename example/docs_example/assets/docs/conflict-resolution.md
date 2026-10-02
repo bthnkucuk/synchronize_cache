@@ -29,11 +29,11 @@ What happens after 409:
 3. t0 < t2 → 409 + {current: {title: "Buy almond milk", updatedAt: t2}}
 4. Client receives 409, invokes the chosen ConflictStrategy
 5. Strategy produces a ConflictResolution (accept server, client, merge, defer, discard)
-6. If resolution requires a write → Client sends the write again with `X-Force-Update: true` (a delete: `DELETE` with `X-Force-Delete: true`), without the base version
-7. Server accepts the force-update (or rejects if business rules are violated)
+6. If resolution requires a write → Client sends it based on the version the 409 reported (`_baseUpdatedAt: t2`), under an idempotency key of its own. `clientWins` sends it with `X-Force-Update: true` (a delete: `DELETE` with `X-Force-Delete: true`), without the base version
+7. Server accepts it — or, when another device wrote the record meanwhile, answers 409 again with the newer record, and the strategy decides again against that one (see [Cascading Conflicts](#cascading-conflicts-and-retries))
 ```
 
-The server always has the final say — it can reject a force-update. But you don't write merge logic on the backend — just detect the conflict (`409`) and validate the result.
+The server always has the final say — it can reject the write. But you don't write merge logic on the backend — just detect the conflict (`409`) and validate the result.
 
 ### When There Is Nothing to Decide
 
@@ -66,6 +66,8 @@ be told from "only this device did"), and an edit of a row the server has
 deleted — whatever its fields say. Before, a `manual` app put the same-change
 conflict before the user with nothing different anywhere (QA N22), and
 `autoPreserve` merged it and forced the identical row onto the server.
+
+The same holds in a later round, when the resolution's write met a newer record (see [Cascading Conflicts](#cascading-conflicts-and-retries)): if that record holds what the edit would send — another device resolved the conflict the same way — it settles there.
 
 ## Choosing a Strategy
 
@@ -199,7 +201,7 @@ Risk: **User's changes are silently lost.** Consider showing a notification when
 
 ### clientWins — User is Always Right
 
-Local data overwrites the server via force-update. No merge, no questions asked.
+Local data overwrites the server via force-update. No merge, no questions asked. It is the one strategy whose resolution is forced (`X-Force-Update`, no base version): this device's version wins over whatever the server holds, so a record another device wrote meanwhile would lose to it all the same. Every other resolution that writes is based on the version it was decided against.
 
 ```dart
 config: SyncConfig(
@@ -221,7 +223,7 @@ Risk: **Other clients' changes are overwritten.** Only use for data that is inhe
 
 ### lastWriteWins — Timestamp Decides
 
-Compares timestamps. The newer version wins — either local is force-pushed or server data is accepted.
+Compares timestamps. The newer version wins — either local is pushed (based on the server's version: a record written meanwhile is compared again) or server data is accepted.
 
 ```dart
 config: SyncConfig(
@@ -593,8 +595,9 @@ engine.events.listen((event) {
 |-------|------|
 | `ConflictDetectedEvent` | Server returned 409, before resolution |
 | `ConflictResolvedEvent` | Strategy produced a resolution |
-| `ConflictUnresolvedEvent` | No decision was applied: the resolver deferred (`DeferResolution`), `manual` has no resolver, or the forced push of `AcceptClient` / `AcceptMerged` did not go through. A resolver that throws is an `OperationFailedEvent` instead |
-| `DataMergedEvent` | A merge is about to be force-pushed: `autoPreserve`'s, the `merge` strategy's, or a resolver's `AcceptMerged`. Not for a delete |
+| `ConflictDetectedEvent` (again) | The resolution's write met a newer record (another device wrote it meanwhile): the conflict is decided again against it — up to `maxConflictRetries` rounds |
+| `ConflictUnresolvedEvent` | No decision was applied: the resolver deferred (`DeferResolution`), `manual` has no resolver, the push of `AcceptClient` / `AcceptMerged` did not go through, or the record kept changing for `maxConflictRetries` rounds. A resolver that throws is an `OperationFailedEvent` instead |
+| `DataMergedEvent` | A merge is about to be pushed: `autoPreserve`'s, the `merge` strategy's, or a resolver's `AcceptMerged` — once a round. Not for a delete |
 
 ### Stats
 
@@ -623,8 +626,8 @@ if (stats.conflicts > 0) {
 | Conflicts on every sync | `baseUpdatedAt` is not a version the server had (the row's local edit time, say) | Pass the `updatedAt` the server last sent for the record |
 | Same field conflicts repeatedly | Multiple users editing the same field concurrently | Use `autoPreserve` with `changedFields` to merge non-overlapping edits |
 | Conflicts after app re-install | Cursors reset, full re-pull causes mismatches | Use `fullResync()` for a clean re-sync |
-| Conflicts on newly created records | Duplicate IDs across devices | Use UUID v4 for IDs |
-| Cascading conflicts (resolved → 409 again) | Another client pushed between resolution and force-push | Increase `maxConflictRetries` |
+| Conflicts on newly created records | One id created on two devices (`If-None-Match: *` met a live record) | Use UUID v4 for IDs, or let the strategy decide between the two creations |
+| Cascading conflicts (resolved → 409 again) | Another client pushed between the conflict and the resolution's write | Decided again against the newer record; raise `maxConflictRetries` for a record that changes that often |
 
 ## Edge Cases and Pitfalls
 
@@ -650,17 +653,26 @@ await db.enqueue(UpsertOp.create(
 ));
 ```
 
-Note: `baseUpdatedAt` is only needed for **updates**. For new records (creates), omit it — there's nothing to conflict with.
+Note: `baseUpdatedAt` is only needed for **updates**. For new records (creates), omit it: a creation is sent with `If-None-Match: *` instead, and a server that holds a live record under the same id — the same id created on another device: one made from a date or a natural key — answers `409` with it. That conflict is resolved like any other, by the table's strategy (`manual` asks). A server that ignores the header keeps the last creation (see [Backend and Transport](backend-transport.md#server-side-validation-algorithm)).
 
 ### Cascading Conflicts and Retries
 
-A force-push can trigger another 409 if a third client pushed in between:
+A resolution is decided against the record the `409` carried. While it is being decided — a merge, a dialog the user takes a minute over — another device may write the record, or resolve the same conflict. So the resolution's write is based on that record's version (`_baseUpdatedAt`; `If-Match` with `sendIfMatch`), under an idempotency key of its own (`{opId}:resolve:{fingerprint}`), and a server that holds a newer record by then answers `409` with it:
 
 ```
-Client A pushes → 409 → resolves → force-push → 409 again (Client C pushed)
+Client B pushes → 409 (record v2) → resolves against v2 → write based on v2
+  → 409 again (Client A resolved it meanwhile: v3) → resolves against v3 → write based on v3 → 200
 ```
 
-The forced push carries no base version, so a server that honours `X-Force-Update` does not answer it with a conflict. One that does gets the same forced push again, up to `maxConflictRetries` times in all (default: 3), `conflictRetryDelay` apart; any other failure ends it at once. Nothing is fetched, and the strategy is not asked again in that run:
+The strategy decides again against the newer record — `autoPreserve` merges the edit into it, `lastWriteWins` compares again, a `manual` resolver is asked again, now with the newer record in `conflict.serverData` — up to `maxConflictRetries` rounds (default: 3). A `ConflictDetectedEvent` opens each round. After the last one the conflict is left unresolved: a `ConflictUnresolvedEvent` says the record kept changing, and the next `sync()` resolves it again. Up to 0.2.x a resolution was a forced push without a version, and wrote over a record written in that window unseen — a dialog answered after another device's resolution replaced it.
+
+Forced, as before — `X-Force-Update` / `X-Force-Delete`, no base version, the key `{opId}:force:{fingerprint}`:
+
+- `clientWins`: this device's version wins over whatever the server holds.
+- A resolution of a record that carries no readable `updated_at`: nothing to base the write on.
+- A resolution the server turns down with the very version it was based on: the server cannot match its own versions as the client sends them back (precision, format — see [Comparing Versions](backend-transport.md#comparing-versions)), and would turn down every conditional write.
+
+A forced push that meets a conflict anyway (a server that does not honour the force header) is sent again, up to `maxConflictRetries` times in all, `conflictRetryDelay` apart; any other failure ends it at once:
 
 ```dart
 config: SyncConfig(
@@ -669,7 +681,7 @@ config: SyncConfig(
 ),
 ```
 
-When the push does not go through, a `ConflictUnresolvedEvent` says so. The operation stays queued: its `last_error` says why, and that is not counted against its retry budget. The next `sync()` meets the conflict again against what the server has then, and the strategy decides again.
+When the write does not go through, a `ConflictUnresolvedEvent` says so. The operation stays queued: its `last_error` says why, and that is not counted against its retry budget. The next `sync()` meets the conflict again against what the server has then, and the strategy decides again.
 
 With `skipConflictingOps: true`, an operation whose conflict is not settled in the run is given up instead. It leaves the outbox, and the local row becomes the server's version the conflict reported, unless newer operations of the row are queued. That covers a forced push that did not go through, and also a `DeferResolution` and a `manual` strategy without a resolver: with it on, nothing waits for a decision. Stuck operations are a different matter: see `getStuckOperations()`.
 

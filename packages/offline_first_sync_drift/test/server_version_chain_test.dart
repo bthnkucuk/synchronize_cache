@@ -502,7 +502,7 @@ void main() {
       expect(first.conflictsResolved, 0);
       final unresolved = events.whereType<ConflictUnresolvedEvent>().single;
       expect(unresolved.conflict.entityId, 'a');
-      expect(unresolved.reason, contains('forced push'));
+      expect(unresolved.reason, contains('push of the resolution'));
       expect(server.rows['a']!['name'], 'theirs', reason: 'nothing forced');
       expect((await db.takeOutbox()).map((op) => op.id), ['a']);
 

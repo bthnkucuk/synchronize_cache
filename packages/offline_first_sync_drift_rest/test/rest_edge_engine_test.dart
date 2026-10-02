@@ -70,64 +70,62 @@ String _outbox(List<OutboxEntry> entries) => entries.isEmpty
       ].join(', ');
 
 void main() {
-  test(
-    'FA4c a write answered 200 text/html — an SPA fallback, a proxy or '
-    'captive-portal page — is not taken as pushed: the op stays '
-    'queued',
-    () async {
-      const page =
-          '<!doctype html><html><head><title>Sign in to the Wi-Fi</title>'
-          '</head><body><form action="/login"></form></body></html>';
-      final requests = <String>[];
-      final transport = RestTransport(
-        base: Uri.parse('https://api.example.com'),
-        token: () async => 'Bearer test-token',
-        client: MockClient((request) async {
-          requests.add('${request.method} ${request.url.path}');
-          return request.method == 'GET'
-              ? http.Response(
-                  jsonEncode({'items': <Object?>[]}),
-                  200,
-                  headers: const {'content-type': 'application/json'},
-                )
-              : http.Response(
-                  page,
-                  200,
-                  headers: const {'content-type': 'text/html'},
-                );
-        }),
-        backoffMin: const Duration(milliseconds: 1),
-        backoffMax: const Duration(milliseconds: 2),
-        maxRetries: 1,
-      );
-      final db = _database();
-      final engine = _engineFor(db, transport);
-      await db.enqueue(_localEdit());
-      final queued = await db.getOutboxEntries();
+  test('FA4c a write answered 200 text/html — an SPA fallback, a proxy or '
+      'captive-portal page — is not taken as pushed: the op stays '
+      'queued', () async {
+    const page =
+        '<!doctype html><html><head><title>Sign in to the Wi-Fi</title>'
+        '</head><body><form action="/login"></form></body></html>';
+    final requests = <String>[];
+    final transport = RestTransport(
+      base: Uri.parse('https://api.example.com'),
+      token: () async => 'Bearer test-token',
+      client: MockClient((request) async {
+        requests.add('${request.method} ${request.url.path}');
+        return request.method == 'GET'
+            ? http.Response(
+                jsonEncode({'items': <Object?>[]}),
+                200,
+                headers: const {'content-type': 'application/json'},
+              )
+            : http.Response(
+                page,
+                200,
+                headers: const {'content-type': 'text/html'},
+              );
+      }),
+      backoffMin: const Duration(milliseconds: 1),
+      backoffMax: const Duration(milliseconds: 2),
+      maxRetries: 1,
+    );
+    final db = _database();
+    final engine = _engineFor(db, transport);
+    await db.enqueue(_localEdit());
+    final queued = await db.getOutboxEntries();
 
-      final stats = await engine.sync();
-      final outbox = await db.getOutboxEntries();
+    final stats = await engine.sync();
+    final outbox = await db.getOutboxEntries();
 
-      final evidence =
-          'every write answered 200 text/html (${page.length} bytes), every '
-          'list an empty page; outbox before the sync: ${_outbox(queued)}; '
-          'requests: $requests; $stats; outbox after the sync: '
-          '${_outbox(outbox)}';
-      _report('FA4c: $evidence');
-      expect(stats.pushed, 0, reason: evidence);
-      expect(outbox.map((e) => e.opId), ['op-1'], reason: evidence);
-    },
-    skip:
-        'Finding FA4c (.claude/reviews/2026-10-02/edge_cases.md): the HTML '
-        'page is taken as a success without a version: stats.pushed 1, the op '
-        'acknowledged and gone from the outbox',
-  );
+    final evidence =
+        'every write answered 200 text/html (${page.length} bytes), every '
+        'list an empty page; outbox before the sync: ${_outbox(queued)}; '
+        'requests: $requests; $stats; outbox after the sync: '
+        '${_outbox(outbox)}';
+    _report('FA4c: $evidence');
+    expect(stats.pushed, 0, reason: evidence);
+    expect(outbox.map((e) => e.opId), ['op-1'], reason: evidence);
+    // Not the op's fault: no attempt of its budget is used up.
+    expect(outbox.single.tryCount, 0, reason: evidence);
+  });
 
-  test(
-    'FA12 a write answered 308 Permanent Redirect at every sync is not '
-    'parked as stuck: the API moved, the op did nothing wrong',
-    () async {
-      final server = await _RedirectServer.start(HttpStatus.permanentRedirect);
+  for (final status in [
+    HttpStatus.permanentRedirect,
+    HttpStatus.movedPermanently,
+  ]) {
+    test('FA12 a write answered $status at every sync is not parked as stuck: '
+        'the API moved, the op did nothing wrong — a 308 on the same origin is '
+        'followed, a 301 waits', () async {
+      final server = await _RedirectServer.start(status);
       addTearDown(server.stop);
       final transport = RestTransport(
         base: server.url,
@@ -168,7 +166,7 @@ void main() {
       ];
       final evidence =
           'maxOutboxTryCount ${config.maxOutboxTryCount}; every PUT answered '
-          '308 with Location ${server.url.replace(path: '/moved/...')}; '
+          '$status with Location ${server.url.replace(path: '/moved/...')}; '
           '${rounds.join('; ')}; outbox at the end: ${_outbox(outbox)}; the '
           'server saw $writes';
       _report('FA12 engine: $evidence');
@@ -178,12 +176,24 @@ void main() {
         0,
         reason: 'a redirect costs the op no attempt: $evidence',
       );
-    },
-    skip:
-        'Finding FA12 (.claude/reviews/2026-10-02/edge_cases.md): every sync '
-        'charges the 308 to the op (tryCount 1..5); after the 5th it is stuck '
-        'and no longer sent',
-  );
+      if (status == HttpStatus.permanentRedirect) {
+        // Followed at the first sync, and done.
+        expect(outbox, isEmpty, reason: evidence);
+        expect(writes.take(2), [
+          'PUT /test_entity/e-1',
+          'PUT /moved/test_entity/e-1',
+        ], reason: evidence);
+      } else {
+        // Not followed: still queued, sent again at every sync.
+        expect(outbox.map((e) => e.opId), ['op-1'], reason: evidence);
+        expect(
+          writes,
+          hasLength(config.maxOutboxTryCount + 1),
+          reason: evidence,
+        );
+      }
+    });
+  }
 }
 
 /// An HTTP server whose API moved: a write is answered [status] with the new

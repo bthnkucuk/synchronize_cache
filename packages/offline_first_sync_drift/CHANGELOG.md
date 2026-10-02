@@ -222,6 +222,30 @@ No schema change: `schemaVersion` stays as it is.
 
 ### Changed
 
+- **A conflict's resolution is written based on the version it was decided
+  against, not forced** (C-3 of the core review of 2026-09-27, F-4 of the
+  edge-case round). `AcceptMerged`, and `AcceptClient` of every strategy but
+  `clientWins`, go out through `TransportAdapter.push` — `baseUpdatedAt` the
+  `updated_at` of the record the `409` carried, an idempotency key of their
+  own (`{opId}:resolve:{fingerprint}` as the op's `opId`) — instead of
+  `forcePush`. A server that holds a newer record by then — another device
+  wrote it, or resolved the same conflict — answers `409` with it, and the
+  conflict is resolved again against it: the strategy runs again, a
+  resolver is asked again (a `ConflictDetectedEvent`, and for a merge a
+  `DataMergedEvent`, each round), `SyncConfig.maxConflictRetries` rounds at
+  most; then a `ConflictUnresolvedEvent` says the record kept changing, and
+  the next sync resolves it again. The forced push wrote over such a record
+  unseen: a dialog answered after another device's resolution replaced it.
+  Forced as before: `clientWins` (this device's version wins over whatever
+  the server holds), a record without a readable `updated_at`, and a write
+  the server answers with the very version it was based on — a server that
+  cannot match its own versions (`docs/backend-transport.md`, "Comparing
+  Versions") would turn down every conditional write. The reason recorded
+  when a resolution does not go through reads "The push of the resolution
+  did not go through; …" ("The forced push …" before). **For a
+  `TransportAdapter`:** `push` also carries a resolution's write, an op
+  whose `opId` is in no outbox. **For a server:** nothing new — a stale
+  write is answered `409` with the record, like any other.
 - **A skipped pulled row is the error it is, and an error of the run.** A
   row the pull skips (`SyncConfig.skipInvalidPulledRows`, the default) was
   reported as a `ParseException`, also when the database refused it — the

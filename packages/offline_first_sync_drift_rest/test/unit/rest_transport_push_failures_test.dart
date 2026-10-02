@@ -258,4 +258,200 @@ void main() {
       expect(result.results[1].result, isA<PushSuccess>());
     });
   });
+
+  // F-15 of the edge-case round (2026-10-02): dart:io follows no redirect of
+  // a PUT or a DELETE, and a 3xx was an error of the op — five syncs, and
+  // every write queued behind an API that moved was parked as stuck.
+  group('a write answered with a redirect', () {
+    /// A transport whose every request is answered by [answer]; what it
+    /// sent, as `METHOD url`.
+    (RestTransport, List<http.Request>) redirected(
+      http.Response Function(http.Request request) answer, {
+      String base = 'https://api.example.com/v1',
+      bool enableBatch = false,
+    }) {
+      final sent = <http.Request>[];
+      final transport = RestTransport(
+        base: Uri.parse(base),
+        token: () async => 'Bearer token',
+        client: MockClient((request) async {
+          sent.add(request);
+          return answer(request);
+        }),
+        backoffMin: const Duration(milliseconds: 1),
+        backoffMax: const Duration(milliseconds: 2),
+        maxRetries: 1,
+        sendIfMatch: true,
+        enableBatch: enableBatch,
+      );
+      return (transport, sent);
+    }
+
+    http.Response moved(int status, String location) =>
+        http.Response('', status, headers: {'location': location});
+
+    http.Response record(http.Request request) => http.Response(
+      jsonEncode({'id': 'id-1', 'updated_at': '2026-01-02T00:00:00.000Z'}),
+      200,
+      headers: {'content-type': 'application/json'},
+    );
+
+    final base = DateTime.utc(2026, 1, 1);
+
+    /// The error of [result]: environmental, a 3xx in its cause.
+    void expectNotFollowed(PushResult result, int status) {
+      final error = (result as PushError).error;
+      expect(
+        error,
+        isA<NetworkException>().having(
+          (e) => e.cause,
+          'cause',
+          isA<TransportException>().having(
+            (e) => e.statusCode,
+            'status',
+            status,
+          ),
+        ),
+      );
+      expect(SyncErrorInfo.fromError(error).isEnvironmental, isTrue);
+    }
+
+    for (final status in [307, 308]) {
+      test('$status on the same origin is followed with the write\'s method, '
+          'body, key and If-Match', () async {
+        final (transport, sent) = redirected(
+          (request) => request.url.path.startsWith('/v2/')
+              ? record(request)
+              : moved(status, '/v2/todos/id-1'),
+        );
+
+        final result = await transport.push([
+          UpsertOp(
+            opId: 'op-1',
+            kind: 'todos',
+            id: 'id-1',
+            localTimestamp: DateTime.utc(2026),
+            payloadJson: const {'id': 'id-1', 'title': 'T'},
+            baseUpdatedAt: base,
+          ),
+        ]);
+
+        expect(result.results.single.result, isA<PushSuccess>());
+        expect(
+          [for (final r in sent) '${r.method} ${r.url}'],
+          [
+            'PUT https://api.example.com/v1/todos/id-1',
+            'PUT https://api.example.com/v2/todos/id-1',
+          ],
+        );
+        final (first, second) = (sent[0], sent[1]);
+        expect(second.body, first.body);
+        expect(second.body, contains('_baseUpdatedAt'));
+        for (final header in [
+          'x-idempotency-key',
+          'if-match',
+          'authorization',
+          'content-type',
+        ]) {
+          expect(second.headers[header], first.headers[header], reason: header);
+        }
+      });
+    }
+
+    test('a delete answered 308 on the same origin is followed', () async {
+      final (transport, sent) = redirected(
+        (request) => request.url.path.startsWith('/v2/')
+            ? http.Response('', 204)
+            : moved(308, 'https://api.example.com/v2/todos/id-1'),
+      );
+
+      final result = await transport.push([delete(1)]);
+
+      expect(result.results.single.result, isA<PushSuccess>());
+      expect(
+        [for (final r in sent) '${r.method} ${r.url.path}'],
+        ['DELETE /v1/todos/id-1', 'DELETE /v2/todos/id-1'],
+      );
+    });
+
+    for (final (label, location) in [
+      ('another host', 'https://elsewhere.example.com/todos/id-1'),
+      ('another port', 'https://api.example.com:8443/todos/id-1'),
+      ('http, from https', 'http://api.example.com/v2/todos/id-1'),
+    ]) {
+      test(
+        'a 308 to $label is not followed — the credentials stay where '
+        'they were sent: environmental, and the rest of the push held',
+        () async {
+          final (transport, sent) = redirected((_) => moved(308, location));
+
+          final result = await transport.push([upsert(1), upsert(2)]);
+
+          expect(sent, hasLength(1));
+          expectNotFollowed(result.results[0].result, 308);
+          expect(result.results[1].result, same(result.results[0].result));
+        },
+      );
+    }
+
+    for (final status in [301, 302, 303]) {
+      test('a $status is not followed — a write that follows it may change '
+          'its method — and costs the op no attempt', () async {
+        final (transport, sent) = redirected(
+          (_) => moved(status, '/v2/todos/id-1'),
+        );
+
+        final result = await transport.push([upsert(1)]);
+
+        expect(sent, hasLength(1));
+        expectNotFollowed(result.results.single.result, status);
+      });
+    }
+
+    test('a 307 without a Location is not followed', () async {
+      final (transport, sent) = redirected((_) => http.Response('', 307));
+
+      final result = await transport.push([upsert(1)]);
+
+      expect(sent, hasLength(1));
+      expectNotFollowed(result.results.single.result, 307);
+    });
+
+    test('redirects are followed five times at most', () async {
+      final (transport, sent) = redirected(
+        (request) => moved(307, '${request.url.path}/again'),
+      );
+
+      final result = await transport.push([upsert(1)]);
+
+      expect(sent, hasLength(6));
+      expectNotFollowed(result.results.single.result, 307);
+    });
+
+    test('a batch answered 307 on the same origin is followed', () async {
+      final (transport, sent) = redirected(
+        (request) => request.url.path == '/v2/batch'
+            ? http.Response(
+                jsonEncode({
+                  'results': [
+                    {'opId': 'op-1', 'statusCode': 200},
+                  ],
+                }),
+                200,
+                headers: {'content-type': 'application/json'},
+              )
+            : moved(307, '/v2/batch'),
+        enableBatch: true,
+      );
+
+      final result = await transport.push([upsert(1)]);
+
+      expect(result.results.single.result, isA<PushSuccess>());
+      expect(
+        [for (final r in sent) '${r.method} ${r.url.path}'],
+        ['POST /v1/batch', 'POST /v2/batch'],
+      );
+      expect(sent[1].body, sent[0].body);
+    });
+  });
 }

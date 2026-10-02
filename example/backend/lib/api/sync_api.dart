@@ -261,6 +261,10 @@ class SyncApi<T extends SyncRecord> {
     final headers = request.headers;
     final idempotencyKey = headers['x-idempotency-key'];
     final forceUpdate = headers['x-force-update']?.toLowerCase() == 'true';
+    // A creation (RestTransport sends one with `If-None-Match: *`): stored
+    // only when no live record has this id — another device may have created
+    // one under it — and answered `409` with that record otherwise.
+    final onlyIfNew = headers['if-none-match']?.trim() == '*';
 
     try {
       final json = _stamped(request, await _decode(request));
@@ -279,6 +283,7 @@ class SyncApi<T extends SyncRecord> {
         incoming,
         baseUpdatedAt: baseUpdatedAt,
         forceUpdate: forceUpdate,
+        onlyIfNew: onlyIfNew,
         idempotencyKey: idempotencyKey,
       );
 

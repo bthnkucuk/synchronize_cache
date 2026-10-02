@@ -612,6 +612,16 @@ class TestServer {
       return;
     }
 
+    // A creation (`If-None-Match: *`) meets the live record another device
+    // created under this id: it is answered with it, not written over it.
+    if (conflictCheckEnabled &&
+        !isForceUpdate &&
+        request.headers.value('If-None-Match') == '*' &&
+        existing['deleted_at'] == null) {
+      _sendConflict(request, existing);
+      return;
+    }
+
     if (conflictCheckEnabled && !isForceUpdate) {
       final baseUpdatedAt = body['_baseUpdatedAt'] as String?;
       final serverUpdatedAt = existing['updated_at'] as String?;

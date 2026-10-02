@@ -272,12 +272,13 @@ final class SyncRunLog extends CubitSignal<SyncRunLogState> {
         opId: fact.opId,
       ),
       update: (op) {
-        if (fact.forced) {
-          // The conflict's status stays the op's: the forced push's own
+        if (fact.resolves) {
+          // The conflict's status stays the op's: the resolution's own
           // answer shows in what the server stored, or in its failure.
           return op.copyWith(
-            forced: true,
+            forced: fact.forced ? true : null,
             forceKey: fact.forceKey,
+            resolveKey: fact.resolveKey,
             accepted: SyncRunOperation.cut(stored),
             requests: op.requests + 1,
             error: failure,
@@ -939,11 +940,14 @@ final class _Run {
                 .length,
       );
     }
-    // A resolution forced onto the server was sent: the engine counts it
-    // as resolved, not pushed, and the header said "0 sent" of a `200 PUT`
+    // A resolution written onto the server — forced, or based on the
+    // version the conflict reported — was sent: the engine counts it as
+    // resolved, not pushed, and the header said "0 sent" of a `200 PUT`
     // (QA 2026-09-28 F16).
     final forced = operations
-        .where((op) => op.forced && op.accepted != null)
+        .where(
+          (op) => (op.forced || op.resolveKey != null) && op.accepted != null,
+        )
         .length;
     if (forced > 0) counts = counts.copyWith(sent: counts.sent + forced);
     for (var i = 0; i < operations.length; i++) {

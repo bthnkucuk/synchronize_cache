@@ -29,9 +29,10 @@ final class LastSyncSummary {
   /// finish and still have skipped a row.
   final FailureReason? firstError;
 
-  /// The resolutions this run forced onto the server, which the server took
-  /// — this device's version, or a merge: sent, though the engine counts
-  /// them as resolved rather than pushed ([SyncStats.pushed]).
+  /// The resolutions this run wrote onto the server, which the server took
+  /// — this device's version, or a merge; forced for `clientWins`, else
+  /// based on the version they were decided against: sent, though the
+  /// engine counts them as resolved rather than pushed ([SyncStats.pushed]).
   final int forced;
 
   /// Pulled rows that were this device's own changes coming back — among
