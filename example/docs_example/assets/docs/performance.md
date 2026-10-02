@@ -71,7 +71,10 @@ does not have. A push pass holds the payloads of the `pageSize` operations it
 takes the same way: pushing those 50 notes took 1.2 GB. With rows of more than
 a few kilobytes, keep `pageSize × row size` to a few megabytes — `pageSize: 5`
 for notes of a megabyte. Keep what is big out of the row instead when it can be
-(an attachment the row only names, as the demo's notes do).
+(an attachment the row only names, as the demo's notes do). The REST transport
+refuses an answer larger than `maxResponseBytes` (32 MiB by default): such a
+page fails before it costs the memory — a `TransportException` the run reports
+and does not retry — and a smaller `pageSize` is the fix.
 
 ### Trade-offs
 
