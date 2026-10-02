@@ -1,5 +1,6 @@
 import 'package:dart_frog/dart_frog.dart';
 import 'package:demo_backend/auth/authentication.dart';
+import 'package:demo_backend/auth/demo_hooks.dart';
 import 'package:demo_backend/auth/user_directory.dart';
 import 'package:demo_backend/repositories/attachment_store.dart';
 import 'package:demo_backend/repositories/case_record_repository.dart';
@@ -8,6 +9,7 @@ import 'package:demo_backend/repositories/todo_repository.dart';
 import 'package:demo_backend/services/change_hub.dart';
 import 'package:demo_backend/services/simulation_service.dart';
 import 'package:demo_backend/services/socket_io_feed.dart';
+import 'package:demo_backend/utils/body_limit.dart';
 
 /// The kinds that take part in sync. The simulated write failures are
 /// scoped to these paths, so `/health`, `/reset`, `/ws` and `/socket_io` are
@@ -40,16 +42,24 @@ final _simulationService = SimulationService(
   _caseRecords,
 );
 
+/// Whether `/reset` and `/simulate/*` are answered: by `dart_frog dev` and
+/// the tests, not by a build, unless `DEMO_HOOKS` says (`demoHooksEnabled`).
+final _hooksEnabled = demoHooksEnabled();
+
 /// The chain, outermost last: the providers, CORS (so a preflight never
-/// needs a token and a `401` still carries the CORS headers), then the
-/// sign-in check, and only behind it the armed simulations — a request that
-/// is refused for its token consumes no delay and no simulated failure, and
-/// one that gets through consumes only what its own user armed.
+/// needs a token and a `401` still carries the CORS headers), the limit on
+/// request bodies (`bodyLimit`), the test hooks' `404` where they are off,
+/// then the sign-in check, and only behind it the armed simulations — a
+/// request that is refused for its token consumes no delay and no simulated
+/// failure, and one that gets through consumes only what its own user
+/// armed.
 Handler middleware(Handler handler) {
   return handler
       .use(_writeSimulationMiddleware())
       .use(_delayMiddleware())
       .use(authentication(_users))
+      .use(demoHooks(enabled: _hooksEnabled))
+      .use(bodyLimit())
       .use(_corsMiddleware())
       .use(_requestLogger())
       .use(provider<UserDirectory>((_) => _users))

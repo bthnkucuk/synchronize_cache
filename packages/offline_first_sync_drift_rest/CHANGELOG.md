@@ -168,6 +168,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   response's own `Date`. Only seconds were read: a date was ignored, and the
   retry went out after the shortest backoff.
 
+### Security
+
+- **An answer is read up to `maxResponseBytes`, 32 MiB by default** (security
+  pass, 2026-10-02). Every answer was read whole into memory, however long
+  it ran: a server — broken, hostile, or a proxy in between — that streamed
+  a body without end was read until the app ran out of memory. A larger one
+  now — a `Content-Length` that says so, or a body that goes on past the
+  limit — is aborted and fails with a `TransportException` that names the
+  limit, and is not sent again. **Migration:** an app whose pages are larger
+  (rows with images as base64, long documents) raises
+  `RestTransport(maxResponseBytes: …)` or asks for fewer rows at a time
+  (`SyncConfig.pageSize`); `null` reads any size, as before.
+- (With the core's 0.3.0) The record a write is answered with is not written
+  over another row when it names another id, and a `409` that reports
+  another record settles nothing: `test/e2e/conflict_e2e_test.dart`, "handles
+  server returning wrong entity in conflict response", now pins the
+  operation failing and staying queued. It pinned the old behaviour, under
+  which the merge was forced onto the right record and the server's newer
+  version was lost.
+
 ### Documentation
 
 - `docs/backend-transport.md`: compare versions as points in time, not as

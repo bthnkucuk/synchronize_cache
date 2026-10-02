@@ -632,6 +632,45 @@ No schema change: `schemaVersion` stays as it is.
   identifies nothing: the item is now compared by value, like an item without
   an id.
 
+### Security
+
+What a hostile or broken server can do to the client with its answers
+(security pass, 2026-10-02; `test/hostile_server_test.dart`,
+`docs/security.md`).
+
+- **A pull ends when its pages stop moving the cursor.** A page that
+  brought rows the cursor was already past — the same row under a new
+  `nextPageToken` every time, or a page that named itself as the next one —
+  was followed for good: the pull, and `sync()`, never returned. Such pages
+  are followed like empty ones now: never again under the token they were
+  asked with, and 32 in a row at most.
+- **An answer about another record is not written over it.** The record a
+  write was answered with — a push's `2xx`, a `409`'s, the push of a
+  resolution's, the one fetched to restore a row whose stuck operations are
+  dropped — was written by the id it carried, not by the operation's: a
+  server that answered with the wrong record changed a row nobody pushed,
+  and a merge settled against it was forced onto the right one, losing the
+  server's newer version. Now a `2xx` is acknowledged and its record is
+  neither written back nor carried by the operations queued behind (a
+  `ParseException` on the events); a `409` settles nothing — the operation
+  fails with a `TransportException` and stays queued; a resolution's answer
+  and a fetched record are not written. The record's id is the one the
+  table reads from it (`SyncableTable.idOf(fromJson(…))`); a creation
+  without an id is not checked.
+- **A row nested deeper than 256 levels is refused.** Decoding takes any
+  depth; encoding, comparing and printing recurse and run out of stack a
+  few thousand levels down. A pulled row nested 100,000 deep in a JSON column
+  failed its page — and the kind's pull, at every sync, since the cursor did
+  not move past it; a push answer that deep failed the push's transaction
+  when an edit was queued behind it. Such a pulled row is skipped and
+  reported like any row the app cannot read (`skipInvalidPulledRows`), such
+  an answer is not written back, and such a conflict settles nothing.
+- **A `Retry-After` holds the automatic retry back for a day at most.** A
+  longer wait was the retry timer's own: on the web a timer keeps 32 bits of
+  milliseconds (24.8 days) and fires a longer one at once, so a server that
+  asked for a month was asked again as fast as it answered. A sync the app
+  starts is not held back by it.
+
 ### Deprecated
 
 - `SyncDatabaseMixin.onOutboxCommitted`: use `addOutboxCommittedListener` /

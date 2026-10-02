@@ -157,6 +157,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A failing sync started by either handler was an unhandled asynchronous
   error; it goes to `onError`.
 
+### Security
+
+- **A failed handshake's reason leaves out the values the URL carried**
+  (security pass, 2026-10-02). On dart:io a WebSocket handshake that is not
+  upgraded fails with "Connection to 'http://host/ws?token=…' was not
+  upgraded to websocket": a feed signed in with `WebSocketAuth.query` — the
+  one way a browser can, and what apps pass on every platform — had its
+  token in `WakeChannelDisconnected.reason`, the listener's `status`, its
+  `logger` and `onError` whenever a proxy or the server answered the upgrade
+  with an error. `WebSocketWakeChannel` cuts the query's values out, as given
+  and as a URL encodes them. `WebSocketAuth.query`'s documentation says what
+  a URL is exposed to, and what to send instead where the server can.
+- **What is kept of a flood of wakes is bounded.** Every wake of a kind was
+  kept for its next run: a feed that woke a kind a hundred thousand times
+  while a run was going handed the next one a hundred thousand wakes, all
+  held in memory meanwhile; and every kind named in a burst set off a run of
+  its own — ten thousand at once for ten thousand kinds. Now at most 1000
+  wakes of a kind are kept, and one wake that names neither a record nor a
+  device stands for the rest (`WakeEvent.onlyFrom` is false then: what was
+  not kept may be anybody's); more than 256 kinds waiting at once are one
+  catch-up.
+
 ## [0.2.0] - 2026-09-19
 
 ### Breaking

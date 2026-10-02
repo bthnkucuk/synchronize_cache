@@ -84,6 +84,23 @@ final class _Attempt {
   }
 }
 
+/// [error] as evidence, without [token]: dart:io names the URL of a
+/// handshake that was not upgraded — "Connection to
+/// 'http://host/ws?token=…' was not upgraded" — and the evidence goes into
+/// the report, which never holds the token.
+String _withoutToken(Object error, String token) {
+  var text = '$error';
+  if (token.isEmpty) return text;
+  for (final form in {
+    token,
+    Uri.encodeQueryComponent(token),
+    Uri.encodeComponent(token),
+  }) {
+    text = text.replaceAll(form, '…');
+  }
+  return text;
+}
+
 Future<_Attempt> _ws(CheckContext ctx, String token) async {
   final base = ctx.options.baseUrl;
   final url = base.replace(
@@ -105,7 +122,7 @@ Future<_Attempt> _ws(CheckContext ctx, String token) async {
       );
     },
     onError: (Object error) => attempt.end(
-      'failed: $error',
+      'failed: ${_withoutToken(error, token)}',
       refusal: RegExp(r'status code:? (401|403)\b').hasMatch('$error'),
     ),
     cancelOnError: true,
@@ -115,7 +132,7 @@ Future<_Attempt> _ws(CheckContext ctx, String token) async {
     attempt.connected = true;
   } on Object catch (error) {
     attempt.end(
-      'the handshake failed: $error',
+      'the handshake failed: ${_withoutToken(error, token)}',
       refusal: RegExp(r'status code:? (401|403)\b').hasMatch('$error'),
     );
   }

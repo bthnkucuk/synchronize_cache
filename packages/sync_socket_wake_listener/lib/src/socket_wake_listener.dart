@@ -212,6 +212,13 @@ final class SocketWakeListener<DB extends SyncDatabaseMixin>
 
   /// The wakes of each kind since its last run: what its [WakeEvent] says.
   final Map<String, List<WakeMessage>> _collected = {};
+
+  /// The most wakes of a kind kept for its next run. Past that, one wake
+  /// that names neither a record nor a device stands for the rest: what was
+  /// not kept may be anybody's. A feed that woke a kind a hundred thousand
+  /// times during a run handed the next one a hundred thousand wakes, all
+  /// kept in memory meanwhile (security pass, 2026-10-02).
+  static const _maxWakesKept = 1000;
   final Future<void> Function(String reason)? _onRefused;
   final SocketLog _log;
   final SocketErrorHandler _onError;
@@ -424,7 +431,7 @@ final class SocketWakeListener<DB extends SyncDatabaseMixin>
           'SocketWakeListener: wake kind=${message.kind}'
           '${message.device == null ? '' : ' device=${message.device}'}',
         );
-        (_collected[message.kind] ??= []).add(message);
+        _collect(message);
         _wakes.wake(message.kind);
       case WakeChannelDisconnected(:final reason, :final retrying):
         _stableTimer?.cancel();
@@ -512,6 +519,22 @@ final class SocketWakeListener<DB extends SyncDatabaseMixin>
         retryIn: delay,
       ),
     );
+  }
+
+  /// Keeps [message] for the next run of its kind, as far as that keeps the
+  /// wakes kept bounded ([_maxWakesKept], [WakeCoalescer.maxKinds]).
+  void _collect(WakeMessage message) {
+    // Every kind waits for a catch-up, which is handed no wakes.
+    if (_wakes.catchingUp) return;
+    final kept = _collected[message.kind];
+    if (kept == null) {
+      if (_collected.length >= WakeCoalescer.maxKinds) return;
+      _collected[message.kind] = [message];
+    } else if (kept.length < _maxWakesKept) {
+      kept.add(message);
+    } else if (kept.length == _maxWakesKept) {
+      kept.add(WakeMessage(message.kind));
+    }
   }
 
   Future<void> _runKind(String kind) async {

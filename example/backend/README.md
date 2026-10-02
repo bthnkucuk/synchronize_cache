@@ -14,6 +14,14 @@ themselves.
 Everything lives in memory: a restart empties it and signs everybody out,
 and the apps sign in again at their next `401`.
 
+**Not a server to deploy.** Anybody who reaches it signs in as anybody — a
+user is a name, without a password — and `dart_frog dev` listens on every
+interface: `dart_frog dev --hostname 127.0.0.1` keeps it on your machine.
+The test hooks (`/reset`, `/simulate/*`) are answered by a server that runs
+with asserts on — `dart_frog dev` and the tests — and not by a build, unless
+`DEMO_HOOKS=on`; `DEMO_HOOKS=off` turns them off in development too. What it
+does and does not do that a real backend must: [`docs/security.md`](../../docs/security.md).
+
 ## Run it
 
 ```sh
@@ -100,6 +108,11 @@ POST /auth/login
   the one their body names, `{"user": "alice"}` (`?user=alice` for
   `GET /simulate/state`). A token that is not valid any more is a `401` there
   too; a body that names somebody other than the token's user is a `403`.
+  A build answers `/reset` and `/simulate/*` with `404` unless `DEMO_HOOKS=on`
+  (`lib/auth/demo_hooks.dart`).
+- A request body over 16 MiB is refused: `413` when its `Content-Length` says
+  so, and a body sent without one stops being read there
+  (`lib/utils/body_limit.dart`).
 
 ## Routes
 

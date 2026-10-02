@@ -16,6 +16,13 @@ final class WebSocketAuth {
 
   /// Added to the URL's query: the one way to sign in a browser's
   /// WebSocket.
+  ///
+  /// A URL is written down where a header is not — in the access logs of
+  /// the server and of every proxy on the way, in a browser's history of
+  /// network requests. Where the server can hand out a ticket that is good
+  /// for one connection and a minute, put that here rather than the token
+  /// every request carries; off the web, sign in with [headers] alone. The
+  /// channel leaves these values out of the reasons it reports.
   final Map<String, String> query;
 
   /// Sent with the handshake on dart:io platforms. A browser cannot set
@@ -93,6 +100,10 @@ final class WebSocketWakeChannel implements WakeChannel {
   StreamSubscription<Object?>? _subscription;
   bool _announced = false;
 
+  /// What the last handshake carried in its URL: the values of
+  /// [WebSocketAuth.query], a token typically. See [_withoutSecrets].
+  Iterable<String> _secrets = const [];
+
   /// Bumped by [disconnect], so a handshake that was still being prepared
   /// gives up instead of opening a connection nobody tracks.
   int _generation = 0;
@@ -154,6 +165,10 @@ final class WebSocketWakeChannel implements WakeChannel {
     final target = auth.query.isEmpty
         ? url
         : url.replace(queryParameters: {...url.queryParameters, ...auth.query});
+    _secrets = [
+      for (final value in auth.query.values)
+        if (value.isNotEmpty) value,
+    ];
     // From here on the attempt is this channel's: connect() sees _channel.
     _opening = null;
     final WebSocketChannel channel;
@@ -180,7 +195,12 @@ final class WebSocketWakeChannel implements WakeChannel {
       // Not left behind as the current connection: connect() would take it
       // for an open one and never try again.
       _channel = null;
-      _emit(WakeChannelDisconnected('$error', refused: _refusedBy(error)));
+      _emit(
+        WakeChannelDisconnected(
+          _withoutSecrets(error),
+          refused: _refusedBy(error),
+        ),
+      );
       return;
     }
     try {
@@ -231,12 +251,41 @@ final class WebSocketWakeChannel implements WakeChannel {
   void _onFailed(WebSocketChannel channel, Object error) {
     if (!_isCurrent(channel)) return;
     _release(channel);
-    _emit(WakeChannelDisconnected('$error', refused: _refusedBy(error)));
+    _emit(
+      WakeChannelDisconnected(
+        _withoutSecrets(error),
+        refused: _refusedBy(error),
+      ),
+    );
   }
 
   /// A handshake answered with 401 or 403 — dart:io says so in the message.
   static bool _refusedBy(Object error) =>
       RegExp(r'status code:? (401|403)\b').hasMatch('$error');
+
+  /// [error] as a reason, without the values the handshake carried in its
+  /// URL.
+  ///
+  /// dart:io names the URL of a handshake that was not upgraded — "Connection
+  /// to 'http://host/ws?token=…' was not upgraded to websocket" — and the
+  /// reason goes to the listener's status, its log and `onError`: the token
+  /// of every feed signed in with the query (the one way a browser can) was
+  /// in all three whenever a proxy or the server answered the upgrade with
+  /// an error (security pass, 2026-10-02). Each value is cut out as it was
+  /// given and as a URL encodes it.
+  String _withoutSecrets(Object error) {
+    var reason = '$error';
+    for (final secret in _secrets) {
+      for (final form in {
+        secret,
+        Uri.encodeQueryComponent(secret),
+        Uri.encodeComponent(secret),
+      }) {
+        reason = reason.replaceAll(form, '<redacted>');
+      }
+    }
+    return reason;
+  }
 
   void _release(WebSocketChannel channel) {
     if (identical(_channel, channel)) _channel = null;

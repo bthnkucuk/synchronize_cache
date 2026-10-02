@@ -334,7 +334,9 @@ final live = SocketWakeListener<AppDatabase>.channel(
   channel: WebSocketWakeChannel(
     url: Uri.parse('wss://api.example.com/ws'),
     // Asked before every connection: a renewed token is the one the next
-    // handshake carries. The query is the one place a browser can put it.
+    // handshake carries. The query is the one place a browser can put it,
+    // and a URL ends up in access logs: give it a short-lived ticket where
+    // the server can hand one out (Security, "Live feed tokens").
     authProvider: () async =>
         WebSocketAuth(query: {'token': await getAuthToken()}),
     parse: (message) {

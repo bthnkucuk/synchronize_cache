@@ -1,3 +1,11 @@
+## Unreleased
+
+- **No report holds the token, again** (security pass, 2026-10-02). When the
+  feed's handshake was answered with an error, `feed.wake` (and
+  `feed.refuse`) quoted dart:io's "Connection to 'http://…/ws?token=…' was
+  not upgraded": the run's token was in the evidence, the Markdown report
+  and the JSON report. The token is cut out of the evidence now.
+
 ## 0.1.0
 
 - First version: checks a backend against `docs/backend-transport.md` from a

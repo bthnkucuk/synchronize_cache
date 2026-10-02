@@ -10,6 +10,7 @@ import 'package:offline_first_sync_drift/src/exceptions.dart';
 import 'package:offline_first_sync_drift/src/internal/base_precision.dart';
 import 'package:offline_first_sync_drift/src/internal/event_emitter.dart';
 import 'package:offline_first_sync_drift/src/internal/own_kinds.dart';
+import 'package:offline_first_sync_drift/src/internal/server_rows.dart';
 import 'package:offline_first_sync_drift/src/op.dart';
 import 'package:offline_first_sync_drift/src/server_timestamp.dart';
 import 'package:offline_first_sync_drift/src/services/conflict_service.dart';
@@ -168,6 +169,9 @@ final class PushService {
           );
         }
 
+        // The answers the server accepted that could not be written back.
+        final unwritten = <(String, SyncException)>[];
+
         for (final opResult in result.results) {
           final op = opsById[opResult.opId];
           if (op == null) {
@@ -179,14 +183,30 @@ final class PushService {
           answered.add(op.opId);
 
           switch (opResult.result) {
-            case PushSuccess(:final serverData):
+            case PushSuccess(serverData: final answer):
               // Server may return the canonical row for upserts (with
               // trigger-bumped fields like updated_at). For delete success
               // the body is empty (HTTP 204), so serverData is null and
               // there is nothing to write back.
+              var serverData = answer;
               if (serverData != null) {
-                serverRowsByEntity[(op.kind, op.id)] = serverData;
-                _noteServerVersion(serverVersions, op, serverData);
+                if (_whyUnusable(op, serverData) case final why?) {
+                  // The server took the op: it is acknowledged. What it
+                  // answered is neither written nor carried by the ops
+                  // queued behind it — as with an answer that cannot be
+                  // read.
+                  unwritten.add((
+                    op.kind,
+                    ParseException(
+                      'The server took the push of "${op.kind}" ${op.id}, '
+                      'and its answer is not written back: $why',
+                    ),
+                  ));
+                  serverData = null;
+                } else {
+                  serverRowsByEntity[(op.kind, op.id)] = serverData;
+                  _noteServerVersion(serverVersions, op, serverData);
+                }
               }
               doneOpIds.add(op.opId);
               counters.pushed++;
@@ -206,9 +226,22 @@ final class PushService {
               );
 
             case final PushConflict conflict:
-              counters.conflicts++;
-              batchConflictCount++;
-              conflictOps[op] = conflict;
+              if (_whyUnusable(op, conflict.serverData) case final why?) {
+                // Nothing can be settled against it: the op stays queued,
+                // as for a conflict answer without a record.
+                fail(
+                  op,
+                  TransportException(
+                    'The server answered the push of "${op.kind}" ${op.id} '
+                    'with a conflict whose record cannot be taken for it: '
+                    '$why. Nothing was settled',
+                  ),
+                );
+              } else {
+                counters.conflicts++;
+                batchConflictCount++;
+                conflictOps[op] = conflict;
+              }
 
             case PushNotFound():
               if (op is DeleteOp) {
@@ -245,9 +278,6 @@ final class PushService {
             );
           }
         }
-
-        // The answers the server accepted that could not be written back.
-        final unwritten = <(String, SyncException)>[];
 
         // One transaction per batch instead of one implicit transaction per
         // statement: the server rows, the acknowledgement and the re-base
@@ -381,7 +411,9 @@ final class PushService {
             counters.conflictsResolved++;
             settledConflictOpIds.add(op.opId);
             final serverData = result.serverData;
-            if (serverData != null) {
+            // The answer to the resolution's push, when it can be taken for
+            // the row: the edits queued behind are re-based onto it.
+            if (serverData != null && _whyUnusable(op, serverData) == null) {
               resolvedRows[(op.kind, op.id)] = serverData;
               _noteServerVersion(resolvedVersions, op, serverData);
             }
@@ -480,6 +512,11 @@ final class PushService {
     UpsertOp(:final baseUpdatedAt) => baseUpdatedAt,
     DeleteOp(:final baseUpdatedAt) => baseUpdatedAt,
   };
+
+  /// Why [serverData], the record the server answered [op] with, cannot be
+  /// taken for [op]'s row ([whyNotTheRow]) — null when it can.
+  String? _whyUnusable(Op op, Map<String, Object?> serverData) =>
+      whyNotTheRow(_tables[op.kind], op.id, serverData);
 
   /// Records the version carried by a canonical row the server returned.
   void _noteServerVersion(
