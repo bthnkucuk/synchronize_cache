@@ -29,7 +29,7 @@ final class KillMarker {
   final String queuedTitle;
 
   static Future<File> _file() async => File(
-    '${(await getApplicationDocumentsDirectory()).path}/ios_round_kill.json',
+    '${(await getApplicationDocumentsDirectory()).path}/relaunch_marker.json',
   );
 
   /// Writes it down, at once and for good.

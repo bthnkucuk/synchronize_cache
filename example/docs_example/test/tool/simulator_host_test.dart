@@ -175,4 +175,200 @@ void main() {
       expect((await call('GET', '/trips/7')).statusCode, 404);
     },
   );
+
+  group('an Android emulator', () {
+    const serial = 'emulator-5554';
+    const adb = '/sdk/platform-tools/adb';
+    const package = 'com.offlinefirstsync.docs_example';
+    late SimulatorHost android;
+    var exitCodes = <String, int>{};
+
+    setUp(() {
+      exitCodes = {};
+      android = SimulatorHost.of(
+        const EmulatorDevice(serial: serial, adb: adb),
+        screenshots: '/tmp/shots',
+        run: (executable, arguments) async {
+          final command = [executable, ...arguments].join(' ');
+          done.add(command);
+          final failing = exitCodes.entries
+              .where((entry) => command.contains(entry.key))
+              .map((entry) => entry.value)
+              .firstOrNull;
+          return ProcessResult(
+            1,
+            failing ?? 0,
+            '',
+            failing == null ? '' : 'no',
+          );
+        },
+        send: (write) async {
+          done.add('POST ${write.url} ${write.body}');
+          return (200, '{"count":1}');
+        },
+        wait: (duration) async => now = now.add(duration),
+        clock: () => now,
+      );
+    });
+
+    Future<Response> ask(String method, String path, [Object? body]) async =>
+        await android.handler(
+          Request(
+            method,
+            Uri.parse('http://localhost$path'),
+            body: body == null ? null : jsonEncode(body),
+          ),
+        );
+
+    Future<Map<String, Object?>> onceDone(String kind, int id) async {
+      for (var i = 0; i < 100; i++) {
+        final trip = jsonDecode(
+          await (await ask('GET', '/$kind/$id')).readAsString(),
+        ) as Map<String, Object?>;
+        if (trip['done'] == true) return trip;
+        await Future<void>.delayed(Duration.zero);
+      }
+      fail('the $kind did not end');
+    }
+
+    List<String> stepsOf(Map<String, Object?> trip) => [
+      for (final step in trip['steps']! as List)
+        (step as Map)['step'] as String,
+    ];
+
+    test(
+      'a trip: the launcher in front, the write the emulator addressed '
+      "to 10.0.2.2 sent to this machine's 127.0.0.1, the app's icon",
+      () async {
+        final started = await ask('POST', '/trips', {
+          'away': 8,
+          'write': {
+            'url': 'http://10.0.2.2:8080/simulate/seed',
+            'body': '{"kind":"tags","count":1}',
+          },
+        });
+        expect(started.statusCode, 201);
+        final id =
+            (jsonDecode(await started.readAsString()) as Map)['id'] as int;
+
+        final trip = await onceDone('trips', id);
+
+        expect(done, [
+          '$adb -s $serial shell input keyevent KEYCODE_HOME',
+          'POST http://127.0.0.1:8080/simulate/seed {"kind":"tags","count":1}',
+          '$adb -s $serial shell am start -W -a android.intent.action.MAIN '
+              '-c android.intent.category.LAUNCHER -n $package/.MainActivity',
+        ]);
+        expect(stepsOf(trip), [
+          'another app in front',
+          'the other device wrote',
+          'the app back in front',
+        ]);
+      },
+    );
+
+    test('a drop: airplane mode on with the app in front, the write, off once '
+        'the time is up — off also when a step failed', () async {
+      for (final failing in [false, true]) {
+        done.clear();
+        if (failing) exitCodes = {'airplane-mode enable': 1};
+        final started = await ask('POST', '/drops', {
+          'away': 6,
+          'writeAfter': 2,
+          'write': {'url': 'http://10.0.2.2:8080/simulate/seed'},
+        });
+        expect(started.statusCode, 201);
+        final id =
+            (jsonDecode(await started.readAsString()) as Map)['id'] as int;
+
+        final drop = await onceDone('drops', id);
+
+        expect(done, [
+          '$adb -s $serial shell cmd connectivity airplane-mode enable',
+          'POST http://127.0.0.1:8080/simulate/seed ',
+          '$adb -s $serial shell cmd connectivity airplane-mode disable',
+        ]);
+        expect(stepsOf(drop), [
+          'the network off (airplane mode)',
+          'the other device wrote',
+          'the network back',
+        ]);
+        expect(
+          [for (final step in drop['steps']! as List) (step as Map)['ok']],
+          [!failing, true, true],
+        );
+      }
+    });
+
+    test("a key and the app's link, as the device's own: the link quoted "
+        "for the device's shell; nothing else", () async {
+      final key = await ask('POST', '/keys', {'key': 'KEYCODE_BACK'});
+      expect(key.statusCode, 200);
+      final link = await ask('POST', '/links', {
+        'url': 'docsexample:///app/lab/sync?run=all',
+      });
+      expect(link.statusCode, 200);
+      final front = await ask('POST', '/front');
+      expect(front.statusCode, 200);
+      expect(done, [
+        '$adb -s $serial shell input keyevent KEYCODE_BACK',
+        '$adb -s $serial shell am start -W -a android.intent.action.VIEW '
+            "-d 'docsexample:///app/lab/sync?run=all' $package",
+        '$adb -s $serial shell am start -W -a android.intent.action.MAIN '
+            '-c android.intent.category.LAUNCHER -n $package/.MainActivity',
+      ]);
+
+      for (final (path, body) in [
+        ('/keys', {'key': 'BACK; reboot'}),
+        ('/keys', {'key': 4}),
+        ('/links', {'url': 'https://example.com/'}),
+        ('/links', {'url': "docsexample:///app'; reboot; '"}),
+      ]) {
+        expect(
+          (await ask('POST', path, body)).statusCode,
+          400,
+          reason: '$body',
+        );
+      }
+      expect(done, hasLength(3));
+    });
+
+    test(
+      'a screenshot: taken on the device, pulled where it was told',
+      () async {
+        final shot = await ask('POST', '/screenshots', {'name': '05_todos'});
+        expect(shot.statusCode, 201);
+        expect(done, [
+          '$adb -s $serial shell screencap -p '
+              '/data/local/tmp/simulator_host_shot.png',
+          '$adb -s $serial pull /data/local/tmp/simulator_host_shot.png '
+              '/tmp/shots/05_todos.png',
+        ]);
+      },
+    );
+
+    test('says which emulator it drives; a simulator takes no drop, key or '
+        'link', () async {
+      expect(jsonDecode(await (await ask('GET', '/')).readAsString()), {
+        'platform': 'android',
+        'serial': serial,
+        'package': package,
+      });
+      for (final (path, body) in [
+        ('/drops', {'away': 3}),
+        ('/keys', {'key': 'KEYCODE_BACK'}),
+        ('/links', {'url': 'docsexample:///app/todos'}),
+      ]) {
+        expect((await call('POST', path, body)).statusCode, 409, reason: path);
+      }
+      expect(
+        (await call('POST', '/trips', {
+          'write': {'url': 'http://10.0.2.2:8080/simulate/seed'},
+        })).statusCode,
+        400,
+        reason: "10.0.2.2 is an emulator's name for the Mac, not a simulator's",
+      );
+      expect(done, isEmpty);
+    });
+  });
 }

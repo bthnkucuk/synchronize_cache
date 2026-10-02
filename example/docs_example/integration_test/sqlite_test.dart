@@ -1,19 +1,23 @@
-/// SQLite on the device: the library the app's databases open with on iOS
-/// (the `sqlite3` package's own build, `sqlite3.framework`), the demo's
-/// database at its version with every older one migrated into it, a sync
-/// of a few hundred rows, and the search engine's FTS5 over them — what
-/// `search_engine`'s `sqlite_version_test` and the app's
-/// `test/database/migration_test.dart` check on the Mac's SQLite.
+/// SQLite on the device: the library the app's databases open with (the
+/// `sqlite3` package's own build — `sqlite3.framework` on iOS,
+/// `libsqlite3.so` in the APK on Android), the demo's database at its
+/// version with every older one migrated into it, a sync of a few hundred
+/// rows, and the search engine's FTS5 over them — what `search_engine`'s
+/// `sqlite_version_test` and the app's `test/database/migration_test.dart`
+/// check on the Mac's SQLite.
 ///
 /// The last test leaves a session open and a change queued, and writes
-/// down what it left: `sqlite_relaunch_test.dart`, run after this file with
-/// the app kept installed, finds it all again after the app was killed.
+/// down what it left — on Android with the app then put away, behind the
+/// launcher, so it is killed while away: `sqlite_relaunch_test.dart`, run
+/// after this file with the app kept installed, finds it all again after
+/// the app was killed.
 ///
 ///     fvm flutter test integration_test/sqlite_test.dart \
 ///       integration_test/sqlite_relaunch_test.dart --no-uninstall -d <udid>
 library;
 
 import 'dart:io';
+import 'dart:ui' show AppLifecycleState;
 
 import 'package:docs_example/core/demo_connectivity.dart';
 import 'package:docs_example/database/database.dart';
@@ -39,7 +43,7 @@ void main() {
     "the SQLite the app's databases open with: 3.45 or newer, FTS5, the "
     'trigram tokenizer that folds diacritics',
     (tester) async {
-      const name = 'docs_example_ios_sqlite_probe';
+      final name = 'docs_example_${platformName}_sqlite_probe';
       final db = AppDatabase.open(name: name);
       addTearDown(() async {
         await db.close();
@@ -109,7 +113,7 @@ void main() {
       // And a file where the app keeps its databases, made by version 1 —
       // phase 1 of the demo — with a change waiting in its outbox, opened
       // the way the app opens it.
-      const name = 'docs_example_ios_from_v1';
+      final name = 'docs_example_${platformName}_from_v1';
       await deleteDatabaseNamed(name);
       final documents = await getApplicationDocumentsDirectory();
       final old = v1.DatabaseAtV1(
@@ -155,7 +159,7 @@ void main() {
   testWidgets('a sync of a few hundred rows, searched on the device', (
     tester,
   ) async {
-    const user = 'ios-d';
+    final user = testUser('ios-d');
     final session = await openSession(user);
     addTearDown(session.close);
     await session.sync.live.setEnabled(enabled: false);
@@ -215,7 +219,7 @@ void main() {
   testWidgets('before the kill: a session left open with a change queued', (
     tester,
   ) async {
-    const user = 'ios-d';
+    final user = testUser('ios-d');
     final session = await openSession(user);
     // Not closed: the app is killed with it open.
     await session.sync.live.setEnabled(enabled: false);
@@ -241,13 +245,38 @@ void main() {
       queuedTodo: queued.id,
       queuedTitle: queued.title,
     ).write();
+    // On Android the app goes away first, as a person leaves it: the
+    // launcher in front, the app stopped (`onStop`) — and `flutter test`
+    // then kills it there (`am force-stop`), the death of an app that is
+    // away. (An `am kill` from the Mac would kill the test before it said
+    // how it went.) The app's own case on iOS is the same file stopped in
+    // front (`xcrun simctl terminate`).
+    var away = 'in front';
+    final mac = MacSide.configured;
+    if (Platform.isAndroid && mac != null) {
+      final lifecycle = LifecycleTape();
+      addTearDown(lifecycle.close);
+      final left = DateTime.now();
+      final home = await mac.key('KEYCODE_HOME');
+      final paused = await lifecycle.reached(
+        AppLifecycleState.paused,
+        after: left,
+      );
+      away = paused == null
+          ? 'NOT away (${home.detail})'
+          : 'away behind the launcher (${lifecycle.since(left).join(' → ')})';
+    }
     say(
       'Before the kill: 200 tags kill-$stamp-* here, the todo '
       '"${queued.title}" (${queued.id}) queued '
-      '(${waiting.read<int>('n')} in the outbox), the session left open. '
-      'The app is stopped next (xcrun simctl terminate).',
+      '(${waiting.read<int>('n')} in the outbox), the session left open, the '
+      'app $away. It is stopped next '
+      '(${Platform.isAndroid ? 'am force-stop' : 'xcrun simctl terminate'}).',
     );
     expect(waiting.read<int>('n'), 1);
+    if (Platform.isAndroid && mac != null) {
+      expect(away, startsWith('away'), reason: 'killed while away');
+    }
   }, timeout: const Timeout(Duration(minutes: 1)));
 }
 

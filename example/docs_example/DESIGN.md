@@ -326,6 +326,17 @@ these pieces.
   order, sorted again at every press, let a list that scrolled under the
   focus reorder the walk: at 900 px of height Tab never reached the
   masthead, the rail or most of the sidebar (QA round 7, N48).
+- **Back** — Android's key and gesture — pops what the section shows first:
+  a sheet, a dialog that may be closed, a page over the section's first (a
+  dialog no back closes stays); in the demo an item tab goes to its section,
+  as its head's arrow does. Then back goes where the site's own way back
+  goes: the demo to the page it was opened from — its window's close, "Back
+  to the site" — the docs and the log to Home. Only at Home does back leave
+  the app, as at any app's start. The frame's `PopScope`
+  (`SiteNavigation.back`) is what tells the engine that the app takes back
+  everywhere but Home — Android 16 hands an app a back only then — and a
+  navigator a section builds itself takes the router's key for its path
+  (`routerDelegate.navigatorKeyFor`), so a back asks it first.
 - The floating action button sits bottom-right of the scaffold at every width.
 
 ### The landing page

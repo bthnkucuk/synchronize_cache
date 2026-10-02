@@ -136,7 +136,19 @@ final class SiteShellView extends StatelessWidget {
                 module.docsPath,
                 module.windows.focused.stack,
               ]),
-              builder: (context, _) => _frame(context, coordinator, window),
+              // Back with nothing left to pop in the section — Android's
+              // key or gesture — is the site's way back
+              // (SiteNavigation.back): a pop blocked here is what tells the
+              // engine that the app takes back, which Android 16 asks
+              // before it hands one over. At Home the system's: the app
+              // goes away.
+              builder: (context, _) => PopScope<Object?>(
+                canPop: !DI.site.takesBack,
+                onPopInvokedWithResult: (didPop, _) {
+                  if (!didPop) unawaited(DI.site.back());
+                },
+                child: _frame(context, coordinator, window),
+              ),
             ),
           ),
     );

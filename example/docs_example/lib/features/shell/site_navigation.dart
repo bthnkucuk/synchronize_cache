@@ -68,6 +68,38 @@ final class SiteNavigation {
     };
   }
 
+  /// Whether back — Android's key or gesture — is the site's to answer
+  /// once the section on screen has nothing of its own left to pop (a
+  /// sheet, a page over its first): everywhere but Home ([back]). At Home
+  /// there is nowhere to go back to, and the system takes the app away, as
+  /// it does at any app's start.
+  bool get takesBack => section != AppSection.home;
+
+  /// Back where the section on screen has nothing of its own left to pop:
+  /// the site's own way back. In the demo an item tab goes to its section
+  /// first, as its head's arrow does; then the window goes where its close
+  /// goes ("Back to the site": the section the demo was opened from, the
+  /// window in the page again). The docs and the log go to Home, the
+  /// site's start.
+  ///
+  /// The sections are branches, and each one's first page is the bottom of
+  /// its own stack: nothing pops there, and without this Android's back
+  /// left the app from the demo and from a docs page (the Android round's
+  /// A2) — on a phone, where the window's close is the only other way back.
+  Future<void> back() async {
+    switch (section) {
+      case AppSection.home:
+        return;
+      case AppSection.demo:
+        final window = coordinator.module.windows.focused;
+        if (await coordinator.module.demo.back(window)) return;
+        window.chrome.setMaximized(false);
+        await openSection(beforeDemo);
+      case AppSection.docs || AppSection.logs:
+        await openSection(AppSection.home);
+    }
+  }
+
   /// What [section] shows: its branch, followed down through each layout's
   /// active route — the demo's window to its tab.
   AppRoute? _shownIn(AppSection section) {

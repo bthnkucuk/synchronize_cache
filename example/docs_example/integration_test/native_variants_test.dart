@@ -1,5 +1,5 @@
 /// The native variants the demo keeps beside its web ones, reached on an
-/// iPhone simulator and doing their job there:
+/// iPhone simulator or an Android emulator and doing their job there:
 ///
 /// - `live_feed_socket_native.dart` — the live feed over dart:io's socket
 ///   (`IOWebSocketChannel`, client pings): another device's change wakes a
@@ -43,7 +43,7 @@ void main() {
     unawaited(socket.sink.close());
     expect(socket, isA<IOWebSocketChannel>());
 
-    const user = 'ios-e';
+    final user = testUser('ios-e');
     final lifecycle = LifecycleTape();
     addTearDown(lifecycle.close);
     final session = await openSession(user);
@@ -132,7 +132,7 @@ void main() {
         if (!at.isBefore(back!)) state.name,
     ];
     say(
-      'A trip behind Safari (${lifecycle.since(left).join(' → ')}): the '
+      'A trip behind $otherApp (${lifecycle.since(left).join(' → ')}): the '
       'link while away ${whileAway.isEmpty ? '(no change)' : whileAway.join(' → ')}, '
       'after ${afterwards.join(' → ')}; '
       '${described(caughtUp, SyncService.backOnScreenRun)}; '
@@ -154,9 +154,11 @@ void main() {
   testWidgets('sync leadership on a phone: one tab, and it leads', (
     tester,
   ) async {
-    final leadership = acquireSyncLeadership('docs_example.sync.IOS.ios-e');
+    final user = testUser('ios-e');
+    final leadership = acquireSyncLeadership(
+      'docs_example.sync.${testDevice.id}.$user',
+    );
     addTearDown(leadership.close);
-    const user = 'ios-e';
     final session = await openSession(user);
     addTearDown(session.close);
     final service = session.sync.service;
@@ -216,7 +218,7 @@ void main() {
       await tester.pump();
 
       say(
-        'Page focus: has ${AppPageFocus.has}; a trip behind Safari '
+        'Page focus: has ${AppPageFocus.has}; a trip behind $otherApp '
         '(${lifecycle.since(left).join(' → ')}): the view focus events '
         '${views.events.isEmpty ? 'none' : views.events.join(', ')}; the '
         'focus moved ${moves.isEmpty ? 'never' : moves.join(' → ')}; it is on '

@@ -1,8 +1,10 @@
-/// The app's lifecycle for real, on an iPhone simulator: the app behind
-/// Safari while the Lab's other device writes, then back — what the
-/// engine reports from `sceneDidEnterBackground` and friends, where the web
-/// round had the page's `visibilitychange`. Case L4 on a phone, through the
-/// platform instead of the binding.
+/// The app's lifecycle for real, on an iPhone simulator or an Android
+/// emulator: the app behind another app — Safari, the launcher — while the
+/// Lab's other device writes, then back: what the engine reports from
+/// `sceneDidEnterBackground` and friends on iOS, from the activity's
+/// `onPause` / `onStop` / `onResume` on Android, where the web round had the
+/// page's `visibilitychange`. Case L4 on a phone, through the platform
+/// instead of the binding.
 ///
 /// The trip needs the Mac (`tool/simulator_host.dart`): nothing inside the
 /// app can put another app in front of it and bring it back.
@@ -10,9 +12,14 @@
 ///     fvm dart run tool/simulator_host.dart --udid <udid>
 ///     fvm flutter test integration_test/lifecycle_test.dart -d <udid> \
 ///       --dart-define=SIMULATOR_HOST=http://localhost:<port>
+///
+/// On Android the trip is longer (14 s): the system freezes a cached app
+/// about 10 s after it left, where iOS suspends one at once — the
+/// heartbeats show both.
 library;
 
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:ui' show AppLifecycleState;
 
 import 'package:docs_example/core/app_away.dart';
@@ -33,11 +40,11 @@ void main() {
   }
 
   testWidgets(
-    'behind Safari the automatic sync waits; back on screen one catch-up '
-    'brings what the other device wrote meanwhile',
+    'behind another app the automatic sync waits; back on screen one '
+    'catch-up brings what the other device wrote meanwhile',
     (tester) async {
       final mac = MacSide.configured!;
-      const user = 'ios-b';
+      final user = testUser('ios-b');
       // Before the session: the tape hears every state first, with the time
       // the platform said it, and the session's handlers after it.
       // What the session's handler made of `hidden` — the countdown — is
@@ -72,7 +79,8 @@ void main() {
       final calls = CallTape(session);
       addTearDown(calls.close);
       // When the app's code ran at all: iOS suspends an app in the
-      // background, and a timer then fires for nobody.
+      // background, Android freezes a cached one, and a timer then fires
+      // for nobody.
       final beats = <DateTime>[];
       final heart = Timer.periodic(
         const Duration(milliseconds: 100),
@@ -95,7 +103,7 @@ void main() {
       final prefix = 'away-${runStamp()}';
       final left = DateTime.now();
       final trip = await mac.trip(
-        away: const Duration(seconds: 8),
+        away: Duration(seconds: Platform.isAndroid ? 14 : 8),
         writeAfter: const Duration(seconds: 3),
         write: other.seedTagsRequest(prefix, 1),
       );
@@ -104,7 +112,11 @@ void main() {
         AppLifecycleState.hidden,
         after: left,
       );
-      expect(hidden, isNotNull, reason: 'Safari in front: the app is hidden');
+      expect(
+        hidden,
+        isNotNull,
+        reason: '$otherApp in front: the app is hidden',
+      );
       final paused = await lifecycle.reached(
         AppLifecycleState.paused,
         after: left,
@@ -174,9 +186,8 @@ void main() {
         '${countdownWhenHidden == null ? 'cleared' : 'still running'}; the '
         "app's code ran ${ranAway.length} heartbeats of 100 ms "
         '${ranAway.isEmpty ? '' : '(${ranAway.first.toIso8601String()} … ${ranAway.last.toIso8601String()}) '}'
-        'and did not run for ${gap.inMilliseconds} ms in between — '
-        'suspended; calls off screen: '
-        '${away.isEmpty ? 'none' : away.join(', ')}.',
+        '${gap > const Duration(seconds: 1) ? 'and did not run for ${gap.inMilliseconds} ms in between — ${Platform.isAndroid ? 'frozen' : 'suspended'}' : 'throughout (no gap over ${gap.inMilliseconds} ms)'}; '
+        'calls off screen: ${away.isEmpty ? 'none' : away.join(', ')}.',
       );
       say(
         'Back: "Back on screen" started at '
@@ -220,10 +231,10 @@ void main() {
   testWidgets(
     'a glance away — inactive, and back — costs nothing on the device',
     (tester) async {
-      // A real `inactive` alone (Control Center, the app switcher, a call)
-      // takes a hand on the device; the binding is the same door the
-      // platform's report goes through.
-      const user = 'ios-b';
+      // A real `inactive` alone (Control Center, the app switcher, a call;
+      // Android's notification shade) takes a hand on the device; the
+      // binding is the same door the platform's report goes through.
+      final user = testUser('ios-b');
       final session = await openSession(user);
       addTearDown(session.close);
       final service = session.sync.service;
