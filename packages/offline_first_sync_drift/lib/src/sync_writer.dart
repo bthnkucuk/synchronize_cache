@@ -1,5 +1,8 @@
+import 'package:drift/drift.dart' show CouldNotRollBackException;
 import 'package:meta/meta.dart';
 import 'package:offline_first_sync_drift/src/changed_fields.dart';
+import 'package:offline_first_sync_drift/src/exceptions.dart';
+import 'package:offline_first_sync_drift/src/internal/sqlite_errors.dart';
 import 'package:offline_first_sync_drift/src/op.dart';
 import 'package:offline_first_sync_drift/src/op_id.dart';
 import 'package:offline_first_sync_drift/src/sync_clock.dart';
@@ -94,14 +97,47 @@ class SyncEntityWriter<T, DB extends SyncDatabaseMixin> {
   /// by a push is folded into it, unless the writer was made with
   /// `coalesce: false`; see [SyncDatabaseMixin.enqueueCoalescing]. The
   /// operation that goes out then has the queued one's `opId`, not [op]'s.
+  ///
+  /// A write SQLite rolls back by itself — on a full disk, an I/O error —
+  /// throws a [DatabaseException] that names SQLite's code (`SQLITE_FULL`),
+  /// whose cause is SQLite's error; neither the row nor the operation is
+  /// written. It used to be drift's `CouldNotRollBackException` ("cannot
+  /// rollback - no transaction is active"), the full disk two causes down.
+  /// Any other failure — a constraint the row breaks, the app's own
+  /// [localWrite] throwing — is thrown as it was.
+  ///
+  /// Text must be valid UTF-16: a string of an upsert's payload — or one in
+  /// a list or a map inside it — with half of a surrogate pair is refused
+  /// with an [ArgumentError] that names its field (`title`, `tags[1]`,
+  /// `meta.note`), before anything is written. SQLite keeps text as UTF-8,
+  /// where half a pair has no form: it was stored as U+FFFD here and on every
+  /// other device, while the server kept it as sent — the two differed,
+  /// silently, until the row was next edited. A string cut by code units
+  /// (`substring`) through an emoji is the usual way to make one; cut by
+  /// characters instead (`package:characters`).
   Future<void> writeAndEnqueueOp({
     required Future<void> Function() localWrite,
     required Op op,
   }) async {
-    await _db.transaction(() async {
-      await localWrite();
-      await _enqueue(op);
-    });
+    if (op case UpsertOp(:final payloadJson)) _refuseInvalidText(payloadJson);
+    try {
+      await _db.transaction(() async {
+        await localWrite();
+        await _enqueue(op);
+      });
+    } on CouldNotRollBackException catch (e, st) {
+      final sqlite = sqliteErrorOf(e, st);
+      final what = sqlite == null
+          ? '${e.cause}'
+          : '${sqliteCodeName(sqlite.extendedCode)}: '
+                '${firstLineOf(sqlite.error)}';
+      throw DatabaseException(
+        'The local write of "${op.kind}" ${op.id} was not stored ($what); '
+        'neither the row nor its operation was written',
+        sqlite?.error ?? e.cause,
+        sqlite?.stackTrace ?? e.originalStackTrace,
+      );
+    }
     // Notify after the transaction has committed. If the transaction throws,
     // control never reaches here, so the hook is not fired on rollback.
     _db.notifyOutboxCommitted(op.kind);
@@ -260,4 +296,58 @@ extension SyncWriterDatabaseExtension<DB extends SyncDatabaseMixin> on DB {
     clock: clock,
     coalesce: coalesce,
   );
+}
+
+/// Throws an [ArgumentError] naming the first value of [payload] — a
+/// string, or one in a list or a map inside it — that is not valid UTF-16;
+/// see [SyncEntityWriter.writeAndEnqueueOp].
+void _refuseInvalidText(Map<String, Object?> payload) {
+  void check(Object? value, String path) {
+    switch (value) {
+      case final String text:
+        final at = _loneSurrogateAt(text);
+        if (at >= 0) {
+          final unit = text.codeUnitAt(at).toRadixString(16).toUpperCase();
+          throw ArgumentError(
+            'has half of a character at index $at of ${text.length}: '
+            'U+$unit, a surrogate without its pair. SQLite would store it as '
+            'U+FFFD here and on every other device, while the server keeps '
+            'it as sent. Text must be valid UTF-16: cut it by characters '
+            '(package:characters), not by code units.',
+            path,
+          );
+        }
+      case final List<Object?> list:
+        for (final (i, element) in list.indexed) {
+          check(element, '$path[$i]');
+        }
+      case final Map<Object?, Object?> map:
+        for (final MapEntry(:key, :value) in map.entries) {
+          check(value, '$path.$key');
+        }
+    }
+  }
+
+  for (final MapEntry(:key, :value) in payload.entries) {
+    check(value, key);
+  }
+}
+
+/// The index of the first code unit of [text] that is half of a surrogate
+/// pair on its own — a high one not followed by a low one, a low one not
+/// preceded by a high one — or -1.
+int _loneSurrogateAt(String text) {
+  for (var i = 0; i < text.length; i++) {
+    final unit = text.codeUnitAt(i);
+    if (unit < 0xD800 || unit > 0xDFFF) continue;
+    if (unit <= 0xDBFF && i + 1 < text.length) {
+      final next = text.codeUnitAt(i + 1);
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        i++;
+        continue;
+      }
+    }
+    return i;
+  }
+  return -1;
 }

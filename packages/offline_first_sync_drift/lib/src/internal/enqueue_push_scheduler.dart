@@ -12,6 +12,9 @@ import 'package:offline_first_sync_drift/src/sync_database.dart';
 /// own — schedules a push of that kind. Another engine's kinds on the same
 /// database are that engine's to push. Rapid successive writes of one kind
 /// reset its timer (they coalesce); different kinds debounce independently.
+/// With [SyncConfig.enqueuePushMaxWait] the first write of a burst also
+/// sets a deadline the writes after it do not move: the push goes out at the
+/// debounce or at the deadline, whichever comes first.
 final class EnqueuePushScheduler {
   EnqueuePushScheduler({
     required this._db,
@@ -30,6 +33,10 @@ final class EnqueuePushScheduler {
   final void Function(String kind) _push;
 
   final Map<String, Timer> _timers = {};
+
+  /// The deadline of each kind's burst ([SyncConfig.enqueuePushMaxWait]),
+  /// set by its first write.
+  final Map<String, Timer> _deadlines = {};
   bool _disposed = false;
 
   /// Whether a write schedules a push: [SyncConfig.pushOnEnqueue] until the
@@ -69,11 +76,27 @@ final class EnqueuePushScheduler {
     // the zone the engine was built in instead: outside any transaction,
     // and — in a widget test — the test's own, so its fake clock still
     // drives the debounce.
-    _timers[kind] = _zone.createTimer(_config.enqueuePushDebounce, () {
-      _timers.remove(kind);
-      if (_disposed) return;
-      _push(kind);
-    });
+    _timers[kind] = _zone.createTimer(
+      _config.enqueuePushDebounce,
+      () => _fire(kind),
+    );
+    // Writes that keep coming less than a debounce apart used to hold the
+    // push back for as long as they came (edge-cases round, SP6): the first
+    // of them waited the whole burst and a debounce more. The deadline is
+    // set once per burst and the writes after it do not move it.
+    final maxWait = _config.enqueuePushMaxWait;
+    if (maxWait != null && !_deadlines.containsKey(kind)) {
+      _deadlines[kind] = _zone.createTimer(maxWait, () => _fire(kind));
+    }
+  }
+
+  /// The debounce of [kind] ran out, or its burst's deadline came: one push,
+  /// and the next write starts a burst of its own.
+  void _fire(String kind) {
+    _timers.remove(kind)?.cancel();
+    _deadlines.remove(kind)?.cancel();
+    if (_disposed) return;
+    _push(kind);
   }
 
   /// Cancels every pending push and stops listening, so that a database
@@ -86,9 +109,10 @@ final class EnqueuePushScheduler {
   }
 
   void _cancelTimers() {
-    for (final timer in _timers.values) {
+    for (final timer in [..._timers.values, ..._deadlines.values]) {
       timer.cancel();
     }
     _timers.clear();
+    _deadlines.clear();
   }
 }

@@ -207,11 +207,14 @@ class SyncErrorEvent implements SyncEvent {
 | `stackTrace` | `StackTrace?` | Stack trace                                |
 | `errorInfo`  | `SyncErrorInfo` | The error sorted for a UI or a log (see [SyncErrorInfo](#syncerrorinfo)) |
 | `runId`      | `int?`        | The run it happened in: the `SyncRunStarted` with the same id. Null outside a run (`dropStuckOperations`, an owner check that refused the database) and for an event made by hand |
-| `kind`       | `String?`     | The kind it is about: a run's kind; for a full resync, which runs every kind, the kind it was pulling when it failed (null when its push failed); a row's kind |
+| `kind`       | `String?`     | The kind it is about: a run's kind; for a full resync, which runs every kind, the kind whose pull failed — one event for each kind that failed — or null when its push failed; a row's kind |
 
 **When emitted:**
 - When a run fails: instead of its `SyncCompleted`, with the run's `runId`,
-  and **before** the exception is rethrown to the caller.
+  and **before** the exception is rethrown to the caller. A full resync pulls
+  each kind on its own: a kind whose pull fails is reported when it fails, with
+  its `kind`, the resync pulls the other kinds all the same, and the first
+  failure is rethrown once every kind had its turn — without a second event.
 - For a single row that could not be handled while the sync went on, which does
   not fail the run: a pulled row the pull skipped — a `ParseException` ("…
   could not be read") when the app cannot read it, a `DatabaseException` ("…
@@ -221,6 +224,10 @@ class SyncErrorEvent implements SyncEvent {
   restored from the server. With the row's `kind`, and the `runId` of the run
   when there is one. The skipped rows and the answers not written back count in
   `SyncStats.errors`.
+- For a pulled page of which no row names a version the engine can read (an
+  ISO-8601 string, or an integer: milliseconds since the epoch) and an id: a
+  `ParseException` with the kind and the run's `runId`. Its rows are stored,
+  but the cursor cannot move past them, and the next pull asks for them again.
 - By `dropStuckOperations()`, outside any run (no `runId`): a row whose server
   version could not be fetched (its operations are kept), could not be read, or
   could not be removed (a table without `SyncableTable.entityIdColumn`: a
@@ -705,7 +712,10 @@ SyncStarted(pull)
 SyncCompleted(took, at, stats, runId, …)
 ```
 
-Its pages come kind after kind.
+Its pages come kind after kind. A kind whose pull fails is a
+`SyncErrorEvent(pull, kind: …, runId)` where it fails, and the pages of the
+kinds after it follow; the run then ends without a `SyncCompleted`, the call
+throwing the first failure, and the next sync continues the resync.
 
 ---
 
@@ -991,7 +1001,10 @@ sealed class SyncException implements Exception {
 All sync exceptions inherit from `SyncException`. It is a `sealed class`,
 which enables exhaustive pattern matching. Every subtype's `toString()` starts
 with its type name (`exceptionName`), written out because `runtimeType` is
-minified on the web; it adds `Caused by: …` when there is a cause.
+minified on the web; it adds `Caused by: …` when there is a cause — so does
+`SyncOperationException`'s, which used to leave it out. `TransportException`,
+`ConflictException` and `MaxRetriesExceededException` say their own fields
+instead.
 
 **Common fields (inherited by all subtypes):**
 
@@ -1136,6 +1149,16 @@ database refuses — a constraint, a value too long for its column — is skippe
 database refuses is not written back ("… its answer could not be stored: …";
 the operation is acknowledged). Both count in `SyncStats.errors`. Before 0.3 a
 refused pulled row was a `ParseException`.
+
+What the database fails as a whole is thrown, as a `DatabaseException` that
+names SQLite's code and whose `cause` is SQLite's error: a pulled page it
+cannot store — a full disk, an I/O error — is not stored at all ("Pull failed
+for kind=todos: a page of 500 rows could not be stored (SQLITE_FULL: …);
+nothing of it was, and the cursor stays where it was"; it used to be stored row
+by row, the cursor moving past the rows that never made it), and a local write
+of a `SyncWriter` that SQLite rolled back by itself ("The local write of
+"todos" 42 was not stored (SQLITE_FULL: …); neither the row nor its operation
+was written"; it used to be drift's `CouldNotRollBackException`).
 
 **Recovery:** Depends on the cause. Usually not transient. May require
 data cleanup or database reinitialization.
@@ -1323,7 +1346,9 @@ with no `updated_at` or id fails it with a `ParseException`, and a row
 cannot read the same way, and so does the push for a server's answer it cannot
 read (the operation is acknowledged; the answer counts in `SyncStats.errors`).
 A response body that is not JSON is a `TransportException.parseError` (status
-`0`).
+`0`). A pulled page of which no row names a version the engine can read and an
+id is reported as a `ParseException` too (on `events`, nothing thrown): its
+cursor cannot move.
 
 **Recovery:** Not transient. Indicates a server API issue
 or version incompatibility. Check the data format.

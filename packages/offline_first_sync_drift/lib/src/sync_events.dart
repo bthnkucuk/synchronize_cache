@@ -235,8 +235,9 @@ class SyncErrorEvent implements SyncEvent {
 
   /// The entity kind this is about, when it is about one: the kind of a
   /// run of one kind; for a full resync, which runs every kind, the kind
-  /// that was being pulled when it failed (null when its push failed); the
-  /// kind of a row that could not be stored or restored.
+  /// whose pull failed — one event for each kind that failed, the resync
+  /// going on with the others — or null when its push failed; the kind of a
+  /// row that could not be stored or restored.
   final String? kind;
 
   @override

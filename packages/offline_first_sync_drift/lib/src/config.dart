@@ -30,6 +30,7 @@ class SyncConfig {
     this.retryTransportErrorsInEngine = false,
     this.pushOnEnqueue = false,
     this.enqueuePushDebounce = const Duration(milliseconds: 250),
+    this.enqueuePushMaxWait,
     this.clock,
     this.eventsCarryRows = false,
     this.stampFields = const {},
@@ -157,7 +158,29 @@ class SyncConfig {
   /// Debounce window for [pushOnEnqueue]. Ignored when `pushOnEnqueue` is
   /// false. Reasonable values: 100ms (very eager) – 1s (heavy coalescing).
   /// Default: 250ms.
+  ///
+  /// Every write of a kind restarts it: writes that keep coming less than
+  /// this apart hold the push back for as long as they come — see
+  /// [enqueuePushMaxWait].
   final Duration enqueuePushDebounce;
+
+  /// The longest a write waits for the push after it ([pushOnEnqueue]),
+  /// however the writes keep coming; null (the default) for no such bound.
+  ///
+  /// The debounce ([enqueuePushDebounce]) restarts at every write of a
+  /// kind, so a stream of writes less than a debounce apart — a sensor, an
+  /// import, typing saved at every keystroke — pushed nothing until it
+  /// stopped, and its first write waited the whole stream and a debounce
+  /// more. With a max wait, the first write of a burst sets a deadline the
+  /// writes after it do not move: the push goes out at the debounce or at the
+  /// deadline, whichever comes first, and the next write starts the next
+  /// burst. With 500 ms, a push goes out at least every half second while
+  /// the writes keep coming. Shorter than the debounce, every push goes out
+  /// this long after the first write of its burst.
+  ///
+  /// As at the end of the debounce, a push of the kind that is still under
+  /// way is joined rather than started a second time.
+  final Duration? enqueuePushMaxWait;
 
   /// Where the engine reads "now" from; null (the default) is the device's
   /// clock, `DateTime.now`.
@@ -223,6 +246,7 @@ class SyncConfig {
     bool? retryTransportErrorsInEngine,
     bool? pushOnEnqueue,
     Duration? enqueuePushDebounce,
+    Duration? enqueuePushMaxWait,
     SyncClock? clock,
     bool? eventsCarryRows,
     Set<String>? stampFields,
@@ -249,6 +273,7 @@ class SyncConfig {
         retryTransportErrorsInEngine ?? this.retryTransportErrorsInEngine,
     pushOnEnqueue: pushOnEnqueue ?? this.pushOnEnqueue,
     enqueuePushDebounce: enqueuePushDebounce ?? this.enqueuePushDebounce,
+    enqueuePushMaxWait: enqueuePushMaxWait ?? this.enqueuePushMaxWait,
     clock: clock ?? this.clock,
     eventsCarryRows: eventsCarryRows ?? this.eventsCarryRows,
     stampFields: stampFields ?? this.stampFields,

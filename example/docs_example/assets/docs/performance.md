@@ -22,6 +22,7 @@ The `SyncConfig` parameters that affect performance:
 | `maxOutboxTryCount` | `int` | `5` | Failures an operation may have before it is stuck and no longer sent; only failures that are about the operation count |
 | `pushOnEnqueue` | `bool` | `false` | Push a kind shortly after a local write of it, and retry by itself a push that failed for want of a connection or a server |
 | `enqueuePushDebounce` | `Duration` | `250 ms` | Writes of one kind closer together than this are one push |
+| `enqueuePushMaxWait` | `Duration?` | `null` | The longest a write waits for its push however the writes keep coming: the first write of a burst sets a deadline the later ones do not move |
 | `retryTransportErrorsInEngine` | `bool` | `false` | Call `transport.push()` again, up to `maxPushRetries` times, when it throws |
 | `skipInvalidPulledRows` | `bool` | `true` | Skip and report a pulled row that cannot be read or stored instead of failing the pull; it counts in `SyncStats.errors` |
 | `conflictStrategy` | `ConflictStrategy` | `autoPreserve` | Conflict resolution strategy |

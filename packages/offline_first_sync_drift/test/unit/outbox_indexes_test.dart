@@ -388,6 +388,108 @@ void main() {
       );
     });
 
+    // The push takes the first operation of each row in SQL, before the
+    // page's limit (edge-cases round, SP11). The walk stays the one above;
+    // each operation it hands out looks its row up through
+    // (kind, entity_id) — not through (kind, ts), every operation of the
+    // kind ahead of it, which SQLite picked for the `OR` of the order.
+    group('taking the first operation of each row', () {
+      /// The plan of the last statement that took the first operations;
+      /// every step that reads the queue does it through an index, with no
+      /// sort, and the row's operations through (kind, entity_id).
+      Future<void> expectFirstPerEntityPlan() async {
+        final (statement, args) = recorder.statements.lastWhere(
+          (s) =>
+              s.$1.startsWith('SELECT * FROM sync_outbox') &&
+              s.$1.contains('NOT EXISTS'),
+        );
+        final plan = await _planOf(db, statement, args);
+        final reason = '$statement\n  plan: $plan';
+        expect(
+          plan.where((step) => step.contains('TEMP B-TREE')),
+          isEmpty,
+          reason: reason,
+        );
+        for (final step in plan.where(
+          (s) => s.startsWith('SCAN') || s.startsWith('SEARCH'),
+        )) {
+          expect(step, contains('INDEX'), reason: 'scans the queue: $reason');
+        }
+        expect(
+          plan,
+          contains(
+            'SEARCH ahead USING INDEX idx_sync_outbox_kind_entity '
+            '(kind=? AND entity_id=?)',
+          ),
+          reason: reason,
+        );
+      }
+
+      test('of one kind, as a push does', () async {
+        await seed();
+
+        await engine.sync();
+
+        await expectFirstPerEntityPlan();
+      });
+
+      test('of several kinds', () async {
+        await seed();
+
+        await db.takeOutbox(
+          limit: 10,
+          kinds: {_kind, 'other_kind'},
+          maxTryCountExclusive: 5,
+          firstPerEntity: true,
+        );
+
+        await expectFirstPerEntityPlan();
+      });
+
+      test('of every kind', () async {
+        await seed();
+
+        await db.takeOutbox(limit: 10, firstPerEntity: true);
+
+        await expectFirstPerEntityPlan();
+      });
+
+      test('hands out the first of each row, in the order they are sent, '
+          'and the limit counts those', () async {
+        await seed(); // a, b, a, c, b, a of test_item; x of other_kind
+
+        final firsts = await db.takeOutbox(limit: 10, firstPerEntity: true);
+        final two = await db.takeOutbox(limit: 2, firstPerEntity: true);
+        final ofOneKind = await db.takeOutbox(
+          kinds: {_kind},
+          firstPerEntity: true,
+        );
+
+        expect(
+          [for (final op in firsts) op.opId],
+          ['op-1', 'op-2', 'op-4', 'op-7'],
+        );
+        expect([for (final op in two) op.opId], ['op-1', 'op-2']);
+        expect([for (final op in ofOneKind) op.opId], ['op-1', 'op-2', 'op-4']);
+      });
+
+      test('a stuck operation does not hold its row back: the one behind it '
+          'is the first that may go, as it was', () async {
+        await seed();
+        await db.customStatement(
+          "UPDATE sync_outbox SET try_count = 5 WHERE op_id = 'op-1'",
+        );
+
+        final firsts = await db.takeOutbox(
+          kinds: {_kind},
+          maxTryCountExclusive: 5,
+          firstPerEntity: true,
+        );
+
+        expect([for (final op in firsts) op.opId], ['op-2', 'op-3', 'op-4']);
+      });
+    });
+
     test("a full resync takes its own kinds, and leaves another engine's "
         'queue alone', () async {
       await seed();

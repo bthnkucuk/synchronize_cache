@@ -297,9 +297,13 @@ Each page is one transaction: its rows are upserted
   (`CacheUpdateEvent.waiting`);
 - a tombstone of a row this device does not have is left out
   (`CacheUpdateEvent.unknownDeletes`);
-- a row `fromJson` cannot read, or the database refuses, is skipped and
-  reported as a `SyncErrorEvent` — a `ParseException` or a `DatabaseException`
-  — and counted in `PullStats.errors` (`skipInvalidPulledRows`).
+- a row `fromJson` cannot read, or the database refuses — a constraint it
+  breaks, a value drift's `withLength` refuses — is skipped and reported as a
+  `SyncErrorEvent` — a `ParseException` or a `DatabaseException` — and counted
+  in `PullStats.errors` (`skipInvalidPulledRows`);
+- a page the database fails as a whole — a full disk, an I/O error — is not
+  stored at all: the pull throws a `DatabaseException` that names SQLite's code
+  (`SQLITE_FULL`), the cursor stays, and the next sync pulls the page again.
 
 Tombstones of rows the device has are stored, with `deletedAt` populated.
 
@@ -307,7 +311,9 @@ Tombstones of rows the device has are stored, with `deletedAt` populated.
 
 The cursor goes to the last row of the page that names both `updated_at` and
 `id`, in the page's transaction (`parseServerTimestamp` reads a time without a
-zone as UTC):
+zone as UTC, and an integer as milliseconds since the epoch). A page of which
+no row names both is reported as a `ParseException`: the cursor cannot move
+past it.
 
 ```dart
 await _cursorService.set(kind, Cursor(ts: nextSince, lastId: nextAfterId));
@@ -594,7 +600,7 @@ final needsFullResync =
 It waits for the per-kind runs under way, then:
 1. pushes the queued operations of the engine's kinds;
 2. in one transaction, resets the engine's cursors, deletes the synced rows when `clearData` is true (keeping rows with operations queued) and sets `__full_resync_in_progress__` — skipped when it continues a resync that was cut off;
-3. pulls every kind from its cursor, each page with its cursor in one transaction;
+3. pulls every kind from its cursor, each page with its cursor in one transaction — each kind on its own: one whose pull fails is reported (`SyncErrorEvent` with its kind) and the kinds after it are pulled all the same; the first failure is thrown once every kind had its turn, and the mark stays, so the next sync continues the resync — the kind that failed from where it stopped, the others from their cursors;
 4. in one transaction, saves the time of the resync and removes the mark.
 
 ---

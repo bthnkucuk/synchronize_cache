@@ -96,6 +96,11 @@ Nothing to change unless your code relies on the old behaviour; the CHANGELOG's 
 - **`purgeOutboxOlderThan` takes `kinds`** and removes the purged operations' `sync_outbox_meta` rows too.
 - **`sync_outbox_meta`:** `last_tried_at` is written when a push takes an operation, not only when it fails; while a conflict waits for a decision, `last_error` holds `Unresolved conflict: ` and the server's row.
 - **`ConflictService.resolve` takes a named `runId`:** a class that implements or overrides it, such as a test double, adds the parameter.
+- **What the database fails is a `DatabaseException` naming SQLite's code.** A pulled page it cannot store (a full disk) is not stored at all, and the pull throws a `DatabaseException` ("… (SQLITE_FULL: …)") — it was a `SyncOperationException` around drift's `CouldNotRollBackException`; a `SyncWriter` write SQLite rolled back by itself throws one too, instead of drift's `CouldNotRollBackException`. A constraint a pulled row breaks is still skipped and reported.
+- **A full resync goes on after a kind fails:** one `SyncErrorEvent` for each kind whose pull failed, the other kinds pulled all the same, the first failure thrown at the end.
+- **An integer version is milliseconds since the epoch** (`parseServerTimestamp`), and a pulled page of which no row has a readable version is reported as a `ParseException`.
+- **A `SyncWriter` refuses text that is not valid UTF-16** — half an emoji — with an `ArgumentError` naming the field, and writes nothing.
+- **`SyncOperationException.toString()` says its cause** on a second line, as every `SyncException` does.
 
 ### Not removed in 0.3
 

@@ -92,18 +92,23 @@ final class PushService {
         // an op between the two would never be sent — the op would be
         // acknowledged with the payload read before it.
         final taken = await _db.transaction(() async {
-          final outboxOps = await _outbox.take(
-            limit: _config.pageSize,
-            kinds: own,
-            maxTryCountExclusive: _config.maxOutboxTryCount,
-          );
           // One op per entity per batch: later ops of the same entity wait
           // for the next pass, after the server version the earlier one
           // produced has been written into their base (see the re-base
           // below). Sent in the same batch they would all carry the same, by
-          // then stale, base. Only the ones sent are taken: an edit may still
-          // be folded into the ones that wait.
-          final firsts = _firstOpPerEntity(outboxOps);
+          // then stale, base; and an op must not be applied when an earlier
+          // one of its entity failed — that one stays first, and the ones
+          // behind it wait. Each entity's first op is picked in SQL, before
+          // the page's limit: picked among the oldest `pageSize` ops, a row
+          // with a backlog longer than that held every other row back — one
+          // op per pass (edge-cases round, SP11). Only the ones sent are
+          // taken: an edit may still be folded into the ones that wait.
+          final firsts = await _outbox.take(
+            limit: _config.pageSize,
+            kinds: own,
+            maxTryCountExclusive: _config.maxOutboxTryCount,
+            firstPerEntity: true,
+          );
           await _outbox.markTaken([
             for (final op in firsts) op.opId,
           ], at: _config.now());
@@ -459,20 +464,6 @@ final class PushService {
     }
 
     return counters.toStats();
-  }
-
-  /// Keeps the first queued op of every `(kind, id)` and drops the rest for
-  /// this pass; [ops] is ordered oldest first, so per-entity order is kept.
-  ///
-  /// Ops of one entity must reach the server one at a time and in order:
-  /// each successful write moves the server version the next one has to be
-  /// based on, and an op must not be applied when an earlier one failed.
-  List<Op> _firstOpPerEntity(List<Op> ops) {
-    final seen = <(String, String)>{};
-    return [
-      for (final op in ops)
-        if (seen.add((op.kind, op.id))) op,
-    ];
   }
 
   static Map<String, Object?>? _payloadOf(Op op) => switch (op) {

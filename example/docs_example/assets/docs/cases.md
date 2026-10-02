@@ -756,8 +756,8 @@ requests, timings, event counts — and prints every number it saw, PASS or FAIL
 the Sync scenarios page (`/app/lab/sync`, or `/app/lab/sync?run=P4,P5`), and from
 `test/e2e/lab_probes_e2e_test.dart` against the real backend. A probe that finds something wrong
 is listed in `test/helpers/probe_findings.dart` with what its evidence says, and its test goes red
-once the finding is fixed (P7, P12 and P19 were findings until they were). Four fail today, as the
-findings they are: P36, P40, P43 and P44.
+once the finding is fixed (P7, P12, P19 and P36 were findings until they were). Three fail today,
+as the findings they are: P40, P43 and P44.
 
 - P1 — the outbox is read through its indexes, also on a database created before them.
 - P3 — a pushed batch costs two commits: marked as taken, written back.
@@ -793,7 +793,7 @@ findings they are: P36, P40, P43 and P44.
 - P33 — one kind's old edits are given up alone: `purgeOlderThan(threshold, kinds: {'labels'})` takes the old label edits and their metadata in one transaction through `(kind, ts)`, and leaves the todos' and the newer label edit queued.
 - P34 — a wake names the device that wrote the change: this device's write comes back as its own (`WakeEvent.onlyFrom`, no pull), another device's names that device (the real backend only).
 - P35 — ids of every shape go there and back: one character, a thousand, `/`, `#`, `?`, `%`, spaces, accents, emoji with joiners, Hebrew, `...` — each request names exactly its id, another device pulls every one, and every delete reaches it.
-- P36 — titles of every script go there and back: emoji with skin tones and joiners, Hebrew, Arabic, direction marks, zero-width spaces, a combining accent, controls, a NUL. A finding: half an emoji (a lone surrogate) is stored as U+FFFD on every device — SQLite keeps UTF-8 — and as written on the server.
+- P36 — titles of every script go there and back: emoji with skin tones and joiners, Hebrew, Arabic, direction marks, zero-width spaces, a combining accent, controls, a NUL. Half an emoji (a lone surrogate) is not valid UTF-16 — SQLite would keep U+FFFD on every device, the server what it was sent — and the writer refuses it, naming the field.
 - P37 — a note of 5 MB is one PUT and arrives whole on another device.
 - P38 — a page of 10,000 (the server cuts it to its 1,000 and names the next page) and a page of one: every row arrives once.
 - P39 — the server forgets everything: an edit queued here creates its record again, a delete of a forgotten record is done, the record nobody touches stays on this device alone — until a full resync that clears the tables.

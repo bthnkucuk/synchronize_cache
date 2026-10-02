@@ -881,15 +881,19 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
       scheduleRetries(null);
       return result;
     } on SyncException catch (e, st) {
-      _events.emit(
-        SyncErrorEvent.of(
-          run.phase,
-          e,
-          stackTrace: st,
-          runId: runId,
-          kind: failedKind(),
-        ),
-      );
+      // A full resync's pull reports each kind's failure as it happens, and
+      // throws the first of them once every kind had its turn.
+      if (!run.reported.contains(e)) {
+        _events.emit(
+          SyncErrorEvent.of(
+            run.phase,
+            e,
+            stackTrace: st,
+            runId: runId,
+            kind: failedKind(),
+          ),
+        );
+      }
       scheduleRetries(e);
       rethrow;
     } catch (e, st) {
@@ -1189,7 +1193,12 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
           });
         }
 
-        await run.pull(allKinds);
+        // Each kind on its own: one that fails is reported and the others
+        // are pulled all the same; the first failure is thrown at the end.
+        // The mark then stays, and the next sync continues this resync —
+        // the kind that failed from where it stopped, the kinds that
+        // arrived from their cursors, not from zero again.
+        await run.pullEach(allKinds);
 
         // Done: when, and the mark taken away — together.
         await _db.transaction(() async {
@@ -1316,6 +1325,59 @@ class _Run {
       pullErrors += stats.errors;
     }
     pulling = null;
+  }
+
+  /// The failures [pullEach] has reported already: the run throws the
+  /// first of them, and must not report it a second time.
+  final reported = Set<Object>.identity();
+
+  /// Pulls [kinds] one after the other, each on its own — a full resync's
+  /// pull. A kind whose pull fails is reported at once ([SyncErrorEvent]
+  /// with its kind) and the kinds after it are pulled all the same; once
+  /// every kind had its turn, the first failure is thrown.
+  ///
+  /// The first failure used to end the pull: a kind the server does not
+  /// have yet, or one that answers `403` or `5xx` for a while, kept every
+  /// kind after it from syncing — on a new device's first sync, and from
+  /// the periodic full resync on at every sync, for as long as it failed
+  /// (edge-cases round, FA11).
+  Future<void> pullEach(Set<String> kinds) async {
+    phase = SyncPhase.pull;
+    _events.emit(const SyncStarted(SyncPhase.pull));
+    (Object, StackTrace)? first;
+    for (final kind in kinds) {
+      pulling = kind;
+      pullStarted.add(kind);
+      try {
+        final stats = await _pullService.pullKind(kind, runId: runId);
+        pulled += stats.pulled;
+        pullErrors += stats.errors;
+      } on Object catch (e, st) {
+        final error = e is SyncException
+            ? e
+            : SyncOperationException(
+                'Pull failed for kind=$kind',
+                phase: 'pull',
+                cause: e,
+                stackTrace: st,
+              );
+        _events.emit(
+          SyncErrorEvent.of(
+            SyncPhase.pull,
+            error,
+            stackTrace: st,
+            runId: runId,
+            kind: kind,
+          ),
+        );
+        reported.add(error);
+        first ??= (error, st);
+      }
+    }
+    pulling = null;
+    if (first case (final error, final stackTrace)) {
+      Error.throwWithStackTrace(error, stackTrace);
+    }
   }
 }
 

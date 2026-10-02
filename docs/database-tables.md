@@ -69,7 +69,7 @@ opening claims the database for that user, and throws a
 |---|---|---|
 | `enqueue` | `Future<void> enqueue(Op op)` | Add an operation (upsert/delete) to the send queue, as one of its own: it is never folded into a queued one, and an `opId` that is queued already is replaced. An operation queued behind another of the same row takes that one's base; `ts` never goes backwards |
 | `enqueueCoalescing` | `Future<String> enqueueCoalescing(Op op)` | Fold an upsert into the queued upsert of the same row when no push has taken it yet (what `SyncWriter` does); returns the id of the operation that holds the change |
-| `takeOutbox` | `Future<List<Op>> takeOutbox({int limit = 100, Set<String>? kinds, int? maxTryCountExclusive})` | Get operations from the queue in the order they are sent — of `kinds` when given, stuck ones included unless `maxTryCountExclusive` is given. It does not mark them taken: a push loop of your own calls `markOutboxTaken` in the transaction it reads them in |
+| `takeOutbox` | `Future<List<Op>> takeOutbox({int limit = 100, Set<String>? kinds, int? maxTryCountExclusive, bool firstPerEntity = false})` | Get operations from the queue in the order they are sent — of `kinds` when given, stuck ones included unless `maxTryCountExclusive` is given; with `firstPerEntity`, only the first operation of each row, `limit` counting rows (what a push sends: one operation per row and pass). It does not mark them taken: a push loop of your own calls `markOutboxTaken` in the transaction it reads them in |
 | `markOutboxTaken` | `Future<void> markOutboxTaken(Iterable<String> opIds, {DateTime? at})` | Record that a push handed these operations to its transport; no edit is folded into them from then on |
 | `ackOutbox` | `Future<void> ackOutbox(Iterable<String> opIds)` | Acknowledge delivery — remove operations from the queue by `opId`, with their metadata |
 | `getOutboxEntries` / `watchOutboxEntries` | `({Set<String>? kinds, Set<String>? ids, int stuckAt = 5})` | The queue as `OutboxEntry`s, for per-item sync states (`SyncEngine`'s versions add `nextAttemptAt`) |
@@ -91,6 +91,14 @@ writes the row and queues its operation in one transaction, folds an edit into
 the queued upsert of the same row, and tells the listeners above, so that
 `pushOnEnqueue` pushes it. `enqueue` is the low-level call under it, and
 `takeOutbox` / `ackOutbox` are for a push loop of your own.
+
+Text must be valid UTF-16. SQLite stores text as UTF-8, where half of a
+surrogate pair — a string cut by code units, through the middle of an emoji —
+has no form: this device and every other one read it back as U+FFFD, while
+the server keeps what it was sent, and the two differ until the row is next
+edited. A `SyncWriter` refuses such a write with an `ArgumentError` that names
+the field, before anything is written; cut text by characters
+(`package:characters`), not with `substring`. `enqueue` takes what it is given.
 
 ### Example: Adding an Operation to the Outbox
 

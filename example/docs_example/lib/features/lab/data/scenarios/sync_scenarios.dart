@@ -192,7 +192,8 @@ final List<Scenario> syncScenarios = [
     expectation:
         'On a database created without the outbox indexes, the first sync '
         'adds them; with $probeQueuedOps operations queued, taking a batch '
-        'and re-basing an entity read the queue through an index instead of '
+        '— also the first operation of each row, as a push takes it — and '
+        're-basing an entity read the queue through an index instead of '
         'scanning and sorting it.',
     run: outboxQueriesAreIndexed,
   ),
