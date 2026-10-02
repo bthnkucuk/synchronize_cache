@@ -758,8 +758,8 @@ requests, timings, event counts — and prints every number it saw, PASS or FAIL
 the Sync scenarios page (`/app/lab/sync`, or `/app/lab/sync?run=P4,P5`), and from
 `test/e2e/lab_probes_e2e_test.dart` against the real backend. A probe that finds something wrong
 is listed in `test/helpers/probe_findings.dart` with what its evidence says, and its test goes red
-once the finding is fixed (P7, P12, P19, P36, P43 and P44 were findings until they were). One fails
-today, as the finding it is: P40.
+once the finding is fixed (P7, P12, P19, P36, P40, P43 and P44 were findings until they were). None
+fails today.
 
 - P1 — the outbox is read through its indexes, also on a database created before them.
 - P3 — a pushed batch costs two commits: marked as taken, written back.

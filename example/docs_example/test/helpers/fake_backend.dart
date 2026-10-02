@@ -283,7 +283,11 @@ final class FakeBackend {
     if (_refused(kind, body) case final why?) {
       return _json({'error': why}, 400);
     }
-    final base = DateTime.tryParse('${body.remove('_baseUpdatedAt')}');
+    final rawBase = body.remove('_baseUpdatedAt');
+    final base = _baseOf(rawBase);
+    if (rawBase != null && base == null) {
+      return _json({'error': _unreadableBase(rawBase)}, 400);
+    }
     final current = records['$kind/$id'];
     if (current != null && current['user_id'] != caller) {
       return _json({'error': 'not found'}, 404);
@@ -334,9 +338,11 @@ final class FakeBackend {
     }
     final current = _find(kind, id, caller);
     if (current == null) return _json({'error': 'not found'}, 404);
-    final base = DateTime.tryParse(
-      request.url.queryParameters['_baseUpdatedAt'] ?? '',
-    );
+    final rawBase = request.url.queryParameters['_baseUpdatedAt'];
+    final base = _baseOf(rawBase);
+    if (rawBase != null && base == null) {
+      return _json({'error': _unreadableBase(rawBase)}, 400);
+    }
     final force = request.headers['X-Force-Delete'] == 'true';
     if (!force && base != null && !_versionOf(current).isAtSameMomentAs(base)) {
       return _json({'error': 'conflict', 'current': current}, 409);
@@ -400,7 +406,15 @@ final class FakeBackend {
       if (current != null && current['user_id'] != caller) {
         return {'opId': opId, 'statusCode': 404};
       }
-      final base = DateTime.tryParse('${op['baseUpdatedAt']}');
+      final rawBase = op['baseUpdatedAt'];
+      final base = _baseOf(rawBase);
+      if (rawBase != null && base == null) {
+        return {
+          'opId': opId,
+          'statusCode': 400,
+          'error': {'error': _unreadableBase(rawBase)},
+        };
+      }
       if (current != null &&
           base != null &&
           !_versionOf(current).isAtSameMomentAs(base)) {
@@ -748,3 +762,12 @@ final class _AnnouncedRecords extends MapBase<String, Map<String, Object?>> {
   @override
   Map<String, Object?>? remove(Object? key) => _records.remove(key);
 }
+
+/// The version a write is based on, as the demo backend reads it: an
+/// ISO-8601 string, or null when none was sent — or when it cannot be read,
+/// which the caller answers `400` (a word, a number: the demo backend's
+/// `readBase`, the edge-cases round's P40).
+DateTime? _baseOf(Object? raw) => raw is String ? DateTime.tryParse(raw) : null;
+
+String _unreadableBase(Object? raw) =>
+    '_baseUpdatedAt must be an ISO-8601 timestamp, not ${jsonEncode(raw)}';

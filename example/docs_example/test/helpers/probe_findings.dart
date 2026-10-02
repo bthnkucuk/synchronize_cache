@@ -9,12 +9,13 @@ import 'package:flutter_test/flutter_test.dart';
 /// this list.
 ///
 /// The edge-cases round of 2026-10-02 (`.claude/reviews/2026-10-02/
-/// edge_cases.md`) found four; one is left:
+/// edge_cases.md`) found four; none is left.
 ///
-/// - P40: the demo's backend applies a write whose `_baseUpdatedAt` is not a
-///   date, or not a string, as if it carried none; a delete too.
-///
-/// Before: P36 — half an emoji (a lone surrogate) was stored as U+FFFD on
+/// Before: P40 — the demo's backend applied a write whose `_baseUpdatedAt`
+/// was not a date, or not a string, as if it carried none, a delete too,
+/// until the conformance round of 2026-10-02 (`conformance_round.md`) made it
+/// answer `400` (`readBase`); the backend in memory answers so too. P36 —
+/// half an emoji (a lone surrogate) was stored as U+FFFD on
 /// every device (SQLite keeps UTF-8) and as written on the server, until the
 /// core's edge fixes of 2026-10-02 (`edge_fixes_core.md`, F-8) made the
 /// writer refuse it, naming the field. P43 and P44, until the edge fixes of
@@ -32,9 +33,7 @@ import 'package:flutter_test/flutter_test.dart';
 /// an operation queued behind it — were here until package round B
 /// (2026-09-29), which made a row with operations queued show this device's
 /// version.
-const probeFindings = <String, String>{
-  'P40': 'applied as if no version had been sent',
-};
+const probeFindings = <String, String>{};
 
 /// The probes that only the demo's backend (`example/backend`)
 /// can exercise: against the backend in memory they are not run — it stamps
