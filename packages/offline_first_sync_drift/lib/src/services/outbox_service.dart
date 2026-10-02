@@ -64,16 +64,20 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
   /// Get operations from queue for sending.
   ///
   /// If [kinds] is provided, only operations for those kinds are returned.
+  /// With [firstPerEntity], only the first operation of each row: see
+  /// [SyncDatabaseMixin.takeOutbox].
   Future<List<Op>> take({
     int limit = 100,
     Set<String>? kinds,
     int? maxTryCountExclusive,
+    bool firstPerEntity = false,
   }) async {
     try {
       return await _db.takeOutbox(
         limit: limit,
         kinds: kinds,
         maxTryCountExclusive: maxTryCountExclusive,
+        firstPerEntity: firstPerEntity,
       );
     } catch (e, st) {
       throw DatabaseException.fromError(e, st);

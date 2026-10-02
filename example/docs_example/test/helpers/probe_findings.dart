@@ -9,11 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 /// this list.
 ///
 /// The edge-cases round of 2026-10-02 (`.claude/reviews/2026-10-02/
-/// edge_cases.md`) found four:
+/// edge_cases.md`) found four; three are here:
 ///
-/// - P36: half an emoji (a lone surrogate) is stored as U+FFFD on every
-///   device — SQLite keeps UTF-8 — and as written on the server: the two
-///   disagree, silently, until the next edit of the row.
 /// - P40: the demo's backend applies a write whose `_baseUpdatedAt` is not a
 ///   date, or not a string, as if it carried none; a delete too.
 /// - P43: C-3 of the core review (2026-09-27), deferred: a resolution is a
@@ -22,13 +19,16 @@ import 'package:flutter_test/flutter_test.dart';
 /// - P44: a creation carries no version, so the same id created on two
 ///   devices is a silent overwrite, not a conflict.
 ///
-/// Before: P7 and P12 — found by the probe round of 2026-09-28
-/// (`.claude/reviews/2026-09-28/probe_scenarios.md`, F2): the push wrote the
-/// server's answer to an operation over a row that still had an operation
-/// queued behind it — were here until package round B (2026-09-29), which
-/// made a row with operations queued show this device's version.
+/// Before: P36 — half an emoji (a lone surrogate) was stored as U+FFFD on
+/// every device (SQLite keeps UTF-8) and as written on the server, until the
+/// core's edge fixes of 2026-10-02 (`edge_fixes_core.md`, F-8) made the
+/// writer refuse it, naming the field. P7 and P12 — found by the probe round
+/// of 2026-09-28 (`.claude/reviews/2026-09-28/probe_scenarios.md`, F2): the
+/// push wrote the server's answer to an operation over a row that still had
+/// an operation queued behind it — were here until package round B
+/// (2026-09-29), which made a row with operations queued show this device's
+/// version.
 const probeFindings = <String, String>{
-  'P36': 'half an emoji: written',
   'P40': 'applied as if no version had been sent',
   'P43': 'wrote over A\'s resolution',
   'P44': 'replaced the first without a conflict',

@@ -182,11 +182,18 @@ class SyncOperationException extends SyncException {
   /// Operation ID.
   final String? opId;
 
+  /// The message, the phase and the operation — and, as every
+  /// [SyncException] says it, the cause on a line of its own. It used to be
+  /// left out: a log read "Pull failed for kind=todos (phase: pull)", not the
+  /// `FormatException`, the full disk or the `TypeError` behind it.
   @override
-  String toString() =>
-      'SyncOperationException: $message'
-      '${phase == null ? '' : ' (phase: $phase)'}'
-      '${opId == null ? '' : ' (opId: $opId)'}';
+  String toString() {
+    final said =
+        'SyncOperationException: $message'
+        '${phase == null ? '' : ' (phase: $phase)'}'
+        '${opId == null ? '' : ' (opId: $opId)'}';
+    return cause == null ? said : '$said\nCaused by: $cause';
+  }
 }
 
 /// Maximum retry attempts exceeded.

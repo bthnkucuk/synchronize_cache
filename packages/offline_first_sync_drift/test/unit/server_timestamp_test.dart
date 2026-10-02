@@ -36,5 +36,30 @@ void main() {
     test('throws FormatException for an unparseable value', () {
       expect(() => parseServerTimestamp('yesterday'), throwsFormatException);
     });
+
+    // Edge-cases round, PR3: an integer was read as a string and refused.
+    test('reads an integer as milliseconds since the epoch', () {
+      final parsed = parseServerTimestamp(1777636801123);
+      expect(parsed.isUtc, isTrue);
+      expect(parsed, DateTime.utc(2026, 5, 1, 12, 0, 1, 123));
+      expect(parseServerTimestamp(0), DateTime.utc(1970));
+    });
+
+    test('an integer outside the range of a DateTime is a FormatException, '
+        'not a RangeError', () {
+      expect(
+        () => parseServerTimestamp(8640000000000001),
+        throwsFormatException,
+      );
+    });
+
+    test('seconds as a decimal number, or digits in a string, are not read '
+        'as a time', () {
+      expect(() => parseServerTimestamp(1777636801.0), throwsFormatException);
+      expect(
+        () => parseServerTimestamp('1777636801000'),
+        throwsFormatException,
+      );
+    });
   });
 }

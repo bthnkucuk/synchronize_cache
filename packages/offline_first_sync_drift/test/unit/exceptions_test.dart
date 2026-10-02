@@ -350,6 +350,29 @@ void main() {
       );
     });
 
+    // Edge-cases round, F-18: a log read "Pull failed for kind=test_item
+    // (phase: pull)" — not the FormatException, the SQLITE_FULL, the
+    // TypeError behind it.
+    test(
+      'toString with a cause says the cause, as every SyncException does',
+      () {
+        final exception = SyncOperationException(
+          'Pull failed for kind=test_item',
+          phase: 'pull',
+          cause: StateError('database or disk is full'),
+        );
+
+        expect(
+          exception.toString(),
+          equals(
+            'SyncOperationException: Pull failed for kind=test_item '
+            '(phase: pull)\n'
+            'Caused by: Bad state: database or disk is full',
+          ),
+        );
+      },
+    );
+
     test('is SyncException', () {
       const exception = SyncOperationException('Test');
 

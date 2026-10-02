@@ -62,7 +62,7 @@ Authorization: Bearer eyJhbGciOi...
 }
 ```
 
-- `items` — array of JSON objects. Each object must contain `id` and `updated_at` (or `updatedAt`).
+- `items` — array of JSON objects. Each object must contain `id` and `updated_at` (or `updatedAt`): an ISO-8601 string, or an integer the client reads as milliseconds since the epoch (`updatedSince` still comes as an ISO-8601 string) — a page of which no record carries a version the client can read leaves its cursor where it was, and the pull reports it as a `ParseException`.
 - `nextPageToken` — string for requesting the next page. `null` if this is the last page. Optional: after a full page without one, the client asks for the next page by `updatedSince` and `afterId` alone.
 - Sorting: `ORDER BY updated_at ASC, id ASC` — required for stable pagination.
 

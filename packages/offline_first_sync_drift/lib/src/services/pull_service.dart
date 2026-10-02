@@ -8,6 +8,7 @@ import 'package:offline_first_sync_drift/src/cursor.dart';
 import 'package:offline_first_sync_drift/src/exceptions.dart';
 import 'package:offline_first_sync_drift/src/internal/event_emitter.dart';
 import 'package:offline_first_sync_drift/src/internal/sql_limits.dart';
+import 'package:offline_first_sync_drift/src/internal/sqlite_errors.dart';
 import 'package:offline_first_sync_drift/src/server_timestamp.dart';
 import 'package:offline_first_sync_drift/src/services/cursor_service.dart';
 import 'package:offline_first_sync_drift/src/sync_database.dart';
@@ -135,6 +136,47 @@ final class PullService<DB extends SyncDatabaseMixin> {
     return present;
   }
 
+  /// Reports a page of [kind] of which no row says where it is — no
+  /// version the engine can read ([parseServerTimestamp]), or no id: the
+  /// cursor cannot move past it, and the next pull asks for the same rows
+  /// again. [first] is the page's first row, to show what it sent. That used
+  /// to go unsaid: a server whose versions were epoch numbers had every row
+  /// pulled again at every sync, and only the first page of a kind ever
+  /// arrived (edge-cases round, PR3).
+  void _reportNoPosition(
+    String kind,
+    int rows,
+    Map<String, Object?>? first, {
+    int? runId,
+  }) {
+    final ts =
+        first?[SyncFields.updatedAt] ?? first?[SyncFields.updatedAtSnake];
+    final id =
+        first?[SyncFields.id] ??
+        first?[SyncFields.idUpper] ??
+        first?[SyncFields.uuid];
+    final what = switch ((first, ts, id)) {
+      (null, _, _) => 'its first row is not a JSON object',
+      (_, null, _) => 'its first row has no updated_at',
+      (_, _, null) => 'its first row has no id',
+      (_, final String version, _) => 'its first row has updated_at "$version"',
+      (_, final version, _) => 'its first row has updated_at $version',
+    };
+    _events.emit(
+      SyncErrorEvent.of(
+        SyncPhase.pull,
+        ParseException(
+          'Pull of kind=$kind: no row of a page of $rows says where it is — '
+          'a version the engine can read (an ISO-8601 string, or '
+          'milliseconds since the epoch) and an id; $what. The cursor stays '
+          'where it was, and the next pull asks for the same rows again.',
+        ),
+        runId: runId,
+        kind: kind,
+      ),
+    );
+  }
+
   /// Where a pulled row is in `(updated_at, id)` order, or `null` when it
   /// does not say: either is missing, or the version is not a timestamp.
   (DateTime, String)? _positionOf(Map<String, Object?> json) {
@@ -168,6 +210,43 @@ final class PullService<DB extends SyncDatabaseMixin> {
       throw ParseException('Transport returned item without id for kind=$kind');
     }
     return (parseServerTimestamp(ts), id.toString());
+  }
+
+  /// Whether [error] is the database refusing one row — a constraint it
+  /// breaks (SQLITE_CONSTRAINT: SQLite undoes that statement and nothing
+  /// else), or a value drift's own checks refuse (`InvalidDataException`, a
+  /// text longer than its column's `withLength`: thrown before any
+  /// statement runs) — and nothing worse.
+  static bool _refusesARow(Object error) =>
+      error is InvalidDataException ||
+      sqliteResultCodeOf(error) == sqliteConstraint;
+
+  /// Runs [store] — a page of [kind], [rows] rows, and the cursor past them
+  /// — in one transaction. When the database fails it, the error says what
+  /// SQLite said, by name: a [DatabaseException] whose cause is SQLite's
+  /// error itself. It used to be whatever drift met last — on a full disk
+  /// "cannot commit - no transaction is active", SQLITE_FULL nowhere.
+  Future<void> _storePage(
+    String kind,
+    int rows,
+    Future<void> Function() store,
+  ) async {
+    try {
+      await _db.transaction(store);
+    } on SyncException {
+      rethrow;
+    } on Object catch (e, st) {
+      final sqlite = sqliteErrorOf(e, st);
+      if (sqlite == null) rethrow;
+      throw DatabaseException(
+        'Pull failed for kind=$kind: a page of $rows rows could not be '
+        'stored (${sqliteCodeName(sqlite.extendedCode)}: '
+        '${firstLineOf(sqlite.error)}); nothing of it was, and the cursor '
+        'stays where it was',
+        sqlite.error,
+        sqlite.stackTrace ?? st,
+      );
+    }
   }
 
   /// Pull changes for a kind: how many rows were received
@@ -235,6 +314,8 @@ final class PullService<DB extends SyncDatabaseMixin> {
         // Where the cursor goes after this page: the last row that names a
         // version and an id — readable by the app or not.
         (DateTime, String)? position;
+        // The page's first row, for a page of which no row names one.
+        Map<String, Object?>? firstRow;
         for (var i = 0; i < page.items.length; i++) {
           Map<String, Object?>? json;
           final Object? entity;
@@ -244,6 +325,7 @@ final class PullService<DB extends SyncDatabaseMixin> {
             // cast list (`RestTransport` does), which throws right here for
             // an element that is not a JSON object.
             json = page.items[i];
+            if (i == 0) firstRow = json;
             position = _positionOf(json) ?? position;
             entity = tableConfig.fromJson(json);
             row = tableConfig.getInsertable(entity);
@@ -277,7 +359,7 @@ final class PullService<DB extends SyncDatabaseMixin> {
         final skipped = <(Map<String, Object?>?, Object, StackTrace)>[];
         var waiting = 0;
         var unknownDeletes = 0;
-        await _db.transaction(() async {
+        await _storePage(kind, page.items.length, () async {
           // A row with operations queued here shows this device's version:
           // the pulled one is not written over it. Its operations still carry
           // the version they were based on, so their push meets this one as
@@ -322,17 +404,23 @@ final class PullService<DB extends SyncDatabaseMixin> {
                 for (final i in stored) rows[i],
               ]),
             );
-          } on Object {
-            if (!_config.skipInvalidPulledRows) rethrow;
-            // The database refused one of them (a constraint, most likely).
-            // Store them one by one to find out which, and keep the rest:
-            // an upsert of a row the batch did write is a no-op.
+          } on Object catch (e) {
+            // Only a row the database refused is a row to skip: store them
+            // one by one to find out which, and keep the rest — an upsert of
+            // a row the batch did write is a no-op. Anything else failed the
+            // page, not a row (edge-cases round, LS3): on a full disk
+            // SQLite rolls the whole transaction back, and every statement
+            // after that ran outside it and stuck — the rows one by one, then
+            // the cursor past the rows that never made it. So it is thrown
+            // before another statement runs.
+            if (!_config.skipInvalidPulledRows || !_refusesARow(e)) rethrow;
             for (final i in stored) {
               try {
                 await _db
                     .into(tableConfig.table)
                     .insertOnConflictUpdate(rows[i]);
               } on Object catch (e, st) {
+                if (!_refusesARow(e)) rethrow;
                 tombstones[i] ? deletes-- : upserts--;
                 skipped.add((jsons[i], e, st));
               }
@@ -375,6 +463,8 @@ final class PullService<DB extends SyncDatabaseMixin> {
           moved = !nextSince.isAtSameMomentAs(since) || nextAfterId != afterId;
           since = nextSince;
           afterId = nextAfterId;
+        } else {
+          _reportNoPosition(kind, page.items.length, firstRow, runId: runId);
         }
 
         done += page.items.length;

@@ -219,6 +219,17 @@ No schema change: `schemaVersion` stays as it is.
 - `SyncDatabaseMixin.resetStuckOutbox` / `OutboxService.resetStuck`: give
   every stuck operation (of the given kinds) a new retry budget in one
   statement and return how many there were.
+- `SyncConfig.enqueuePushMaxWait` (edge-cases round, SP6): the longest a
+  write waits for the push after it (`pushOnEnqueue`), however the writes keep
+  coming. The debounce restarts at every write, so writes less than a
+  debounce apart pushed nothing until they stopped; with a max wait the first
+  write of a burst sets a deadline the writes after it do not move, and the
+  push goes out at the debounce or the deadline, whichever comes first.
+  `null`, the default, keeps the debounce alone.
+- `SyncDatabaseMixin.takeOutbox(firstPerEntity: true)` /
+  `OutboxService.take(firstPerEntity: true)`: only the first operation of each
+  row, `limit` counting rows — what a push sends (see "Fixed": one row's
+  backlog).
 
 ### Changed
 
@@ -365,6 +376,66 @@ No schema change: `schemaVersion` stays as it is.
   and a week later. A stamp ahead of the clock now counts as done when the
   clock is set back, and is stamped so: the next full resync comes
   `fullResyncInterval` after that.
+- **A full disk during a pull no longer stores half a page and moves the
+  cursor past the rest** (edge-cases round, LS3). The rows of a page whose
+  batch failed were stored one by one, to skip the one bad row — but on a
+  full disk SQLite had rolled the whole transaction back already, so those
+  inserts and the cursor ran outside it and stuck: 2 of 50 rows stored, the
+  cursor past all 50, and the next sync pulled nothing. Only a row the
+  database refuses — a constraint (SQLITE_CONSTRAINT, read from the native
+  `SqliteException` and from drift's `DriftRemoteException` alike) or drift's
+  own `withLength` check — is skipped that way now. Anything else fails the
+  page before another statement runs: nothing of it is stored, the cursor
+  stays, and the pull throws a `DatabaseException` that names SQLite's code
+  ("… could not be stored (SQLITE_FULL: …)"), whose cause is SQLite's error —
+  it was a `SyncOperationException` wrapping drift's
+  `CouldNotRollBackException` ("cannot rollback - no transaction is active").
+  A strict pull's (`skipInvalidPulledRows: false`) constraint failure is that
+  `DatabaseException` too.
+- **A kind that fails during a full resync no longer stops the kinds after
+  it** (edge-cases round, FA11). A full resync pulled its kinds one after the
+  other and the first failure ended it: a kind the server does not have yet,
+  or one answering `403` or `5xx` for a while, left every kind after it
+  unsynced — on a new device's first sync, and from the weekly full resync on
+  at every sync, for as long as it failed. Each kind is pulled on its own now:
+  a failure is reported when it happens (`SyncErrorEvent` with its `kind`),
+  the other kinds are pulled all the same, and the first failure is thrown at
+  the end, without a second event. The in-progress mark stays, so the next
+  sync continues the resync — the kind that failed from where it stopped, the
+  others from their cursors, not from zero again.
+- **Versions sent as epoch numbers move the cursor** (edge-cases round, PR3).
+  `parseServerTimestamp` read an integer as a string and refused it; the pull
+  then found no position in the page, its cursor stayed, and every sync pulled
+  the same rows again — with more rows than a page, only the first page ever
+  arrived. An integer is read as milliseconds since the epoch now, wherever
+  the engine reads a server version (an integer out of a `DateTime`'s range is
+  a `FormatException`). A pulled page of which no row names a version the
+  engine can read and an id is reported: a `SyncErrorEvent` with a
+  `ParseException` on the run (its kind, the value the first row sent).
+- **One row's backlog no longer holds the other rows back** (edge-cases round,
+  SP11). A push took the oldest `pageSize` operations and kept the first of
+  each row among them: 600 queued edits of one row (`coalesce: false`) ahead of
+  one edit of another sent that one in the 102nd request. The first operation
+  of each row is taken in SQL now, before the page's limit, along the outbox's
+  indexes (the row's own operations through `(kind, entity_id)`); per row
+  nothing changes — one operation per pass, in queue order.
+- **`SyncOperationException` says its cause** (edge-cases round). Its
+  `toString()` left out the cause the base `SyncException` text names: a log read
+  "Pull failed for kind=todos (phase: pull)", not the `FormatException`, the
+  full disk or the `TypeError` behind it. It adds `Caused by: …` now.
+- **A local write on a full disk throws a `DatabaseException`** (edge-cases
+  round, LS3). A `SyncWriter` write that SQLite rolled back by itself threw
+  drift's `CouldNotRollBackException` ("cannot rollback - no transaction is
+  active"), the full disk two causes down. It is a `DatabaseException` naming
+  SQLite's code now ("The local write of "todos" 42 was not stored
+  (SQLITE_FULL: …)"), whose cause is SQLite's error; the write stays atomic.
+- **Half an emoji is refused by the writer** (edge-cases round, SZ5). A string
+  cut by code units through an emoji holds half a surrogate pair, which SQLite
+  (UTF-8) stores as U+FFFD — on this device and every other one — while the
+  server keeps it as sent: the two differed, silently, until the row was next
+  edited. A `SyncWriter` write whose payload holds one (a string, or one in a
+  list or a map of it) throws an `ArgumentError` naming the field (`title`,
+  `tags[1]`) and writes nothing. `db.enqueue(op)` takes what it is given.
 - **A push the server took is acknowledged even when its answer cannot be
   written back.** The answers of a batch were written into their rows in
   the transaction that acknowledges the batch; one this app could not read —

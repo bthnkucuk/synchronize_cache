@@ -456,6 +456,15 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
   /// If [maxTryCountExclusive] is set, only operations with smaller tryCount
   /// are returned.
   ///
+  /// With [firstPerEntity], only the first of each row's operations — of each
+  /// `(kind, entity id)`, among those [maxTryCountExclusive] lets through —
+  /// and [limit] counts those: the ones a push sends, one per row and pass,
+  /// while the ones behind them wait for the version their send makes. The
+  /// push used to take the oldest [limit] operations and keep the first of
+  /// each row among them, so a row with more queued than that held every
+  /// other row back: one operation per pass, for as long as its backlog
+  /// lasted.
+  ///
   /// Reading does not mark them as taken: a push loop of your own calls
   /// [markOutboxTaken] for the ones it sends, in the transaction it reads
   /// them in, so that no edit is folded into an operation on its way.
@@ -463,11 +472,13 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     int limit = 100,
     Set<String>? kinds,
     int? maxTryCountExclusive,
+    bool firstPerEntity = false,
   }) async {
     final rows = await _selectOutboxRows(
       limit: limit,
       kinds: kinds,
       maxTryCountExclusive: maxTryCountExclusive,
+      firstPerEntity: firstPerEntity,
     );
     return _rowsToOps(rows);
   }
@@ -476,6 +487,7 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     required int limit,
     Set<String>? kinds,
     int? maxTryCountExclusive,
+    bool firstPerEntity = false,
   }) {
     final hasKindsFilter = kinds != null;
     final hasTryFilter = maxTryCountExclusive != null;
@@ -506,6 +518,28 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     if (hasTryFilter) {
       whereParts.add('${TableColumns.tryCount} < ?');
       variables.add(Variable.withInt(maxTryCountExclusive));
+    }
+
+    if (firstPerEntity) {
+      // No operation of the same row ahead of it, among those the filters
+      // let through — looked up along `(kind, entity_id)`, the row's own
+      // operations, so the walk along `(kind, ts)` or `(ts)` stays as it is
+      // and the page still ends it. The unary `+` keeps `ts` from being
+      // taken from an index there: SQLite would answer the `OR` from two
+      // indexes, the first of them `(kind, ts)` — every operation of the
+      // kind ahead of this one, for every one it hands out (67 ms a page of
+      // 500 out of 10 000 queued, against 2 ms this way).
+      const t = TableNames.syncOutbox;
+      const ts = TableColumns.ts;
+      whereParts.add(
+        'NOT EXISTS (SELECT 1 FROM $t AS ahead '
+        'WHERE ahead.${TableColumns.kind} = $t.${TableColumns.kind} '
+        'AND ahead.${TableColumns.entityId} = $t.${TableColumns.entityId} '
+        '${hasTryFilter ? 'AND ahead.${TableColumns.tryCount} < ? ' : ''}'
+        'AND (+ahead.$ts < $t.$ts '
+        'OR (+ahead.$ts = $t.$ts AND ahead.rowid < $t.rowid)))',
+      );
+      if (hasTryFilter) variables.add(Variable.withInt(maxTryCountExclusive));
     }
 
     final whereClause = whereParts.isEmpty

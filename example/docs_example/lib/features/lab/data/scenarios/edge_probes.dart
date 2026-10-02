@@ -77,10 +77,12 @@ final List<Scenario> edgeRoundProbes = [
     title: 'Titles of every script go there and back',
     expectation:
         'Emoji with skin tones and joiners, Hebrew, Arabic, direction marks, '
-        'zero-width spaces, a combining accent, tabs and new lines, a NUL '
-        'and an emoji cut in half are written here and pulled by another '
-        'device: the server and the other device hold each title code unit '
-        'for code unit as it was written.',
+        'zero-width spaces, a combining accent, tabs and new lines and a NUL '
+        'are written here and pulled by another device: the server and the '
+        'other device hold each title code unit for code unit as it was '
+        'written. An emoji cut in half is not valid UTF-16 — SQLite would '
+        'keep U+FFFD on every device, the server what it was sent — and is '
+        'refused here, the field named, before it is written anywhere.',
     run: titlesGoThereAndBack,
   ),
   const Scenario(
@@ -310,8 +312,11 @@ Future<ScenarioOutcome> idsGoThereAndBack(ScenarioContext ctx) async {
 // ---------------------------------------------------------------------------
 
 /// P36: titles of every script — the server and another device hold them
-/// code unit for code unit.
+/// code unit for code unit. Half an emoji is not valid UTF-16: SQLite would
+/// store it as U+FFFD on every device while the server kept it as sent, so
+/// the writer refuses it, naming the field.
 Future<ScenarioOutcome> titlesGoThereAndBack(ScenarioContext ctx) async {
+  const cut = 'half an emoji';
   final titles = <String, String>{
     'skin tone': '👍🏽 thumbs up',
     'joiners': '👨‍👩‍👧‍👦 a family',
@@ -323,7 +328,7 @@ Future<ScenarioOutcome> titlesGoThereAndBack(ScenarioContext ctx) async {
     'controls': 'tab\there\nnew line\r',
     '255 units': '${'😀' * 127}x',
     'NUL': 'before\u0000after',
-    'half an emoji': 'cut here \uD83D',
+    cut: 'cut here \uD83D',
   };
   final clientA = RecordingClient(maxRequests: 60, inner: ctx.client);
   final clientB = RecordingClient(maxRequests: 60, inner: ctx.client);
@@ -334,14 +339,14 @@ Future<ScenarioOutcome> titlesGoThereAndBack(ScenarioContext ctx) async {
     final run = _uuid.v4().substring(0, 8);
     final idOf = {for (final name in titles.keys) name: 'edge-$run-$name'};
     final now = DateTime.now().toUtc();
-    final refusedHere = <String>[];
+    final refused = <String, Object>{};
     for (final MapEntry(key: name, value: title) in titles.entries) {
       try {
         await _todos(
           ctx.db,
         ).insertAndEnqueue(Todo(id: idOf[name]!, title: title, updatedAt: now));
       } on Object catch (error) {
-        refusedHere.add('$name ($error)');
+        refused[name] = error;
       }
     }
     final stats = await engineA.sync();
@@ -362,6 +367,18 @@ Future<ScenarioOutcome> titlesGoThereAndBack(ScenarioContext ctx) async {
       final there = server[id]?['title'] as String?;
       final here = onA[id];
       final elsewhere = onB[id];
+      if (name == cut) {
+        // Refused here: it must be nowhere.
+        final sides = [
+          if (there != null) 'server ${_units(there)}',
+          if (here != null) 'this device ${_units(here)}',
+          if (elsewhere != null) 'device B ${_units(elsewhere)}',
+        ];
+        if (sides.isNotEmpty) {
+          differences.add('$name: written anyway — ${sides.join(', ')}');
+        }
+        continue;
+      }
       final sides = [
         if (there != title) 'server ${_units(there)}',
         if (here != title) 'this device ${_units(here)}',
@@ -372,16 +389,26 @@ Future<ScenarioOutcome> titlesGoThereAndBack(ScenarioContext ctx) async {
       }
     }
 
+    final cutRefusal = refused[cut];
+    final cutRefusedByName =
+        cutRefusal is ArgumentError && cutRefusal.name == 'title';
+    final refusedOthers = [
+      for (final MapEntry(key: name, value: error) in refused.entries)
+        if (name != cut) '$name ($error)',
+    ];
     final evidence =
-        '${titles.length} titles; refused here ${refusedHere.length}'
-        '${refusedHere.isEmpty ? '' : ' (${refusedHere.join('; ')})'}; sent '
-        '${stats.pushed}, errors ${stats.errors}. Different somewhere: '
+        '${titles.length} titles. Half an emoji '
+        '${cutRefusal == null ? 'NOT refused' : 'refused here: $cutRefusal'}; '
+        'others refused ${refusedOthers.length}'
+        '${refusedOthers.isEmpty ? '' : ' (${refusedOthers.join('; ')})'}; '
+        'sent ${stats.pushed}, errors ${stats.errors}. Different somewhere: '
         '${differences.length}'
         '${differences.isEmpty ? '' : ' — ${differences.join(' | ')}'}.';
-    return refusedHere.isEmpty && differences.isEmpty
+    return cutRefusedByName && refusedOthers.isEmpty && differences.isEmpty
         ? ScenarioOutcome.pass(evidence)
         : ScenarioOutcome.fail(
-            'A title came back other than it was written. $evidence',
+            'A title came back other than it was written, or half an emoji '
+            'was not refused by name. $evidence',
           );
   } finally {
     engineA.dispose();

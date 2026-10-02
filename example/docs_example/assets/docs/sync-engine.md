@@ -357,6 +357,14 @@ a "send right after every change" switch — without building a new engine;
 off, the pushes waiting for their debounce are cancelled too.
 `engine.pushOnEnqueue` says which it is.
 
+Writes that keep coming less than the debounce apart — a sensor, an import,
+a note saved at every keystroke — push nothing until they stop. To bound that,
+set `enqueuePushMaxWait`: the first write of a burst sets a deadline the writes
+after it do not move, and the push goes out at the debounce or at the deadline,
+whichever comes first. With `enqueuePushMaxWait: Duration(milliseconds: 500)`
+a stream of writes 2 ms apart is pushed every half second while it lasts;
+without it (the default) it is pushed once, a debounce after its last write.
+
 While it is on, a push that fails for a reason that is not the operations'
 own — no connection, a timeout, expired credentials, a server that is down —
 is **tried again by the engine itself**: after `backoffMin` (1 s), each further
@@ -475,7 +483,10 @@ fullResync()
   │
   ├─ PULL: every kind from its cursor — epoch(0) after a reset, else where
   │   the interrupted resync got to (each page with its cursor, in one
-  │   transaction)
+  │   transaction). Each kind on its own: one whose pull fails is reported
+  │   (SyncErrorEvent with its kind) and the kinds after it are pulled all
+  │   the same; the first failure is thrown once every kind had its turn
+  │   ── the mark stays, the steps below are skipped
   │
   ├─ one transaction: cursorService.setLastFullResync(config.now())
   │   and the in-progress mark removed
@@ -491,6 +502,17 @@ it is under way — so when it is cut off (connection lost, app closed), the
 next sync **continues** from the cursors it reached instead of starting over.
 An interrupted resync is always due, whenever the last complete one was: the
 next sync that pulls finishes it and removes the marker.
+
+A kind whose pull fails does not stop the others. A kind the server does not
+have yet (the app shipped first), or a list that answers `403` or `5xx` for a
+while, is reported (`SyncErrorEvent` with its `kind`), the kinds after it are
+pulled all the same, and the full resync then throws the first failure. The
+marker stays, so the next sync continues the resync: the kind that failed from
+where it stopped, the others from their cursors — not from zero again. While
+the kind keeps failing every sync is that resync (`FullResyncStarted` each
+time), and the other kinds keep arriving. It used to stop at the first failure:
+every kind after it was left unsynced — on a new device's first sync, and from
+the weekly full resync on at every sync, for as long as the kind failed.
 `fullResync(clearData: true)` always starts from scratch: it is an explicit
 request for a clean slate.
 
@@ -509,9 +531,19 @@ and `PullStats.errors`; the rest of the page is stored and the cursor moves
 on. Without this a single bad row on the server would stop the kind from
 syncing: the cursor could never get past it. The same goes for a page item
 that is not a JSON object at all, and for a row without `updated_at` or `id`
-at the end of a page: the cursor goes to the last row that names both. Set
+at the end of a page: the cursor goes to the last row that names both. A page
+of which no row names both — or names a version the engine cannot read: it
+reads an ISO-8601 string, and an integer as milliseconds since the epoch — is
+reported as a `ParseException` (on `events`, with the kind): the cursor cannot
+move past it, and the next pull asks for the same rows again. Set
 `SyncConfig(skipInvalidPulledRows: false)` while developing, when such a row
 means your model is wrong.
+
+Only a row the database refuses — a constraint it breaks, a value drift's
+`withLength` refuses — is skipped that way. A page the database fails as a
+whole (a full disk, an I/O error) is not stored at all: the pull throws a
+`DatabaseException` that names SQLite's code (`SQLITE_FULL`), and the cursor
+stays before the page.
 
 ### `fullResyncInterval` in SyncConfig
 
@@ -1254,6 +1286,7 @@ const SyncConfig({
   bool retryTransportErrorsInEngine = false,           // Retry a throwing transport.push
   bool pushOnEnqueue = false,                          // Push after every write (and retry failed sends)
   Duration enqueuePushDebounce = Duration(milliseconds: 250),  // Debounce of pushOnEnqueue
+  Duration? enqueuePushMaxWait,                        // Longest wait of a write for its push; null = none
   SyncClock? clock,                                    // "Now" for the engine; null = DateTime.now
   bool eventsCarryRows = false,                        // Push/pull events carry their rows
   Set<String> stampFields = const {},                  // Write stamps that never count as a difference in a conflict

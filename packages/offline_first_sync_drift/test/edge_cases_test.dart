@@ -12,7 +12,9 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:drift/drift.dart'
-    show CouldNotRollBackException, driftRuntimeOptions;
+    show CouldNotRollBackException, DatabaseConnection, driftRuntimeOptions;
+import 'package:drift/isolate.dart';
+import 'package:drift/native.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:test/test.dart';
 
@@ -581,12 +583,19 @@ final class _SecondPrecisionServer(var DateTime wallClock)
   Future<bool> health() async => true;
 }
 
+Object _asMilliseconds(int milliseconds) => milliseconds;
+
 /// A server whose versions are numbers: `updated_at` is the epoch in
 /// milliseconds (`1777636801000`), as an API that hands out `Date.now()` or
-/// a `BIGINT` column does. It pages by `(updated_at, id)`, reading
-/// `updatedSince` as the engine passes it.
-final class _EpochServer implements TransportAdapter {
+/// a `BIGINT` column does — or whatever [sends] makes of them. It pages by
+/// `(updated_at, id)`, reading `updatedSince` as the engine passes it.
+final class _EpochServer({
+  final Object Function(int milliseconds) sends = _asMilliseconds,
+}) implements TransportAdapter {
   final Map<String, Map<String, Object?>> rows = {};
+
+  /// Each row's version, in milliseconds since the epoch.
+  final Map<String, int> _versions = {};
 
   /// How many rows each pull returned.
   final List<int> pulled = [];
@@ -595,7 +604,13 @@ final class _EpochServer implements TransportAdapter {
 
   void write(String id, String name) {
     _now += 1000;
-    rows[id] = {'id': id, 'name': name, 'deleted_at': null, 'updated_at': _now};
+    _versions[id] = _now;
+    rows[id] = {
+      'id': id,
+      'name': name,
+      'deleted_at': null,
+      'updated_at': sends(_now),
+    };
   }
 
   @override
@@ -609,7 +624,7 @@ final class _EpochServer implements TransportAdapter {
   }) async {
     final since = updatedSince.toUtc().millisecondsSinceEpoch;
     final after = afterId ?? '';
-    int versionOf(String id) => rows[id]!['updated_at']! as int;
+    int versionOf(String id) => _versions[id]!;
     final ids =
         rows.keys.where((id) {
           final at = versionOf(id);
@@ -648,6 +663,17 @@ TestItem _itemFromEpochJson(Map<String, dynamic> json) => TestItem(
   name: json['name'] as String,
   updatedAt: DateTime.fromMillisecondsSinceEpoch(
     json['updated_at'] as int,
+    isUtc: true,
+  ),
+);
+
+/// What an app whose server sends epoch seconds as a decimal number
+/// (`1777636801.0`, Python's `time.time()`) reads them as.
+TestItem _itemFromSecondsJson(Map<String, dynamic> json) => TestItem(
+  id: json['id'] as String,
+  name: json['name'] as String,
+  updatedAt: DateTime.fromMillisecondsSinceEpoch(
+    ((json['updated_at'] as num) * 1000).round(),
     isUtc: true,
   ),
 );
@@ -753,6 +779,102 @@ void main() {
     timeout: const Timeout(Duration(minutes: 2)),
   );
 
+  test(
+    'SP6 a burst of writes 2 ms apart for 2 s with a max wait of 500 ms '
+    '(enqueuePushMaxWait, the default debounce): pushes go out while it '
+    'lasts, at most 500 ms apart, and no write waits longer for its push',
+    () async {
+      const maxWait = Duration(milliseconds: 500);
+      // What a timer is late by: the writes and the pushes on the same event
+      // loop, a busy machine. The bound is the max wait; this is the slack
+      // of its measurement.
+      const slack = Duration(milliseconds: 100);
+      final db = _database();
+      final server = _FastServer();
+      final engine = _engine(
+        db,
+        server,
+        config: const SyncConfig(
+          pushOnEnqueue: true,
+          enqueuePushMaxWait: maxWait,
+        ),
+      );
+      await _fullResyncDone(db);
+      final events = _events(engine);
+      final writer = db.syncWriter().forTable(_items(db));
+      final clock = Stopwatch();
+      final writtenAt = <String, Duration>{};
+      final pushedAt = <Duration>[];
+      var longestWait = Duration.zero;
+      server.onPush = (ops) async {
+        final now = clock.elapsed;
+        pushedAt.add(now);
+        for (final op in ops) {
+          final wait = now - writtenAt[op.opId]!;
+          if (wait > longestWait) longestWait = wait;
+        }
+      };
+
+      clock.start();
+      var writes = 0;
+      while (clock.elapsed < const Duration(seconds: 2)) {
+        final opId = 'op-$writes';
+        writtenAt[opId] = clock.elapsed;
+        await writer.insertAndEnqueue(
+          TestItem(
+            id: 'row-$writes',
+            name: 'write $writes',
+            updatedAt: DateTime.utc(2026, 5, 1),
+          ),
+          opId: opId,
+        );
+        writes++;
+        final ahead = Duration(milliseconds: 2 * writes) - clock.elapsed;
+        await Future<void>.delayed(
+          ahead > Duration.zero ? ahead : Duration.zero,
+        );
+      }
+      final burst = clock.elapsed;
+
+      int started() => events.whereType<SyncRunStarted>().length;
+      int completed() => events.whereType<SyncCompleted>().length;
+      final drained = await _until(
+        () async => await _outboxSize(db) == 0 && started() == completed(),
+        limit: const Duration(seconds: 20),
+      );
+
+      final sent = [
+        for (final ops in server.pushes)
+          for (final op in ops) op.opId,
+      ];
+      final gaps = [
+        pushedAt.first,
+        for (var i = 1; i < pushedAt.length; i++) pushedAt[i] - pushedAt[i - 1],
+      ];
+      final duringBurst = pushedAt.where((at) => at <= burst).length;
+      final longestGap = gaps.reduce((a, b) => a > b ? a : b);
+      final evidence =
+          '$writes writes in ${burst.inMilliseconds} ms; '
+          '${server.pushes.length} push calls at '
+          '${[for (final at in pushedAt) at.inMilliseconds]} ms '
+          '($duringBurst while the writes went on), the first '
+          '${pushedAt.first.inMilliseconds} ms after the first write, at most '
+          '${longestGap.inMilliseconds} ms apart; longest wait of a write for '
+          'its push ${longestWait.inMilliseconds} ms; ops sent ${sent.length} '
+          '(${sent.toSet().length} distinct); '
+          '${drained ? 'outbox empty' : 'outbox NOT empty'}';
+      _report('SP6/maxWait', evidence);
+
+      expect(sent.toSet(), writtenAt.keys.toSet(), reason: evidence);
+      expect(sent, hasLength(writes), reason: evidence);
+      expect(drained, isTrue, reason: evidence);
+      expect(longestGap, lessThanOrEqualTo(maxWait + slack), reason: evidence);
+      expect(longestWait, lessThanOrEqualTo(maxWait + slack), reason: evidence);
+      expect(duringBurst, greaterThanOrEqualTo(3), reason: evidence);
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
   test('SP8 an automatic sync longer than its interval: never two pulls of '
       'one kind at once, no more pulls than ticks', () async {
     final db = _database();
@@ -842,75 +964,75 @@ void main() {
     );
   }, timeout: const Timeout(Duration(minutes: 4)));
 
-  test(
-    'SP11 600 queued ops of one row at the head of the queue do not hold '
-    'back the row queued after them',
-    () async {
-      final db = _database();
-      final server = _FastServer();
-      final engine = _engine(db, server);
-      final at = DateTime.utc(2026, 5, 1, 11);
-      Map<String, Object?> row(String id, String name) => {
-        'id': id,
-        'name': name,
-        'updated_at': at.toIso8601String(),
-      };
-      // `coalesce: false` semantics: an operation of its own per edit.
-      await db.transaction(() async {
-        for (var i = 0; i < 600; i++) {
-          await db.enqueue(
-            UpsertOp(
-              opId: 'x-${'$i'.padLeft(3, '0')}',
-              kind: _itemKind,
-              id: 'x',
-              localTimestamp: at,
-              payloadJson: row('x', 'x edit $i'),
-            ),
-          );
-        }
+  test('SP11 600 queued ops of one row at the head of the queue do not hold '
+      'back the row queued after them', () async {
+    final db = _database();
+    final server = _FastServer();
+    final engine = _engine(db, server);
+    final at = DateTime.utc(2026, 5, 1, 11);
+    Map<String, Object?> row(String id, String name) => {
+      'id': id,
+      'name': name,
+      'updated_at': at.toIso8601String(),
+    };
+    // `coalesce: false` semantics: an operation of its own per edit.
+    await db.transaction(() async {
+      for (var i = 0; i < 600; i++) {
         await db.enqueue(
           UpsertOp(
-            opId: 'y-000',
+            opId: 'x-${'$i'.padLeft(3, '0')}',
             kind: _itemKind,
-            id: 'y',
+            id: 'x',
             localTimestamp: at,
-            payloadJson: row('y', 'y edit'),
+            payloadJson: row('x', 'x edit $i'),
           ),
         );
-      });
-
-      final watch = Stopwatch()..start();
-      final stats = await engine.sync(pullKinds: const {});
-      watch.stop();
-
-      final yCall = server.pushes.indexWhere(
-        (ops) => ops.any((op) => op.id == 'y'),
+      }
+      await db.enqueue(
+        UpsertOp(
+          opId: 'y-000',
+          kind: _itemKind,
+          id: 'y',
+          localTimestamp: at,
+          payloadJson: row('y', 'y edit'),
+        ),
       );
-      final xSent = [
-        for (final ops in server.pushes)
-          for (final op in ops)
-            if (op.id == 'x') op.opId,
-      ];
-      final xInOrder = [...xSent]..sort();
-      final evidence =
-          'y went out in push call #${yCall + 1} (index $yCall) of '
-          '${server.pushes.length}; the calls before it carried '
-          '${{for (final ops in server.pushes.take(math.max(yCall, 0))) ops.length}} '
-          'op each; x: ${xSent.length} ops sent, one per call, in queue '
-          'order: ${xSent.join() == xInOrder.join()}; stats pushed '
-          '${stats.pushed}; outbox ${await _outboxSize(db)}; sync took '
-          '${watch.elapsedMilliseconds} ms';
-      _report('SP11', evidence);
+    });
 
-      expect(yCall, 0, reason: evidence);
-    },
-    timeout: const Timeout(Duration(minutes: 3)),
-    skip:
-        'Finding SP11 (.claude/reviews/2026-10-02/edge_cases.md): row '
-        'y, queued behind 600 ops of row x, goes out in push call #102 '
-        'of 600: every pass takes the oldest pageSize ops and sends one '
-        'op per row of them',
-  );
+    final watch = Stopwatch()..start();
+    final stats = await engine.sync(pullKinds: const {});
+    watch.stop();
+
+    final yCall = server.pushes.indexWhere(
+      (ops) => ops.any((op) => op.id == 'y'),
+    );
+    final xSent = [
+      for (final ops in server.pushes)
+        for (final op in ops)
+          if (op.id == 'x') op.opId,
+    ];
+    final xInOrder = [...xSent]..sort();
+    final evidence =
+        'y went out in push call #${yCall + 1} (index $yCall) of '
+        '${server.pushes.length}; the calls before it carried '
+        '${{for (final ops in server.pushes.take(math.max(yCall, 0))) ops.length}} '
+        'op each; x: ${xSent.length} ops sent, one per call, in queue '
+        'order: ${xSent.join() == xInOrder.join()}; stats pushed '
+        '${stats.pushed}; outbox ${await _outboxSize(db)}; sync took '
+        '${watch.elapsedMilliseconds} ms';
+    _report('SP11', evidence);
+
+    expect(yCall, 0, reason: evidence);
+    // The ops of one row still go one at a time, in the order queued.
+    expect(xSent, hasLength(600), reason: evidence);
+    expect(xSent, xInOrder, reason: evidence);
+    expect(
+      server.pushes.every((ops) => ops.where((op) => op.id == 'x').length <= 1),
+      isTrue,
+      reason: evidence,
+    );
+    expect(await _outboxSize(db), 0, reason: evidence);
+  }, timeout: const Timeout(Duration(minutes: 3)));
 
   // ---------------------------------------------------------------------
   // MD — a device away for a long time
@@ -1402,21 +1524,30 @@ void main() {
     final (firstStats, firstError) = await _syncCatching(engine);
     final itemsAfterFirst = await _count(db, 'test_items');
     final cursorAfterFirst = await db.getCursor(_itemKind);
+    final markedAfterFirst =
+        await db.getCursor(CursorKinds.fullResyncInProgress) != null;
     final errorEvents = [
       for (final e in events.whereType<SyncErrorEvent>())
         '${e.phase.name} ${e.kind} ${e.errorInfo.statusCode}',
     ];
     server.write(_itemKind, {'id': 'b-3', 'name': 'third'});
+    final pullsBefore = server.pulls.length;
     final (secondStats, secondError) = await _syncCatching(engine);
     final itemsAfterSecond = await _count(db, 'test_items');
+    final secondItemPulls = [
+      for (final pull in server.pulls.skip(pullsBefore))
+        if (pull.kind == _itemKind) pull.afterId,
+    ];
     final evidence =
         '${firstSync ? 'the database\'s first sync (a full resync)' : 'an incremental sync'}: '
         'pull calls ${server.calls}; first sync '
         '${firstError == null ? 'returned (pulled ${firstStats?.pulled})' : 'threw ${firstError.runtimeType}: ${_short(firstError)}'}; '
         'error events $errorEvents; items stored $itemsAfterFirst of 2, '
-        'test_item cursor ${cursorAfterFirst?.lastId}; second sync '
-        '${secondError == null ? 'returned (pulled ${secondStats?.pulled})' : 'threw ${_short(secondError)}'}; '
-        'items stored $itemsAfterSecond of 3';
+        'test_item cursor ${cursorAfterFirst?.lastId}; full resync marked '
+        'in progress after it: $markedAfterFirst; second sync '
+        '${secondError == null ? 'returned (pulled ${secondStats?.pulled})' : 'threw ${_short(secondError)}'}, '
+        'its pulls of test_item after $secondItemPulls; items stored '
+        '$itemsAfterSecond of 3';
     _report(id, evidence);
 
     expect(itemsAfterFirst, 2, reason: evidence);
@@ -1427,6 +1558,34 @@ void main() {
       reason: evidence,
     );
     expect(itemsAfterSecond, 3, reason: evidence);
+    if (firstSync) {
+      // The failure is reported once, with its kind, and the sync throws it
+      // once every kind had its turn.
+      expect(firstError, isA<TransportException>(), reason: evidence);
+      expect(errorEvents, ['pull card 404'], reason: evidence);
+      // The kind that failed resumes with the next sync; the one that
+      // arrived is not pulled from zero again.
+      expect(markedAfterFirst, isTrue, reason: evidence);
+      expect(secondItemPulls.first, 'b-2', reason: evidence);
+
+      // The day the server has the kind, the resync is done.
+      server.pullFailures.remove(_cardKind);
+      server.write(_cardKind, {'id': 'k-1', 'title': 'a card', 'body': ''});
+      final (_, thirdError) = await _syncCatching(engine);
+      final cards = await _count(db, 'cards');
+      final marked = await db.getCursor(CursorKinds.fullResyncInProgress);
+      final done = await db.getCursor(CursorKinds.fullResync);
+      final then =
+          'the server has card: the sync '
+          '${thirdError == null ? 'returned' : 'threw ${_short(thirdError)}'}, '
+          'cards stored $cards, marked in progress ${marked != null}, last '
+          'full resync ${done?.ts.toIso8601String()}';
+      _report('$id/then', then);
+      expect(thirdError, isNull, reason: then);
+      expect(cards, 1, reason: then);
+      expect(marked, isNull, reason: then);
+      expect(done, isNotNull, reason: then);
+    }
   }
 
   test(
@@ -1439,134 +1598,188 @@ void main() {
     'FA11 a kind the server does not have (404), on the database\'s first '
     'sync (a full resync): the other kind still syncs, then and later',
     () => kindTheServerDoesNotHave('FA11/first', firstSync: true),
-    skip:
-        'Finding FA11 (.claude/reviews/2026-10-02/edge_cases.md): the '
-        'full resync pulls card first, stops at its 404 and never pulls '
-        'test_item: 0 of 2 items, and 0 of 3 after the next sync',
   );
 
-  test(
-    'FA11 a kind the server does not have (404), a week later: the '
-    'scheduled full resync still syncs the other kind, and so do the syncs '
-    'after it',
-    () async {
-      final db = _database();
-      final start = DateTime.utc(2026, 5, 1, 12);
-      final clock = _Clock(start);
-      final server = _FastServer()
-        ..pullFailures[_cardKind] = TransportException.httpError(404)
-        ..write(_itemKind, {'id': 'b-1', 'name': 'at T'});
-      final engine = _engine(
-        db,
-        server,
-        tables: [_cards(db), _items(db)],
-        config: SyncConfig(clock: clock.call),
+  test('FA11 a kind the server does not have (404), a week later: the '
+      'scheduled full resync still syncs the other kind, and so do the syncs '
+      'after it', () async {
+    final db = _database();
+    final start = DateTime.utc(2026, 5, 1, 12);
+    final clock = _Clock(start);
+    final server = _FastServer()
+      ..pullFailures[_cardKind] = TransportException.httpError(404)
+      ..write(_itemKind, {'id': 'b-1', 'name': 'at T'});
+    final engine = _engine(
+      db,
+      server,
+      tables: [_cards(db), _items(db)],
+      config: SyncConfig(clock: clock.call),
+    );
+    await _fullResyncDone(db, start);
+    final events = _events(engine);
+    final steps = <String>[];
+
+    /// A sync at [offset] after T, with a new item on the server; the
+    /// items stored after it.
+    Future<int> syncAt(String label, Duration offset, String item) async {
+      clock.now = start.add(offset);
+      if (item != 'b-1') server.write(_itemKind, {'id': item, 'name': label});
+      final calls = server.calls.length;
+      final resyncs = events.whereType<FullResyncStarted>().length;
+      final (_, error) = await _syncCatching(engine);
+      final stored = await _count(db, 'test_items');
+      steps.add(
+        '$label: ${events.whereType<FullResyncStarted>().length - resyncs} '
+        'full resync, calls ${server.calls.skip(calls).toList()}, '
+        '${error == null ? 'returned' : 'threw ${_short(error)}'}, items '
+        'stored $stored',
       );
-      await _fullResyncDone(db, start);
-      final events = _events(engine);
-      final steps = <String>[];
+      return stored;
+    }
 
-      /// A sync at [offset] after T, with a new item on the server; the
-      /// items stored after it.
-      Future<int> syncAt(String label, Duration offset, String item) async {
-        clock.now = start.add(offset);
-        if (item != 'b-1') server.write(_itemKind, {'id': item, 'name': label});
-        final calls = server.calls.length;
-        final resyncs = events.whereType<FullResyncStarted>().length;
-        final (_, error) = await _syncCatching(engine);
-        final stored = await _count(db, 'test_items');
-        steps.add(
-          '$label: ${events.whereType<FullResyncStarted>().length - resyncs} '
-          'full resync, calls ${server.calls.skip(calls).toList()}, '
-          '${error == null ? 'returned' : 'threw ${_short(error)}'}, items '
-          'stored $stored',
-        );
-        return stored;
-      }
+    final atStart = await syncAt('T', Duration.zero, 'b-1');
+    final aWeekLater = await syncAt('T+7d', const Duration(days: 7), 'b-2');
+    final later = await syncAt(
+      'T+7d+1h',
+      const Duration(days: 7, hours: 1),
+      'b-3',
+    );
+    final evidence = steps.join('; ');
+    _report('FA11/week', evidence);
 
-      final atStart = await syncAt('T', Duration.zero, 'b-1');
-      final aWeekLater = await syncAt('T+7d', const Duration(days: 7), 'b-2');
-      final later = await syncAt(
-        'T+7d+1h',
-        const Duration(days: 7, hours: 1),
-        'b-3',
-      );
-      final evidence = steps.join('; ');
-      _report('FA11/week', evidence);
-
-      expect(atStart, 1, reason: evidence);
-      expect(aWeekLater, 2, reason: evidence);
-      expect(later, 3, reason: evidence);
-    },
-    skip:
-        'Finding FA11 (.claude/reviews/2026-10-02/edge_cases.md): from '
-        'the scheduled full resync on, every sync stops at the 404 of '
-        'card and test_item is never pulled again: 1 of 3 items',
-  );
+    expect(atStart, 1, reason: evidence);
+    expect(aWeekLater, 2, reason: evidence);
+    expect(later, 3, reason: evidence);
+  });
 
   // ---------------------------------------------------------------------
   // LS — local storage
   // ---------------------------------------------------------------------
 
-  test(
-    'LS3 out of disk space: a pull page that does not fit is not stored '
-    'half, the cursor stays, and the next sync stores it all',
-    () async {
-      final db = _database();
-      final server = _FastServer()
-        ..write(_itemKind, {'id': 'a-00', 'name': 'small'});
-      final engine = _engine(db, server);
-      await engine.sync(); // The full resync: one small row, the cursors.
-      final rowsBefore = await _count(db, 'test_items');
-      final cursorBefore = await db.getCursor(_itemKind);
-      final pageSize = await _pragma(db, 'page_size');
-      final pages = await _pragma(db, 'page_count');
-      final maxPages = await _pragma(db, 'max_page_count = ${pages + 2}');
-      for (var i = 1; i <= 50; i++) {
-        server.write(_itemKind, {
-          'id': 'a-${'$i'.padLeft(2, '0')}',
-          'name': 'x' * 4000,
-        });
+  test('LS3 out of disk space: a pull page that does not fit is not stored '
+      'half, the cursor stays, and the next sync stores it all', () async {
+    final db = _database();
+    final server = _FastServer()
+      ..write(_itemKind, {'id': 'a-00', 'name': 'small'});
+    final engine = _engine(db, server);
+    await engine.sync(); // The full resync: one small row, the cursors.
+    final rowsBefore = await _count(db, 'test_items');
+    final cursorBefore = await db.getCursor(_itemKind);
+    final pageSize = await _pragma(db, 'page_size');
+    final pages = await _pragma(db, 'page_count');
+    final maxPages = await _pragma(db, 'max_page_count = ${pages + 2}');
+    for (var i = 1; i <= 50; i++) {
+      server.write(_itemKind, {
+        'id': 'a-${'$i'.padLeft(2, '0')}',
+        'name': 'x' * 4000,
+      });
+    }
+    final events = _events(engine);
+
+    final (full, fullError) = await _syncCatching(engine);
+    final rowsOnFullDisk = await _count(db, 'test_items');
+    final storedIds = [
+      for (final row
+          in await db
+              .customSelect('SELECT id FROM test_items ORDER BY id')
+              .get())
+        row.read<String>('id'),
+    ];
+    final cursorOnFullDisk = await db.getCursor(_itemKind);
+    final errorEvents = events.whereType<SyncErrorEvent>().toList();
+    await _pragma(db, 'max_page_count = 1073741823');
+    final (after, afterError) = await _syncCatching(engine);
+    final rowsAfter = await _count(db, 'test_items');
+    final evidence =
+        'page_size $pageSize, $pages pages used, max_page_count set to '
+        '$maxPages; 50 rows of 4 KB pulled: the sync '
+        '${fullError == null ? 'returned (pulled ${full?.pulled}, errors ${full?.errors})' : 'threw ${_chain(fullError)}'}; '
+        '${errorEvents.length} error events '
+        '${[for (final e in errorEvents) '${e.phase.name} ${e.kind}: ${e.error.runtimeType}']}; '
+        'rows $rowsBefore -> $rowsOnFullDisk $storedIds; cursor '
+        '${cursorBefore?.lastId} -> ${cursorOnFullDisk?.lastId}; with room '
+        'again the next sync '
+        '${afterError == null ? 'pulled ${after?.pulled}' : 'threw ${_short(afterError)}'} '
+        'and the table holds $rowsAfter of 51 rows';
+    _report('LS3', evidence);
+
+    expect(fullError, isA<SyncException>(), reason: evidence);
+    // What failed, by name — not the COMMIT or the ROLLBACK that found no
+    // transaction left to end.
+    expect('$fullError', contains('SQLITE_FULL'), reason: evidence);
+    expect(rowsOnFullDisk, rowsBefore, reason: evidence);
+    expect(cursorOnFullDisk?.lastId, cursorBefore?.lastId, reason: evidence);
+    expect(rowsAfter, 51, reason: evidence);
+  });
+
+  test('LS3 the other side: a pulled row that breaks a constraint is still '
+      'skipped on its own and the rest of its page stored — on a native '
+      'database, and behind a drift isolate, whose error is the exception or, '
+      'serialized as the web does it, only its text', () async {
+    Future<TestDatabase> remote({required bool serialize}) async =>
+        TestDatabase(
+          await DriftIsolate.inCurrent(
+            () => DatabaseConnection(NativeDatabase.memory()),
+            serialize: serialize,
+          ).connect(singleClientMode: true),
+        );
+    final shapes = <(String, Future<TestDatabase> Function())>[
+      ('native', () async => TestDatabase()),
+      ('isolate', () => remote(serialize: false)),
+      ('isolate, serialized', () => remote(serialize: true)),
+    ];
+    for (final (label, open) in shapes) {
+      final db = await open();
+      final server = _FastServer();
+      for (final (id, name) in [
+        ('c-1', 'one'),
+        ('c-2', 'same'),
+        ('c-3', 'same'),
+        ('c-4', 'four'),
+      ]) {
+        server.write(_itemKind, {'id': id, 'name': name});
       }
-      final events = _events(engine);
+      final engine = SyncEngine<TestDatabase>(
+        db: db,
+        transport: server,
+        tables: [_items(db)],
+      );
+      final errors = <SyncErrorEvent>[];
+      final subscription = engine.events.listen((event) {
+        if (event is SyncErrorEvent) errors.add(event);
+      });
+      try {
+        await db.customStatement(
+          'CREATE UNIQUE INDEX test_items_name ON test_items (name)',
+        );
+        final (stats, error) = await _syncCatching(engine);
+        final stored = [
+          for (final row
+              in await db
+                  .customSelect('SELECT id FROM test_items ORDER BY id')
+                  .get())
+            row.read<String>('id'),
+        ];
+        final cursor = await db.getCursor(_itemKind);
+        final evidence =
+            '$label: the sync '
+            '${error == null ? 'returned (pulled ${stats?.pulled}, errors ${stats?.errors})' : 'threw ${_short(error)}'}; '
+            'stored $stored; cursor ${cursor?.lastId}; error events '
+            '${[for (final e in errors) '${e.error.runtimeType}: ${_short(e.error, 120)}']}';
+        _report('LS3/constraint', evidence);
 
-      final (full, fullError) = await _syncCatching(engine);
-      final rowsOnFullDisk = await _count(db, 'test_items');
-      final storedIds = [
-        for (final row
-            in await db
-                .customSelect('SELECT id FROM test_items ORDER BY id')
-                .get())
-          row.read<String>('id'),
-      ];
-      final cursorOnFullDisk = await db.getCursor(_itemKind);
-      final errorEvents = events.whereType<SyncErrorEvent>().toList();
-      await _pragma(db, 'max_page_count = 1073741823');
-      final (after, afterError) = await _syncCatching(engine);
-      final rowsAfter = await _count(db, 'test_items');
-      final evidence =
-          'page_size $pageSize, $pages pages used, max_page_count set to '
-          '$maxPages; 50 rows of 4 KB pulled: the sync '
-          '${fullError == null ? 'returned (pulled ${full?.pulled}, errors ${full?.errors})' : 'threw ${_chain(fullError)}'}; '
-          '${errorEvents.length} error events '
-          '${[for (final e in errorEvents) '${e.phase.name} ${e.kind}: ${e.error.runtimeType}']}; '
-          'rows $rowsBefore -> $rowsOnFullDisk $storedIds; cursor '
-          '${cursorBefore?.lastId} -> ${cursorOnFullDisk?.lastId}; with room '
-          'again the next sync '
-          '${afterError == null ? 'pulled ${after?.pulled}' : 'threw ${_short(afterError)}'} '
-          'and the table holds $rowsAfter of 51 rows';
-      _report('LS3', evidence);
-
-      expect(fullError, isA<SyncException>(), reason: evidence);
-      expect(rowsOnFullDisk, rowsBefore, reason: evidence);
-      expect(cursorOnFullDisk?.lastId, cursorBefore?.lastId, reason: evidence);
-      expect(rowsAfter, 51, reason: evidence);
-    },
-    skip:
-        'Finding LS3 (.claude/reviews/2026-10-02/edge_cases.md): on '
-        'SQLITE_FULL 2 of 50 rows are stored and the cursor moves past '
-        'all 50 although the sync throws; the next sync pulls 0',
-  );
+        expect(error, isNull, reason: evidence);
+        expect(stored, ['c-1', 'c-2', 'c-4'], reason: evidence);
+        expect(cursor?.lastId, 'c-4', reason: evidence);
+        expect(stats?.errors, 1, reason: evidence);
+        expect(errors.single.error, isA<DatabaseException>(), reason: evidence);
+      } finally {
+        await subscription.cancel();
+        engine.dispose();
+        await db.close();
+      }
+    }
+  });
 
   test('LS3 out of disk space: a local write throws and leaves neither the '
       'row nor an operation', () async {
@@ -1603,88 +1816,91 @@ void main() {
     expect(error, isNotNull, reason: evidence);
     expect(rows, rowsBefore, reason: evidence);
     expect(outbox, outboxBefore, reason: evidence);
+    // The library's own exception, naming what failed — not drift's
+    // CouldNotRollBackException with SQLITE_FULL two causes down (F-19).
+    expect(error, isA<DatabaseException>(), reason: evidence);
+    expect('$error', contains('SQLITE_FULL'), reason: evidence);
+    expect(
+      '${(error! as DatabaseException).cause}',
+      startsWith('SqliteException(13)'),
+      reason: evidence,
+    );
   });
 
   // ---------------------------------------------------------------------
   // PR — protocol
   // ---------------------------------------------------------------------
 
-  test(
-    'PR3 versions as epoch numbers: a second sync with no change pulls '
-    'nothing, or the pull says it cannot read the version',
-    () async {
-      final db = _database();
-      final server = _EpochServer()
-        ..write('e1', 'one')
-        ..write('e2', 'two')
-        ..write('e3', 'three');
-      final engine = _engine(
-        db,
-        server,
-        tables: [_items(db, fromJson: _itemFromEpochJson)],
-      );
-      final events = _events(engine);
-
-      final first = await engine.sync();
-      final stored = await _count(db, 'test_items');
-      final cursor = await db.getCursor(_itemKind);
-      final second = await engine.sync();
-      final errors = events.whereType<SyncErrorEvent>().toList();
-      final evidence =
-          'updated_at ${server.rows['e3']!['updated_at']} (an int); first sync '
-          'pulled ${first.pulled}, stored $stored, cursor '
-          '${cursor == null ? 'none' : '${cursor.ts.toIso8601String()} / ${cursor.lastId}'}; '
-          'second sync with no change pulled ${second.pulled}; error events '
-          '${errors.length}${errors.isEmpty ? '' : ' (${_short(errors.first)})'}; '
-          'rows per pull ${server.pulled}';
-      _report('PR3', evidence);
-
-      expect(second.pulled == 0 || errors.isNotEmpty, isTrue, reason: evidence);
-    },
-    skip:
-        'Finding PR3 (.claude/reviews/2026-10-02/edge_cases.md): with '
-        'epoch-number versions the cursor never moves and nothing is '
-        'reported: the second sync pulls the 3 rows again',
-  );
-
-  test(
-    'PR3 versions as epoch numbers, more rows than a page: every row '
-    'arrives',
-    () async {
-      final db = _database();
-      final server = _EpochServer();
-      for (var i = 1; i <= 5; i++) {
-        server.write('e$i', 'row $i');
-      }
-      final engine = _engine(
-        db,
-        server,
-        tables: [_items(db, fromJson: _itemFromEpochJson)],
-        config: const SyncConfig(pageSize: 2),
-      );
-      final events = _events(engine);
-
-      final first = await engine.sync();
-      final second = await engine.sync();
-      final stored = await _count(db, 'test_items');
-      final evidence =
-          '5 rows, pageSize 2: first sync pulled ${first.pulled}, second '
-          '${second.pulled}; rows per pull ${server.pulled}; stored $stored '
-          'of 5; error events ${events.whereType<SyncErrorEvent>().length}';
-      _report('PR3/pages', evidence);
-
-      expect(stored, 5, reason: evidence);
-    },
-    skip:
-        'Finding PR3 (.claude/reviews/2026-10-02/edge_cases.md): with '
-        'epoch-number versions only the first page ever arrives: 2 of 5 '
-        'rows, on every sync',
-  );
-
-  test('PR3 versions as epoch numbers, skipInvalidPulledRows off: the pull '
-      'fails and says which value it could not read', () async {
+  test('PR3 versions as epoch numbers: a second sync with no change pulls '
+      'nothing, or the pull says it cannot read the version', () async {
     final db = _database();
-    final server = _EpochServer()..write('e1', 'one');
+    final server = _EpochServer()
+      ..write('e1', 'one')
+      ..write('e2', 'two')
+      ..write('e3', 'three');
+    final engine = _engine(
+      db,
+      server,
+      tables: [_items(db, fromJson: _itemFromEpochJson)],
+    );
+    final events = _events(engine);
+
+    final first = await engine.sync();
+    final stored = await _count(db, 'test_items');
+    final cursor = await db.getCursor(_itemKind);
+    final second = await engine.sync();
+    final errors = events.whereType<SyncErrorEvent>().toList();
+    final evidence =
+        'updated_at ${server.rows['e3']!['updated_at']} (an int); first sync '
+        'pulled ${first.pulled}, stored $stored, cursor '
+        '${cursor == null ? 'none' : '${cursor.ts.toIso8601String()} / ${cursor.lastId}'}; '
+        'second sync with no change pulled ${second.pulled}; error events '
+        '${errors.length}${errors.isEmpty ? '' : ' (${_short(errors.first)})'}; '
+        'rows per pull ${server.pulled}';
+    _report('PR3', evidence);
+
+    expect(second.pulled == 0 || errors.isNotEmpty, isTrue, reason: evidence);
+  });
+
+  test('PR3 versions as epoch numbers, more rows than a page: every row '
+      'arrives', () async {
+    final db = _database();
+    final server = _EpochServer();
+    for (var i = 1; i <= 5; i++) {
+      server.write('e$i', 'row $i');
+    }
+    final engine = _engine(
+      db,
+      server,
+      tables: [_items(db, fromJson: _itemFromEpochJson)],
+      config: const SyncConfig(pageSize: 2),
+    );
+    final events = _events(engine);
+
+    final first = await engine.sync();
+    final second = await engine.sync();
+    final stored = await _count(db, 'test_items');
+    final evidence =
+        '5 rows, pageSize 2: first sync pulled ${first.pulled}, second '
+        '${second.pulled}; rows per pull ${server.pulled}; stored $stored '
+        'of 5; error events ${events.whereType<SyncErrorEvent>().length}';
+    _report('PR3/pages', evidence);
+
+    expect(stored, 5, reason: evidence);
+  });
+
+  // This test pinned the pull failing on an epoch number with
+  // `skipInvalidPulledRows: false` ("Invalid date format 1777636801000").
+  // An integer is read as milliseconds since the epoch now: the strict pull
+  // stores the rows like any other. A version the engine still cannot read
+  // fails it, naming the value: the test after it.
+  test('PR3 versions as epoch numbers, skipInvalidPulledRows off: read as '
+      'milliseconds since the epoch — every row is stored and the cursor is '
+      'on the last one', () async {
+    final db = _database();
+    final server = _EpochServer()
+      ..write('e1', 'one')
+      ..write('e2', 'two');
     final engine = _engine(
       db,
       server,
@@ -1694,15 +1910,86 @@ void main() {
 
     final (stats, error) = await _syncCatching(engine);
     final stored = await _count(db, 'test_items');
+    final cursor = await db.getCursor(_itemKind);
+    final version = server.rows['e2']!['updated_at']! as int;
+    final evidence =
+        'the sync ${error == null ? 'returned (pulled ${stats?.pulled})' : 'threw ${error.runtimeType}: ${_short(error)}'}; '
+        'stored $stored; cursor ${cursor?.ts.toIso8601String()} / '
+        '${cursor?.lastId} (e2 sent updated_at $version)';
+    _report('PR3/strict', evidence);
+
+    expect(error, isNull, reason: evidence);
+    expect(stored, 2, reason: evidence);
+    expect(cursor?.lastId, 'e2', reason: evidence);
+    expect(
+      cursor?.ts,
+      DateTime.fromMillisecondsSinceEpoch(version, isUtc: true),
+      reason: evidence,
+    );
+  });
+
+  test('PR3 a version the engine cannot read (epoch seconds as a decimal '
+      'number), skipInvalidPulledRows off: the pull fails and says which '
+      'value it could not read', () async {
+    final db = _database();
+    final server = _EpochServer(sends: (milliseconds) => milliseconds / 1000)
+      ..write('s1', 'one');
+    final engine = _engine(
+      db,
+      server,
+      tables: [_items(db, fromJson: _itemFromSecondsJson)],
+      config: const SyncConfig(skipInvalidPulledRows: false),
+    );
+
+    final (stats, error) = await _syncCatching(engine);
+    final stored = await _count(db, 'test_items');
     final cause = error is SyncException ? error.cause : null;
-    final version = '${server.rows['e1']!['updated_at']}';
+    final version = '${server.rows['s1']!['updated_at']}';
     final evidence =
         'the sync ${error == null ? 'returned (pulled ${stats?.pulled})' : 'threw ${error.runtimeType}: ${_short(error)}'}; '
         'cause: ${cause.runtimeType}: ${_short(cause)} '
         '(${'$cause'.replaceAll('\n', ' ')}); stored $stored';
-    _report('PR3/strict', evidence);
+    _report('PR3/strict/unreadable', evidence);
 
     expect(error, isA<SyncException>(), reason: evidence);
     expect('$error\n$cause', contains(version), reason: evidence);
+    expect(stored, 0, reason: evidence);
+  });
+
+  test('PR3 a version the engine cannot read (epoch seconds as a decimal '
+      'number): the rows are stored, and the pull says the cursor cannot '
+      'move — a ParseException on the run, with its kind and the value', () async {
+    final db = _database();
+    final server = _EpochServer(sends: (milliseconds) => milliseconds / 1000)
+      ..write('s1', 'one')
+      ..write('s2', 'two');
+    final engine = _engine(
+      db,
+      server,
+      tables: [_items(db, fromJson: _itemFromSecondsJson)],
+    );
+    final events = _events(engine);
+
+    final run = await engine.syncRun();
+    final stored = await _count(db, 'test_items');
+    final cursor = await db.getCursor(_itemKind);
+    final errors = events.whereType<SyncErrorEvent>().toList();
+    final version = '${server.rows['s1']!['updated_at']}';
+    final evidence =
+        'updated_at $version (a decimal number); the sync pulled '
+        '${run.stats.pulled}, errors ${run.stats.errors}, stored $stored, '
+        'cursor ${cursor?.lastId ?? 'none'}; firstError '
+        '${run.firstError?.category.name}; error events '
+        '${[for (final e in errors) '${e.kind} run #${e.runId}: ${_short(e.error, 300)}']}';
+    _report('PR3/unreadable', evidence);
+
+    expect(stored, 2, reason: evidence);
+    expect(cursor, isNull, reason: evidence);
+    expect(errors, hasLength(1), reason: evidence);
+    expect(errors.single.error, isA<ParseException>(), reason: evidence);
+    expect(errors.single.kind, _itemKind, reason: evidence);
+    expect(errors.single.runId, isNotNull, reason: evidence);
+    expect('${errors.single.error}', contains(version), reason: evidence);
+    expect(run.firstError?.category, SyncErrorCategory.parse, reason: evidence);
   });
 }

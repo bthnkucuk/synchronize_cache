@@ -145,6 +145,18 @@ Future<ScenarioOutcome> outboxQueriesAreIndexed(ScenarioContext ctx) async {
       await db.takeOutbox(limit: 100, maxTryCountExclusive: 5);
     }
     takeAll.stop();
+    // What a push takes: the first operation of each row, the row's others
+    // waiting behind it.
+    final takeFirsts = Stopwatch()..start();
+    for (var i = 0; i < runs; i++) {
+      await db.takeOutbox(
+        limit: 100,
+        kinds: {_kind},
+        maxTryCountExclusive: 5,
+        firstPerEntity: true,
+      );
+    }
+    takeFirsts.stop();
     final rebase = Stopwatch()..start();
     for (var i = 0; i < runs; i++) {
       await db.rebaseOutboxOps(
@@ -167,7 +179,10 @@ Future<ScenarioOutcome> outboxQueriesAreIndexed(ScenarioContext ctx) async {
       final scans = plan.any(
         (step) =>
             step.contains('TEMP B-TREE') ||
-            (step.contains('sync_outbox') && !step.contains('INDEX')),
+            (step.contains('sync_outbox') && !step.contains('INDEX')) ||
+            // The operations of a row ahead of the one handed out (the
+            // first of each row), read by the alias they go by there.
+            step.startsWith('SCAN ahead'),
       );
       if (scans) unindexed.add('${statement.split(' WHERE ').first}: $plan');
     }
@@ -179,8 +194,10 @@ Future<ScenarioOutcome> outboxQueriesAreIndexed(ScenarioContext ctx) async {
         '${indexes.isEmpty ? 'none' : indexes.join(', ')}. With '
         '$probeQueuedOps operations queued (average of $runs runs): take 100 '
         'of one kind ${ms(take)} ms, take 100 of any kind ${ms(takeAll)} ms, '
-        're-base one entity ${ms(rebase)} ms. ${issued.length} distinct '
-        'outbox statement(s) checked, ${unindexed.length} without an index.';
+        'take the first of 100 rows of one kind (as a push does) '
+        '${ms(takeFirsts)} ms, re-base one entity ${ms(rebase)} ms. '
+        '${issued.length} distinct outbox statement(s) checked, '
+        '${unindexed.length} without an index.';
 
     if (indexes.length == _outboxIndexes.length && unindexed.isEmpty) {
       return ScenarioOutcome.pass(evidence);
