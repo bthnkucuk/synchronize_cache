@@ -19,5 +19,6 @@ class NoteRepository extends SyncRepository<Note> {
         kind: 'notes',
         tombstone: (note, at, device) =>
             note.copyWith(updatedAt: at, deletedAt: at, deviceId: device),
+        restamp: (note, at) => note.copyWith(updatedAt: at),
       );
 }

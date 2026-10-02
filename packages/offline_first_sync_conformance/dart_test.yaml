@@ -1,0 +1,6 @@
+tags:
+  # Tests that start the demo's backend (`dart_frog dev`): skipped in the
+  # default run. Run them with
+  #   fvm dart test --run-skipped --tags e2e test/e2e
+  e2e:
+    skip: 'starts the demo backend; run with --run-skipped --tags e2e'

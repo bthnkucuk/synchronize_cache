@@ -20,6 +20,7 @@ class CaseRecordRepository extends SyncRepository<CaseRecord> {
     : super(
         tombstone: (record, at, device) =>
             record.copyWith(updatedAt: at, deletedAt: at, deviceId: device),
+        restamp: (record, at) => record.copyWith(updatedAt: at),
       );
 }
 

@@ -511,6 +511,9 @@ class SimulationService {
       _ => 'name',
     };
     final written = <CaseRecord>[];
+    // One version for all of them, as one commit: they are written at once,
+    // and nothing pages between them.
+    final at = records.nextVersion();
     for (var i = 1; i <= count; i++) {
       final record = CaseRecord(
         id: '$prefix-$i',
@@ -523,7 +526,7 @@ class SimulationService {
           if (kind == 'checklist_items') 'position': i,
           if (kind == 'readings') 'value': fields['value'] ?? i,
         },
-        updatedAt: serverNow(),
+        updatedAt: at,
         deviceId: device ?? serverDevice,
       );
       validateCaseRecord(kind, record.fields);

@@ -231,7 +231,7 @@ void main() {
 
     test('rows written in the same millisecond as the last one of a page '
         'are served by the next page: updatedSince with afterId is a keyset, '
-        'updatedSince alone is exclusive', () async {
+        'updatedSince alone is inclusive (>=)', () async {
       final at = DateTime.utc(2026, 9, 28, 12, 0, 0, 500);
       for (final id in ['a', 'b', 'c']) {
         repository.create(
@@ -254,13 +254,116 @@ void main() {
         ['todo-c'],
       );
 
+      // docs/backend-transport.md: "Return records where updated_at >=
+      // value" — the records of that very time are served. It used to be
+      // ">"; the conformance kit's paging.position found it.
       when(() => context.request).thenReturn(
         Request.get(Uri.parse('http://localhost/todos?updatedSince=$since')),
       );
-      final exclusive = await todos_index.onRequest(context);
-      final exclusiveBody =
-          jsonDecode(await exclusive.body()) as Map<String, dynamic>;
-      expect(exclusiveBody['items'], isEmpty);
+      final inclusive = await todos_index.onRequest(context);
+      final inclusiveBody =
+          jsonDecode(await inclusive.body()) as Map<String, dynamic>;
+      expect(
+        [for (final item in inclusiveBody['items'] as List) item['id']],
+        ['todo-a', 'todo-b', 'todo-c'],
+      );
+    });
+  });
+
+  // Found by the edge-case round (F-7) and the conformance kit's
+  // upsert.unreadable-base: a base that is there but not a time is a client
+  // error, never a write without its conflict check.
+  group('a _baseUpdatedAt the server cannot read', () {
+    setUp(() {
+      repository.create(
+        Todo(
+          id: 'todo-1',
+          userId: 'alice',
+          title: 'Original',
+          updatedAt: DateTime.utc(2026, 9, 1),
+        ),
+      );
+    });
+
+    for (final base in <Object>['not-a-date', 12345, '']) {
+      test(
+        'PUT with ${jsonEncode(base)} is a 400, and changes nothing',
+        () async {
+          when(() => context.request).thenReturn(
+            Request.put(
+              Uri.parse('http://localhost/todos/todo-1'),
+              body: jsonEncode({'title': 'Written', '_baseUpdatedAt': base}),
+            ),
+          );
+          final response = await todos_id.onRequest(context, 'todo-1');
+
+          expect(response.statusCode, HttpStatus.badRequest);
+          expect(
+            (jsonDecode(await response.body()) as Map)['error'],
+            contains('_baseUpdatedAt'),
+          );
+          expect(repository.find('todo-1', userId: 'alice')!.title, 'Original');
+        },
+      );
+    }
+
+    for (final (how, request) in [
+      (
+        '?_baseUpdatedAt=not-a-date',
+        Request.delete(
+          Uri.parse('http://localhost/todos/todo-1?_baseUpdatedAt=not-a-date'),
+        ),
+      ),
+      (
+        'X-Base-Updated-At: not-a-date',
+        Request.delete(
+          Uri.parse('http://localhost/todos/todo-1'),
+          headers: {'X-Base-Updated-At': 'not-a-date'},
+        ),
+      ),
+    ]) {
+      test('DELETE with $how is a 400, and deletes nothing', () async {
+        when(() => context.request).thenReturn(request);
+        final response = await todos_id.onRequest(context, 'todo-1');
+
+        expect(response.statusCode, HttpStatus.badRequest);
+        expect(repository.find('todo-1', userId: 'alice')!.deletedAt, isNull);
+      });
+    }
+  });
+
+  group('GET /todos — what a pull has served', () {
+    test('a record written after a pull is stamped after every version the '
+        'pull may have served, even in the same millisecond: it never lands '
+        'behind the cursor of the client that pulled', () async {
+      Future<DateTime> put(String id) async {
+        when(() => context.request).thenReturn(
+          Request.put(
+            Uri.parse('http://localhost/todos/$id'),
+            body: jsonEncode({'title': id}),
+          ),
+        );
+        final response = await todos_id.onRequest(context, id);
+        final body = jsonDecode(await response.body()) as Map<String, dynamic>;
+        return DateTime.parse(body['updated_at'] as String);
+      }
+
+      for (var round = 0; round < 20; round++) {
+        final served = await put('todo-z$round');
+        when(() => context.request).thenReturn(
+          Request.get(
+            Uri.parse(
+              'http://localhost/todos?limit=1000&updatedSince='
+              '${Uri.encodeQueryComponent(served.toIso8601String())}',
+            ),
+          ),
+        );
+        await todos_index.onRequest(context);
+        // A smaller id: at the same version it would sort before the row
+        // the client's cursor stands on.
+        final next = await put('todo-a$round');
+        expect(next.isAfter(served), isTrue, reason: 'round $round');
+      }
     });
   });
 
@@ -495,6 +598,67 @@ void main() {
       final body = jsonDecode(await response2.body()) as Map<String, dynamic>;
       expect(body['title'], 'First Update');
     });
+  });
+
+  // Found by the conformance kit (packages/offline_first_sync_conformance):
+  // idempotency.replay-later and timestamps.versions.
+  group('PUT /todos/:id — answers and versions', () {
+    Future<Map<String, dynamic>> put(
+      String title, {
+      String? key,
+      String? base,
+    }) async {
+      when(() => context.request).thenReturn(
+        Request.put(
+          Uri.parse('http://localhost/todos/todo-1'),
+          body: jsonEncode({'title': title, '_baseUpdatedAt': ?base}),
+          headers: {'x-idempotency-key': ?key},
+        ),
+      );
+      final response = await todos_id.onRequest(context, 'todo-1');
+      expect(response.statusCode, HttpStatus.ok, reason: title);
+      return jsonDecode(await response.body()) as Map<String, dynamic>;
+    }
+
+    test('sent again under its key after a later write of the record, a PUT '
+        'answers what it answered then — and the later write stays', () async {
+      final mine = await put('Mine', key: 'op-1');
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+      final later = await put(
+        "Another device's",
+        key: 'op-2',
+        base: mine['updated_at'] as String,
+      );
+
+      final again = await put('Mine', key: 'op-1');
+
+      expect(again['updated_at'], mine['updated_at']);
+      expect(again['title'], 'Mine');
+      final stored = repository.find('todo-1', userId: 'alice')!;
+      expect(stored.title, "Another device's");
+      expect(stored.updatedAt.toIso8601String(), later['updated_at']);
+    });
+
+    test(
+      'every write of a record gets a version later than the one it '
+      'replaces — twenty in a row, most of them in one millisecond',
+      () async {
+        String? base;
+        final versions = <DateTime>[];
+        for (var edit = 0; edit < 20; edit++) {
+          final answer = await put('Edit $edit', base: base);
+          base = answer['updated_at'] as String;
+          versions.add(DateTime.parse(base));
+        }
+        for (var edit = 1; edit < versions.length; edit++) {
+          expect(
+            versions[edit].isAfter(versions[edit - 1]),
+            isTrue,
+            reason: 'edit $edit: ${versions[edit]} after ${versions[edit - 1]}',
+          );
+        }
+      },
+    );
   });
 
   group('DELETE /todos/:id', () {

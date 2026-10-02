@@ -268,6 +268,24 @@ void main() {
     );
   });
 
+  test('a browser may read Retry-After, Date and ETag of every answer — the '
+      'headers RestTransport reads', () async {
+    // docs/backend-transport.md: "In a browser the client can read
+    // Retry-After, Date and ETag only when your server lists them in
+    // Access-Control-Expose-Headers." Found by the conformance kit.
+    for (final response in [
+      await request('/todos'),
+      await request('/todos', signedIn: false),
+    ]) {
+      final exposed = {
+        for (final name
+            in response.headers['Access-Control-Expose-Headers']!.split(','))
+          name.trim().toLowerCase(),
+      };
+      expect(exposed, containsAll(['retry-after', 'date', 'etag']));
+    }
+  });
+
   // Two people on one demo backend: what one of them arms is theirs.
   group('an armed simulation belongs to whoever armed it', () {
     test('another user\'s requests neither wait for it nor use it '

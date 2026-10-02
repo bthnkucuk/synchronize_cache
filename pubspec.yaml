@@ -8,6 +8,7 @@ workspace:
   - packages/drift_helpers
   - packages/offline_first_sync_drift
   - packages/offline_first_sync_drift_rest
+  - packages/offline_first_sync_conformance
   - packages/search_engine
   - packages/sync_socket_wake_listener
   - example/backend

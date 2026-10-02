@@ -33,19 +33,20 @@ class _MockRequestContext extends Mock implements RequestContext {}
 /// `429` with `Retry-After`.
 void main() {
   late CaseRecords records;
+  late TodoRepository todos;
+  late NoteRepository notes;
   late SimulationService simulations;
   late _MockRequestContext context;
 
   setUp(() {
     records = CaseRecords();
-    simulations = SimulationService(
-      TodoRepository(),
-      NoteRepository(),
-      AttachmentStore(),
-      records,
-    );
+    todos = TodoRepository();
+    notes = NoteRepository();
+    simulations = SimulationService(todos, notes, AttachmentStore(), records);
     context = _MockRequestContext();
     when(() => context.read<CaseRecords>()).thenReturn(records);
+    when(() => context.read<TodoRepository>()).thenReturn(todos);
+    when(() => context.read<NoteRepository>()).thenReturn(notes);
     when(() => context.read<SimulationService>()).thenReturn(simulations);
     when(() => context.read<AuthenticatedUser>())
         .thenReturn(const AuthenticatedUser('alice'));
@@ -430,6 +431,110 @@ void main() {
 
       expect((await results(response)).single['statusCode'], 200);
       expect(records['checklist_items']!.get('list-1:1')!.deletedAt, isNotNull);
+    });
+
+    test(
+      'todos and notes are batched like every other kind: stored with '
+      'their own checks, a conflict with the record, a delete a tombstone '
+      '— found by the conformance kit, whose batch checks run on todos',
+      () async {
+        final first = await post(
+          batch_route.onRequest,
+          '/batch',
+          {
+            'ops': [
+              {
+                'opId': 'op-1',
+                'kind': 'todos',
+                'id': 'todo-1',
+                'type': 'upsert',
+                'payload': {'id': 'todo-1', 'title': 'Batched', 'priority': 9},
+              },
+              {
+                'opId': 'op-2',
+                'kind': 'notes',
+                'id': 'note-1',
+                'type': 'upsert',
+                'payload': {'id': 'note-1', 'title': 'Batched too'},
+              },
+              {
+                'opId': 'op-3',
+                'kind': 'todos',
+                'id': 'todo-2',
+                'type': 'upsert',
+                'payload': {'id': 'todo-2'},
+              },
+            ],
+          },
+          headers: {'X-Device-Id': 'A'},
+        );
+        final answers = await results(first);
+        expect([for (final a in answers) a['statusCode']], [200, 200, 400]);
+        expect(answers[0]['data'], containsPair('priority', 5));
+        expect(answers[0]['data'], containsPair('device_id', 'A'));
+        expect(todos.find('todo-1', userId: 'alice')!.title, 'Batched');
+        expect(notes.find('note-1', userId: 'alice')!.title, 'Batched too');
+
+        final second = await post(batch_route.onRequest, '/batch', {
+          'ops': [
+            {
+              'opId': 'op-4',
+              'kind': 'todos',
+              'id': 'todo-1',
+              'type': 'upsert',
+              'payload': {'id': 'todo-1', 'title': 'Stale'},
+              'baseUpdatedAt': '2020-01-01T00:00:00.000Z',
+            },
+            {
+              'opId': 'op-5',
+              'kind': 'notes',
+              'id': 'note-1',
+              'type': 'delete',
+              'baseUpdatedAt': answers[1]['data']['updated_at'],
+            },
+          ],
+        });
+        final later = await results(second);
+        expect([for (final a in later) a['statusCode']], [409, 200]);
+        expect(
+          ((later[0]['error'] as Map)['current'] as Map)['title'],
+          'Batched',
+        );
+        expect(notes.find('note-1', userId: 'alice')!.deletedAt, isNotNull);
+      },
+    );
+
+    test('an operation whose baseUpdatedAt is not a time is a 400, alone — '
+        'never applied without its conflict check', () async {
+      await send(
+        readings_id.onRequest,
+        'PUT',
+        '/readings/r1',
+        'r1',
+        body: {'sensor': 'thermometer', 'value': 20},
+      );
+
+      final response = await post(batch_route.onRequest, '/batch', {
+        'ops': [
+          upsert('op-1', 'r1', value: 30, base: 'not-a-date'),
+          {
+            'opId': 'op-2',
+            'kind': 'readings',
+            'id': 'r1',
+            'type': 'delete',
+            'baseUpdatedAt': 12345,
+          },
+          upsert('op-3', 'r2'),
+        ],
+      });
+
+      expect(
+        [for (final a in await results(response)) a['statusCode']],
+        [400, 400, 200],
+      );
+      final stored = records['readings']!.get('r1')!;
+      expect(stored.fields['value'], 20);
+      expect(stored.deletedAt, isNull);
     });
 
     test('a kind the batch does not know is answered 404, the others go '

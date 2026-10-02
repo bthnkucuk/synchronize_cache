@@ -50,7 +50,12 @@ typedef RecordChanged = void Function({
 /// never returns it, and a read, a write or a delete of it is
 /// [OperationNotFound], exactly like an id nobody ever used.
 class SyncRepository<T extends SyncRecord> {
-  SyncRepository({required this.kind, required this.tombstone, this.onChanged});
+  SyncRepository({
+    required this.kind,
+    required this.tombstone,
+    required this.restamp,
+    this.onChanged,
+  });
 
   /// The wire name of this kind (`todos`, `notes`), used in change frames.
   final String kind;
@@ -62,30 +67,79 @@ class SyncRepository<T extends SyncRecord> {
   /// record of its kind, so the kind has to build it.
   final T Function(T record, DateTime at, String? deviceId) tombstone;
 
+  /// [record] at the version [at]: the repository, not the request, decides
+  /// the version a write is committed at ([nextVersion]).
+  final T Function(T record, DateTime at) restamp;
+
   /// Notified after every write that changed something. Optional so tests can
   /// use a repository without a live change feed.
   final RecordChanged? onChanged;
 
   final Map<String, T> _records = {};
 
-  /// Keys already applied, per user: `userId` + NUL + key. A key replayed by
-  /// somebody else is a different request.
-  final Set<String> _processedIdempotencyKeys = {};
+  /// What each applied write answered, per user: `userId` + NUL + key → the
+  /// record it answered (`null` for a delete). A request sent again under
+  /// its key gets the answer it got then — not the record as it is now,
+  /// which a later write may have changed: the client takes the answer for
+  /// its own write's version and re-bases its queued edits onto it. A key
+  /// replayed by somebody else is a different request.
+  final Map<String, T?> _answers = {};
 
   /// Maximum number of idempotency keys to retain (prevents memory leak).
   static const _maxIdempotencyKeys = 1000;
 
   static String _scopedKey(String userId, String key) => '$userId\u0000$key';
 
-  /// Adds an idempotency key and cleans up if over limit.
-  void _addIdempotencyKey(String userId, String key) {
+  /// Remembers what the write under [key] answered, and cleans up if over
+  /// the limit.
+  void _remember(String userId, String key, T? answer) {
     final scoped = _scopedKey(userId, key);
-    _processedIdempotencyKeys.add(scoped);
-    if (_processedIdempotencyKeys.length > _maxIdempotencyKeys) {
+    if (_answers.length >= _maxIdempotencyKeys) {
       // Simple cleanup: clear all when over limit (acceptable for demo)
-      _processedIdempotencyKeys.clear();
-      _processedIdempotencyKeys.add(scoped);
+      _answers.clear();
     }
+    _answers[scoped] = answer;
+  }
+
+  /// The last version this kind gave a write.
+  DateTime _lastGiven = DateTime.utc(1970);
+
+  /// The last version a pull may have served: every version given before
+  /// the latest pull.
+  DateTime _lastServed = DateTime.utc(1970);
+
+  /// The version the next write of this kind is committed at: the clock —
+  /// [proposed] when the caller already read it — but
+  ///
+  /// * never before the last version given, so that versions follow the
+  ///   order writes commit in;
+  /// * never at or before a version a pull may already have served, so that
+  ///   no record lands behind the cursor of a client that pulled — two
+  ///   writes in one millisecond would otherwise share a version, and the
+  ///   one with the smaller id, committed after the pull, would sort before
+  ///   the row the client stopped on;
+  /// * always later than [current]'s, the version it replaces: two versions
+  ///   with one `updated_at` are one version to the conflict check.
+  ///
+  /// Writes between two pulls may share a version (the rows of one batch, a
+  /// burst): nothing pages between them. Writes and pulls that alternate
+  /// faster than one a millisecond run the versions ahead of the clock, by
+  /// that many milliseconds.
+  ///
+  /// Found by the conformance kit (`timestamps.versions`), and by the route
+  /// test that a pull in the same millisecond as two writes caught.
+  DateTime nextVersion({DateTime? proposed, T? current}) {
+    var at = proposed ?? serverNow();
+    if (at.isBefore(_lastGiven)) at = _lastGiven;
+    if (!at.isAfter(_lastServed)) {
+      at = _lastServed.add(const Duration(milliseconds: 1));
+    }
+    final previous = current?.updatedAt;
+    if (previous != null && !at.isAfter(previous)) {
+      at = previous.add(const Duration(milliseconds: 1));
+    }
+    if (at.isAfter(_lastGiven)) _lastGiven = at;
+    return at;
   }
 
   void _announce(T record) {
@@ -112,7 +166,8 @@ class SyncRepository<T extends SyncRecord> {
   /// it the page starts at `(updated_at, id)` after that record, so records
   /// written in the same millisecond as the last one of a page are served
   /// by the next page instead of being skipped for good. Without it,
-  /// [updatedSince] alone is exclusive.
+  /// [updatedSince] is inclusive: the records of that very time are served
+  /// (`updated_at >= updatedSince`, docs/backend-transport.md).
   ///
   /// With [includeDeleted] the soft-deleted records are part of the result,
   /// as tombstones (`deleted_at` set). A sync client needs them: they are the
@@ -125,6 +180,9 @@ class SyncRepository<T extends SyncRecord> {
     String? afterId,
     bool includeDeleted = false,
   }) {
+    // From now on a write is stamped after every version given so far: this
+    // pull may serve any of them.
+    if (_lastGiven.isAfter(_lastServed)) _lastServed = _lastGiven;
     var records = _records.values.where(
       (r) => r.userId == userId && (includeDeleted || r.deletedAt == null),
     );
@@ -133,9 +191,8 @@ class SyncRepository<T extends SyncRecord> {
       records = records.where(
         (r) =>
             r.updatedAt.isAfter(updatedSince) ||
-            (afterId != null &&
-                r.updatedAt.isAtSameMomentAs(updatedSince) &&
-                r.id.compareTo(afterId) > 0),
+            (r.updatedAt.isAtSameMomentAs(updatedSince) &&
+                (afterId == null || r.id.compareTo(afterId) > 0)),
       );
     }
 
@@ -205,37 +262,30 @@ class SyncRepository<T extends SyncRecord> {
       return OperationNotFound<T>();
     }
 
-    if (idempotencyKey != null &&
-        _processedIdempotencyKeys.contains(
-          _scopedKey(userId, idempotencyKey),
-        )) {
+    final scoped = idempotencyKey == null
+        ? null
+        : _scopedKey(userId, idempotencyKey);
+    if (scoped != null && _answers.containsKey(scoped)) {
+      final answered = _answers[scoped];
+      if (answered != null) return OperationSuccess<T>(answered);
       return stored != null
           ? OperationSuccess<T>(stored)
           : OperationNotFound<T>();
     }
 
     final current = stored;
-    if (current == null) {
-      _records[id] = updated;
-      if (idempotencyKey != null) {
-        _addIdempotencyKey(userId, idempotencyKey);
-      }
-      _announce(updated);
-      return OperationSuccess<T>(updated);
-    }
-
-    if (!forceUpdate && baseUpdatedAt != null) {
+    if (current != null && !forceUpdate && baseUpdatedAt != null) {
       if (current.updatedAt != baseUpdatedAt) {
         return OperationConflict<T>(current);
       }
     }
 
-    _records[id] = updated;
-    if (idempotencyKey != null) {
-      _addIdempotencyKey(userId, idempotencyKey);
-    }
-    _announce(updated);
-    return OperationSuccess<T>(updated);
+    final at = nextVersion(proposed: updated.updatedAt, current: current);
+    final committed = at == updated.updatedAt ? updated : restamp(updated, at);
+    _records[id] = committed;
+    if (idempotencyKey != null) _remember(userId, idempotencyKey, committed);
+    _announce(committed);
+    return OperationSuccess<T>(committed);
   }
 
   /// Soft-deletes [userId]'s record [id] with conflict detection; the
@@ -254,9 +304,7 @@ class SyncRepository<T extends SyncRecord> {
     String? deviceId,
   }) {
     if (idempotencyKey != null &&
-        _processedIdempotencyKeys.contains(
-          _scopedKey(userId, idempotencyKey),
-        )) {
+        _answers.containsKey(_scopedKey(userId, idempotencyKey))) {
       return OperationSuccess<T>(null);
     }
 
@@ -271,18 +319,16 @@ class SyncRepository<T extends SyncRecord> {
       }
     }
 
-    final deleted = tombstone(current, serverNow(), deviceId);
+    final deleted = tombstone(current, nextVersion(current: current), deviceId);
     _records[id] = deleted;
-    if (idempotencyKey != null) {
-      _addIdempotencyKey(userId, idempotencyKey);
-    }
+    if (idempotencyKey != null) _remember(userId, idempotencyKey, null);
     _announce(deleted);
     return OperationSuccess<T>(deleted);
   }
 
   /// Checks if [userId] already had an idempotency key processed.
   bool isIdempotencyKeyProcessed(String key, {required String userId}) {
-    return _processedIdempotencyKeys.contains(_scopedKey(userId, key));
+    return _answers.containsKey(_scopedKey(userId, key));
   }
 
   /// Forgets [userId]'s tombstones — what a server does that keeps them
@@ -312,13 +358,13 @@ class SyncRepository<T extends SyncRecord> {
       _records.remove(record.id);
     }
     final prefix = _scopedKey(userId, '');
-    _processedIdempotencyKeys.removeWhere((key) => key.startsWith(prefix));
+    _answers.removeWhere((key, _) => key.startsWith(prefix));
     return removed;
   }
 
   /// Clears all data, every user's (for tests).
   void clear() {
     _records.clear();
-    _processedIdempotencyKeys.clear();
+    _answers.clear();
   }
 }

@@ -20,5 +20,6 @@ class TodoRepository extends SyncRepository<Todo> {
         kind: 'todos',
         tombstone: (todo, at, device) =>
             todo.copyWith(updatedAt: at, deletedAt: at, deviceId: device),
+        restamp: (todo, at) => todo.copyWith(updatedAt: at),
       );
 }

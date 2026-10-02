@@ -405,7 +405,7 @@ print('Ошибок: ${stats.errors}');
 
 ## CI/CD
 
-GitHub Actions пайплайн `.github/workflows/ci.yml` запускается на каждом push и pull request в ветки `main`/`master`: `dart analyze .` по всему воркспейсу; тесты пяти пакетов (`packages/drift_helpers`, `packages/offline_first_sync_drift`, `packages/offline_first_sync_drift_rest`, `packages/search_engine`, `packages/sync_socket_wake_listener`) и pub.dev-примеры пакетов core и REST, которые работают без сервера; тесты приложений (`example/backend` — сервер демо — и `example/docs_example`; последнее ещё и собирается для веба и прогоняет все сценарии своей лаборатории — пробы и все списки — против этого бэкенда, который тесты запускают сами). `.github/workflows/docs.yml` публикует приложение документации на GitHub Pages при каждом push в `main`. Локально можно повторить те же проверки командами (приложения и пакеты REST, search и drift_helpers сначала запускают `dart run build_runner build`; все шаги — в `ci.yml`):
+GitHub Actions пайплайн `.github/workflows/ci.yml` запускается на каждом push и pull request в ветки `main`/`master`: `dart analyze .` по всему воркспейсу; тесты шести пакетов (`packages/drift_helpers`, `packages/offline_first_sync_drift`, `packages/offline_first_sync_drift_rest`, `packages/offline_first_sync_conformance`, `packages/search_engine`, `packages/sync_socket_wake_listener`) и pub.dev-примеры пакетов core и REST, которые работают без сервера; тесты приложений (`example/backend` — сервер демо, который затем проходит проверку соответствия контракту (`offline_first_sync_conformance`; её e2e сам запускает бэкенд), — и `example/docs_example`; последнее ещё и собирается для веба и прогоняет все сценарии своей лаборатории — пробы и все списки — против этого бэкенда, который тесты запускают сами). `.github/workflows/docs.yml` публикует приложение документации на GitHub Pages при каждом push в `main`. Локально можно повторить те же проверки командами (приложения и пакеты REST, search, conformance и drift_helpers сначала запускают `dart run build_runner build`; все шаги — в `ci.yml`):
 
 ```bash
 flutter pub get
@@ -415,7 +415,9 @@ dart analyze .
 (cd packages/search_engine && dart test)
 (cd packages/sync_socket_wake_listener && flutter test)
 (cd packages/drift_helpers && dart test)
+(cd packages/offline_first_sync_conformance && dart test)
 (cd example/backend && dart test)
+(cd packages/offline_first_sync_conformance && dart test --run-skipped --tags e2e test/e2e)  # нужен dart_frog в PATH
 (cd example/docs_example && dart run tool/sync_docs.dart --check && flutter test)
 (cd example/docs_example && flutter test --run-skipped --tags e2e --concurrency=1 test/e2e)  # нужен dart_frog в PATH
 ```

@@ -68,6 +68,26 @@ typedef RecordParser<T extends SyncRecord> = T Function(
   DateTime now,
 );
 
+/// The version a write says it was made on — a `PUT`'s `_baseUpdatedAt`, a
+/// `DELETE`'s query or `X-Base-Updated-At`, a batch operation's
+/// `baseUpdatedAt` ([name]) — or `null` when it names none.
+///
+/// One that is there but is not a time throws [InvalidRecord], a `400`: it
+/// cannot be compared with the record's version, and taken for none the
+/// write would skip its conflict check and overwrite whatever another device
+/// wrote. The library never sends one; a hand-written or older client may.
+DateTime? readBase(Object? value, {String name = '_baseUpdatedAt'}) {
+  if (value == null) return null;
+  final parsed = value is String ? DateTime.tryParse(value) : null;
+  if (parsed == null) {
+    throw InvalidRecord(
+      '$name is not a time: ${jsonEncode(value)}. Send the updated_at of the '
+      'version the write is based on, or none for a new record',
+    );
+  }
+  return parsed;
+}
+
 /// Reads the `title` every kind in this example requires: 1 to
 /// [maxTitleLength] characters, counted the way a Dart `String` and the
 /// clients' SQLite count them (UTF-16 code units — an emoji is two or more).
@@ -233,7 +253,8 @@ class SyncApi<T extends SyncRecord> {
       // The client normally generates the id itself and uses PUT; POST is
       // here for the rare client that lets the server name the record.
       final id = json['id'] as String? ?? _uuid.v4();
-      return switch (repository.create(parse(id, userId, json, serverNow()))) {
+      final at = repository.nextVersion();
+      return switch (repository.create(parse(id, userId, json, at))) {
         OperationSuccess<T>(:final record?) => Response(
           statusCode: 201,
           body: jsonEncode(record.toJson()),
@@ -264,15 +285,10 @@ class SyncApi<T extends SyncRecord> {
 
     try {
       final json = _stamped(request, await _decode(request));
-      final incoming = parse(id, userId, json, serverNow());
-
       // RestTransport sends the version it edited as `_baseUpdatedAt`
-      // (camelCase, inside the body) — type-check before cast.
-      DateTime? baseUpdatedAt;
-      final baseUpdatedAtValue = json['_baseUpdatedAt'];
-      if (baseUpdatedAtValue is String) {
-        baseUpdatedAt = DateTime.tryParse(baseUpdatedAtValue);
-      }
+      // (camelCase, inside the body); one that is not a time is a 400.
+      final baseUpdatedAt = readBase(json['_baseUpdatedAt']);
+      final incoming = parse(id, userId, json, serverNow());
 
       final result = repository.update(
         id,
@@ -299,12 +315,15 @@ class SyncApi<T extends SyncRecord> {
     // `DELETE /{kind}/{id}?_baseUpdatedAt=…` — because a DELETE has no body.
     // That is what `RestTransport` sends and what docs/backend-transport.md
     // specifies. The header is accepted as well for hand-written clients.
-    final baseUpdatedAtValue =
+    final DateTime? baseUpdatedAt;
+    try {
+      baseUpdatedAt = readBase(
         request.uri.queryParameters['_baseUpdatedAt'] ??
-        headers['x-base-updated-at'];
-    final baseUpdatedAt = baseUpdatedAtValue == null
-        ? null
-        : DateTime.tryParse(baseUpdatedAtValue);
+            headers['x-base-updated-at'],
+      );
+    } on InvalidRecord catch (e) {
+      return _error(400, e.message);
+    }
 
     final result = repository.delete(
       id,
