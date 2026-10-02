@@ -387,6 +387,36 @@ No schema change: `schemaVersion` stays as it is.
 
 ### Fixed
 
+- **A long queue of one row is re-carried in one batch per pass** (soak
+  round). Every operation of a row that goes through makes the push carry
+  the server's answer into the row's operations still queued — and it did so
+  with one `UPDATE` per operation, one round trip each to the database (to
+  its isolate, in an app). A row edited n times while offline, each edit an
+  operation of its own (`SyncWriter(coalesce: false)`, raw `enqueue`), paid
+  n²/2 of them: 2 000 edits of one row beside 1 000 other rows took 147 to
+  199 s to push on a soak device, 1 to 2 ms a request. Now the rewrites of a
+  pass are one batch, and the payloads are what they were: the same push
+  takes 25 s instead of 147 s, back to back on the same device (database on
+  its own isolate).
+- **A server row is written whole, nulls included** (soak round). Every
+  write of a row the server sent — a pull, the answer to a push, the
+  server's side of a conflict, a stuck row restored,
+  `SyncRepository.upsertFromServer` — is an upsert, and drift asks an
+  upsert's row for its columns with `nullToAbsent`. A table with drift's own
+  data class (no `@UseRowClass`) then left every null field out, and the
+  column kept what it held: a field the server set back to null stayed set
+  on the device, and a row the server brought back — an edit that won over a
+  delete — stayed deleted (`deleted_at`, `deleted_at_local`) on every device
+  that had seen the delete, with nothing queued and nothing reported. Three
+  soak devices editing and deleting the same rows for ten minutes disagreed
+  at the first check: a todo live on the server and on one device, deleted
+  on the two others, for good. Now a server row writes every column
+  `getInsertable` maps, nulls included, as the insertable of
+  `@UseRowClass(generateInsertable: true)` did already. A column of such a
+  table that the server does not send is reset to null by every server row,
+  as with `@UseRowClass`; `deleted_at_local`, the mark of a delete still
+  queued, only once nothing of the row is queued — a row with operations
+  queued is not written over.
 - **A run reports its own errors** (edge-cases round, CC8). A run listened
   to the whole engine's events for its `SyncRunResult.firstError`: a run of
   another kind going at the same time — a live update of one kind, a push

@@ -520,6 +520,72 @@ void main() {
     test('an empty map is a no-op', () async {
       expect(await db.rebaseQueuedOutboxOps(const {}), 0);
     });
+
+    test('carries the server row into a long queue in one batch, not one '
+        'statement per operation', () async {
+      // A row edited 200 times while offline, each edit an operation of its
+      // own (`coalesce: false`): at every pass the push re-carries all of
+      // them. One UPDATE each was one round trip each — to the database's
+      // isolate, in an app — and n²/2 of them for a queue of n: 2 000
+      // edits took 199 s to push on a soak device (soak round, 2026-10-02).
+      const queued = 200;
+      await db.transaction(() async {
+        for (var i = 0; i < queued; i++) {
+          await db.enqueue(
+            UpsertOp(
+              opId: 'op-${'$i'.padLeft(3, '0')}',
+              kind: _kind,
+              id: 'a',
+              localTimestamp: DateTime.utc(
+                2026,
+                5,
+                1,
+              ).add(Duration(seconds: i)),
+              payloadJson: {
+                'id': 'a',
+                'name': 'edit $i',
+                'note': 'local $i',
+                'updated_at': _v0.toIso8601String(),
+              },
+              changedFields: const {'name'},
+              baseUpdatedAt: _v0,
+            ),
+          );
+        }
+      });
+      counter.reset();
+
+      await db.transaction(
+        () => db.rebaseQueuedOutboxOps(
+          {(_kind, 'a'): v1},
+          serverRows: {
+            (_kind, 'a'): {
+              'id': 'a',
+              'name': 'server',
+              'note': 'server note',
+              'updated_at': v1.toIso8601String(),
+            },
+          },
+        ),
+      );
+
+      final oneByOne = counter.writes
+          .where((sql) => sql.contains('SET payload'))
+          .length;
+      expect(oneByOne, 0, reason: 'payload rewrites sent one by one');
+      expect(counter.batches, 1);
+      final ops = await db.takeOutbox(limit: 500);
+      expect(ops, hasLength(queued));
+      for (final (i, op) in ops.indexed) {
+        expect((op as UpsertOp).payloadJson, {
+          'id': 'a',
+          // The server's row, with the operation's own change laid over it.
+          'name': 'edit $i',
+          'note': 'server note',
+          'updated_at': v1.toIso8601String(),
+        });
+      }
+    });
   });
 
   group('recordOutboxFailures', () {

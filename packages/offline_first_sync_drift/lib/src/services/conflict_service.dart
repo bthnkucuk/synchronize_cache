@@ -616,7 +616,7 @@ class ConflictService<DB extends SyncDatabaseMixin> {
     if (row == null || tableConfig == null) return;
     if (whyNotTheRow(tableConfig, op.id, row) != null) return;
 
-    final insertable = tableConfig.getInsertable(tableConfig.fromJson(row));
+    final insertable = tableConfig.serverRow(tableConfig.fromJson(row));
     await _db.transaction(() async {
       final waiting = await _db.queuedEntityIds(
         op.kind,

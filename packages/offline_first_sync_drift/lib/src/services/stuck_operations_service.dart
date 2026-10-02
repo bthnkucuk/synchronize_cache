@@ -256,7 +256,7 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
           if (whyNotTheRow(tableConfig, id, data) case final why?) {
             throw FormatException('The server\'s answer is not the row: $why');
           }
-          serverRow = tableConfig.getInsertable(tableConfig.fromJson(data));
+          serverRow = tableConfig.serverRow(tableConfig.fromJson(data));
           serverJson = data;
         } on Object catch (e, st) {
           // The server has the row, in a form this app cannot read — a pull
@@ -338,7 +338,7 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
       await _db
           .into(tableConfig.table)
           .insertOnConflictUpdate(
-            tableConfig.getInsertable(tableConfig.fromJson(row)),
+            tableConfig.serverRow(tableConfig.fromJson(row)),
           );
     } on Object catch (e, st) {
       _reportUnrestoredRow(kind, id, e, st);

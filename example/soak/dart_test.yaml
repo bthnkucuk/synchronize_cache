@@ -1,0 +1,6 @@
+tags:
+  # The two-minute smoke: the CLI with the demo backend (`dart_frog dev`)
+  # and two device processes (`flutter test`). Skipped in the default run;
+  #   fvm dart test --run-skipped --tags soak
+  soak:
+    skip: 'starts the demo backend and device processes; run with --run-skipped --tags soak'

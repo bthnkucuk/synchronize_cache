@@ -340,7 +340,7 @@ final class PullService<DB extends SyncDatabaseMixin> {
               );
             }
             entity = tableConfig.fromJson(json);
-            row = tableConfig.getInsertable(entity);
+            row = tableConfig.serverRow(entity);
           } on Object catch (e, st) {
             if (!_config.skipInvalidPulledRows) rethrow;
             skippedRows++;
