@@ -264,13 +264,18 @@ final class TabsPath<T extends RouteUnique> extends StackPath<T>
     );
   }
 
+  /// Puts the tabs back as they were saved — in the first frame of a
+  /// restart, under the router that listens to this path: so without
+  /// telling anybody, as zenrouter's own paths restore. The router reads
+  /// them as it builds, and the coordinator's restoration navigates to the
+  /// active route next. (Told, the router was asked to build again while it
+  /// was building: Android's restart after the app's process died reported
+  /// it — the Android round's A5.)
   @override
   void restore(TabsSnapshot<T> data) {
     final tabs = [...pinned, ...data.opened];
-    _setAndNotify(
-      tabs,
-      tabs.isEmpty ? 0 : data.active.clamp(0, tabs.length - 1),
-    );
+    bindStack(tabs);
+    _active = tabs.isEmpty ? 0 : data.active.clamp(0, tabs.length - 1);
   }
 }
 

@@ -168,6 +168,17 @@ final class const _Demo() implements DemoEntry {
   @override
   Future<void> closeWindow(DemoWindow window) => DI.sessions.close(window);
 
+  /// An item tab of [window] goes back to its section, the tab kept open —
+  /// what its head's arrow does once nothing is left to pop.
+  @override
+  Future<bool> back(DemoWindow window) async {
+    if (window.tabs.activeRoute case final DemoItemTab tab) {
+      await DemoTabs.open(DemoTabs.pinnedOf(tab.section, window: window));
+      return true;
+    }
+    return false;
+  }
+
   /// Ends every device's session and forgets them. Nothing to end when
   /// nobody asked for one.
   @override

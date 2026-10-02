@@ -33,6 +33,12 @@ abstract interface class DemoEntry {
   /// [window] was closed: its device's session ends.
   Future<void> closeWindow(DemoWindow window);
 
+  /// Back — Android's key or gesture — where nothing lies over [window]:
+  /// an item tab goes to its section, as its head's arrow does
+  /// (`DemoPageHeader`), and says so; anywhere else `false`, and the site's
+  /// way back is next.
+  Future<bool> back(DemoWindow window);
+
   /// Ends every device's session: the app is going away.
   Future<void> close();
 }
@@ -95,6 +101,11 @@ final class DemoHost extends ChangeNotifier {
     assert(_started, 'The demo window is built before the demo started.');
     return _started ? _part!.window(window, tabs) : const SizedBox.shrink();
   }
+
+  /// Back where nothing lies over [window]: the demo's own way back, where
+  /// it has one ([DemoEntry.back]) — `false` before the demo started.
+  Future<bool> back(DemoWindow window) async =>
+      _started && await _part!.back(window);
 
   /// `SignInRequiredRule`'s answer for [route], a screen of the demo: the
   /// session of the window the router drives gives it, once the demo has

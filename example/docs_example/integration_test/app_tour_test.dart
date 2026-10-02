@@ -1,9 +1,11 @@
-/// The demo on an iPhone simulator, driven as a person drives it: the app
-/// as `main` starts it (`bootstrap`), the device's own (A), against the
-/// backend of the build — signed in as `ios-a` by typing the name, a todo
-/// and a note written through their sheets and sent, the Cases page, the
-/// Sync lab opened by a link — the app opening its own `docsexample://` URL,
-/// which iOS delivers as it delivers any — with `?run=all`, the sync log,
+/// The demo on an iPhone simulator or an Android emulator, driven as a
+/// person drives it: the app as `main` starts it (`bootstrap`), the
+/// device's own (A), against the backend of the build — signed in as
+/// `ios-a` or `android-a` by typing the name, a todo and a note written
+/// through their sheets and sent, the Cases page (on Android opened by the
+/// app's link from outside, as another app opens it), the Sync lab opened
+/// by a link — the app opening its own `docsexample://` URL, which the
+/// platform delivers as it delivers any — with `?run=all`, the sync log,
 /// and the search.
 ///
 /// Every scenario's outcome is in the output as the lab logs it
@@ -14,12 +16,13 @@
 ///     fvm flutter test integration_test/app_tour_test.dart -d <udid> \
 ///       --dart-define=SIMULATOR_HOST=http://localhost:<port> [--no-uninstall]
 ///
-/// With `--no-uninstall` the app keeps `ios-a` signed in: the next start of
-/// the app (`fvm flutter run -d <udid>`) opens the demo as them.
+/// With `--no-uninstall` the app keeps its user signed in: the next start
+/// of the app (`fvm flutter run -d <udid>`) opens the demo as them.
 library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'dart:ui';
 
 import 'package:docs_example/bootstrap.dart';
@@ -46,6 +49,7 @@ void main() {
       'Sync lab by a link with every scenario, the sync log, the search', (tester) async {
     final shots = _Shots(MacSide.configured);
     final stamp = runStamp();
+    final user = '$platformName-a';
     final lines = <String>[];
     // The app's error hooks would keep what fails from the test: the test
     // framework's go back once the app has set its own.
@@ -73,7 +77,7 @@ void main() {
       await _until(tester, find.text('Who is using this device?'));
       final field = find.widgetWithText(TextField, 'Another name');
       await tester.ensureVisible(field);
-      await tester.enterText(field, 'ios-a');
+      await tester.enterText(field, user);
       await _eventually(
         tester,
         () => tester.view.viewInsets.bottom > 0,
@@ -86,12 +90,12 @@ void main() {
       await tester.testTextInput.receiveAction(TextInputAction.done);
     } else {
       say('Signed in again at startup: $restored.');
-      expect(restored, 'ios-a');
+      expect(restored, user);
     }
     await _until(tester, find.text('New todo'));
     await _settle(tester);
     await shots.take(tester, '12_tour_todos');
-    expect(DI.session.value.userId, 'ios-a');
+    expect(DI.session.value.userId, user);
 
     // A todo through its sheet.
     final todoTitle = 'Oat milk from the phone $stamp';
@@ -139,7 +143,7 @@ void main() {
           await session.db.watchOutboxCount(kinds: session.sync.kinds).first ==
           0,
     );
-    final other = await OtherDevice.of('ios-a');
+    final other = await OtherDevice.of(user);
     final todo = session.todos;
     final mine = (await todo.getAll()).firstWhere((t) => t.title == todoTitle);
     final onServer = await http.get(
@@ -157,15 +161,25 @@ void main() {
     await tester.tap(find.byTooltip('Close'));
     await _settle(tester);
 
-    // The Cases page.
-    await _open(tester, '/app/lab/cases');
+    // The Cases page — on Android by the app's link from outside, as a
+    // browser or a mail opens it (`am start` with the link: the activity's
+    // new intent, the engine's pushRouteInformation).
+    final cases = Uri.parse('docsexample:///app/lab/cases');
+    final mac = MacSide.configured;
+    if (Platform.isAndroid && mac != null) {
+      final opened = await mac.link(cases);
+      say('The link $cases from outside: ${opened.detail}.');
+    } else {
+      await _open(tester, cases.path);
+    }
     await _until(tester, find.text('Cases'));
     await _settle(tester);
     await shots.take(tester, '18_tour_cases');
 
-    // The Sync lab, by a link the app opens itself: iOS hands the app its
-    // own URL as it would any — the scene's openURLContexts, the engine's
-    // pushRouteInformation, the router.
+    // The Sync lab, by a link the app opens itself: the platform hands the
+    // app its own URL as it would any — iOS's scene's openURLContexts,
+    // Android's activity's new intent — the engine's pushRouteInformation,
+    // the router.
     final link = Uri.parse('docsexample:///app/lab/sync?run=all');
     final opened = await launchUrl(link);
     await _until(

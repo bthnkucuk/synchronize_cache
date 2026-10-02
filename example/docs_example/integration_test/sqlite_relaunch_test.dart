@@ -1,8 +1,9 @@
 /// After the kill: the app relaunched, in a new process, finds what
-/// `sqlite_test.dart` left when it was stopped (`xcrun simctl terminate`,
-/// with its session and its database open) — the rows it pulled, the
-/// change it had not sent yet, in its outbox, and the search index — and
-/// sends the change.
+/// `sqlite_test.dart` left when it was stopped (`xcrun simctl terminate` on
+/// iOS; on Android `am force-stop` while the app was away, behind the
+/// launcher — with its session and its database open) — the rows it
+/// pulled, the change it had not sent yet, in its outbox, and the search
+/// index — and sends the change.
 ///
 /// Run right after `sqlite_test.dart`, with the app kept installed:
 ///

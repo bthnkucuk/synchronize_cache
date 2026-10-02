@@ -103,9 +103,10 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   # The tests that need a device (integration_test/): the app on an iPhone
-  # simulator — its lifecycle, the platform's network, SQLite on the
-  # device, the native variants. `fvm flutter test integration_test -d
-  # <simulator>`.
+  # simulator or an Android emulator — its lifecycle, the platform's
+  # network, SQLite on the device, the native variants, Android's back key.
+  # `fvm flutter test integration_test -d <simulator or emulator>`, with the
+  # Mac's side (tool/simulator_host.dart).
   integration_test:
     sdk: flutter
 

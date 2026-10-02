@@ -1,15 +1,18 @@
 /// What the device tests share: the backend of the build, the Lab's other
 /// device writing on it, a user's session opened as the app opens it, the
 /// app's lifecycle as the platform reports it, and the Mac's side of the
-/// run (`tool/simulator_host.dart`) when it was given one.
+/// run (`tool/simulator_host.dart`) when it was given one — on an iPhone
+/// simulator or an Android emulator.
 ///
-/// Every test signs in as a user of its own (`ios-b`, `ios-c`, …), never as
-/// the people who use the demo, and on a device of its own ([testDevice]):
-/// the app's own device (A) and its databases are left alone.
+/// Every test signs in as a user of the device rounds ([testUser]: `ios-b`,
+/// `ios-c`, … on iOS, `android-b` on Android), never as the people who use
+/// the demo, and on a device of its own ([testDevice]): the app's own
+/// device (A) and its databases are left alone.
 library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:docs_example/config/env/env.dart';
 import 'package:docs_example/core/device.dart';
@@ -22,17 +25,32 @@ import 'package:docs_example/features/sync_log/model/sync_run.dart';
 import 'package:flutter/widgets.dart';
 import 'package:http/http.dart' as http;
 
-/// The device the tests are: its databases (`docs_example_ios_<user>`) are
-/// not those of the app's own device (A).
-const testDevice = Device('IOS');
+/// The platform the tests run on, as their lines and users name it: `ios`,
+/// `android`.
+final platformName = Platform.isAndroid ? 'android' : 'ios';
 
-/// The backend the build talks to — the demo backend on the Mac, which the
-/// simulator reaches as `localhost` ([Env.backendUrl]).
+/// The device the tests are: its databases (`docs_example_ios_<user>`,
+/// `docs_example_android_<user>`) are not those of the app's own device
+/// (A).
+final testDevice = Device(platformName.toUpperCase());
+
+/// The user a test signs in as: [ios] on iOS — `ios-b` … `ios-e`, one per
+/// file — and on Android `android-b`, the Android round's one name for the
+/// device tests (`android-a` is the tour's).
+String testUser(String ios) => Platform.isAndroid ? 'android-b' : ios;
+
+/// What comes to the front while the app is away: Safari on iOS, the
+/// launcher on Android (`tool/simulator_host.dart`).
+final otherApp = Platform.isAndroid ? 'the launcher' : 'Safari';
+
+/// The backend the build talks to — the demo backend on the Mac, which a
+/// simulator reaches as `localhost` and an emulator as `10.0.2.2`
+/// ([Env.backendUrl], `--dart-define=BACKEND_URL=http://10.0.2.2:8080`).
 final backend = Uri.parse(Env.backendUrl);
 
-/// A line of evidence in the run's output, `[ios] …` — as the lab's
-/// `[scenario] …` lines are on the web.
-void say(String line) => debugPrint('[ios] $line');
+/// A line of evidence in the run's output, `[ios] …` or `[android] …` — as
+/// the lab's `[scenario] …` lines are on the web.
+void say(String line) => debugPrint('[$platformName] $line');
 
 /// A stamp that keeps one run's records apart from the last run's on a
 /// backend that lives as long as its process.
@@ -294,7 +312,8 @@ final class const HostStep(
 }
 
 /// The Mac's side of the run: `tool/simulator_host.dart`, given to the
-/// build with `--dart-define=SIMULATOR_HOST=http://localhost:<port>`.
+/// build with `--dart-define=SIMULATOR_HOST=http://localhost:<port>` for a
+/// simulator, `http://10.0.2.2:<port>` for an emulator.
 final class MacSide {
   new _(this.url);
 
@@ -308,21 +327,41 @@ final class MacSide {
   /// Why a test that needs the host is skipped without one.
   static const missing =
       'needs the Mac side: fvm dart run tool/simulator_host.dart --udid '
-      '<udid>, and --dart-define=SIMULATOR_HOST=http://localhost:<port>';
+      '<udid> (an iPhone simulator; --dart-define=SIMULATOR_HOST='
+      'http://localhost:<port>) or --platform android --serial <serial> (an '
+      'emulator; SIMULATOR_HOST=http://10.0.2.2:<port>)';
 
   final Uri url;
 
-  /// Asks the Mac for a trip: Safari in front of the app, [write] sent
-  /// [writeAfter] later — as the other device, while the app is away — and
-  /// the app back in front once [away] has passed. Returns at once, before
-  /// the app has gone: the trip's steps come with [steps].
+  /// Asks the Mac for a trip: another app in front of this one ([otherApp]),
+  /// [write] sent [writeAfter] later — as the other device, while the app is
+  /// away — and the app back in front once [away] has passed. Returns at
+  /// once, before the app has gone: the trip's steps come with [steps].
   Future<int> trip({
     required Duration away,
     Duration writeAfter = const Duration(seconds: 2),
     Map<String, Object>? write,
+  }) => _outing('trips', away: away, writeAfter: writeAfter, write: write);
+
+  /// Asks the Mac for a real drop of the network — Android's airplane mode,
+  /// the app in front — with [write] sent [writeAfter] later and the
+  /// network back once [away] has passed. Returns at once; nothing reaches
+  /// the Mac until the network is back, so the drop's steps come with
+  /// [steps] afterwards.
+  Future<int> drop({
+    required Duration away,
+    Duration writeAfter = const Duration(seconds: 2),
+    Map<String, Object>? write,
+  }) => _outing('drops', away: away, writeAfter: writeAfter, write: write);
+
+  Future<int> _outing(
+    String kind, {
+    required Duration away,
+    required Duration writeAfter,
+    required Map<String, Object>? write,
   }) async {
     final response = await http.post(
-      url.resolve('/trips'),
+      url.resolve('/$kind'),
       body: jsonEncode({
         'away': away.inMilliseconds / 1000,
         'writeAfter': writeAfter.inMilliseconds / 1000,
@@ -330,12 +369,39 @@ final class MacSide {
       }),
     );
     if (response.statusCode != 201) {
-      throw StateError('POST /trips: ${response.statusCode} ${response.body}');
+      throw StateError('POST /$kind: ${response.statusCode} ${response.body}');
     }
     return (jsonDecode(response.body) as Map)['id'] as int;
   }
 
-  /// The steps of trip [id], once it is over.
+  /// [key] pressed as the device's own — Android's `KEYCODE_BACK` — once
+  /// the device took it.
+  Future<HostStep> key(String key) => _now('keys', {'key': key});
+
+  /// [link] opened as another app opens it (Android).
+  Future<HostStep> link(Uri link) => _now('links', {'url': '$link'});
+
+  /// The app back in front, as a tap on its icon brings it.
+  Future<HostStep> front() => _now('front', const {});
+
+  Future<HostStep> _now(String what, Map<String, Object> body) async {
+    final response = await http.post(
+      url.resolve('/$what'),
+      body: jsonEncode(body),
+    );
+    final step = jsonDecode(response.body) as Map<String, Object?>;
+    if (step['step'] == null) {
+      throw StateError('POST /$what: ${response.statusCode} ${response.body}');
+    }
+    return HostStep(
+      step['step']! as String,
+      DateTime.fromMillisecondsSinceEpoch(step['at']! as int),
+      step['ok']! as bool,
+      step['detail']! as String,
+    );
+  }
+
+  /// The steps of trip or drop [id], once it is over.
   Future<List<HostStep>> steps(int id) async {
     for (var i = 0; i < 200; i++) {
       final response = await http.get(url.resolve('/trips/$id'));

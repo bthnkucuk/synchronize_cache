@@ -185,6 +185,12 @@ final class DemoWindowsView extends StatelessWidget {
 /// beside it, not around it, what keeps the window's screens and its
 /// device's session in step, so the navigator stays where it is when the
 /// demo starts.
+///
+/// The navigator's key is the router's for the window's stack, as zenrouter
+/// gives the navigators it builds: a back (Android's key or gesture) asks
+/// the deepest navigator first — a sheet over the window closes, a dialog
+/// no back closes stays — before the site's frame takes the reader back to
+/// the site.
 class _WindowNavigator extends StatelessWidget {
   const new({
     required this.window,
@@ -226,6 +232,7 @@ class _WindowNavigator extends StatelessWidget {
     children: [
       NavigationStack<AppRoute>(
         path: window.stack,
+        navigatorKey: coordinator.routerDelegate.navigatorKeyFor(window.stack),
         coordinator: coordinator,
         restorationId: 'demo-window-${window.id}',
         resolver: _page,
