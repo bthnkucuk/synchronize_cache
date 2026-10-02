@@ -279,15 +279,40 @@ class RestTransport implements TransportAdapter {
     );
 
     if (res.statusCode >= 200 && res.statusCode < 300) {
-      final Map<String, Object?> body;
+      final Object? body;
       try {
-        body = jsonDecode(res.body) as Map<String, Object?>;
+        body = jsonDecode(res.body);
       } on FormatException catch (e, st) {
         throw TransportException.parseError(res.body, e, st);
       }
-      final items = (body['items'] as List<dynamic>? ?? [])
-          .cast<Map<String, Object?>>();
-      final next = body['nextPageToken'] as String?;
+      // A page that is not the documented object — a list, an `items` that
+      // is not one — used to escape as a TypeError, outside the
+      // SyncException hierarchy, at every sync of the kind.
+      if (body is! Map<String, Object?>) {
+        throw TransportException.parseError(
+          res.body,
+          const FormatException('A page is a JSON object with "items"'),
+        );
+      }
+      final items = switch (body['items']) {
+        null => const <Map<String, Object?>>[],
+        final List<Object?> items => items.cast<Map<String, Object?>>(),
+        _ => throw TransportException.parseError(
+          res.body,
+          const FormatException('The page\'s "items" is not a list'),
+        ),
+      };
+      // The token is the server's to make up: a number names the next page
+      // as well as a string does.
+      final next = switch (body['nextPageToken']) {
+        null => null,
+        final String token => token,
+        final num token => '$token',
+        _ => throw TransportException.parseError(
+          res.body,
+          const FormatException('The page\'s "nextPageToken" is not a string'),
+        ),
+      };
       return PullPage(items: items, nextPageToken: next);
     }
     throw _httpError(res);

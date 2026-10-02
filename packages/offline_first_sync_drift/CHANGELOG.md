@@ -352,6 +352,19 @@ No schema change: `schemaVersion` stays as it is.
 
 ### Fixed
 
+- **A run reports its own errors** (edge-cases round, CC8). A run listened
+  to the whole engine's events for its `SyncRunResult.firstError`: a run of
+  another kind going at the same time — a live update of one kind, a push
+  of another — that failed made this one report its failure, `hadErrors`
+  true, although it had none. Now only a `SyncErrorEvent` of its own
+  `runId` and an `OperationFailedEvent` of a kind it pushes count.
+- **A full resync stamped while the clock ran ahead does not switch the
+  periodic one off** (edge-cases round, CK4). Stamped with the device clock
+  a year ahead, then set back, the last full resync was "in the future", and
+  the next one was due only once the clock had caught up with it — a year
+  and a week later. A stamp ahead of the clock now counts as done when the
+  clock is set back, and is stamped so: the next full resync comes
+  `fullResyncInterval` after that.
 - **A push the server took is acknowledged even when its answer cannot be
   written back.** The answers of a batch were written into their rows in
   the transaction that acknowledges the batch; one this app could not read —

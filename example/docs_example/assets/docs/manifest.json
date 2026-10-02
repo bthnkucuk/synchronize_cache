@@ -89,7 +89,7 @@
       "label": "Cases",
       "group": "Guides",
       "order": 9,
-      "hash": "d6a40e84a2b397f9"
+      "hash": "286abd5d2dc4481b"
     },
     {
       "slug": "sync-engine",
@@ -134,7 +134,7 @@
       "label": "Architecture & Internals",
       "group": "Deep Dive",
       "order": 14,
-      "hash": "8f86afed6586531c"
+      "hash": "45a577d563817aab"
     },
     {
       "slug": "troubleshooting",

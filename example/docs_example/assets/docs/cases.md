@@ -754,9 +754,10 @@ own, as a user made up for it; each prints what it measured:
 A probe is a scenario that *measures* an invariant of the stack — statements, transactions,
 requests, timings, event counts — and prints every number it saw, PASS or FAIL. They run from
 the Sync scenarios page (`/app/lab/sync`, or `/app/lab/sync?run=P4,P5`), and from
-`test/e2e/lab_probes_e2e_test.dart` against the real backend. None fails today; a probe that
-finds something wrong is listed in `test/helpers/probe_findings.dart` with what its evidence says,
-and its test goes red once the finding is fixed (P7, P12 and P19 were findings until they were).
+`test/e2e/lab_probes_e2e_test.dart` against the real backend. A probe that finds something wrong
+is listed in `test/helpers/probe_findings.dart` with what its evidence says, and its test goes red
+once the finding is fixed (P7, P12 and P19 were findings until they were). Four fail today, as the
+findings they are: P36, P40, P43 and P44.
 
 - P1 — the outbox is read through its indexes, also on a database created before them.
 - P3 — a pushed batch costs two commits: marked as taken, written back.
@@ -791,3 +792,14 @@ and its test goes red once the finding is fixed (P7, P12 and P19 were findings u
 - P32 — the same edit on both sides settles itself: a todo ticked on another device and here, on the version before, is a 409 settled without a question and without a forced PUT, the row the server's; different titles are still asked about.
 - P33 — one kind's old edits are given up alone: `purgeOlderThan(threshold, kinds: {'labels'})` takes the old label edits and their metadata in one transaction through `(kind, ts)`, and leaves the todos' and the newer label edit queued.
 - P34 — a wake names the device that wrote the change: this device's write comes back as its own (`WakeEvent.onlyFrom`, no pull), another device's names that device (the real backend only).
+- P35 — ids of every shape go there and back: one character, a thousand, `/`, `#`, `?`, `%`, spaces, accents, emoji with joiners, Hebrew, `...` — each request names exactly its id, another device pulls every one, and every delete reaches it.
+- P36 — titles of every script go there and back: emoji with skin tones and joiners, Hebrew, Arabic, direction marks, zero-width spaces, a combining accent, controls, a NUL. A finding: half an emoji (a lone surrogate) is stored as U+FFFD on every device — SQLite keeps UTF-8 — and as written on the server.
+- P37 — a note of 5 MB is one PUT and arrives whole on another device.
+- P38 — a page of 10,000 (the server cuts it to its 1,000 and names the next page) and a page of one: every row arrives once.
+- P39 — the server forgets everything: an edit queued here creates its record again, a delete of a forgotten record is done, the record nobody touches stays on this device alone — until a full resync that clears the tables.
+- P40 — a version the server cannot use: one from the future is a conflict. A finding of the demo's backend: one that is not a date (or not a string) is applied as if none had been sent.
+- P41 — a write the server answered after the client gave up is stored once, under its idempotency key, and the next edit goes through on it (the real backend only).
+- P42 — three devices of one user, two of them offline: each edit meets the newer version as a conflict and merges; a note deleted on one and edited on another comes back; all three end alike.
+- P43 — a finding (C-3 of the core review, deferred): a conflict answered in a dialog on one device after another device resolved it writes over that resolution unseen — a resolution is a forced push without a version.
+- P44 — a finding: one id created on two devices is a silent overwrite, not a conflict — a creation carries no version.
+- P45 — the search index keeps up while 1,000 rows are pulled fifty a page, a page every 40 ms: indexing passes run between the pages, and each row is found once.

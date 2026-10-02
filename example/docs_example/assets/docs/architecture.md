@@ -578,11 +578,13 @@ See [Race Condition Protection](./sync-engine.md#race-condition-protection).
 
 A full resync runs when a `sync()` that pulls finds none recorded, finds the
 last one older than `fullResyncInterval` (7 days by default, measured with
-`SyncConfig.clock`), or finds one that was cut off:
+`SyncConfig.clock`), or finds one that was cut off. A last one stamped ahead of
+the clock — while the clock ran ahead, set back since — counts as done now, and
+is stamped so:
 
 ```dart
-final lastFullResync = await _cursorService.getLastFullResync();
 final now = _config.now();
+final lastFullResync = await _lastFullResyncBy(now);
 final needsFullResync =
     lastFullResync == null ||
     now.difference(lastFullResync) >= _config.fullResyncInterval ||

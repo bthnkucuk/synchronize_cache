@@ -79,6 +79,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A pull page of another shape is a parse error, not a `TypeError`**
+  (edge-cases round, FA4). A `200` whose body is a list, whose `items` is
+  not a list, or whose `nextPageToken` is not a string threw a `TypeError` —
+  outside the `SyncException` hierarchy — at every sync of the kind; it is a
+  `TransportException.parseError` now, with the body. A numeric
+  `nextPageToken` (`"nextPageToken": 2`) is read as the token `"2"`.
 - (Tested, no change) **A `401` on page 2 of a pull** (QA RT-3) costs one
   renewal and page 2 asked for again with the new token — not page 1, and
   not a failed kind: the retry is of the one request that was refused, from

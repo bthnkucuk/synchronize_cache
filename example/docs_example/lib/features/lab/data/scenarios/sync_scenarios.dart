@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:docs_example/database/database.dart';
+import 'package:docs_example/features/lab/data/scenarios/edge_probes.dart';
 import 'package:docs_example/features/lab/data/scenarios/edge_scenarios.dart';
 import 'package:docs_example/features/lab/data/scenarios/handler_scenarios.dart';
 import 'package:docs_example/features/lab/data/scenarios/recording_client.dart';
@@ -525,6 +526,10 @@ final List<Scenario> syncScenarios = [
         'demo\'s backend.',
     run: wakeNamesItsWriter,
   ),
+  // The edge-cases round of 2026-10-02: ids, titles and payloads of every
+  // shape, pages of any size, a server that forgets or answers late, three
+  // devices, one conflict answered twice, one id created twice.
+  ...edgeRoundProbes,
   // The wake listener's two handlers through a session's own sync: back on
   // screen, the network back — cases L4 and L5.
   ...wakeListenerScenarios,
