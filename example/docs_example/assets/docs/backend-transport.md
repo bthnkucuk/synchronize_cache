@@ -121,7 +121,7 @@ Creates or updates an entity (upsert). The client generates the `id` (UUID) itse
 }
 ```
 
-The body must be the record itself, as JSON (`Content-Type: application/json`). A JSON body that is not a record — `{"ok": true}`, a `{"data": {…}}` envelope — and an empty body are taken as a success without a version: the client acknowledges the operation, leaves the local row as it is and gets the record with the next pull. A non-empty body that is not JSON, or one labelled `text/html`, is not taken for the API's answer: it is what a captive portal's sign-in page, a proxy's error page or a static host that serves its `index.html` at every path answers. The operation stays queued without using up an attempt, the rest of the push is held back, and the next sync sends it again (up to 0.2.2 it was acknowledged, and the server never had it). Label JSON as JSON: a record sent as `text/html` is not taken either. A body that looks like a record (it has an `id` or an `updated_at`) but that the app's `fromJson` cannot read, or the local database refuses, acknowledges the operation too: the row keeps what the device wrote, the edits queued behind it are based on the version the body names, and the client reports the answer (a `SyncErrorEvent`, counted in `SyncStats.errors`).
+The body must be the record itself, as JSON (`Content-Type: application/json`). A JSON body that is not a record — `{"ok": true}`, a `{"data": {…}}` envelope — and an empty body are taken as a success without a version: the client acknowledges the operation, leaves the local row as it is and gets the record with the next pull. A non-empty body that is not JSON is not taken for the API's answer: it is what a captive portal's sign-in page, a proxy's error page or a static host that serves its `index.html` at every path answers. The operation stays queued without using up an attempt, the rest of the push is held back, and the next sync sends it again (up to 0.2.2 it was acknowledged, and the server never had it). The label does not decide — JSON sent as `text/html` is taken, as a pull takes it — but label JSON as JSON: without a `charset`, only `application/json` is read as UTF-8. A body that looks like a record (it has an `id` or an `updated_at`) but that the app's `fromJson` cannot read, or the local database refuses, acknowledges the operation too: the row keeps what the device wrote, the edits queued behind it are based on the version the body names, and the client reports the answer (a `SyncErrorEvent`, counted in `SyncStats.errors`).
 
 Optional `ETag` header with record version:
 
@@ -240,7 +240,7 @@ X-Idempotency-Key: op-456
 | 404 | Not found (the client takes it as done) |
 | 409 | Version conflict |
 
-Any `2xx` answers a delete, `202` included (up to 0.2.2 only `200` and `204` did) — with no body or with JSON: a non-empty body that is not JSON, or one labelled `text/html`, is not the API's answer, as for a push.
+Any `2xx` answers a delete, `202` included (up to 0.2.2 only `200` and `204` did) — with no body or with JSON: a non-empty body that is not JSON is not the API's answer, as for a push.
 
 ---
 
@@ -323,7 +323,7 @@ How the client handles each answer to a push. *Counted* means the failure uses u
 | Answer | Upsert (`PUT` / `POST`) | `DELETE` | Retried at once by the transport | Rest of the push | Counted |
 |--------|-------------------------|----------|:---:|---|:---:|
 | `2xx` | Success; a body that is the record is written to the local row | Success | — | Continues | — |
-| `2xx` with a non-empty body that is not JSON, or labelled `text/html` | Error: not the API's answer (a captive portal's, a proxy's, a static host's page) | The same | No | **Stops** | No |
+| `2xx` with a non-empty body that is not JSON, whatever its label | Error: not the API's answer (a captive portal's, a proxy's, a static host's page) | The same | No | **Stops** | No |
 | `307`, `308` to the same origin | Sent there: the same method, body and headers, the key included (5 redirects at most) | The same | — | As the answer there | As the answer there |
 | Any other `3xx`: `301`, `302`, `303`, a `307` / `308` to another origin or without `Location` | Error: the API is not where the write went | The same | No | **Stops** | No |
 | `404` | Error | Success: already gone | No | Continues | Upsert: yes |

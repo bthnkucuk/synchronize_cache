@@ -407,7 +407,7 @@ AcceptMerged(
 
 ### DeferResolution
 
-Defer the decision. The operation remains in the outbox and will be processed during the next sync. Generates a `ConflictUnresolvedEvent`. The conflict is written down with its operation, so it survives a restart: `engine.getUnresolvedConflicts()` lists them, `OutboxEntry.hasUnresolvedConflict` marks their rows, and `engine.resumeConflicts()` pushes their kinds so that each is detected again against what the server has now. With `skipConflictingOps: true` a deferred operation is dropped instead (see below).
+Defer the decision. The operation remains in the outbox and will be processed during the next sync. Generates a `ConflictUnresolvedEvent`. The conflict is written down with its operation, so it survives a restart: `engine.getUnresolvedConflicts()` lists them, `OutboxEntry.hasUnresolvedConflict` marks their rows, and `engine.resumeConflicts()` pushes their kinds so that each is detected again against what the server has now. `skipConflictingOps: true` leaves a deferred operation queued too (see below).
 
 ```dart
 const DeferResolution()
@@ -528,18 +528,20 @@ const SyncConfig(
 
 ### skipConflictingOps
 
-If a conflict could not be resolved:
+If nobody can decide a conflict — the `manual` strategy without a resolver:
 
 ```dart
 const SyncConfig(
-  skipConflictingOps: true,  // Drop the operation; the local row becomes the server's version
+  skipConflictingOps: true,  // Give the operation up; the local row becomes the server's version
   // skipConflictingOps: false, // Keep in outbox (default)
 )
 ```
 
-It applies to every conflict that ends unresolved, a `DeferResolution` and a
-resolution whose write did not go through included: with it on, nothing waits
-in the outbox for a decision.
+It applies to that conflict only. A `DeferResolution`, a resolution whose
+write did not go through and a record that kept changing for
+`maxConflictRetries` rounds keep the operation queued with it on too, and the
+next sync takes them up again. To give an edit up on a conflict, use
+`serverWins` or a resolver that answers `DiscardOperation`.
 
 ---
 

@@ -811,11 +811,13 @@ void main() {
   test(
     'skipConflictingOps: the row becomes what the server reported',
     () async {
+      // The one conflict the flag gives up: nobody can decide it (`manual`
+      // without a resolver). A resolver's deferral stays queued
+      // (skip_conflicting_ops_test.dart).
       final e = engine(
-        config: SyncConfig(
+        config: const SyncConfig(
           skipConflictingOps: true,
           conflictStrategy: ConflictStrategy.manual,
-          conflictResolver: (_) async => const DeferResolution(),
         ),
       );
       await e.sync();

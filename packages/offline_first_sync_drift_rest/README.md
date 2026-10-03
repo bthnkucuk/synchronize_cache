@@ -134,9 +134,8 @@ A `DELETE` carries it as a query parameter
 (`DELETE /daily_feeling/123?_baseUpdatedAt=…`); a force push carries none.
 Answer a successful write with the saved record, as JSON: the client writes it
 to the row and re-bases the edits still queued for it. A non-empty `2xx` body
-that is not JSON, or one labelled `text/html` — a captive portal's page, a
-static host's `index.html` — is not taken for an answer: the operation stays
-queued. Keep every version at microseconds at most, moving forward at every
+that is not JSON — a captive portal's page, a static host's `index.html` — is
+not taken for an answer, whatever its label: the operation stays queued. Keep every version at microseconds at most, moving forward at every
 write: a pull page whose versions are finer than a microsecond is refused (see
 [The Precision of a Version](https://github.com/cherrypick-agency/synchronize_cache/blob/main/docs/backend-transport.md#the-precision-of-a-version)).
 

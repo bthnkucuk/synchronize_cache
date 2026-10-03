@@ -469,6 +469,35 @@ Insertable<T> getInsertable(T entity) {
 }
 ```
 
+### A Column Only the Device Fills
+
+A server row is written whole — every column `toInsertable` maps, nulls
+included — so that what the server set back to null, `deleted_at` of a row
+brought back among them, is null here too. A column the server never sends,
+such as a draft or the path of a cached file, is null in the entity `fromJson`
+makes of a server row, and every pull, every push's answer and the weekly full
+resync write that null over it. Leave such a column out of `toInsertable`, and
+no server row writes it:
+
+```dart
+SyncableTable<Note>(
+  kind: 'notes',
+  table: db.notes,
+  fromJson: Note.fromJson,
+  toJson: (n) => n.toJson()..remove('localNote'), // the server never sees it
+  toInsertable: (n) =>
+      n.toCompanion(false).copyWith(localNote: const Value.absent()),
+)
+```
+
+`SyncWriter` writes rows through the same `toInsertable`, so the device writes
+that column itself, with an update of its own, which queues nothing.
+`insertAndEnqueue` leaves it at its default, and `replaceAndEnqueue` leaves it
+as it is — unless it has a SQL default (`withDefault`), which drift's `replace`
+writes into every column it is not given: give such a column no SQL default.
+Or keep what only the device knows in a table of its own, keyed by the row's
+id: no server row and no `fullResync(clearData: true)` touches it.
+
 ### Custom getId / getUpdatedAt
 
 By default, the library reads the id and the version from what `toJson`

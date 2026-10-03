@@ -107,12 +107,21 @@ class SyncConfig {
   /// resolution's rounds follow each other at once.
   final Duration conflictRetryDelay;
 
-  /// Skip operations with unresolved conflicts.
-  /// If true, operation is removed from outbox, and its row becomes what the
-  /// server reported in the conflict (unless newer operations of the row are
-  /// queued: those own it until they are through).
-  /// If false, operation remains in outbox for next sync.
-  /// Operations that failed for another reason stay queued either way.
+  /// Give up an operation whose conflict nobody can decide: the `manual`
+  /// strategy without a resolver (neither `TableConflictConfig.resolver` nor
+  /// [conflictResolver]).
+  /// If true, such an operation is removed from the outbox, and its row
+  /// becomes what the server reported in the conflict (unless newer
+  /// operations of the row are queued: those own it until they are through);
+  /// its `ConflictUnresolvedEvent` says it is given up.
+  /// If false, it remains in the outbox for the next sync, as a deferred
+  /// conflict does.
+  /// Every other unresolved conflict keeps its operation queued either way —
+  /// a resolver's `DeferResolution`, a resolution whose write did not go
+  /// through, a record that kept changing for [maxConflictRetries] rounds —
+  /// and so does an operation that failed for another reason. To give edits
+  /// up on a conflict, use `ConflictStrategy.serverWins` or a resolver that
+  /// answers `DiscardOperation`.
   final bool skipConflictingOps;
 
   /// Max attempt count before an outbox operation is considered stuck.

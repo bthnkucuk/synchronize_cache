@@ -1480,10 +1480,10 @@ test('push throws MaxRetriesExceededException after retries exhausted',
 });
 ```
 
-### skipConflictingOps: Removing Unresolved Conflicts
+### skipConflictingOps: Giving Up a Conflict Nobody Can Decide
 
 ```dart
-test('skipConflictingOps removes unresolved conflicts from outbox',
+test('skipConflictingOps gives up a conflict nobody can decide',
     () async {
   final transport = ConflictingTransport(
     serverData: {'id': 'item-1', 'name': 'Server'},
@@ -1519,7 +1519,7 @@ test('skipConflictingOps removes unresolved conflicts from outbox',
 
   await engine.sync();
 
-  // skipConflictingOps removed the unresolved conflict from outbox
+  // skipConflictingOps gave the operation up: it left the outbox
   final remainingOps = await db.takeOutbox();
   expect(remainingOps.length, 0);
 

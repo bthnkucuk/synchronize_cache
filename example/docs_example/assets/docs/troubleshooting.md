@@ -169,13 +169,13 @@ An operation the server keeps rejecting (`400`, `422` …) is set aside after
 see [Failed operations and the retry budget](sync-engine.md#failed-operations-the-retry-budget-and-stuck-operations).
 Being offline, an expired token or a `5xx` never uses up that budget.
 
-**Cause 2:** Conflicts are not resolved, `skipConflictingOps = false` (default).
+**Cause 2:** Conflicts wait for a decision.
 
 ```dart
 SyncConfig(
+  conflictStrategy: ConflictStrategy.serverWins, // the server's version wins
+  // or, for `manual` without a resolver:
   skipConflictingOps: true,  // give the edit up: the row becomes the server's
-  // or
-  conflictStrategy: ConflictStrategy.serverWins,
 )
 ```
 
@@ -184,8 +184,9 @@ or `DeferResolution`) keeps its operation queued, also across restarts.
 `engine.getUnresolvedConflicts()` lists those conflicts with the server's row,
 `OutboxEntry.hasUnresolvedConflict` marks their rows, and
 `engine.resumeConflicts()` pushes their kinds so each is asked about again.
-`skipConflictingOps: true` gives the edit up instead: the operation is removed
-and the row becomes the server's.
+`skipConflictingOps: true` gives the edit up instead when nobody can decide it
+(`manual` without a resolver): the operation is removed and the row becomes the
+server's. A `DeferResolution` keeps its operation queued with it on too.
 
 **Giving up on operations:** an operation the server keeps refusing is stuck
 after `maxOutboxTryCount` attempts; `engine.dropStuckOperations()` removes it
@@ -440,7 +441,7 @@ engine.events.listen((event) {
 | `TransportException` | Invalid HTTP response (`statusCode`) |
 | `DatabaseException` | Error writing to local DB; on `events`, a pulled row or a push's answer the database refused (skipped, counted in `SyncStats.errors`) |
 | `DatabaseOwnerException` | A `DatabaseException`: the database is synced for another user (§15) |
-| `ConflictException` | Not thrown by the engine: an unresolved conflict is a `ConflictUnresolvedEvent`, and its operation stays queued (`engine.getUnresolvedConflicts()`) |
+| `ConflictException` | Not thrown by the engine: an unresolved conflict is a `ConflictUnresolvedEvent`, and its operation stays queued (`engine.getUnresolvedConflicts()`) unless `skipConflictingOps` gives it up |
 | `MaxRetriesExceededException` | Only with `SyncConfig(retryTransportErrorsInEngine: true)`: the engine's own retries of a throwing `transport.push` ran out (`attempts`, `maxRetries`) |
 | `ParseException` | JSON parsing error; on `events`, a pulled row or a push's answer the app could not read (skipped, counted in `SyncStats.errors`) |
 | `SyncOperationException` | General sync error (`phase`) |

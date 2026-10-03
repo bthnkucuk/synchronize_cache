@@ -1012,39 +1012,34 @@ class RestTransport implements TransportAdapter {
   /// null when it has none — or the error that says the answer is not the
   /// API's.
   ///
-  /// A `2xx` whose body is not JSON, or that is labelled `text/html`, comes
-  /// from something between the app and the API: a captive portal's sign-in
-  /// page, a proxy's, a static host that serves its `index.html` at every
-  /// path. It used to be a success without a version: the op left the
-  /// queue, and the server never had it. It is a [NetworkException] — the
-  /// API was not reached, which says nothing about the op — so it is not
-  /// counted against the op, and the rest of the push is held back: every
-  /// request would meet the same page. An empty body is an answer whatever
-  /// its label (a `204`; a server that labels every answer `text/html`).
+  /// A `2xx` whose body is not JSON comes from something between the app and
+  /// the API: a captive portal's sign-in page, a proxy's, a static host that
+  /// serves its `index.html` at every path. It used to be a success without
+  /// a version: the op left the queue, and the server never had it. It is a
+  /// [NetworkException] — the API was not reached, which says nothing about
+  /// the op — so it is not counted against the op, and the rest of the push
+  /// is held back: every request would meet the same page. The label does
+  /// not decide: JSON labelled `text/html` (PHP's `echo json_encode`,
+  /// Django's `HttpResponse`) is the API's answer, as it is to a pull; the
+  /// message of a body that is not JSON names it. An empty body is an answer
+  /// whatever its label (a `204`).
   ({Object? body, NetworkException? error}) _successBody(
     http.Response res,
     String request,
   ) {
     if (res.bodyBytes.isEmpty) return (body: null, error: null);
-    final type = res.headers['content-type'];
-    final html =
-        type != null &&
-        type.split(';').first.trim().toLowerCase() == 'text/html';
-    if (!html) {
-      final text = res.body;
-      try {
-        // A byte order mark in front of JSON is still JSON.
-        return (
-          body: jsonDecode(
-            text.startsWith('\uFEFF') ? text.substring(1) : text,
-          ),
-          error: null,
-        );
-      } on FormatException {
-        // Not JSON: not the API's answer.
-      }
+    final text = res.body;
+    try {
+      // A byte order mark in front of JSON is still JSON.
+      return (
+        body: jsonDecode(text.startsWith('\uFEFF') ? text.substring(1) : text),
+        error: null,
+      );
+    } on FormatException {
+      // Not JSON: not the API's answer.
     }
-    final what = html ? 'labelled $type' : 'that is not JSON';
+    final type = res.headers['content-type'];
+    final what = 'that is not JSON${type == null ? '' : ', labelled $type'}';
     return (
       body: null,
       error: NetworkException(

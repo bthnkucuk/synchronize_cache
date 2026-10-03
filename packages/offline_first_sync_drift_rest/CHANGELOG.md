@@ -17,18 +17,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   over the database bounds it with `SyncDatabaseMixin`.
 - **Contract: a write's `2xx` body is the record as JSON, or nothing** (F-1
   of the edge-case round, 2026-10-02). A non-empty `2xx` body that is not
-  JSON, or one labelled `text/html` — a captive portal's sign-in page, a
-  proxy's error page, a static host's `index.html` at every path — is not
-  taken for the API's answer: a `PushError` whose error is a
-  `NetworkException` (its cause the `TransportException` with the status and
-  the body), not counted against the operation, and the rest of the push is
-  held back. It was a success without a version: the operation left the
-  queue, and the server never had it. An empty body (`204`, or a `200`
-  labelled anything) and a JSON body — a record or not — are what they were;
-  a `DELETE` is read the same way. **Migration:** a server that answers a
-  write with plain text (`OK`), or with JSON labelled `text/html` (PHP's
-  default when a script echoes `json_encode` without a header), has every
-  such write refused now — label JSON as JSON, or answer `204`.
+  JSON — a captive portal's sign-in page, a proxy's error page, a static
+  host's `index.html` at every path — is not taken for the API's answer: a
+  `PushError` whose error is a `NetworkException` (its cause the
+  `TransportException` with the status and the body; the message names the
+  body's label), not counted against the operation, and the rest of the push
+  is held back. It was a success without a version: the operation left the
+  queue, and the server never had it. An empty body (`204`) and a JSON body —
+  a record or not, whatever its label — are what they were; a `DELETE` is
+  read the same way. The label does not decide: JSON labelled `text/html`
+  (PHP's `echo json_encode`, Django's `HttpResponse`, Express's `res.send`)
+  is the API's answer, as a pull of the same server takes it (decisions
+  review, 2026-10-03). **Migration:** a server that answers a write with
+  plain text (`OK`) has every such write refused now — answer the record as
+  JSON, or `204`.
 - **Contract: a creation is sent with `If-None-Match: *`** (F-5). An upsert
   without a base version — a `PUT` to the record's URL, not a force push —
   asks the server to store it only when no live record has that id, and to

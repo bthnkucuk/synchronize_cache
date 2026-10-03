@@ -350,7 +350,7 @@ Resolution options:
 | `AcceptServer()` | Discard local changes, apply server version to local DB |
 | `AcceptClient()` | Force-push local version to server |
 | `AcceptMerged(data)` | Force-push custom merged data; optionally pass `mergeInfo` |
-| `DeferResolution()` | Keep in outbox, retry on next `sync()` — unless `skipConflictingOps` is on, which drops it |
+| `DeferResolution()` | Keep in outbox, retry on next `sync()` |
 | `DiscardOperation()` | Remove from outbox; the local row becomes the server's version the conflict reported. Nothing is sent |
 
 A resolution writes into the local row only when no later operation of that row
@@ -530,7 +530,7 @@ conflictResolver: (conflict) async {
 
 ### Defer and Retry
 
-`DeferResolution()` keeps the operation in the outbox — unless `skipConflictingOps` is on, which drops it. On the next `sync()`, the push is attempted again, the server returns 409 again, and the resolver is called once more. Use this when:
+`DeferResolution()` keeps the operation in the outbox, `skipConflictingOps` on or off. On the next `sync()`, the push is attempted again, the server returns 409 again, and the resolver is called once more. Use this when:
 
 - The user is in the middle of editing and shouldn't be interrupted
 - The app is in the background and can't show a dialog
@@ -683,11 +683,12 @@ config: SyncConfig(
 
 When the write does not go through, a `ConflictUnresolvedEvent` says so. The operation stays queued: its `last_error` says why, and that is not counted against its retry budget. The next `sync()` meets the conflict again against what the server has then, and the strategy decides again.
 
-With `skipConflictingOps: true`, an operation whose conflict is not settled in the run is given up instead. It leaves the outbox, and the local row becomes the server's version the conflict reported, unless newer operations of the row are queued. That covers a forced push that did not go through, and also a `DeferResolution` and a `manual` strategy without a resolver: with it on, nothing waits for a decision. Stuck operations are a different matter: see `getStuckOperations()`.
+With `skipConflictingOps: true`, an operation whose conflict nobody can decide — the `manual` strategy without a resolver — is given up instead of waiting. It leaves the outbox, and the local row becomes the server's version the conflict reported, unless newer operations of the row are queued; its `ConflictUnresolvedEvent` says it is given up. Every other conflict the run leaves unresolved keeps its operation queued with the flag on too: a write that did not go through, a `DeferResolution`, a record that kept changing for `maxConflictRetries` rounds. To give edits up on a conflict, use `serverWins` or a resolver that answers `DiscardOperation`. Stuck operations are a different matter: see `getStuckOperations()`.
 
 ```dart
 config: SyncConfig(
-  skipConflictingOps: true,  // give up the unsettled conflict's operation
+  conflictStrategy: ConflictStrategy.manual, // and no resolver
+  skipConflictingOps: true,  // give up the conflict nobody can decide
 ),
 ```
 

@@ -465,8 +465,8 @@ class OperationFailedEvent implements SyncEvent {
   /// is on, for any other; also for a conflict whose resolution threw.
   ///
   /// The operation stays queued either way: `skipConflictingOps` gives up
-  /// on unresolved conflicts, not on failed operations. A failure of its
-  /// own counts against its retry budget, and once
+  /// on a conflict nobody can decide, not on failed operations. A failure of
+  /// its own counts against its retry budget, and once
   /// `SyncConfig.maxOutboxTryCount` is used up the operation is stuck and
   /// no longer sent.
   final bool willRetry;

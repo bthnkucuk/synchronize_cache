@@ -28,7 +28,7 @@ The `SyncConfig` parameters that affect performance:
 | `conflictStrategy` | `ConflictStrategy` | `autoPreserve` | Conflict resolution strategy |
 | `maxConflictRetries` | `int` | `3` | Maximum conflict resolution attempts |
 | `conflictRetryDelay` | `Duration` | `500 ms` | Delay between conflict resolution attempts |
-| `skipConflictingOps` | `bool` | `false` | Skip operations with unresolved conflicts |
+| `skipConflictingOps` | `bool` | `false` | Give up an operation whose conflict nobody can decide (`manual` without a resolver) |
 
 `pullOnStartup`, `pushImmediately`, `reconcileInterval` and `lazyReconcileOnMiss`
 are deprecated, and the engine reads none of them. A write is sent by the next

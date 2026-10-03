@@ -334,23 +334,76 @@ void main() {
         );
       });
 
-      test('a non-empty 2xx labelled text/html is not taken, even when it '
-          'reads as JSON', () async {
-        const body = '{"id": "e1"}';
+      // The label does not decide: PHP's `echo json_encode(…)`, Django's
+      // `HttpResponse(json.dumps(…))`, a Flask view returning a string and
+      // Express's `res.send(string)` label JSON `text/html`, and a pull of
+      // the same server takes it (decisions review, 2026-10-03, §2).
+      test('JSON labelled text/html is the API\'s answer, to a write as to a '
+          'delete', () async {
         final transport = buildTransport(
           MockClient(
-            (req) async => http.Response(
-              body,
+            (req) async => http.Response.bytes(
+              utf8.encode('{"id": "e1", "name": "Café"}'),
               200,
               headers: {'content-type': 'text/html; charset=utf-8'},
             ),
           ),
         );
 
-        final res = await transport.push([upsertOp()]);
+        final upsert = await transport.push([upsertOp()]);
+        final delete = await transport.push([deleteOp()]);
 
-        expectNotTheApi(res.results.single.result, status: 200, body: body);
+        expect((upsert.results.single.result as PushSuccess).serverData, {
+          'id': 'e1',
+          'name': 'Café',
+        });
+        expect(delete.results.single.result, isA<PushSuccess>());
       });
+
+      // What is not JSON fails as loudly as it did, its label in the message.
+      for (final (what, page) in [
+        (
+          "a captive portal's sign-in page",
+          '<!doctype html><html><head><title>Sign in to the Wi-Fi</title>'
+              '</head><body><form action="/login"></form></body></html>',
+        ),
+        (
+          "a proxy's error page",
+          '<html><head><title>Access denied</title></head><body><h1>Access '
+              'denied</h1><p>The request was blocked by the proxy.</p>'
+              '</body></html>',
+        ),
+        (
+          "a static host's index.html",
+          '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+              '<script type="module" src="/assets/index.js"></script></head>'
+              '<body><div id="root"></div></body></html>',
+        ),
+      ]) {
+        test('$what labelled text/html is not taken, and the message names '
+            'the label', () async {
+          final transport = buildTransport(
+            MockClient(
+              (req) async => http.Response(
+                page,
+                200,
+                headers: {'content-type': 'text/html; charset=utf-8'},
+              ),
+            ),
+          );
+
+          final res = await transport.push([upsertOp()]);
+
+          expectNotTheApi(res.results.single.result, status: 200, body: page);
+          expect(
+            '${(res.results.single.result as PushError).error}',
+            allOf(
+              contains('not JSON'),
+              contains('labelled text/html; charset=utf-8'),
+            ),
+          );
+        });
+      }
 
       test('JSON behind a byte order mark is JSON', () async {
         final transport = buildTransport(

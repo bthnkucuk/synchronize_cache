@@ -54,6 +54,29 @@ No schema change: `schemaVersion` stays as it is.
   the rows received, and `errors`, the rows skipped (see "Changed") — instead
   of the received count as an `int`. **Migration:**
   `(await pull.pullKind(kind)).pulled`.
+- **`SyncConfig.skipConflictingOps` gives up only a conflict nobody can
+  decide**: the `manual` strategy without a resolver (decisions review,
+  2026-10-03). It gave up every conflict a run left unresolved — a
+  resolver's `DeferResolution`, a resolution whose write did not go through
+  (an `autoPreserve` merge that met a network error), a record that kept
+  changing for `maxConflictRetries` rounds: the operation was acknowledged
+  unsent and its row set back to the `409`'s record, while the event said the
+  operation stayed queued. Those keep their operation queued now, the flag on
+  or off, and the next sync takes them up again. A given-up operation has
+  one `ConflictUnresolvedEvent` that says so (it had two, "No conflict
+  resolver provided for manual strategy" and "Resolution deferred"), and
+  `ConflictResolutionResult.givenUp` tells the push. **Migration:** to give
+  edits up on a conflict, use `serverWins` or a resolver that answers
+  `DiscardOperation`.
+- **A server row is written whole, nulls included** — see "Fixed" (soak
+  round, F8). A column the server never sends is null in what `fromJson`
+  makes of a server row, and every pull, every push's answer and the weekly
+  full resync now write that null over it: in a table with drift's own data
+  class, a column only the device fills is gone within a week. **Migration:**
+  leave it out of `toInsertable` —
+  `(n) => n.toCompanion(false).copyWith(localNote: const Value.absent())` —
+  or keep it in a table of its own (`docs/database-tables.md`, "A Column Only
+  the Device Fills").
 
 ### Added
 
