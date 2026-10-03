@@ -323,7 +323,7 @@ class ConflictUnresolvedEvent implements SyncEvent {
 | `reason`   | `String`   | Reason why the conflict could not be resolved |
 
 **When emitted:**
-- With the `manual` strategy, when neither the table's `resolver` nor `SyncConfig.conflictResolver` is set: `"No conflict resolver provided for manual strategy"`, then a second event, `"Resolution deferred"`
+- With the `manual` strategy, when neither the table's `resolver` nor `SyncConfig.conflictResolver` is set: `"No conflict resolver provided for manual strategy"`, then a second event, `"Resolution deferred"`. With `skipConflictingOps` on, one event instead, which says the operation is given up: `"No conflict resolver provided for manual strategy, and skipConflictingOps is on: the operation is given up — …"`
 - When `DeferResolution` is chosen: `"Resolution deferred"`. The conflict stays listed by `getUnresolvedConflicts()`
 - When the push of an `AcceptClient` or `AcceptMerged` did not go through: `"The push of the resolution did not go through; the operation stays queued and the conflict is resolved again at the next sync."`
 - When the resolution's write met a newer record in every one of `maxConflictRetries` rounds (another device kept writing the record while it was being resolved): `"The record changed on the server again while the conflict was being resolved, 3 time(s) in a row; …"`. The event carries the newest record the server answered with
@@ -1231,7 +1231,8 @@ class ConflictException extends SyncException {
 **Thrown by:** nothing in this package. It exists for a transport or an app
 of your own to throw, and `SyncErrorInfo` files it under `conflict`. A conflict
 never makes `sync()` throw: one that is not settled is reported as a
-`ConflictUnresolvedEvent` and its operation stays queued; a deferred one is
+`ConflictUnresolvedEvent` and its operation stays queued (unless nobody can
+decide it and `skipConflictingOps` gives it up); a deferred one is
 listed by `engine.getUnresolvedConflicts()` until `engine.resumeConflicts()`
 settles it ([Conflicts Across a Restart](./conflict-resolution.md#conflicts-across-a-restart)).
 
@@ -1495,9 +1496,10 @@ between them. A forced push (`clientWins`; a server that cannot match its own
 versions) is sent again, `conflictRetryDelay` apart, only when the answer is
 another conflict, up to `maxConflictRetries` attempts; any other failure ends
 either at once. Nothing is fetched. If the resolution does not go through, a
-`ConflictUnresolvedEvent` says so, and:
-- If `skipConflictingOps = true` — the operation is removed from the outbox.
-- If `skipConflictingOps = false` — the operation remains in the outbox for the next cycle (its `last_error` says why; it costs no attempt).
+`ConflictUnresolvedEvent` says so, and the operation remains in the outbox for
+the next cycle (its `last_error` says why; it costs no attempt), whatever
+`skipConflictingOps` says: that setting gives up only a conflict nobody can
+decide.
 
 ### When to give up on retries
 
@@ -1690,7 +1692,7 @@ sealed class ConflictResolution {}
 | `AcceptServer`     | Accept the server version                    |
 | `AcceptClient`     | Accept the client version (force push)       |
 | `AcceptMerged`     | Use merged data                              |
-| `DeferResolution`  | Defer resolution (keep in outbox) — unless `skipConflictingOps` is on, which drops it |
+| `DeferResolution`  | Defer resolution (keep in outbox)            |
 | `DiscardOperation` | Drop the operation; nothing is sent. The local row becomes the server's version the conflict reported, and operations queued behind are re-based onto it |
 
 ### ConflictStrategy enum

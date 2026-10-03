@@ -365,7 +365,8 @@ final class PushService {
           final settledConflictOpIds = <String>{};
           final resolvedVersions = <(String, String), DateTime>{};
           final resolvedRows = <(String, String), Map<String, Object?>>{};
-          // The server's row, for an op given up on (skipConflictingOps).
+          // The server's row, for an op given up on
+          // (ConflictResolutionResult.givenUp).
           Map<String, Object?>? restore;
 
           // Written down before the resolver is asked: that may be a dialog
@@ -417,12 +418,15 @@ final class PushService {
               resolvedRows[(op.kind, op.id)] = serverData;
               _noteServerVersion(resolvedVersions, op, serverData);
             }
-          } else if (_config.skipConflictingOps) {
-            // Giving up on the op must not leave its effect in the local row,
-            // where nothing would mark it as unsent any more: the row becomes
-            // what the server reported — written with the acknowledgement
-            // below, unless newer operations of the row are queued: those
-            // own it until they are through.
+          } else if (result.givenUp) {
+            // Nobody can decide the conflict, and skipConflictingOps gives the
+            // op up — only then: a deferral, a resolution that did not go
+            // through and a record that kept changing keep it queued. Giving
+            // up on the op must not leave its effect in the local row, where
+            // nothing would mark it as unsent any more: the row becomes what
+            // the server reported — written with the acknowledgement below,
+            // unless newer operations of the row are queued: those own it
+            // until they are through.
             restore = conflict.serverData;
             settledConflictOpIds.add(op.opId);
           } else {

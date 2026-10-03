@@ -434,45 +434,84 @@ void main() {
       expect(pending, isEmpty);
     });
 
-    test(
-      'unresolved conflict with skipConflictingOps=true acks the op',
-      () async {
-        final op = _upsert(id: 'c2');
-        await outbox.enqueue(op);
+    test('a conflict given up (nobody can decide it, skipConflictingOps) acks '
+        'the op', () async {
+      final op = _upsert(id: 'c2');
+      await outbox.enqueue(op);
 
+      when(() => transport.push(any())).thenAnswer((invocation) async {
+        final ops = invocation.positionalArguments[0] as List<Op>;
+        return BatchPushResult(
+          results: ops
+              .map(
+                (o) => OpPushResult(
+                  opId: o.opId,
+                  result: PushConflict(
+                    serverData: {'id': 'c2'},
+                    serverTimestamp: DateTime.utc(2024, 6, 5),
+                  ),
+                ),
+              )
+              .toList(),
+        );
+      });
+
+      final skipService = buildService(
+        config: const SyncConfig(skipConflictingOps: true),
+        conflictService: _StubConflictService<TestDatabase>(
+          const ConflictResolutionResult(resolved: false, givenUp: true),
+        ) as ConflictService<dynamic>,
+      );
+      final stats = await skipService.pushAll();
+      expect(stats.conflicts, 1);
+      expect(stats.conflictsResolved, 0);
+      final pending = await outbox.take(limit: 100, maxTryCountExclusive: null);
+      expect(pending, isEmpty);
+    });
+
+    // Any other unresolved conflict — a deferral, a resolution that did not
+    // go through — keeps its op: skipConflictingOps used to give up all of
+    // them (decisions review, 2026-10-03, §18).
+    for (final resolution in [
+      const DeferResolution(),
+      const AcceptMerged({'id': 'c4', 'name': 'merged'}),
+    ]) {
+      test('an unresolved conflict that is not given up keeps the op with '
+          'skipConflictingOps=true (${resolution.runtimeType})', () async {
+        await outbox.enqueue(_upsert(id: 'c4'));
         when(() => transport.push(any())).thenAnswer((invocation) async {
           final ops = invocation.positionalArguments[0] as List<Op>;
           return BatchPushResult(
-            results: ops
-                .map(
-                  (o) => OpPushResult(
-                    opId: o.opId,
-                    result: PushConflict(
-                      serverData: {'id': 'c2'},
-                      serverTimestamp: DateTime.utc(2024, 6, 5),
-                    ),
+            results: [
+              for (final o in ops)
+                OpPushResult(
+                  opId: o.opId,
+                  result: PushConflict(
+                    serverData: const {'id': 'c4'},
+                    serverTimestamp: DateTime.utc(2024, 6, 5),
                   ),
-                )
-                .toList(),
+                ),
+            ],
           );
         });
 
         final skipService = buildService(
           config: const SyncConfig(skipConflictingOps: true),
           conflictService: _StubConflictService<TestDatabase>(
-            const ConflictResolutionResult(resolved: false),
+            ConflictResolutionResult(resolved: false, resolution: resolution),
           ) as ConflictService<dynamic>,
         );
         final stats = await skipService.pushAll();
+
         expect(stats.conflicts, 1);
         expect(stats.conflictsResolved, 0);
         final pending = await outbox.take(
           limit: 100,
           maxTryCountExclusive: null,
         );
-        expect(pending, isEmpty);
-      },
-    );
+        expect(pending.map((op) => op.id), ['c4']);
+      });
+    }
 
     test(
       'a conflict that stays unresolved is pushed once per pushAll, not in a '

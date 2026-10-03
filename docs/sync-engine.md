@@ -1280,7 +1280,7 @@ const SyncConfig({
   MergeFunction? mergeFunction,                        // Merge function
   int maxConflictRetries = 3,                          // Max conflict resolution attempts
   Duration conflictRetryDelay = Duration(milliseconds: 500),  // Delay between attempts
-  bool skipConflictingOps = false,                     // Skip unresolved conflicts
+  bool skipConflictingOps = false,                     // Give up a conflict nobody can decide
   int maxOutboxTryCount = 5,                           // Retry budget of an operation
   bool skipInvalidPulledRows = true,                   // Skip (report, count) a pulled row the app cannot read or store
   bool retryTransportErrorsInEngine = false,           // Retry a throwing transport.push

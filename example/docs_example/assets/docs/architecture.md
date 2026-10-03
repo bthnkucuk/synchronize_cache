@@ -238,10 +238,11 @@ Each conflict is written down with its operation first (in
 and acknowledged as soon as it is resolved. A resolver that throws is an
 `OperationFailedEvent`, counted like any other failure.
 
-With `skipConflictingOps = true`, an unresolved conflict's operation is removed
-and its row becomes the server's version, unless newer operations of the row
-are queued. With `false` it stays for the next sync, and
-`engine.getUnresolvedConflicts()` lists it across restarts.
+An unresolved conflict's operation stays for the next sync, and one that waits
+for a decision is listed by `engine.getUnresolvedConflicts()` across restarts.
+With `skipConflictingOps = true`, the operation of a conflict nobody can decide
+(the `manual` strategy without a resolver) is removed instead, and its row
+becomes the server's version, unless newer operations of the row are queued.
 
 ---
 

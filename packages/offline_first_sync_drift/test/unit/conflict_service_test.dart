@@ -486,6 +486,49 @@ void main() {
 
       expect(result.resolved, isFalse);
     });
+
+    // skipConflictingOps gives up only a conflict nobody can decide
+    // (decisions review, 2026-10-03, §18).
+    test('no resolver and skipConflictingOps: given up, with one event that '
+        'says so', () async {
+      final captured = <SyncEvent>[];
+      final sub = events.stream.listen(captured.add);
+      final service = buildService(
+        config: const SyncConfig(
+          conflictStrategy: ConflictStrategy.manual,
+          skipConflictingOps: true,
+        ),
+      );
+
+      final result = await service.resolve(_upsert(), _conflict());
+      await Future<void>.delayed(Duration.zero);
+      await sub.cancel();
+
+      expect(result.resolved, isFalse);
+      expect(result.givenUp, isTrue);
+      expect(result.resolution, equals(null));
+      expect(
+        captured.whereType<ConflictUnresolvedEvent>().single.reason,
+        ConflictService.givenUp,
+      );
+    });
+
+    test("a resolver's DeferResolution is not given up, skipConflictingOps "
+        'or not', () async {
+      final service = buildService(
+        config: SyncConfig(
+          conflictStrategy: ConflictStrategy.manual,
+          conflictResolver: (c) async => const DeferResolution(),
+          skipConflictingOps: true,
+        ),
+      );
+
+      final result = await service.resolve(_upsert(), _conflict());
+
+      expect(result.resolved, isFalse);
+      expect(result.givenUp, isFalse);
+      expect(result.resolution, isA<DeferResolution>());
+    });
   });
 
   group('strategy: autoPreserve', () {

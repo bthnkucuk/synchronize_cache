@@ -23,6 +23,7 @@ final class ConflictResolutionResult {
     this.serverData,
     this.resolution,
     this.alreadyOnServer = false,
+    this.givenUp = false,
   });
 
   /// Whether the conflict settled itself because the server had what the
@@ -33,10 +34,19 @@ final class ConflictResolutionResult {
   /// Whether the conflict was resolved.
   final bool resolved;
 
+  /// Whether the operation is given up, unresolved: nobody can decide its
+  /// conflict — the `manual` strategy without a resolver — and
+  /// [SyncConfig.skipConflictingOps] is on. The push removes it from the
+  /// outbox and writes the record the conflict reported into its row. Any
+  /// other unresolved conflict keeps its operation queued, the flag on or
+  /// off.
+  final bool givenUp;
+
   /// The resolution that was applied — the strategy's, or the resolver's
   /// answer. With [resolved] false it tells a decision that is still
   /// pending ([DeferResolution]) from one that was made and could not be
-  /// pushed. Null for a result made by hand.
+  /// pushed. Null when none was made: a result made by hand, or one
+  /// [givenUp].
   final ConflictResolution? resolution;
 
   /// Data after resolution.
@@ -89,6 +99,10 @@ class ConflictService<DB extends SyncDatabaseMixin> {
   /// the client sends them back (`docs/backend-transport.md`, "Comparing
   /// Versions") would turn down every conditional write.
   ///
+  /// A `manual` conflict without a resolver has nobody to decide it: it
+  /// waits like a deferred one, or, with [SyncConfig.skipConflictingOps], its
+  /// operation is given up ([ConflictResolutionResult.givenUp]).
+  ///
   /// [runId] is the run the conflict was met in, for the events that report
   /// a failure on the way ([SyncErrorEvent.runId]).
   Future<ConflictResolutionResult> resolve(
@@ -127,6 +141,7 @@ class ConflictService<DB extends SyncDatabaseMixin> {
       final resolution = op is DeleteOp && _merges(strategy)
           ? const AcceptServer()
           : await _determineResolution(conflict, strategy, tableConfig);
+      if (resolution == null) return _undecided(conflict);
 
       switch (await _applyResolution(
         op,
@@ -239,7 +254,9 @@ class ConflictService<DB extends SyncDatabaseMixin> {
       strategy == ConflictStrategy.merge ||
       strategy == ConflictStrategy.autoPreserve;
 
-  Future<ConflictResolution> _determineResolution(
+  /// What [strategy] decides for [conflict] — null when nobody can decide
+  /// it: the `manual` strategy without a resolver ([_undecided]).
+  Future<ConflictResolution?> _determineResolution(
     Conflict conflict,
     ConflictStrategy strategy,
     TableConflictConfig? tableConfig,
@@ -269,15 +286,7 @@ class ConflictService<DB extends SyncDatabaseMixin> {
 
       case ConflictStrategy.manual:
         final resolver = tableConfig?.resolver ?? _config.conflictResolver;
-        if (resolver == null) {
-          _events.emit(
-            ConflictUnresolvedEvent(
-              conflict: conflict,
-              reason: 'No conflict resolver provided for manual strategy',
-            ),
-          );
-          return const DeferResolution();
-        }
+        if (resolver == null) return null;
         return resolver(conflict);
 
       case ConflictStrategy.autoPreserve:
@@ -296,6 +305,38 @@ class ConflictService<DB extends SyncDatabaseMixin> {
           ),
         );
     }
+  }
+
+  /// A conflict nobody can decide — the `manual` strategy without a resolver,
+  /// neither the table's nor [SyncConfig.conflictResolver]. It waits for a
+  /// decision as a deferred one does, and the next sync meets it again; with
+  /// [SyncConfig.skipConflictingOps] its operation is given up instead
+  /// ([ConflictResolutionResult.givenUp]), and the one event says so — not
+  /// "deferred", which a given-up operation is not.
+  ConflictResolutionResult _undecided(Conflict conflict) {
+    if (_config.skipConflictingOps) {
+      _events.emit(
+        ConflictUnresolvedEvent(conflict: conflict, reason: givenUp),
+      );
+      return const ConflictResolutionResult(resolved: false, givenUp: true);
+    }
+    _events
+      ..emit(
+        ConflictUnresolvedEvent(
+          conflict: conflict,
+          reason: 'No conflict resolver provided for manual strategy',
+        ),
+      )
+      ..emit(
+        ConflictUnresolvedEvent(
+          conflict: conflict,
+          reason: 'Resolution deferred',
+        ),
+      );
+    return const ConflictResolutionResult(
+      resolved: false,
+      resolution: DeferResolution(),
+    );
   }
 
   /// The two times that decide lastWriteWins: the values of [field] in the
@@ -597,6 +638,15 @@ class ConflictService<DB extends SyncDatabaseMixin> {
   static const forceFailed =
       'The push of the resolution did not go through; the operation stays '
       'queued and the conflict is resolved again at the next sync.';
+
+  /// Why the operation of a conflict nobody can decide is given up
+  /// ([_undecided]).
+  @internal
+  static const givenUp =
+      'No conflict resolver provided for manual strategy, and '
+      'skipConflictingOps is on: the operation is given up — it leaves the '
+      "outbox unsent, and the row takes the server's version unless newer "
+      'edits of it are queued.';
 
   /// Writes [row], the server's version of [op]'s entity, into the local
   /// table. No-op without data or for an unregistered kind.
