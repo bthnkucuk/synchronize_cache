@@ -1852,15 +1852,10 @@ Future<Note?> _noteIn(AppDatabase db, String id) =>
 // ---------------------------------------------------------------------------
 
 /// Removes everything a previous scenario left in the scratch database.
-Future<void> wipeScenarioDatabase(AppDatabase db) => _wipe(db);
+/// The sync list's wipe before a run: [wipeScratchDatabase].
+Future<void> wipeScenarioDatabase(AppDatabase db) => wipeScratchDatabase(db);
 
-Future<void> _wipe(AppDatabase db) async {
-  await db.delete(db.todos).go();
-  await db.delete(db.notes).go();
-  await db.customStatement('DELETE FROM sync_outbox');
-  await db.customStatement('DELETE FROM sync_outbox_meta');
-  await db.customStatement('DELETE FROM sync_cursors');
-}
+Future<void> _wipe(AppDatabase db) => wipeScratchDatabase(db);
 
 RestTransport _transport(
   ScenarioContext ctx,

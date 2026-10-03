@@ -245,3 +245,23 @@ final class ScenarioRunner {
     if (_ownsAuth) _auth.close();
   }
 }
+
+/// Empties the scratch database before a run, and the extra device databases
+/// the probes open: every table the sync list's scenarios and probes write
+/// — todos, notes, tags, quotes, readings — and the sync tables. Tags, quotes
+/// and readings were left out of the sync list's wipe, which only a database
+/// that outlives a run showed: in a browser the scratch database persists,
+/// and P38, which pulls 1,200 tags and counts the table whole, found 2,425
+/// rows on the second run and 3,650 on the third (the web lab run of
+/// 2026-10-03). The Dart VM's tests and a freshly installed device never
+/// run twice on one database.
+Future<void> wipeScratchDatabase(AppDatabase db) async {
+  await db.delete(db.todos).go();
+  await db.delete(db.notes).go();
+  await db.delete(db.tags).go();
+  await db.delete(db.quotes).go();
+  await db.delete(db.readings).go();
+  await db.customStatement('DELETE FROM sync_outbox');
+  await db.customStatement('DELETE FROM sync_outbox_meta');
+  await db.customStatement('DELETE FROM sync_cursors');
+}

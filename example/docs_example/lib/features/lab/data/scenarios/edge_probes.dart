@@ -1274,14 +1274,7 @@ Future<void> _closeDevice(AppDatabase db) async {
   await db.close();
 }
 
-Future<void> _wipe(AppDatabase db) async {
-  await db.delete(db.todos).go();
-  await db.delete(db.notes).go();
-  await db.delete(db.tags).go();
-  await db.customStatement('DELETE FROM sync_outbox');
-  await db.customStatement('DELETE FROM sync_outbox_meta');
-  await db.customStatement('DELETE FROM sync_cursors');
-}
+Future<void> _wipe(AppDatabase db) => wipeScratchDatabase(db);
 
 SyncEngine<AppDatabase> _engine(
   ScenarioContext ctx,

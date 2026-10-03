@@ -3586,14 +3586,8 @@ Future<ScenarioOutcome> wakeNamesItsWriter(ScenarioContext ctx) async {
 // Shared helpers
 // ---------------------------------------------------------------------------
 
-/// Empties what the probes write, like `wipeScenarioDatabase`.
-Future<void> _wipe(AppDatabase db) async {
-  await db.delete(db.todos).go();
-  await db.delete(db.notes).go();
-  await db.customStatement('DELETE FROM sync_outbox');
-  await db.customStatement('DELETE FROM sync_outbox_meta');
-  await db.customStatement('DELETE FROM sync_cursors');
-}
+/// Empties what the probes write: [wipeScratchDatabase].
+Future<void> _wipe(AppDatabase db) => wipeScratchDatabase(db);
 
 RestTransport _transport(
   ScenarioContext ctx,
