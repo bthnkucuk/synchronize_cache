@@ -46,6 +46,13 @@ void main() {
     '\\',
     'NUL \u0000 inside',
     '\u0000',
+    'mi\u0000nus',
+    'minus\u0000',
+    '"NUL \u0000 inside"',
+    '"\u0000\u0000\u0000"',
+    '\uFEFFminus',
+    'min\uFEFFus',
+    '"\uFEFFminus"',
     '\uD800',
   ]) {
     test(
@@ -67,6 +74,31 @@ void main() {
       expect([for (final hit in results.hits) hit.id], ['n1']);
     },
   );
+
+  test('a NUL in a word ends nothing a reader meant: it is dropped', () async {
+    for (final query in ['mi\u0000nus', 'minus\u0000', '"minus\u0000-sign"']) {
+      final results = await search.search(SearchQuery(text: query));
+
+      expect(
+        [for (final hit in results.hits) hit.id],
+        ['n1'],
+        reason: Uri.encodeComponent(query),
+      );
+    }
+  });
+
+  test('a byte order mark is whitespace, at the start of a query and inside '
+      'it', () async {
+    for (final query in ['\uFEFFminus', 'minus\uFEFFcaret']) {
+      final results = await search.search(SearchQuery(text: query));
+
+      expect(
+        [for (final hit in results.hits) hit.id],
+        ['n1'],
+        reason: Uri.encodeComponent(query),
+      );
+    }
+  });
 
   test('ten thousand characters are answered, and quickly — one word '
       'repeated, or two thousand different ones', () async {

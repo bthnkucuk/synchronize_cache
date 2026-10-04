@@ -268,6 +268,14 @@ queued rows (native SQLite, medians, both variants in the same test):
   apostrophe of a query tries `'`, `’` and `‘`, which the tokenizer keeps
   apart. `minQueryLength` is measured on those words: `ab,` is as short as
   `ab`. Breaking only for an app that relied on quotes being searched for.
+- **A NUL in a query is dropped, not an error.** A word or a phrase with a
+  NUL (U+0000) inside — `mi\0nus`, pasted from a cut buffer — reached FTS5
+  in a quoted string, which FTS5 reads only up to the NUL: the search threw
+  `SqliteException(1) … unterminated string`. The query loses every NUL
+  before it is split into words; the trigram tokenizer skips one in the
+  text it indexes the same way, so `mi\0nus` finds `minus`. A byte order
+  mark (U+FEFF) already separated words, at the start of a query and inside
+  it; a test says so now.
 - **A snippet no longer cuts an emoji in two.** When an edge of the snippet
   window fell between the two halves of a character outside the Basic
   Multilingual Plane, the snippet held half of it — a replacement character,

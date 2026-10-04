@@ -66,13 +66,17 @@ What the client does with answers no server should send:
 What the client does with what it sends and stores:
 
 - **An id is data, never part of a route.** `RestTransport` encodes an entity's id as exactly one path
-  segment: `a/b`, `a?b`, `a#b` and a NUL reach the server as the id they are. An id that no encoding can
-  make safe — empty, `.` or `..` — is refused before a request is sent.
+  segment: `a/b`, `a?b`, `a#b`, `100%` and spaces reach the server as the id they are. An id that no
+  encoding can make safe — empty, `.` or `..` — is refused before a request is sent. An id the device
+  cannot read back the same — with a NUL, a byte order mark at the start or half an emoji — is refused
+  earlier, by the `SyncWriter`, when nothing is written yet: read back from the outbox, it would address
+  another record (see [Text a Device Can Read Back](database-tables.md#text-a-device-can-read-back)).
 - **Values never reach SQL as text.** Every value the engine, the search engine and the converters
   write or look up is a bound variable; table and column names come from your drift schema, a search
   kind matches `[A-Za-z0-9_]+`, and a user id in a search table's name is hex. What a reader types into
-  a search is a quoted FTS5 string — `NEAR(`, `-`, `^`, `:`, `*`, `"` are searched for, not interpreted —
-  and `%` and `_` are escaped for `LIKE`.
+  a search is a quoted FTS5 string — `NEAR(`, `-`, `^`, `:`, `*`, `"` are searched for, not interpreted,
+  and a NUL, at which FTS5 would stop reading the string, is dropped — and `%` and `_` are escaped for
+  `LIKE`.
 - **Errors name what happened, not what was sent.** `TransportException.toString()` gives the message and
   the status; the body is in `responseBody`, for code that asks for it. A parse error's message quotes
   the line of the body it stopped at. The engine's events carry rows only with `eventsCarryRows: true`.

@@ -421,7 +421,7 @@ for (final group in results.groups) {
 
 What a user types is words, not syntax — `*`, `AND`, `NEAR(` and a `:` inside
 a word are searched for — and every word has to be in a hit, anywhere inside
-its text. Three things are read the way a reader means them:
+its text. Four things are read the way a reader means them:
 
 - **A phrase in double quotes** is one term, found only as it stands:
   `"new york"` finds "New York city", not "York is new" or "new, york" — the
@@ -440,6 +440,10 @@ its text. Three things are read the way a reader means them:
   `don’t`, and the other way round, and the highlight marks what the text
   holds. They count against the cap of 16 spellings a word, like the
   foldings.
+- **A NUL (U+0000) is dropped**, wherever it is. Nobody types one, and FTS5
+  would read the query only up to it. The index skips a NUL in the text it
+  holds the same way, so a word with one inside finds the word without it. A
+  byte order mark (U+FEFF) separates words, like a space.
 
 A `#tag` is text too, until the app says otherwise: `parseScopeTags` takes the
 tags that name a known scope out of what was typed.

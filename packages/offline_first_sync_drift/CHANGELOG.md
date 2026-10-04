@@ -8,7 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.3.0] - Unreleased
 
 A breaking release: the database type, the engine's kinds, the pull's
-counts, empty ids. `docs/migration.md`, "From 0.2 to 0.3", has every step.
+counts, empty ids, text a device cannot read back. `docs/migration.md`,
+"From 0.2 to 0.3", has every step.
 No schema change: `schemaVersion` stays as it is.
 
 ### Breaking
@@ -50,6 +51,26 @@ No schema change: `schemaVersion` stays as it is.
   of it was another `POST`, another record. **Migration:** make the id on
   the device (a UUID) before the first write. `db.enqueue(op)` of a
   hand-made op is not checked.
+- **A `SyncWriter` refuses text a device cannot read back the same: a NUL
+  anywhere, a byte order mark at the start** (P36 in a browser, 2026-10-03).
+  It refuses them where it refuses half an emoji (see "Fixed") — a string of
+  an upsert's payload, or one in a list or a map inside it — and all three in
+  the id of every operation it queues, an upsert's or a delete's. SQLite keeps
+  a NUL (U+0000), but `package:sqlite3` on the web reads text back only up to
+  it: `before\0after` came back `before` in a browser, while the server and
+  every native device kept it whole, and the next edit made there sent the cut
+  text to them. SQLite's text functions (`length`, `LIKE`, `substr`) stop at
+  it too, and a server on Postgres cannot store it at all. A leading U+FEFF is
+  dropped by UTF-8 decoding on every device, while the server keeps it. An id
+  read back otherwise sends its operation to another record. The write throws
+  an `ArgumentError` that names the field (`title`, `tags[1]`, `id`) and the
+  index, and writes neither the row nor the operation; a U+FEFF inside a text
+  is allowed, and so is every other control character. **Migration:** strip
+  control characters where text comes in — a NUL is never typed, it comes from
+  a cut buffer or an import — and drop a leading U+FEFF where a file is
+  decoded; make ids of plain text (a UUID). `db.enqueue(op)` takes what it is
+  given. A row that arrives by pull is stored as it comes: one holding a NUL
+  is refused at its next edit through the writer until the app strips it.
 - **`PullService.pullKind` and `pullKinds` return `PullStats`** — `pulled`,
   the rows received, and `errors`, the rows skipped (see "Changed") — instead
   of the received count as an `int`. **Migration:**
@@ -513,6 +534,8 @@ No schema change: `schemaVersion` stays as it is.
   edited. A `SyncWriter` write whose payload holds one (a string, or one in a
   list or a map of it) throws an `ArgumentError` naming the field (`title`,
   `tags[1]`) and writes nothing. `db.enqueue(op)` takes what it is given.
+  A NUL and a byte order mark at the start of a text are refused the same
+  way, and the three in an operation's id too: see "Breaking".
 - **A push the server took is acknowledged even when its answer cannot be
   written back.** The answers of a batch were written into their rows in
   the transaction that acknowledges the batch; one this app could not read —

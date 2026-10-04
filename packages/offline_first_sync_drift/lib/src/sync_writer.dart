@@ -106,20 +106,37 @@ class SyncEntityWriter<T, DB extends SyncDatabaseMixin> {
   /// Any other failure — a constraint the row breaks, the app's own
   /// [localWrite] throwing — is thrown as it was.
   ///
-  /// Text must be valid UTF-16: a string of an upsert's payload — or one in
-  /// a list or a map inside it — with half of a surrogate pair is refused
-  /// with an [ArgumentError] that names its field (`title`, `tags[1]`,
-  /// `meta.note`), before anything is written. SQLite keeps text as UTF-8,
-  /// where half a pair has no form: it was stored as U+FFFD here and on every
-  /// other device, while the server kept it as sent — the two differed,
-  /// silently, until the row was next edited. A string cut by code units
-  /// (`substring`) through an emoji is the usual way to make one; cut by
-  /// characters instead (`package:characters`).
+  /// Text must read back on every device as it was written. A string of an
+  /// upsert's payload — or one in a list or a map inside it — is refused with
+  /// an [ArgumentError] that names its field (`title`, `tags[1]`,
+  /// `meta.note`), before anything is written, when it holds:
+  /// - half of a surrogate pair. SQLite keeps text as UTF-8, where half a
+  ///   pair has no form: it was stored as U+FFFD here and on every other
+  ///   device, while the server kept it as sent — the two differed, silently,
+  ///   until the row was next edited. A string cut by code units
+  ///   (`substring`) through an emoji is the usual way to make one; cut by
+  ///   characters instead (`package:characters`);
+  /// - a NUL (U+0000), anywhere. SQLite keeps it, but `package:sqlite3` on
+  ///   the web reads the text back only up to it, SQLite's text functions
+  ///   (`length`, `LIKE`, `substr`) stop at it, and a server on Postgres
+  ///   cannot store it. Nobody types one: it comes from a cut buffer or an
+  ///   import — strip control characters there;
+  /// - a byte order mark (U+FEFF) at its start. Decoding UTF-8 drops a
+  ///   leading one, so every device read the text back without it, while the
+  ///   server kept it. One inside the text is kept, and allowed.
+  ///
+  /// The id of [op] is held to the same rule, an upsert's and a delete's
+  /// ([enqueueDelete] too): the outbox reads it back to address the record,
+  /// and an id read back otherwise sends the operation to another one. The
+  /// [ArgumentError] names `id`.
   Future<void> writeAndEnqueueOp({
     required Future<void> Function() localWrite,
     required Op op,
   }) async {
-    if (op case UpsertOp(:final payloadJson)) _refuseInvalidText(payloadJson);
+    _refuseUnreadableId(op);
+    if (op case UpsertOp(:final payloadJson)) {
+      _refuseUnreadableText(payloadJson);
+    }
     try {
       await _db.transaction(() async {
         await localWrite();
@@ -244,6 +261,11 @@ class SyncEntityWriter<T, DB extends SyncDatabaseMixin> {
   }
 
   /// Enqueue a delete operation (no local write).
+  ///
+  /// An [id] a device cannot read back as it was written — with a NUL, a
+  /// leading byte order mark or half of a surrogate pair — is refused with
+  /// an [ArgumentError] naming `id`, and nothing is queued; see
+  /// [writeAndEnqueueOp].
   Future<void> enqueueDelete({
     required String id,
     DateTime? baseUpdatedAt,
@@ -257,6 +279,7 @@ class SyncEntityWriter<T, DB extends SyncDatabaseMixin> {
       opId: opId ?? _opIdFactory(),
       localTimestamp: (localTimestamp ?? _clock()).toUtc(),
     );
+    _refuseUnreadableId(op);
     await _enqueue(op);
     _db.notifyOutboxCommitted(op.kind);
   }
@@ -299,23 +322,15 @@ extension SyncWriterDatabaseExtension<DB extends SyncDatabaseMixin> on DB {
 }
 
 /// Throws an [ArgumentError] naming the first value of [payload] — a
-/// string, or one in a list or a map inside it — that is not valid UTF-16;
-/// see [SyncEntityWriter.writeAndEnqueueOp].
-void _refuseInvalidText(Map<String, Object?> payload) {
+/// string, or one in a list or a map inside it — that a device cannot read
+/// back as it was written ([_unreadable]); see
+/// [SyncEntityWriter.writeAndEnqueueOp].
+void _refuseUnreadableText(Map<String, Object?> payload) {
   void check(Object? value, String path) {
     switch (value) {
       case final String text:
-        final at = _loneSurrogateAt(text);
-        if (at >= 0) {
-          final unit = text.codeUnitAt(at).toRadixString(16).toUpperCase();
-          throw ArgumentError(
-            'has half of a character at index $at of ${text.length}: '
-            'U+$unit, a surrogate without its pair. SQLite would store it as '
-            'U+FFFD here and on every other device, while the server keeps '
-            'it as sent. Text must be valid UTF-16: cut it by characters '
-            '(package:characters), not by code units.',
-            path,
-          );
+        if (_unreadable(text) case final problem?) {
+          throw ArgumentError(problem, path);
         }
       case final List<Object?> list:
         for (final (i, element) in list.indexed) {
@@ -333,12 +348,43 @@ void _refuseInvalidText(Map<String, Object?> payload) {
   }
 }
 
-/// The index of the first code unit of [text] that is half of a surrogate
-/// pair on its own — a high one not followed by a low one, a low one not
-/// preceded by a high one — or -1.
-int _loneSurrogateAt(String text) {
+/// Throws an [ArgumentError] naming `id` when the id of [op] is text a device
+/// cannot read back as it was written ([_unreadable]): the outbox reads it
+/// back to address the record, and would address another one.
+void _refuseUnreadableId(Op op) {
+  if (_unreadable(op.id) case final problem?) {
+    final consequence =
+        'The id is read back to address its record: this "${op.kind}" '
+        'operation would go to another one.';
+    throw ArgumentError('$problem $consequence', 'id');
+  }
+}
+
+/// What in [text] a device cannot read back as it was written — said the
+/// way an [ArgumentError] after the field's name says it — or null:
+/// - a byte order mark (U+FEFF) at the start, which decoding UTF-8 drops;
+/// - a NUL (U+0000), at which `package:sqlite3` on the web stops reading;
+/// - half of a surrogate pair, which UTF-8 cannot hold.
+///
+/// The first of them in [text] is named, with its index in code units.
+String? _unreadable(String text) {
+  if (text.startsWith('\uFEFF')) {
+    return 'starts with a byte order mark (U+FEFF). SQLite keeps it, but '
+        'every device reads the text back without it — decoding UTF-8 drops '
+        'a leading one — while the server keeps it as sent. Text must not '
+        'start with U+FEFF: drop it where the text was decoded, from a file '
+        'or an import; one inside the text is kept.';
+  }
   for (var i = 0; i < text.length; i++) {
     final unit = text.codeUnitAt(i);
+    if (unit == 0) {
+      return 'has a NUL (U+0000) at index $i of ${text.length}. SQLite keeps '
+          'it, but on the web the text reads back cut there, its text '
+          'functions (length, LIKE, substr) stop at it, and a server on '
+          'Postgres cannot store it. Text must hold no NUL: strip control '
+          'characters from it — a NUL is never typed, it comes from a cut '
+          'buffer or an import.';
+    }
     if (unit < 0xD800 || unit > 0xDFFF) continue;
     if (unit <= 0xDBFF && i + 1 < text.length) {
       final next = text.codeUnitAt(i + 1);
@@ -347,7 +393,12 @@ int _loneSurrogateAt(String text) {
         continue;
       }
     }
-    return i;
+    final hex = unit.toRadixString(16).toUpperCase();
+    return 'has half of a character at index $i of ${text.length}: '
+        'U+$hex, a surrogate without its pair. SQLite would store it as '
+        'U+FFFD here and on every other device, while the server keeps it '
+        'as sent. Text must be valid UTF-16: cut it by characters '
+        '(package:characters), not by code units.';
   }
-  return -1;
+  return null;
 }

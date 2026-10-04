@@ -92,13 +92,36 @@ the queued upsert of the same row, and tells the listeners above, so that
 `pushOnEnqueue` pushes it. `enqueue` is the low-level call under it, and
 `takeOutbox` / `ackOutbox` are for a push loop of your own.
 
-Text must be valid UTF-16. SQLite stores text as UTF-8, where half of a
-surrogate pair — a string cut by code units, through the middle of an emoji —
-has no form: this device and every other one read it back as U+FFFD, while
-the server keeps what it was sent, and the two differ until the row is next
-edited. A `SyncWriter` refuses such a write with an `ArgumentError` that names
-the field, before anything is written; cut text by characters
-(`package:characters`), not with `substring`. `enqueue` takes what it is given.
+### Text a Device Can Read Back
+
+Text must read back on every device as it was written. A `SyncWriter` holds
+every string of an upsert's payload — and one in a list or a map inside it —
+and the id of every operation it queues to three rules:
+
+- **Valid UTF-16.** SQLite stores text as UTF-8, where half of a surrogate
+  pair — a string cut by code units, through the middle of an emoji — has no
+  form: this device and every other one read it back as U+FFFD, while the
+  server keeps what it was sent, and the two differ until the row is next
+  edited. Cut text by characters (`package:characters`), not with
+  `substring`.
+- **No NUL (U+0000), anywhere.** SQLite keeps one, but `package:sqlite3` on
+  the web reads text back only up to it — `before\0after` is `before` in a
+  browser and whole everywhere else, and an edit made there sends the cut
+  text to the server. SQLite's text functions (`length`, `LIKE`, `substr`)
+  stop at it too, and a server on Postgres cannot store it. Nobody types a
+  NUL: it comes from a cut buffer or an import, which is where to strip
+  control characters.
+- **No byte order mark (U+FEFF) at the start.** Decoding UTF-8 drops a
+  leading one on every device, while the server keeps it. Drop it where a
+  file is decoded. One inside a text is a zero-width no-break space, and
+  stays.
+
+A write that breaks one is refused with an `ArgumentError` that names the
+field (`title`, `tags[1]`, `meta.note`, or `id`) and the index, before
+anything is written. An id read back otherwise would send its operation to
+another record. `enqueue` takes what it is given. A row a pull brings is
+stored as it comes: one holding a NUL is refused at its next edit through the
+writer, until the app strips the NUL.
 
 ### Example: Adding an Operation to the Outbox
 

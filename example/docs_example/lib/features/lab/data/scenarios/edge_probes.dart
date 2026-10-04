@@ -77,12 +77,16 @@ final List<Scenario> edgeRoundProbes = [
     title: 'Titles of every script go there and back',
     expectation:
         'Emoji with skin tones and joiners, Hebrew, Arabic, direction marks, '
-        'zero-width spaces, a combining accent, tabs and new lines and a NUL '
-        'are written here and pulled by another device: the server and the '
-        'other device hold each title code unit for code unit as it was '
-        'written. An emoji cut in half is not valid UTF-16 — SQLite would '
-        'keep U+FFFD on every device, the server what it was sent — and is '
-        'refused here, the field named, before it is written anywhere.',
+        'zero-width spaces and a byte order mark inside a title, a combining '
+        'accent, tabs and new lines are written here and pulled by another '
+        'device: the server and the other device hold each title code unit '
+        'for code unit as it was written. Text a device cannot read back as '
+        'it was written is refused here, the field named, before it is '
+        'written anywhere — and so is on neither the server nor the other '
+        'device: an emoji cut in half (not valid UTF-16: SQLite would keep '
+        'U+FFFD on every device, the server what it was sent), a NUL (a '
+        'browser reads the text back cut there) and a byte order mark at the '
+        'start (decoding UTF-8 drops it on every device).',
     run: titlesGoThereAndBack,
   ),
   const Scenario(
@@ -312,11 +316,15 @@ Future<ScenarioOutcome> idsGoThereAndBack(ScenarioContext ctx) async {
 // ---------------------------------------------------------------------------
 
 /// P36: titles of every script — the server and another device hold them
-/// code unit for code unit. Half an emoji is not valid UTF-16: SQLite would
-/// store it as U+FFFD on every device while the server kept it as sent, so
-/// the writer refuses it, naming the field.
+/// code unit for code unit. Text a device cannot read back as it was written
+/// is refused by the writer, naming the field: half an emoji (not valid
+/// UTF-16: SQLite would store U+FFFD on every device while the server kept it
+/// as sent), a NUL (`package:sqlite3` on the web reads the text back cut
+/// there) and a byte order mark at the start (decoding UTF-8 drops it on
+/// every device). One inside a title goes there and back.
 Future<ScenarioOutcome> titlesGoThereAndBack(ScenarioContext ctx) async {
-  const cut = 'half an emoji';
+  // Refused here, by name, and so nowhere.
+  const unreadable = {'half an emoji', 'NUL', 'BOM first'};
   final titles = <String, String>{
     'skin tone': '👍🏽 thumbs up',
     'joiners': '👨‍👩‍👧‍👦 a family',
@@ -328,7 +336,8 @@ Future<ScenarioOutcome> titlesGoThereAndBack(ScenarioContext ctx) async {
     'controls': 'tab\there\nnew line\r',
     '255 units': '${'😀' * 127}x',
     'NUL': 'before\u0000after',
-    cut: 'cut here \uD83D',
+    'BOM first': '\uFEFFBOM first',
+    'half an emoji': 'cut here \uD83D',
   };
   final clientA = RecordingClient(maxRequests: 60, inner: ctx.client);
   final clientB = RecordingClient(maxRequests: 60, inner: ctx.client);
@@ -367,7 +376,7 @@ Future<ScenarioOutcome> titlesGoThereAndBack(ScenarioContext ctx) async {
       final there = server[id]?['title'] as String?;
       final here = onA[id];
       final elsewhere = onB[id];
-      if (name == cut) {
+      if (unreadable.contains(name)) {
         // Refused here: it must be nowhere.
         final sides = [
           if (there != null) 'server ${_units(there)}',
@@ -389,26 +398,35 @@ Future<ScenarioOutcome> titlesGoThereAndBack(ScenarioContext ctx) async {
       }
     }
 
-    final cutRefusal = refused[cut];
-    final cutRefusedByName =
-        cutRefusal is ArgumentError && cutRefusal.name == 'title';
+    bool refusedByName(String name) => switch (refused[name]) {
+      ArgumentError(name: 'title') => true,
+      _ => false,
+    };
+    final refusals = [
+      for (final name in unreadable)
+        switch (refused[name]) {
+          null => '$name NOT refused',
+          final error => '$name refused here (${_firstSentence(error)})',
+        },
+    ];
     final refusedOthers = [
       for (final MapEntry(key: name, value: error) in refused.entries)
-        if (name != cut) '$name ($error)',
+        if (!unreadable.contains(name)) '$name ($error)',
     ];
     final evidence =
-        '${titles.length} titles. Half an emoji '
-        '${cutRefusal == null ? 'NOT refused' : 'refused here: $cutRefusal'}; '
+        '${titles.length} titles. ${refusals.join('; ')}; '
         'others refused ${refusedOthers.length}'
         '${refusedOthers.isEmpty ? '' : ' (${refusedOthers.join('; ')})'}; '
         'sent ${stats.pushed}, errors ${stats.errors}. Different somewhere: '
         '${differences.length}'
         '${differences.isEmpty ? '' : ' — ${differences.join(' | ')}'}.';
-    return cutRefusedByName && refusedOthers.isEmpty && differences.isEmpty
+    return unreadable.every(refusedByName) &&
+            refusedOthers.isEmpty &&
+            differences.isEmpty
         ? ScenarioOutcome.pass(evidence)
         : ScenarioOutcome.fail(
-            'A title came back other than it was written, or half an emoji '
-            'was not refused by name. $evidence',
+            'A title came back other than it was written, or text a device '
+            'cannot read back was not refused by name. $evidence',
           );
   } finally {
     engineA.dispose();
@@ -417,6 +435,16 @@ Future<ScenarioOutcome> titlesGoThereAndBack(ScenarioContext ctx) async {
     clientB.close();
     await _closeDevice(deviceB);
   }
+}
+
+/// What [error] says up to its first full stop, the field named for an
+/// [ArgumentError]: `title: has a NUL (U+0000) at index 6 of 12`.
+String _firstSentence(Object error) {
+  final text = error is ArgumentError
+      ? '${error.name}: ${error.message}'
+      : '$error';
+  final end = text.indexOf('. ');
+  return end < 0 ? text : text.substring(0, end);
 }
 
 // ---------------------------------------------------------------------------

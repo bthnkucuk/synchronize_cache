@@ -77,6 +77,27 @@ void main() {
       expect(form.value.titleError, isNull, reason: 'typing clears it');
     });
 
+    test('a title with a NUL in it is not saved, and the form says what the '
+        'writer said; a byte order mark at its start is trimmed', () async {
+      final form = TodoFormCubit(todos: todos);
+      addTearDown(form.close);
+
+      form.title.text = 'pasted\u0000title';
+      expect(await form.save(), isFalse);
+      expect(
+        form.value.failure,
+        startsWith(
+          'Not saved: Invalid argument(s) (title): has a NUL (U+0000) at '
+          'index 6 of 12.',
+        ),
+      );
+      expect(await todos.getAll(), isEmpty);
+
+      form.title.text = '\uFEFFfrom a file';
+      expect(await form.save(), isTrue);
+      expect((await todos.getAll()).single.title, 'from a file');
+    });
+
     test('an edit keeps a draft for its tab while it differs from the todo; '
         'saved or cancelled, the draft goes', () async {
       final drafts = DemoDrafts();
