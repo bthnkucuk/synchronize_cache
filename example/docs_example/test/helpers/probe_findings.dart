@@ -18,7 +18,12 @@ import 'package:flutter_test/flutter_test.dart';
 /// half an emoji (a lone surrogate) was stored as U+FFFD on
 /// every device (SQLite keeps UTF-8) and as written on the server, until the
 /// core's edge fixes of 2026-10-02 (`edge_fixes_core.md`, F-8) made the
-/// writer refuse it, naming the field. P43 and P44, until the edge fixes of
+/// writer refuse it, naming the field. In a browser it failed again
+/// (2026-10-03): `package:sqlite3`'s WASM build reads text up to its first
+/// NUL, so the NUL title came back cut there, until the writer refused a NUL
+/// and a byte order mark at the start too (2026-10-04, `nul_text_rule.md`).
+/// This list is read by the VM and e2e runs only: in a browser the lab is run
+/// by hand. P43 and P44, until the edge fixes of
 /// the REST transport and the contract (2026-10-02,
 /// `.claude/reviews/2026-10-02/edge_fixes_rest.md`). P43 — C-3 of the core
 /// review (2026-09-27): a resolution was a forced push without a version, so

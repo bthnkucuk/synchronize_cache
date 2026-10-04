@@ -22,9 +22,16 @@ typedef TermVariants = ({String term, List<String> variants});
 ///   `node.js`, `e.g`, `a:b`.
 /// - Curly double quotes, which is what a phone types for `"`, quote like
 ///   straight ones.
+/// - A NUL (U+0000) is dropped, wherever it is: nobody types one, and FTS5
+///   reads a query only up to it — a word or a phrase with one inside was
+///   an "unterminated string", an error instead of an answer. The trigram
+///   tokenizer skips a NUL in the text it indexes the same way, so a word
+///   with one in it finds the word without it.
+/// - Whitespace is what `\s` matches, a byte order mark (U+FEFF) included:
+///   one at the start of a query, or inside it, separates words.
 @internal
 List<String> queryWords(String text) {
-  final straight = text.replaceAll(_curlyQuotes, '"');
+  final straight = text.replaceAll('\u0000', '').replaceAll(_curlyQuotes, '"');
   final words = <String>[];
   var from = 0;
   for (final phrase in _phrase.allMatches(straight)) {

@@ -67,6 +67,14 @@ void main() {
       expect(queryWords('... !!! "'), isEmpty);
     });
 
+    test('a NUL is dropped, and a byte order mark separates words', () {
+      expect(queryWords('mi\u0000nus'), equals(['minus']));
+      expect(queryWords('"new\u0000 york"'), equals(['new york']));
+      expect(queryWords('\u0000 "\u0000"'), isEmpty);
+      expect(queryWords('\uFEFFnew\uFEFFyork'), equals(['new', 'york']));
+      expect(isTooShort('a\u0000b\u0000', 3), isTrue, reason: 'as short as ab');
+    });
+
     test('is what decides whether a query is too short', () {
       expect(isTooShort('ab,', 3), isTrue, reason: 'as short as "ab"');
       expect(isTooShort('"ab"', 3), isTrue);
