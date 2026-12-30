@@ -89,4 +89,27 @@ void main() {
       expect(event.reason, isNot(contains(form)));
     }
   });
+
+  test('a shorter query value that appears inside the token does not break '
+      'redaction', () async {
+    const token = 'eyJhbGciOiJIUzI2NiJ9_SUPER_SECRET_TOKEN';
+    server.refuseWith = HttpStatus.unauthorized;
+    final channel = WebSocketWakeChannel(
+      url: server.url,
+      parse: (_) => null,
+      authProvider: () =>
+          const WebSocketAuth(query: {'v': '2', 'token': token}),
+    );
+    channels.add(channel);
+
+    final disconnected = channel.events
+        .firstWhere((event) => event is WakeChannelDisconnected)
+        .timeout(_timeout);
+    unawaited(channel.connect());
+    final event = (await disconnected) as WakeChannelDisconnected;
+
+    expect(event.refused, isTrue);
+    expect(event.reason, isNot(contains('SUPER_SECRET_TOKEN')));
+    expect(event.reason, isNot(contains(token)));
+  });
 }

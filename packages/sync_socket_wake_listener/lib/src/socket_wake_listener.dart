@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'dart:ui' show AppLifecycleState;
+import 'dart:ui' show AppLifecycleState, VoidCallback;
 
-import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/widgets.dart'
     show WidgetsBinding, WidgetsBindingObserver;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
@@ -226,7 +226,7 @@ final class SocketWakeListener<DB extends SyncDatabaseMixin>
   final Duration _stableAfter;
   late final WakeCoalescer _wakes;
 
-  final _status = ValueNotifier<WakeLinkStatus>(WakeLinkStatus.off);
+  final _status = _StatusNotifier(WakeLinkStatus.off);
 
   bool _started = false;
   bool _signedIn = false;
@@ -266,8 +266,8 @@ final class SocketWakeListener<DB extends SyncDatabaseMixin>
   ValueListenable<WakeLinkStatus> get status => _status;
 
   /// Start the listener. Calling it again while started does nothing.
-  Future<void> start() async {
-    if (_started) return;
+  Future<void> start() {
+    if (_started) return Future<void>.value();
     _started = true;
     _signedIn = authStateChanges == null;
     _visible = isForeground(WidgetsBinding.instance.lifecycleState);
@@ -279,13 +279,25 @@ final class SocketWakeListener<DB extends SyncDatabaseMixin>
           _onError(error, stackTrace, 'SocketWakeListener authStateChanges'),
     );
     _reconcile();
+    return Future<void>.value();
   }
 
   /// Handles [kind] as if the channel had woken it: for a wake that arrives
   /// some other way, such as a push message the app receives in the
   /// foreground. Ignored unless started and signed in.
   void wake(String kind) {
-    if (_started && _signedIn) _wakes.wake(kind);
+    if (!_started || !_signedIn) return;
+    if (!_wakes.catchingUp) {
+      final kept = _collected[kind];
+      if (kept == null) {
+        if (_collected.length < WakeCoalescer.maxKinds) {
+          _collected[kind] = <WakeMessage>[];
+        }
+      } else if (kept.isNotEmpty) {
+        _collect(WakeMessage(kind));
+      }
+    }
+    _wakes.wake(kind);
   }
 
   /// Connects now instead of waiting for the retry that is due — after the
@@ -317,8 +329,7 @@ final class SocketWakeListener<DB extends SyncDatabaseMixin>
     final eventsCancelled = _channelSubscription?.cancel();
     _authSubscription = null;
     _channelSubscription = null;
-    _unlink();
-    final disconnected = channel.disconnect();
+    final disconnected = _close();
     await authCancelled;
     await eventsCancelled;
     await disconnected;
@@ -372,6 +383,7 @@ final class SocketWakeListener<DB extends SyncDatabaseMixin>
   void _connect() {
     if (_engineGone()) return;
     _open = true;
+    final epoch = _epoch;
     final previous = _status.value;
     _setStatus(switch (previous.state) {
       // Still the reason it went down; the retry is now under way.
@@ -379,21 +391,24 @@ final class SocketWakeListener<DB extends SyncDatabaseMixin>
         WakeLinkStatus(previous.state, reason: previous.reason),
       _ => const WakeLinkStatus(WakeLinkState.connecting),
     });
+    if (!_started || !_open || epoch != _epoch) return;
     unawaited(
-      channel.connect().catchError((Object error, StackTrace stackTrace) {
-        _onError(error, stackTrace, 'SocketWakeListener connect');
-        _onChannelEvent(WakeChannelDisconnected('$error'));
-      }),
+      Future<void>.sync(channel.connect)
+          .catchError((Object error, StackTrace stackTrace) {
+            if (!_started || !_open || epoch != _epoch) return;
+            _onError(error, stackTrace, 'SocketWakeListener connect');
+            if (!_started || !_open || epoch != _epoch) return;
+            _onChannelEvent(WakeChannelDisconnected('$error'));
+          }),
     );
   }
 
-  Future<void> _close() async {
-    _unlink();
-    await channel.disconnect();
-  }
-
   /// Everything of closing that happens at once.
-  void _unlink() {
+  ///
+  /// Disconnects [channel] before notifying [status] so a listener reacting to
+  /// [WakeLinkState.off] (e.g. calling [start]) sees the channel already closed
+  /// and cannot have its new connection torn down by a trailing disconnect.
+  Future<void> _close() {
     _open = false;
     _epoch++;
     _renewing = false;
@@ -405,24 +420,35 @@ final class SocketWakeListener<DB extends SyncDatabaseMixin>
     _backoff.reset();
     _wakes.cancelPending();
     _collected.clear();
+    final disconnected = Future<void>.sync(channel.disconnect).catchError(
+      (Object error, StackTrace stackTrace) =>
+          _onError(error, stackTrace, 'SocketWakeListener disconnect'),
+    );
     _setStatus(WakeLinkStatus.off);
+    return disconnected;
   }
 
   void _onChannelEvent(WakeChannelEvent event) {
     // A late event of a connection this listener has closed.
-    if (!_open) return;
+    if (!_started || !_open) return;
+    final epoch = _epoch;
     switch (event) {
       case WakeChannelConnected():
         _log('SocketWakeListener: connected');
         _setStatus(const WakeLinkStatus(WakeLinkState.connected));
+        if (!_started || !_open || epoch != _epoch) return;
         _stableTimer?.cancel();
+        _stableTimer = null;
         // Only a connection that holds earns the short delays back: a
         // server that kicks every client right after the handshake must not
         // be asked again every [reconnectionDelay].
-        _stableTimer = Timer(_stableAfter, () {
-          _backoff.reset();
-          _refusedSinceConnected = false;
-        });
+        if (_backoff.attempts > 0 || _refusedSinceConnected) {
+          _stableTimer = Timer(_stableAfter, () {
+            _stableTimer = null;
+            _backoff.reset();
+            _refusedSinceConnected = false;
+          });
+        }
         // Catch up on what was sent while the app was not connected;
         // collected like a wake, so a flapping connection catches up once.
         _wakes.wakeAll();
@@ -445,6 +471,7 @@ final class SocketWakeListener<DB extends SyncDatabaseMixin>
             StackTrace.current,
             'SocketWakeListener: the server refused the connection',
           );
+          if (!_started || !_open || epoch != _epoch) return;
         }
         if (retrying) {
           _log('SocketWakeListener: disconnected ($reason); reconnecting');
@@ -463,6 +490,7 @@ final class SocketWakeListener<DB extends SyncDatabaseMixin>
           '${delay.inMilliseconds} ms',
         );
         _open = false;
+        _retryTimer?.cancel();
         _retryTimer = Timer(delay, () {
           _retryTimer = null;
           if (_started && _signedIn && _visible) _connect();
@@ -486,8 +514,10 @@ final class SocketWakeListener<DB extends SyncDatabaseMixin>
     final epoch = _epoch;
 
     Future<void> renew() async {
+      if (!_started || epoch != _epoch) return;
       _renewing = true;
       _setStatus(WakeLinkStatus(WakeLinkState.unauthorized, reason: reason));
+      if (!_started || epoch != _epoch) return;
       _log('SocketWakeListener: refused ($reason); renewing the credentials');
       try {
         await onRefused(reason);
@@ -495,9 +525,9 @@ final class SocketWakeListener<DB extends SyncDatabaseMixin>
         _onError(error, stackTrace, 'SocketWakeListener onRefused');
       }
       // Let go of meanwhile — signed out, hidden, disposed: nothing to do.
-      if (epoch != _epoch) return;
+      if (!_started || epoch != _epoch) return;
       _renewing = false;
-      if (_started && _signedIn && _visible) _connect();
+      if (_signedIn && _visible) _connect();
     }
 
     if (delay == null) {
@@ -508,6 +538,7 @@ final class SocketWakeListener<DB extends SyncDatabaseMixin>
       'SocketWakeListener: refused again ($reason); renewing in '
       '${delay.inMilliseconds} ms',
     );
+    _retryTimer?.cancel();
     _retryTimer = Timer(delay, () {
       _retryTimer = null;
       unawaited(renew());
@@ -530,6 +561,12 @@ final class SocketWakeListener<DB extends SyncDatabaseMixin>
     if (kept == null) {
       if (_collected.length >= WakeCoalescer.maxKinds) return;
       _collected[message.kind] = [message];
+    } else if (kept.isEmpty) {
+      // A prior external wake(kind) left an empty marker; keep an anonymous
+      // wake alongside the channel wake so onlyFrom(self) stays false.
+      kept
+        ..add(WakeMessage(message.kind))
+        ..add(message);
     } else if (kept.length < _maxWakesKept) {
       kept.add(message);
     } else if (kept.length == _maxWakesKept) {
@@ -601,4 +638,34 @@ final class SocketWakeListener<DB extends SyncDatabaseMixin>
   }
 
   void _setStatus(WakeLinkStatus status) => _status.value = status;
+}
+
+/// Lightweight [ValueListenable] for [SocketWakeListener.status].
+///
+/// Avoids `ChangeNotifier`'s disposal requirement so [SocketWakeListener]
+/// stays restartable (`start() -> dispose() -> start()`) without leaking a
+/// `FlutterMemoryAllocations` entry.
+final class _StatusNotifier implements ValueListenable<WakeLinkStatus> {
+  _StatusNotifier(this._value);
+
+  WakeLinkStatus _value;
+  final List<VoidCallback> _listeners = [];
+
+  @override
+  WakeLinkStatus get value => _value;
+
+  set value(WakeLinkStatus next) {
+    if (_value == next) return;
+    _value = next;
+    if (_listeners.isEmpty) return;
+    for (final listener in List<VoidCallback>.of(_listeners)) {
+      if (_listeners.contains(listener)) listener();
+    }
+  }
+
+  @override
+  void addListener(VoidCallback listener) => _listeners.add(listener);
+
+  @override
+  void removeListener(VoidCallback listener) => _listeners.remove(listener);
 }

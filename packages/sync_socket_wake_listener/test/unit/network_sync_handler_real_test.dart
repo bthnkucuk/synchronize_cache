@@ -220,4 +220,24 @@ void main() {
     expect(errors, [isA<StateError>()]);
     handler.dispose();
   });
+
+  test(
+    'a connectivity stream error is reported to onError, not uncaught',
+    () async {
+      final reported = <Object>[];
+      final uncaught = <Object>[];
+
+      await runZonedGuarded(() async {
+        final handler = makeHandler(onError: reported.add);
+        addTearDown(handler.dispose);
+
+        await handler.start();
+        controller.addError(StateError('connectivity channel error'));
+        await pumpEventQueue();
+      }, (error, _) => uncaught.add(error));
+
+      expect(uncaught, isEmpty);
+      expect(reported, [isA<StateError>()]);
+    },
+  );
 }

@@ -51,7 +51,14 @@ final class NetworkSyncHandler<DB extends SyncDatabaseMixin> {
     if (_subscription != null) return;
     _heard = false;
     _wasOffline = false;
-    final subscription = _connectivity.onConnectivityChanged.listen(_onChanged);
+    final subscription = _connectivity.onConnectivityChanged.listen(
+      _onChanged,
+      onError: (Object error, StackTrace stackTrace) => _onError?.call(
+        error,
+        stackTrace,
+        'NetworkSyncHandler connectivity stream',
+      ),
+    );
     _subscription = subscription;
     final List<ConnectivityResult> now;
     try {

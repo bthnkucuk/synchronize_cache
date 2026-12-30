@@ -18,6 +18,25 @@ import '../support/fake_wake_channel.dart';
 
 class _MockEngine extends Mock implements SyncEngine<SyncDatabaseMixin> {}
 
+final class _SyncThrowConnectChannel implements WakeChannel {
+  final _events = StreamController<WakeChannelEvent>.broadcast();
+  int attempts = 0;
+
+  @override
+  Stream<WakeChannelEvent> get events => _events.stream;
+
+  @override
+  Future<void> connect() {
+    attempts++;
+    throw StateError('sync connect failure');
+  }
+
+  @override
+  Future<void> disconnect() => Future<void>.value();
+
+  Future<void> close() => _events.close();
+}
+
 const _window = Duration(milliseconds: 300);
 
 void main() {
@@ -208,6 +227,73 @@ void main() {
         async.flushMicrotasks();
         expect(channel.open, isFalse);
         expect(l.status.value, WakeLinkStatus.off);
+      });
+    });
+
+    test(
+      'dispose() disconnects the channel before notifying status off, so '
+      'restarting inside a status listener keeps the new connection open',
+      () {
+        fakeAsync((async) {
+          final activeListener = listener();
+          var channelWasOpenOnOff = true;
+          var restarted = false;
+          activeListener.status.addListener(() {
+            if (activeListener.status.value.state == WakeLinkState.off &&
+                !restarted) {
+              channelWasOpenOnOff = channel.open;
+              restarted = true;
+              unawaited(activeListener.start());
+            }
+          });
+          connect(async, activeListener);
+          expect(channel.open, isTrue);
+
+          unawaited(activeListener.dispose());
+          async.flushMicrotasks();
+
+          expect(channelWasOpenOnOff, isFalse);
+          expect(channel.disconnects, 1);
+          expect(channel.connects, 2);
+          expect(channel.open, isTrue);
+          expect(activeListener.status.value.state, WakeLinkState.connecting);
+          unawaited(activeListener.dispose());
+        });
+      },
+    );
+
+    test('dispose() inside a status listener on connect leaves no pending '
+        'timers and runs no catch-up', () {
+      fakeAsync((async) {
+        final activeListener = listener();
+        activeListener.status.addListener(() {
+          if (activeListener.status.value.state == WakeLinkState.connected) {
+            unawaited(activeListener.dispose());
+          }
+        });
+        unawaited(activeListener.start());
+        async.flushMicrotasks();
+
+        channel.accept();
+        async.flushMicrotasks();
+        final pendingAfterDispose = async.pendingTimers.length;
+        async.elapse(const Duration(seconds: 1));
+
+        expect(pendingAfterDispose, 0);
+        expect(catchUps, 0);
+        expect(activeListener.status.value, WakeLinkStatus.off);
+      });
+    });
+
+    test('clean initial connect leaves no pending timers once initial '
+        'catch-up completes', () {
+      fakeAsync((async) {
+        final activeListener = listener();
+        connect(async, activeListener);
+
+        expect(catchUps, 1);
+        expect(async.pendingTimers, isEmpty);
+        unawaited(activeListener.dispose());
       });
     });
   });
@@ -698,6 +784,65 @@ void main() {
         unawaited(l.dispose());
       });
     });
+
+    test('dispose() inside onError on refusal leaves no pending timers and '
+        'status off', () {
+      fakeAsync((async) {
+        late final SocketWakeListener<SyncDatabaseMixin> activeListener;
+        activeListener = SocketWakeListener<SyncDatabaseMixin>.channel(
+          channel: channel,
+          onWake: (_) async {},
+          catchUp: () async {},
+          reconnectionDelay: const Duration(seconds: 2),
+          reconnectionDelayMax: const Duration(seconds: 20),
+          randomizationFactor: 0,
+          onError: (error, _, [_]) {
+            if (error is WakeRefusedException) {
+              unawaited(activeListener.dispose());
+            }
+          },
+        );
+        unawaited(activeListener.start());
+        async.flushMicrotasks();
+
+        channel.drop('4401 expired', refused: true);
+        async.flushMicrotasks();
+
+        expect(async.pendingTimers, isEmpty);
+        expect(activeListener.status.value, WakeLinkStatus.off);
+      });
+    });
+
+    test('a channel whose connect() throws synchronously reports the error '
+        'and retries with backoff', () {
+      fakeAsync((async) {
+        final failingChannel = _SyncThrowConnectChannel();
+        final reported = <Object>[];
+        final activeListener = SocketWakeListener<SyncDatabaseMixin>.channel(
+          channel: failingChannel,
+          onWake: (_) async {},
+          catchUp: () async {},
+          reconnectionDelay: const Duration(seconds: 1),
+          reconnectionDelayMax: const Duration(seconds: 8),
+          randomizationFactor: 0,
+          onError: (error, _, [_]) => reported.add(error),
+        );
+
+        expect(() => unawaited(activeListener.start()), returnsNormally);
+        async.flushMicrotasks();
+
+        expect(reported, [isA<StateError>()]);
+        expect(activeListener.status.value.state, WakeLinkState.reconnecting);
+        expect(failingChannel.attempts, 1);
+
+        async.elapse(const Duration(seconds: 1));
+        expect(failingChannel.attempts, 2);
+
+        unawaited(activeListener.dispose());
+        async.flushMicrotasks();
+        unawaited(failingChannel.close());
+      });
+    });
   });
 
   group('a disposed engine', () {
@@ -874,6 +1019,28 @@ void main() {
         expect(events.single.device, isNull);
         expect(events.single.onlyFrom('B'), isFalse);
         unawaited(l.dispose());
+      });
+    });
+
+    test('external wake(kind) coalesced with a self-device wake makes '
+        'onlyFrom(self) false in either order', () {
+      fakeAsync((async) {
+        final events = <WakeEvent>[];
+        final activeListener = eventListener(events);
+        connect(async, activeListener);
+
+        channel.wake('todos', id: 't1', device: 'device-A');
+        activeListener.wake('todos');
+        async.elapse(_window);
+
+        activeListener.wake('notes');
+        channel.wake('notes', id: 'n1', device: 'device-A');
+        async.elapse(_window);
+
+        expect(events, hasLength(2));
+        expect(events[0].onlyFrom('device-A'), isFalse);
+        expect(events[1].onlyFrom('device-A'), isFalse);
+        unawaited(activeListener.dispose());
       });
     });
 

@@ -50,8 +50,8 @@ void main() {
   });
 
   SocketIoWakeChannel open({
-    Future<Map<String, Object?>> Function()? auth,
-    Future<String> Function()? url,
+    SocketAuthProvider? auth,
+    SocketUrlProvider? url,
     String path = '/realtime.io',
   }) {
     final channel = SocketIoWakeChannel(
@@ -215,6 +215,28 @@ void main() {
       await Future<void>.delayed(_quiet);
 
       expect(server.clients, hasLength(1));
+    });
+
+    test('a synchronous factory throw clears the opening guard so a retry '
+        'connects once the url recovers', () async {
+      var attempts = 0;
+      final channel = open(
+        url: () => ++attempts == 1 ? 'http://[::1' : server.url,
+      );
+
+      final failed = next<WakeChannelDisconnected>(channel);
+      unawaited(channel.connect());
+      await failed;
+      expect(
+        events.whereType<WakeChannelError>().single.error,
+        isA<FormatException>(),
+      );
+
+      final connected = next<WakeChannelConnected>(channel);
+      unawaited(channel.connect());
+      await server.acceptedNumber(1).timeout(_timeout);
+      await connected;
+      expect(attempts, 2);
     });
   });
 

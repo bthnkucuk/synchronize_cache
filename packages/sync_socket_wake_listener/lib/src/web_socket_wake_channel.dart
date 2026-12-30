@@ -31,7 +31,7 @@ final class WebSocketAuth {
 }
 
 /// Provides the credentials of the next handshake; asked on every attempt.
-typedef WebSocketAuthProvider = Future<WebSocketAuth> Function();
+typedef WebSocketAuthProvider = FutureOr<WebSocketAuth> Function();
 
 /// Opens a WebSocket to [url] with [headers]. A seam for tests; the default
 /// uses `IOWebSocketChannel` on dart:io and `WebSocketChannel.connect` in a
@@ -130,11 +130,12 @@ final class WebSocketWakeChannel implements WakeChannel {
   }
 
   @override
-  Future<void> disconnect() async {
+  Future<void> disconnect() {
     _generation++;
     _opening = null;
     final channel = _channel;
     if (channel != null) _release(channel);
+    return Future<void>.value();
   }
 
   /// Releases the streams; the channel cannot be used afterwards.
@@ -149,7 +150,8 @@ final class WebSocketWakeChannel implements WakeChannel {
     final authProvider = _authProvider;
     if (authProvider != null) {
       try {
-        auth = await authProvider();
+        final result = authProvider();
+        auth = result is Future<WebSocketAuth> ? await result : result;
       } on Object catch (error, stackTrace) {
         if (generation != _generation) return;
         _opening = null;
@@ -274,17 +276,46 @@ final class WebSocketWakeChannel implements WakeChannel {
   /// an error (security pass, 2026-10-02). Each value is cut out as it was
   /// given and as a URL encodes it.
   String _withoutSecrets(Object error) {
-    var reason = '$error';
+    final reason = '$error';
+    if (_secrets.isEmpty) return reason;
+    // Match every secret form against the original reason and merge spans so
+    // a shorter query value (e.g. "2") can never mutate or split a longer
+    // token before it is redacted.
+    final spans = <(int, int)>[];
     for (final secret in _secrets) {
       for (final form in {
         secret,
         Uri.encodeQueryComponent(secret),
         Uri.encodeComponent(secret),
       }) {
-        reason = reason.replaceAll(form, '<redacted>');
+        for (final match in form.allMatches(reason)) {
+          spans.add((match.start, match.end));
+        }
       }
     }
-    return reason;
+    if (spans.isEmpty) return reason;
+    spans.sort((a, b) => a.$1 != b.$1 ? a.$1 - b.$1 : b.$2 - a.$2);
+    final out = StringBuffer();
+    var cursor = 0;
+    var (start, end) = spans.first;
+    for (var i = 1; i < spans.length; i++) {
+      final (nextStart, nextEnd) = spans[i];
+      if (nextStart <= end) {
+        if (nextEnd > end) end = nextEnd;
+      } else {
+        out
+          ..write(reason.substring(cursor, start))
+          ..write('<redacted>');
+        cursor = end;
+        start = nextStart;
+        end = nextEnd;
+      }
+    }
+    out
+      ..write(reason.substring(cursor, start))
+      ..write('<redacted>')
+      ..write(reason.substring(end));
+    return out.toString();
   }
 
   void _release(WebSocketChannel channel) {

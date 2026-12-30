@@ -4,17 +4,17 @@ import 'package:socket_io_client/socket_io_client.dart' as io;
 import 'package:sync_socket_wake_listener/src/wake_channel.dart';
 
 /// Provides the socket.io server base URL.
-typedef SocketUrlProvider = Future<String> Function();
+typedef SocketUrlProvider = FutureOr<String> Function();
 
 /// Provides the socket.io path (e.g. `/realtime.io`).
-typedef SocketPathProvider = Future<String> Function();
+typedef SocketPathProvider = FutureOr<String> Function();
 
 /// Provides the auth payload sent with the socket.io handshake: whatever the
 /// server's connection middleware reads — a token, an app id.
 ///
 /// Asked again on every connection attempt, socket.io's own reconnects
 /// included, so a refreshed token is used from the next attempt on.
-typedef SocketAuthProvider = Future<Map<String, Object?>> Function();
+typedef SocketAuthProvider = FutureOr<Map<String, Object?>> Function();
 
 /// Makes a socket.io client socket; the default is `io.io`. A seam for
 /// tests.
@@ -92,12 +92,13 @@ final class SocketIoWakeChannel implements WakeChannel {
   }
 
   @override
-  Future<void> disconnect() async {
+  Future<void> disconnect() {
     _generation++;
     _opening = null;
     final socket = _socket;
     _socket = null;
     socket?.dispose();
+    return Future<void>.value();
   }
 
   /// Releases the event stream; the channel cannot be used afterwards.
@@ -107,49 +108,75 @@ final class SocketIoWakeChannel implements WakeChannel {
   }
 
   Future<void> _open(int generation) async {
-    final String url;
-    final String path;
     try {
-      url = await _urlProvider();
-      path = await _pathProvider();
-    } on Object catch (error, stackTrace) {
+      final String url;
+      final String path;
+      try {
+        final urlResult = _urlProvider();
+        url = urlResult is Future<String> ? await urlResult : urlResult;
+        if (generation != _generation) return;
+        final pathResult = _pathProvider();
+        path = pathResult is Future<String> ? await pathResult : pathResult;
+      } on Object catch (error, stackTrace) {
+        if (generation != _generation) return;
+        _opening = null;
+        _emit(
+          WakeChannelError(error, stackTrace, 'resolving the socket.io url'),
+        );
+        _emit(WakeChannelDisconnected('no server address: $error'));
+        return;
+      }
       if (generation != _generation) return;
-      _opening = null;
-      _emit(WakeChannelError(error, stackTrace, 'resolving the socket.io url'));
-      _emit(WakeChannelDisconnected('no server address: $error'));
-      return;
-    }
-    if (generation != _generation) return;
 
-    late final io.Socket socket;
-    socket = _socketFactory(
-      url,
-      io.OptionBuilder()
-          .setTransports(transports)
-          .setPath(path)
-          // A Manager of its own for every connection. socket.io keeps one
-          // per host and gives a second socket for that host the first one's
-          // options — its path and its auth callback, which may still hold
-          // the previous user's token.
-          .enableForceNew()
-          .enableAutoConnect()
-          .enableReconnection()
-          .setReconnectionAttempts(double.infinity)
-          .setReconnectionDelay(reconnectionDelay.inMilliseconds)
-          .setReconnectionDelayMax(reconnectionDelayMax.inMilliseconds)
-          .setRandomizationFactor(randomizationFactor)
-          .setAuthFn((send) => unawaited(_authenticate(socket, send)))
-          .build(),
-    );
-    _socket = socket;
-    _opening = null;
-    socket
-      ..onConnect((_) {
-        if (_isCurrent(socket)) _emit(const WakeChannelConnected());
-      })
-      ..onDisconnect((reason) => _onDisconnect(socket, reason))
-      ..onConnectError((error) => _onConnectError(socket, error))
-      ..on(event, (data) => _onWake(socket, data));
+      io.Socket? created;
+      try {
+        late final io.Socket socket;
+        socket = _socketFactory(
+          url,
+          io.OptionBuilder()
+              .setTransports(transports)
+              .setPath(path)
+              // A Manager of its own for every connection. socket.io keeps one
+              // per host and gives a second socket for that host the first one's
+              // options — its path and its auth callback, which may still hold
+              // the previous user's token.
+              .enableForceNew()
+              .enableAutoConnect()
+              .enableReconnection()
+              .setReconnectionAttempts(double.infinity)
+              .setReconnectionDelay(reconnectionDelay.inMilliseconds)
+              .setReconnectionDelayMax(reconnectionDelayMax.inMilliseconds)
+              .setRandomizationFactor(randomizationFactor)
+              .setAuthFn((send) => unawaited(_authenticate(socket, send)))
+              .build(),
+        );
+        created = socket;
+        _socket = socket;
+        _opening = null;
+        socket
+          ..onConnect((_) {
+            if (_isCurrent(socket)) _emit(const WakeChannelConnected());
+          })
+          ..onDisconnect((reason) => _onDisconnect(socket, reason))
+          ..onConnectError((error) => _onConnectError(socket, error))
+          ..on(event, (data) => _onWake(socket, data));
+      } on Object catch (error, stackTrace) {
+        created?.dispose();
+        if (identical(_socket, created)) _socket = null;
+        if (_opening == generation) _opening = null;
+        if (generation != _generation) return;
+        _emit(
+          WakeChannelError(
+            error,
+            stackTrace,
+            'opening the socket.io connection',
+          ),
+        );
+        _emit(WakeChannelDisconnected('$error'));
+      }
+    } finally {
+      if (_opening == generation) _opening = null;
+    }
   }
 
   /// Called by socket.io whenever the transport opens: sends the auth
@@ -160,7 +187,8 @@ final class SocketIoWakeChannel implements WakeChannel {
   ) async {
     final Map<String, Object?> auth;
     try {
-      auth = await _authProvider();
+      final result = _authProvider();
+      auth = result is Future<Map<String, Object?>> ? await result : result;
     } on Object catch (error, stackTrace) {
       if (!_isCurrent(socket)) return;
       _emit(WakeChannelError(error, stackTrace, 'the socket.io auth provider'));
