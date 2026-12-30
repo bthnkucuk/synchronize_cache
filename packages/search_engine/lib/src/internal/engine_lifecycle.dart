@@ -45,16 +45,21 @@ final class EngineLifecycle {
     return _state.lifecycleLock.synchronized(() async {
       _state.checkNotDisposed();
       await _detach();
-      _announce(userId);
+      if (_state.isDisposed) return;
+      if (_state.userId != null) _announce(null);
       await _prepareStorage(userId);
+      if (_state.isDisposed) return;
       await _services.triggers.reconcile(_services.bindings.values);
+      if (_state.isDisposed) return;
       await _services.backfill.ensureUpToDate(
         userId,
         stale: _state.staleKinds.toSet(),
         storageRebuilt: _state.storageRebuilt,
       );
+      if (_state.isDisposed) return;
       _state.staleKinds.clear();
       _state.storageRebuilt = false;
+      _announce(userId);
       _drain.wakeUps.listenTo(_db, [
         for (final binding in _services.bindings.values) ...[
           binding.table.actualTableName,
@@ -74,6 +79,7 @@ final class EngineLifecycle {
     return _state.lifecycleLock.synchronized(() async {
       _state.checkNotDisposed();
       await _detach();
+      if (_state.isDisposed) return;
       _announce(null);
     });
   }
@@ -83,12 +89,20 @@ final class EngineLifecycle {
     _state.checkNotDisposed();
     return _state.lifecycleLock.synchronized(() async {
       _state.checkNotDisposed();
+      final wasAttached = _state.userId != null;
       if (_state.userId == userId) {
         await _detach();
+        if (_state.isDisposed) return;
         _announce(null);
       }
-      await _prepareStorage(userId);
-      await _services.backfill.clear(userId);
+      if (!wasAttached) {
+        _state.storageRebuilt |= await _db.healSearchStorage();
+        if (_state.isDisposed) return;
+      }
+      await _state.drainLock.synchronized(() async {
+        if (_state.isDisposed) return;
+        await _services.backfill.clear(userId);
+      });
     });
   }
 

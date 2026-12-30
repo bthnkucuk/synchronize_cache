@@ -129,6 +129,80 @@ void main() {
     expect(await hits(search, 'hedgehogs'), equals(['n1']));
   });
 
+  test('a child detached by setting a nullable parentId to null re-indexes its '
+      'old parent', () async {
+    db = openDatabase();
+    search = engineFor(
+      db,
+      tables: [
+        SearchableTable.of(
+          db.tags,
+          content: (tag) async {
+            final children = await (db.select(
+              db.notes,
+            )..where((n) => n.projectId.equals(tag.id))).get();
+            return children.map((n) => n.title ?? '').join(' ');
+          },
+          dependsOn: [SearchDependency(db.notes, parentId: db.notes.projectId)],
+        ),
+      ],
+    );
+    await search.start(userId: 'u1');
+    await putTag(db, id: 'proj-1', label: 'Project One');
+    await putNote(
+      db,
+      id: 'child-1',
+      userId: '',
+      projectId: 'proj-1',
+      title: 'secret flamingo',
+    );
+    await search.indexNow();
+    expect(await hits(search, 'flamingo'), equals(['proj-1']));
+
+    await (db.update(db.notes)..where((n) => n.id.equals('child-1'))).write(
+      const NotesCompanion(projectId: Value(null)),
+    );
+    await search.indexNow();
+
+    expect(await hits(search, 'flamingo'), isEmpty);
+  });
+
+  test('a shared parent depending on a user-scoped child indexes once under '
+      'the shared scope', () async {
+    db = openDatabase();
+    search = engineFor(
+      db,
+      tables: [
+        SearchableTable.of(
+          db.tags,
+          content: (tag) async {
+            final children = await (db.select(
+              db.notes,
+            )..where((n) => n.projectId.equals(tag.id))).get();
+            return children.map((n) => n.title ?? '').join(' ');
+          },
+          dependsOn: [SearchDependency(db.notes, parentId: db.notes.projectId)],
+        ),
+      ],
+    );
+    await search.start(userId: 'u1');
+    await putTag(db, id: 'proj-1', label: 'Project Phoenix');
+    await putNote(
+      db,
+      id: 'child-1',
+      userId: 'u1',
+      projectId: 'proj-1',
+      title: 'phoenix memo',
+    );
+    await search.indexNow();
+    expect(await hits(search, 'phoenix'), equals(['proj-1']));
+
+    await (db.delete(db.tags)..where((t) => t.id.equals('proj-1'))).go();
+    await search.indexNow();
+
+    expect(await hits(search, 'phoenix'), isEmpty);
+  });
+
   group('dependency triggers', () {
     setUp(() {
       db = openDatabase();

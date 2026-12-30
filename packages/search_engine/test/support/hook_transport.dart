@@ -16,6 +16,7 @@ final class HookTransport implements SearchTransport {
     this.onUpsertContent,
     this.onWriteAll,
     this.onSearch,
+    this.afterBeginRebuild,
   });
 
   final SearchTransport _inner;
@@ -39,6 +40,9 @@ final class HookTransport implements SearchTransport {
   /// Called before a search runs, and before a watched one is subscribed to
   /// — to make one query slower to answer than the next.
   final Future<void> Function(SearchQuery query)? onSearch;
+
+  /// Called once a shadow rebuild table has been created by [beginRebuild].
+  final Future<void> Function(String kind, String userId)? afterBeginRebuild;
 
   @override
   Future<void> upsertText(SearchDocument document) async {
@@ -125,8 +129,10 @@ final class HookTransport implements SearchTransport {
       _inner.deleteUser(userId: userId);
 
   @override
-  Future<void> beginRebuild(String kind, {required String userId}) =>
-      _inner.beginRebuild(kind, userId: userId);
+  Future<void> beginRebuild(String kind, {required String userId}) async {
+    await _inner.beginRebuild(kind, userId: userId);
+    await afterBeginRebuild?.call(kind, userId);
+  }
 
   @override
   Future<void> finishRebuild(String kind, {required String userId}) =>

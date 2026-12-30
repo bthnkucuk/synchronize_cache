@@ -92,13 +92,22 @@ final class EngineState {
   final StreamController<void> stateChanges =
       StreamController<void>.broadcast();
 
+  /// Fires once when the engine is disposed, so streams that do not follow
+  /// [userChanges] (like `results()`) end without pinning per-call `Future`
+  /// listeners on [userChanges.done].
+  final StreamController<void> disposed = StreamController<void>.broadcast();
+
   /// Tells the streams that show engine state to read it again.
   void stateChanged() {
     if (!stateChanges.isClosed) stateChanges.add(null);
   }
 
-  /// Ends the three streams — `dispose`, and nothing else, calls it.
+  /// Ends the streams — `dispose`, and nothing else, calls it.
   void closeStreams() {
+    if (!disposed.isClosed) {
+      disposed.add(null);
+      unawaited(disposed.close());
+    }
     unawaited(userChanges.close());
     unawaited(stateChanges.close());
     unawaited(events.close());

@@ -5,6 +5,7 @@ import 'package:search_engine/src/models/search_document.dart';
 import 'package:test/test.dart';
 
 import '../support/harness.dart';
+import '../support/hook_transport.dart';
 import '../support/test_database.dart';
 import '../support/test_database.drift.dart';
 
@@ -423,6 +424,70 @@ void main() {
       await search.indexNow();
 
       expect(await hits(search, 'foxes'), equals(['n1']));
+    });
+
+    test('clearing another user leaves an active rebuild untouched', () async {
+      late final SearchEngine<TestDatabase> search;
+      search = engineFor(
+        db,
+        tables: [db.notes],
+        config: quiet.copyWith(batchSize: 2),
+        transport: HookTransport(
+          DriftFtsSearchTransport(db),
+          afterUpsertText: (_) async {
+            if (search.transport.isRebuilding('notes', userId: 'u1') &&
+                !search.isPaused) {
+              search.pause();
+            }
+          },
+        ),
+      );
+
+      await search.start(userId: 'u2');
+      await putNote(db, id: 'u2-1', userId: 'u2', title: 'u2 note');
+      await search.indexNow();
+
+      await search.start(userId: 'u1');
+      for (var i = 0; i < 6; i++) {
+        await putNote(db, id: 'n$i', userId: 'u1', title: 'u1 note $i');
+      }
+      await search.indexNow();
+
+      await search.rebuild(kinds: const {'notes'});
+      expect(search.transport.isRebuilding('notes', userId: 'u1'), isTrue);
+
+      await search.clear(userId: 'u2');
+
+      expect(search.transport.isRebuilding('notes', userId: 'u1'), isTrue);
+      final indexRow =
+          await (db.select(db.searchIndex)
+                ..where((t) => t.kind.equals('notes') & t.userId.equals('u1')))
+              .getSingle();
+      expect(indexRow.buildingGeneration, equals(1));
+    });
+
+    test('clearing a user whose index was rebuilt by another engine drops all '
+        'generations', () async {
+      final first = engineFor(db, tables: [db.notes]);
+      await first.start(userId: 'u1');
+      await putNote(db, id: 'n1', userId: 'u1', title: 'first generation');
+      await first.indexNow();
+
+      // Another engine rebuilds u1 from g0 to g1 while `first` still caches g0.
+      final second = engineFor(db, tables: [db.notes]);
+      await second.start(userId: 'u1');
+      await second.rebuild(kinds: const {'notes'});
+      expect(
+        await documentTables(db),
+        equals(['global_search__notes__u7531__g1']),
+      );
+      second.dispose();
+
+      await first.clear(userId: 'u1');
+
+      expect(await documentTables(db), isEmpty);
+      expect(await db.select(db.searchIndex).get(), isEmpty);
+      expect(await db.select(db.searchLookup).get(), isEmpty);
     });
   });
 }

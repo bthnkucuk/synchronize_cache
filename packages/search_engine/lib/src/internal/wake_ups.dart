@@ -28,6 +28,8 @@ final class WakeUps {
 
   /// Wakes up whenever drift reports a write to one of [tables].
   void listenTo(GeneratedDatabase db, Iterable<String> tables) {
+    final previous = _sources;
+    if (previous != null) unawaited(previous.cancel());
     _sources = db
         .tableUpdates(
           TableUpdateQuery.allOf([

@@ -30,16 +30,22 @@ final class AfterPass {
   Future<Set<String>> swapRebuiltKinds(String userId) async {
     final swapped = <String>{};
     for (final binding in bindings.values) {
-      final scope = binding.userScope(userId);
-      if (!transport.isRebuilding(binding.kind, userId: scope)) continue;
-      final left = await queue.countUnattempted(
-        userId: scope,
-        kind: binding.kind,
-      );
-      if (left == 0) {
-        await transport.finishRebuild(binding.kind, userId: scope);
-        swapped.add(binding.kind);
+      var didSwap = false;
+      var stillRebuilding = false;
+      for (final scope in binding.userScopes(userId)) {
+        if (!transport.isRebuilding(binding.kind, userId: scope)) continue;
+        final left = await queue.countUnattempted(
+          userId: scope,
+          kind: binding.kind,
+        );
+        if (left == 0) {
+          await transport.finishRebuild(binding.kind, userId: scope);
+          didSwap = true;
+        } else {
+          stillRebuilding = true;
+        }
       }
+      if (didSwap && !stillRebuilding) swapped.add(binding.kind);
     }
     return swapped;
   }

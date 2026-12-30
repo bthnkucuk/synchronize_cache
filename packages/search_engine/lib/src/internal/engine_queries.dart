@@ -207,7 +207,16 @@ final class EngineQueries {
           return asked.switchMap(_watching);
         })
         // A field typed into after `dispose` has nobody left to answer it.
-        .takeUntil(Stream<void>.fromFuture(_state.userChanges.done));
+        // Uses a cancellable broadcast stream (not `Future.then` on
+        // `userChanges.done`) so cancelled subscriptions release caller Zones.
+        .takeUntil(
+          Rx.defer(
+            () => _state.isDisposed
+                ? Stream<void>.value(null)
+                : _state.disposed.stream,
+            reusable: true,
+          ),
+        );
   }
 
   /// `SearchEngine.scopesOf`.

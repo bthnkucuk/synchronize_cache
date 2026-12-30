@@ -21,12 +21,9 @@ final class EngineMaintenance {
   final EngineDrain _drain;
 
   /// `SearchEngine.rebuild`.
-  Future<IndexStats> rebuild({Set<String>? kinds}) async {
-    await _services.backfill.rebuild(
-      userId: _state.requireUser('rebuild()'),
-      kinds: kinds,
-    );
-    return _drain.run();
+  Future<IndexStats> rebuild({Set<String>? kinds}) {
+    _state.requireUser('rebuild()');
+    return _drain.rebuild(kinds: kinds);
   }
 
   /// `SearchEngine.pause`.
@@ -77,11 +74,12 @@ final class EngineMaintenance {
 
   /// `SearchEngine.retryStuckDocuments`.
   Future<void> retryStuckDocuments({Set<String>? kinds}) async {
-    await _services.stuck.retry(
-      userId: _state.requireUser('retryStuckDocuments()'),
-      kinds: kinds,
-    );
-    _drain.wakeUps.afterWrite();
+    final userId = _state.requireUser('retryStuckDocuments()');
+    final attachment = _state.attachment;
+    await _services.stuck.retry(userId: userId, kinds: kinds);
+    if (!attachment.isOver && !_state.pause.isPaused) {
+      _drain.wakeUps.afterWrite();
+    }
   }
 
   /// `SearchEngine.dropStuckDocuments`.

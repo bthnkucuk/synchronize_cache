@@ -101,7 +101,7 @@ final class SearchQueueService {
     final query = _db.selectOnly(_queue)
       ..addColumns([count])
       ..where(
-        ownedBy(_q, userId) &
+        _q.userId.equals(userId) &
             _q.kind.equals(kind) &
             _q.contentPending.equals(false) &
             _q.lastTriedAtMs.isNull(),
@@ -297,8 +297,12 @@ final class SearchQueueService {
       where = '(${_name(userColumn)} IS NULL OR ${_name(userColumn)} = ?)';
       variables.add(Variable.withString(''));
     } else {
-      where = '${_name(userColumn)} = ?';
-      variables.add(Variable.withString(userId));
+      where =
+          '(${_name(userColumn)} = ? OR '
+          '${_name(userColumn)} IS NULL OR ${_name(userColumn)} = ?)';
+      variables
+        ..add(Variable.withString(userId))
+        ..add(Variable.withString(''));
     }
 
     final queue = quoteIdentifier(_queue.actualTableName);

@@ -198,4 +198,26 @@ void main() {
     expect(search.lastRebuild?.reason, equals(RebuildReason.storageVersion));
     expect(await hits(search, 'foxes'), equals(['n1']));
   });
+
+  test('a pre-subscribed watchIndexState() survives a search_index repair on '
+      'start', () async {
+    await degradeToPreviousIndex(db);
+    await putNote(db, id: 'n1', title: 'upgrade note');
+
+    final search = engineFor(db, tables: [db.notes]);
+    final errors = <Object>[];
+    final states = <IndexState>[];
+    final sub = search.watchIndexState().listen(
+      states.add,
+      onError: errors.add,
+    );
+    addTearDown(sub.cancel);
+
+    await search.start(userId: 'u1');
+    await search.indexNow();
+    await pumpEventQueue();
+
+    expect(errors, isEmpty);
+    expect(states.last.documents, equals(1));
+  });
 }

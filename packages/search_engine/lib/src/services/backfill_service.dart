@@ -88,7 +88,11 @@ final class BackfillService {
       if (reason == null) continue;
       reasons.putIfAbsent(reason, () => {}).add(binding.kind);
       // An empty table has no hole to avoid and nothing to swap.
-      if (!empty) await _beside(binding.kind, scope);
+      if (!empty) {
+        for (final rebuildScope in binding.userScopes(userId)) {
+          await _beside(binding.kind, rebuildScope);
+        }
+      }
       await _queue.enqueueAll(binding: binding, userId: scope, now: now);
       await _state.writeState(
         userId: scope,
@@ -121,7 +125,9 @@ final class BackfillService {
 
     for (final binding in bindings) {
       final scope = binding.userScope(userId);
-      await _beside(binding.kind, scope);
+      for (final rebuildScope in binding.userScopes(userId)) {
+        await _beside(binding.kind, rebuildScope);
+      }
       await _queue.enqueueAll(binding: binding, userId: scope, now: now);
       await _state.writeState(
         userId: scope,

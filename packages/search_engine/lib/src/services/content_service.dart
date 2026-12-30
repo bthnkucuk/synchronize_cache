@@ -87,6 +87,7 @@ final class ContentService {
       sizeOf: (item) => item.content.length * 2,
       write: (chunk) => _write(chunk, failed),
     );
+    final activeAborts = <void Function()>{};
     final callbacks = forEachLimited(
       pending,
       limit: _config.contentConcurrency,
@@ -95,12 +96,12 @@ final class ContentService {
         // does a user that was left; fetching more would be work for
         // nobody. What is left stays queued.
         if (writer.hasFailed || attachment.isOver) return;
-        final String content;
+        final String? content;
         try {
-          content = await item
-              .binding
-              .contentOf!(item.binding.rowOf(item.source))
-              .timeout(_config.contentTimeout);
+          content = await _withTimeout(
+            item.binding.contentOf!(item.binding.rowOf(item.source)),
+            activeAborts,
+          );
         } catch (error) {
           if (attachment.isOver) return;
           answered++;
@@ -120,7 +121,7 @@ final class ContentService {
         }
         // An answer that comes after the user was left is nobody's: the
         // pass that asked for it is over.
-        if (attachment.isOver) return;
+        if (content == null || attachment.isOver) return;
         answered++;
         resolved++;
         await writer.add((
@@ -130,8 +131,16 @@ final class ContentService {
       },
     );
     // A callback may never answer, and a sign-out must not wait for one:
-    // the wait ends with the attachment as well.
-    await Future.any([callbacks, attachment.whenOver]);
+    // the wait ends with the attachment as well, cancelling every in-flight
+    // timeout timer immediately.
+    try {
+      await Future.any([callbacks, attachment.whenOver]);
+    } finally {
+      for (final abort in activeAborts.toList()) {
+        abort();
+      }
+      activeAborts.clear();
+    }
     await writer.close();
 
     // 2. Book what did not work out, and say so.
@@ -211,6 +220,44 @@ final class ContentService {
         }
       });
     }
+  }
+
+  /// Awaits [future] bounded by [_config.contentTimeout] and registers an
+  /// abort hook in [activeAborts] so ending the attachment cancels the timer
+  /// and completes with `null` immediately without leaking timers or retaining
+  /// suspended tasks.
+  Future<String?> _withTimeout(
+    Future<String> future,
+    Set<void Function()> activeAborts,
+  ) {
+    final completer = Completer<String?>();
+    late final Timer timer;
+    late final void Function() abort;
+
+    void finish(void Function() complete) {
+      if (completer.isCompleted) return;
+      timer.cancel();
+      activeAborts.remove(abort);
+      complete();
+    }
+
+    abort = () => finish(() => completer.complete(null));
+    activeAborts.add(abort);
+    timer = Timer(_config.contentTimeout, () {
+      finish(
+        () => completer.completeError(
+          TimeoutException('Future not completed', _config.contentTimeout),
+        ),
+      );
+    });
+    unawaited(
+      future.then(
+        (value) => finish(() => completer.complete(value)),
+        onError: (Object error, StackTrace stackTrace) =>
+            finish(() => completer.completeError(error, stackTrace)),
+      ),
+    );
+    return completer.future;
   }
 
   /// Whether this document has been waiting for its content for longer than

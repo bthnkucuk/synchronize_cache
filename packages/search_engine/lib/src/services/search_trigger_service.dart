@@ -150,10 +150,10 @@ final class SearchTriggerService {
       when: '$row.$parentId IS NOT NULL AND ($when)',
     );
 
-    // The child moved: both the parent it left and the one it joined have to
-    // be built again.
+    // The child moved (including detached to NULL): both the parent it left
+    // and the one it joined have to be built again.
     final moved = [
-      'OLD.$parentId IS NOT NULL AND OLD.$parentId <> NEW.$parentId',
+      'OLD.$parentId IS NOT NULL AND OLD.$parentId IS NOT NEW.$parentId',
       if (dependency.userColumn case final column?)
         'IFNULL(OLD.${_name(column)}, ${_text('')}) <> '
             'IFNULL(NEW.${_name(column)}, ${_text('')})',

@@ -109,6 +109,56 @@ void main() {
             'nor repaired until the next start',
       );
     });
+
+    test('a damaged shared table of a user-scoped kind is repaired by '
+        'verify()', () async {
+      final search = engineFor(db, tables: [db.notes]);
+      await search.start(userId: 'u1');
+      await putNote(db, id: 'shared-1', userId: '', title: 'shared alpaca');
+      await putNote(db, id: 'u1-1', userId: 'u1', title: 'private alpaca');
+      await search.indexNow();
+      expect(
+        await hits(search, 'alpaca'),
+        unorderedEquals(['shared-1', 'u1-1']),
+      );
+
+      await _damage(db, 'global_search__notes__shared__g0');
+
+      expect(await search.verify(), equals({'notes'}));
+      final after = await search.search(const SearchQuery(text: 'alpaca'));
+      expect(after.failedKinds, isEmpty);
+      expect(
+        after.hits.map((h) => h.id),
+        unorderedEquals(['shared-1', 'u1-1']),
+      );
+      expect(await search.verify(), isEmpty);
+    });
+
+    test(
+      'search() noticing damage followed by verify() rebuilds only once',
+      () async {
+        final search = await indexed();
+        final events = recordEvents(search);
+        await _damage(db, _u1Notes);
+
+        final during = await search.search(const SearchQuery(text: 'foxes'));
+        expect(during.failedKinds.keys, ['notes']);
+
+        expect(await search.verify(), equals({'notes'}));
+        await pumpEventQueue();
+
+        expect(
+          events.whereType<RebuildStarted>().toList(),
+          hasLength(1),
+          reason:
+              'verify() clears repairsDue for the rebuilt kind so the same '
+              'drain pass does not trigger a second rebuild',
+        );
+        final after = await search.search(const SearchQuery(text: 'foxes'));
+        expect(after.failedKinds, isEmpty);
+        expect(after.hits.map((h) => h.id), unorderedEquals(['n1', 't1']));
+      },
+    );
   });
 
   group('simulateDamage', () {
@@ -170,6 +220,18 @@ void main() {
       expect(broken, {'notes'});
       expect(after.failedKinds, isEmpty);
       expect(await search.verify(), isEmpty, reason: 'the simulation is over');
+    });
+
+    test('rebuild() clears simulatedDamage without verify()', () async {
+      final search = await indexed();
+      search.simulateDamage('notes');
+
+      await search.rebuild(kinds: const {'notes'});
+
+      final after = await search.search(const SearchQuery(text: 'foxes'));
+      expect(after.failedKinds, isEmpty);
+      expect(after.hits.map((h) => h.id), unorderedEquals(['n1', 't1']));
+      expect(await search.verify(), isEmpty);
     });
 
     test('needs a kind the engine indexes and a user', () async {

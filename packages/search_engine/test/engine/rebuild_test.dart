@@ -449,4 +449,63 @@ void main() {
     await search.start(userId: 'u2');
     expect(await hits(search, 'note of u2'), equals(['n2']));
   });
+
+  test('a concurrent rebuild waits for an active pass instead of swapping an '
+      'empty table', () async {
+    final blockContent = Completer<void>();
+    final inContent = Completer<void>();
+    final beginRebuildDone = Completer<void>();
+    final allowEnqueue = Completer<void>();
+
+    final search = engineFor(
+      db,
+      tables: [
+        db.notes,
+        SearchableTable.of(
+          db.tags,
+          content: (tag) async {
+            if (!inContent.isCompleted) inContent.complete();
+            await blockContent.future;
+            return 'tag body ${tag.label}';
+          },
+        ),
+      ],
+      transport: HookTransport(
+        DriftFtsSearchTransport(db),
+        afterBeginRebuild: (kind, userId) async {
+          if (kind == 'notes' && !beginRebuildDone.isCompleted) {
+            beginRebuildDone.complete();
+            await allowEnqueue.future;
+          }
+        },
+      ),
+    );
+
+    await search.start(userId: 'u1');
+    for (var i = 0; i < 10; i++) {
+      await putNote(db, id: 'n$i', title: 'important document $i');
+    }
+    await search.indexNow();
+    expect((await hits(search, 'important')).length, equals(10));
+
+    // Hold drainLock on 'tags' while 'notes' has nothing queued.
+    await putTag(db, id: 't1', label: 'alpha');
+    final activeDrain = search.indexNow();
+    await inContent.future;
+
+    // Starting rebuild(kinds: {'notes'}) must queue behind activeDrain rather
+    // than mutating generation state while activeDrain is still running.
+    final rebuilding = search.rebuild(kinds: const {'notes'});
+    await pumpEventQueue();
+    expect(beginRebuildDone.isCompleted, isFalse);
+
+    blockContent.complete();
+    await activeDrain;
+
+    search.pause();
+    allowEnqueue.complete();
+    await rebuilding;
+
+    expect((await hits(search, 'important')).length, equals(10));
+  });
 }

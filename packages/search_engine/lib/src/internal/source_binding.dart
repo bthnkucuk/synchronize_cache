@@ -122,21 +122,22 @@ final class SourceBinding {
     };
 
     final userColumnName = source.searchUserColumn;
+    final userColumn = switch (userColumnName) {
+      final name? => columns[name],
+      null => null,
+    };
     return SourceBinding._(
       kind: kind,
       table: table,
       idColumn: idColumn,
-      userColumn: switch (userColumnName) {
-        final name? => columns[name],
-        null => null,
-      },
+      userColumn: userColumn,
       dependencies: [
         for (final dependency
             in wrapper?.dependsOn ?? const <SearchDependency>[])
           DependencyBinding(
             table: dependency.child,
             parentIdColumn: dependency.parentId as GeneratedColumn<String>,
-            userColumn: userColumnName == null
+            userColumn: userColumn == null
                 ? null
                 : dependency.child.$columns
                       .where((c) => c.$name == userColumnName)
@@ -196,10 +197,15 @@ final class SourceBinding {
   /// The `SearchableTable.of` wrapper, when the app used one.
   final SearchableTable<Table, Object?>? wrapper;
 
-  /// The `search_queue.user_id` / document `user_id` of rows of this table
-  /// while [userId] is signed in: rows of a table without a user column are
-  /// indexed once, under `''`, and are searchable by everybody.
+  /// The `search_state.user_id` of rows of this table while [userId] is signed
+  /// in: rows of a table without a user column are tracked once, under `''`.
   String userScope(String userId) => userColumn == null ? '' : userId;
+
+  /// Every index scope [userId] reads and rebuilds for this table: their own
+  /// and the shared `''` scope when the table has a user column and [userId] is
+  /// non-empty, or `['']` otherwise.
+  List<String> userScopes(String userId) =>
+      userColumn == null || userId.isEmpty ? const [''] : [userId, ''];
 
   /// Whether whole rows have to be loaded — only when a callback needs one.
   bool get needsRows => wrapper?.needsRows ?? false;

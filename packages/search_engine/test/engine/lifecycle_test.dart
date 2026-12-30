@@ -161,6 +161,22 @@ void main() {
         );
       },
     );
+
+    test('pre-existing shared rows in a user-scoped table are backfilled on '
+        'start', () async {
+      await putNote(db, id: 'shared-1', userId: '', title: 'shared zebra note');
+      await putNote(db, id: 'u1-1', userId: 'u1', title: 'private zebra note');
+
+      final search = engineFor(db, tables: [db.notes]);
+      await search.start(userId: 'u1');
+      await search.indexNow();
+
+      final results = await search.search(const SearchQuery(text: 'zebra'));
+      expect(
+        results.hits.map((h) => h.id),
+        unorderedEquals(['shared-1', 'u1-1']),
+      );
+    });
   });
 
   group('start, stop and dispose', () {

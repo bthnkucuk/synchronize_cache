@@ -522,6 +522,23 @@ final class FtsIndex {
 
   /// Removes every document of [userId], of every kind.
   Future<void> removeUser({required String userId}) async {
+    final rows = await (_db.select(
+      _index,
+    )..where((t) => t.userId.equals(userId))).get();
+    for (final row in rows) {
+      final slot = (kind: row.kind, scope: userId);
+      if (_generations[slot] case final known?) {
+        for (final gen in [known.live, ?known.building]) {
+          if (gen != row.liveGeneration && gen != row.buildingGeneration) {
+            await _tables.drop(tableOf(row.kind, userId, gen));
+          }
+        }
+      }
+      _generations[slot] = (
+        live: row.liveGeneration,
+        building: row.buildingGeneration,
+      );
+    }
     for (final slot in _generations.keys.toList()) {
       if (slot.scope == userId) {
         await removeKind(userId: userId, kind: slot.kind);

@@ -52,15 +52,38 @@ final class EngineDrain {
       unawaited(run().catchError((Object _) => const IndexStats()));
 
   /// One pass, after the one that is running, if any.
-  Future<IndexStats> run() => _state.drainLock.synchronized(() async {
+  Future<IndexStats> run() => _run();
+
+  /// Rebuilds [kinds] (all registered kinds when `null`) inside
+  /// [EngineState.drainLock], then drains them in the same lock acquisition.
+  ///
+  /// Clears any pending damage/simulation bookkeeping for the rebuilt kinds so
+  /// the subsequent `_repairDamaged` step does not trigger a duplicate rebuild.
+  Future<IndexStats> rebuild({Set<String>? kinds}) => _run(
+    beforeDrain: (userId) async {
+      final targets = kinds ?? _services.bindings.keys.toSet();
+      _state.repairsDue.removeAll(targets);
+      _state.takeSimulatedDamage(userId, targets);
+      await _services.backfill.rebuild(userId: userId, kinds: kinds);
+      _forgetRebuiltInPlace(userId, targets);
+    },
+  );
+
+  Future<IndexStats> _run({
+    Future<void> Function(String userId)? beforeDrain,
+  }) => _state.drainLock.synchronized(() async {
     final userId = _state.userId;
     final attachment = _state.attachment;
-    if (userId == null ||
-        attachment.isOver ||
-        _state.isDisposed ||
-        _state.pause.isPaused) {
+    if (userId == null || attachment.isOver || _state.isDisposed) {
       return const IndexStats();
     }
+    if (beforeDrain != null) {
+      await beforeDrain(userId);
+      if (attachment.isOver || _state.isDisposed) {
+        return const IndexStats();
+      }
+    }
+    if (_state.pause.isPaused) return const IndexStats();
     _setIndexing(indexing: true);
     try {
       await _repairDamaged(userId);
@@ -128,12 +151,12 @@ final class EngineDrain {
     for (final kind in kinds) {
       final binding = _services.bindings[kind];
       if (binding == null) continue;
-      if (!_services.transport.isRebuilding(
-        kind,
-        userId: binding.userScope(userId),
-      )) {
-        _state.damagedKinds.remove(kind);
-      }
+      final rebuilding = binding
+          .userScopes(userId)
+          .any(
+            (scope) => _services.transport.isRebuilding(kind, userId: scope),
+          );
+      if (!rebuilding) _state.damagedKinds.remove(kind);
     }
   }
 
