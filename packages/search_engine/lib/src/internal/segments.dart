@@ -1,7 +1,14 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+
 import 'package:meta/meta.dart';
 import 'package:search_engine/src/internal/fold.dart';
 import 'package:search_engine/src/internal/query_folding.dart';
 import 'package:search_engine/src/models/search_results.dart';
+
+/// Chunk size (in UTF-16 code units) for scanning long documents in [snippetOf]
+/// without folding or allocating a mark array over the full document.
+const int _scanChunkUnits = 4096;
 
 /// Marks what a search matched in the text it came from — in Dart, on the
 /// folded text, never through FTS5's `highlight()` and `snippet()`.
@@ -39,7 +46,8 @@ List<String> foldedVariants(List<TermVariants> terms) => {
 @internal
 List<SearchSegment> markVariants(String text, List<String> variants) {
   if (text.isEmpty) return const [];
-  final matched = _matches(fold(text), variants);
+  if (variants.isEmpty) return [SearchSegment(text)];
+  final matched = _matchesInWindow(fold(text), variants, 0, 0, text.length);
   if (matched == null) return [SearchSegment(text)];
   return _segments(text, matched, 0, text.length);
 }
@@ -54,16 +62,32 @@ List<SearchSegment> snippetOf(
   List<String> variants, {
   required int tokens,
 }) {
-  if (content.isEmpty) return const [];
-  final matched = _matches(fold(content), variants);
-  if (matched == null) return const [];
+  if (content.isEmpty || variants.isEmpty) return const [];
+  var maxVariantLength = 0;
+  for (final variant in variants) {
+    if (variant.length > maxVariantLength) maxVariantLength = variant.length;
+  }
+  if (maxVariantLength == 0) return const [];
+
   // A trigram covers three characters, so n tokens span n + 2 of them.
   final width = tokens + 2;
   if (content.length <= width) {
+    final matched = _matchesInWindow(
+      fold(content),
+      variants,
+      0,
+      0,
+      content.length,
+    );
+    if (matched == null) return const [];
     return _segments(content, matched, 0, content.length);
   }
+
+  final earliest = _firstMatch(content, variants, maxVariantLength);
+  if (earliest < 0) return const [];
+
   // The match a third of the way into the window, with what led up to it.
-  var start = matched.indexOf(true) - width ~/ 3;
+  var start = earliest - width ~/ 3;
   if (start < 0) start = 0;
   var end = start + width;
   if (end > content.length) {
@@ -76,6 +100,20 @@ List<SearchSegment> snippetOf(
   // character, so the ellipsis rule below still says what was cut.
   if (_splitsPair(content, start)) start--;
   if (_splitsPair(content, end)) end++;
+
+  // Fold and mark only the window (plus maxVariantLength - 1 context on each
+  // side so matches straddling [start, end) are marked identically to a full
+  // scan).
+  final foldStart = math.max(0, start - maxVariantLength + 1);
+  final foldEnd = math.min(content.length, end + maxVariantLength - 1);
+  final foldedWindow = fold(content, foldStart, foldEnd);
+  final matched = _matchesInWindow(
+    foldedWindow,
+    variants,
+    foldStart,
+    start,
+    end,
+  )!;
   return [
     if (start > 0) const SearchSegment('…'),
     ..._segments(content, matched, start, end),
@@ -83,19 +121,64 @@ List<SearchSegment> snippetOf(
   ];
 }
 
-/// Which code units of [folded] any of [variants] covers, or `null` when
-/// none does — the common case for a field, and not worth a list.
-List<bool>? _matches(String folded, List<String> variants) {
-  List<bool>? matched;
+/// Earliest code-unit offset in [content] where any of [variants] matches,
+/// or `-1` when none matches. Scans in bounded chunks so peak memory stays
+/// O(1) regardless of document size and early matches return immediately.
+int _firstMatch(String content, List<String> variants, int maxVariantLength) {
+  final chunkSize = math.max(_scanChunkUnits, maxVariantLength * 2);
+  final step = chunkSize - maxVariantLength + 1;
+  for (var offset = 0; offset < content.length; offset += step) {
+    final chunkEnd = math.min(content.length, offset + chunkSize);
+    final foldedChunk = fold(content, offset, chunkEnd);
+    var best = -1;
+    for (final variant in variants) {
+      if (variant.isEmpty) continue;
+      final at = foldedChunk.indexOf(variant);
+      if (at >= 0 && (best < 0 || at < best)) {
+        best = at;
+        if (best == 0) break;
+      }
+    }
+    // Every match starting before [step] fits completely inside this chunk;
+    // any match starting at or after [step] falls inside the next chunk's
+    // overlap and is checked there so a longer variant starting slightly
+    // earlier in the overlap cannot be missed.
+    if (best >= 0 && (best < step || chunkEnd == content.length)) {
+      return offset + best;
+    }
+    if (chunkEnd == content.length) break;
+  }
+  return -1;
+}
+
+/// Marks code units in `[windowStart, windowEnd)` covered by any of [variants]
+/// inside [folded] (which starts at [foldedOffset] in the original text),
+/// returning `null` when nothing in the window matched.
+Uint8List? _matchesInWindow(
+  String folded,
+  List<String> variants,
+  int foldedOffset,
+  int windowStart,
+  int windowEnd,
+) {
+  Uint8List? matched;
+  final windowLength = windowEnd - windowStart;
+  final localEnd = windowEnd - foldedOffset;
   for (final variant in variants) {
-    var from = 0;
-    while (true) {
+    if (variant.isEmpty) continue;
+    var from = math.max(0, windowStart - variant.length + 1 - foldedOffset);
+    while (from < localEnd) {
       final at = folded.indexOf(variant, from);
-      if (at < 0) break;
-      (matched ??= List<bool>.filled(
-        folded.length,
-        false,
-      )).fillRange(at, at + variant.length, true);
+      if (at < 0 || at >= localEnd) break;
+      final globalStart = foldedOffset + at;
+      final globalEnd = globalStart + variant.length;
+      final lo = globalStart < windowStart ? windowStart : globalStart;
+      final hi = globalEnd > windowEnd ? windowEnd : globalEnd;
+      if (lo < hi) {
+        (matched ??= Uint8List(
+          windowLength,
+        )).fillRange(lo - windowStart, hi - windowStart, 1);
+      }
       from = at + 1;
     }
   }
@@ -113,21 +196,22 @@ bool _isLeading(int unit) => unit >= 0xD800 && unit <= 0xDBFF;
 
 bool _isTrailing(int unit) => unit >= 0xDC00 && unit <= 0xDFFF;
 
-/// [text] between [start] and [end], cut wherever [matched] changes.
+/// [text] between [start] and [end], cut wherever [matched] (indexed relative
+/// to [start]) changes.
 List<SearchSegment> _segments(
   String text,
-  List<bool> matched,
+  Uint8List matched,
   int start,
   int end,
 ) {
   final segments = <SearchSegment>[];
   var from = start;
+  var isMatch = matched[0] != 0;
   for (var i = start + 1; i <= end; i++) {
-    if (i < end && matched[i] == matched[from]) continue;
-    segments.add(
-      SearchSegment(text.substring(from, i), isMatch: matched[from]),
-    );
+    if (i < end && (matched[i - start] != 0) == isMatch) continue;
+    segments.add(SearchSegment(text.substring(from, i), isMatch: isMatch));
     from = i;
+    if (i < end) isMatch = matched[i - start] != 0;
   }
   return segments;
 }

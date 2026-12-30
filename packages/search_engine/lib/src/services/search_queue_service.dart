@@ -38,8 +38,8 @@ final class SearchQueueService {
     required DateTime now,
     required int maxTryCount,
     required int limit,
-  }) {
-    if (kinds.isEmpty) return Future.value(const <SearchQueueRow>[]);
+  }) async {
+    if (kinds.isEmpty) return const <SearchQueueRow>[];
     final statement = DueQuery(
       _queue,
       userId: userId,
@@ -48,10 +48,16 @@ final class SearchQueueService {
       now: now,
       maxTryCount: maxTryCount,
     ).rows(limit: limit);
-    return _db
+    final rows = await _db
         .customSelect(statement.sql, variables: statement.variables)
-        .asyncMap((row) => _queue.map(row.data))
         .get();
+    return [
+      for (final row in rows)
+        switch (_queue.map(row.data)) {
+          final SearchQueueRow mapped => mapped,
+          final Future<SearchQueueRow> future => await future,
+        },
+    ];
   }
 
   /// How many rows [takeDue] would still take — what a pass reports as the
@@ -306,36 +312,19 @@ final class SearchQueueService {
     }
 
     final queue = quoteIdentifier(_queue.actualTableName);
-    final key = [_q.kind, _q.entityId, _q.userId].map(_name).join(', ');
-    final target = [
-      _q.kind,
-      _q.entityId,
-      _q.userId,
-      _q.seq,
-      _q.enqueuedAtMs,
-      _q.tryCount,
-      _q.lastError,
-      _q.lastTriedAtMs,
-      _q.nextAttemptAtMs,
-      _q.contentPending,
-    ].map(_name).join(', ');
-
     await _db.customUpdate(
-      'INSERT INTO $queue ($target) '
-      'SELECT ?, $id, $userValue, '
-      '(SELECT IFNULL(MAX(${_name(_q.seq)}), 0) FROM $queue) + '
-      'ROW_NUMBER() OVER (ORDER BY $id), '
-      '?, 0, NULL, NULL, NULL, 0 '
-      'FROM ${quoteIdentifier(binding.table.actualTableName)} '
-      'WHERE $where '
-      'ON CONFLICT ($key) DO UPDATE SET '
-      '${_name(_q.seq)} = excluded.${_name(_q.seq)}, '
-      '${_name(_q.enqueuedAtMs)} = excluded.${_name(_q.enqueuedAtMs)}, '
-      '${_name(_q.tryCount)} = 0, '
-      '${_name(_q.lastError)} = NULL, '
-      '${_name(_q.lastTriedAtMs)} = NULL, '
-      '${_name(_q.nextAttemptAtMs)} = NULL, '
-      '${_name(_q.contentPending)} = excluded.${_name(_q.contentPending)}',
+      queueUpsertSql(
+        _queue,
+        kind: '?',
+        entityId: id,
+        userId: userValue,
+        seq:
+            '(SELECT IFNULL(MAX(${_name(_q.seq)}), 0) FROM $queue) + '
+            'ROW_NUMBER() OVER (ORDER BY $id)',
+        enqueuedAtMs: '?',
+        from: quoteIdentifier(binding.table.actualTableName),
+        where: where,
+      ),
       variables: variables,
       updates: {_queue},
       updateKind: UpdateKind.insert,

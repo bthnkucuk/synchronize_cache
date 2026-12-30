@@ -68,6 +68,7 @@ final class IndexService {
     required String userId,
     required Attachment attachment,
     bool Function() shouldContinue = _always,
+    void Function()? onStart,
   }) async {
     if (!shouldContinue()) return const IndexStats();
     final kinds = _bindings.keys.toSet();
@@ -84,6 +85,7 @@ final class IndexService {
     // after every write, and most of those wake-ups find their work already
     // done by the one before.
     if (total == 0) return const IndexStats();
+    onStart?.call();
     _events.emit(IndexingStarted(total));
     var countedAt = _clock();
 
@@ -129,6 +131,7 @@ final class IndexService {
         countedAt = _clock();
       }
       _events.emit(IndexingProgress(done, total));
+      if (done >= total || !shouldContinue()) break;
       // A backfill can be hundreds of batches; give whatever else is running
       // — a UI, the sync engine — its turn between them.
       await Future<void>.delayed(Duration.zero);
@@ -152,6 +155,7 @@ final class IndexService {
     // 1. Build the documents. Nothing is written yet, so a callback that
     //    throws costs its own row an attempt and nothing else.
     final planned = <_Planned>[];
+    final pendingContent = <PendingContent>[];
     for (final queued in batch) {
       try {
         if (sources.failures[(queued.kind, queued.userId)] case final read?) {
@@ -165,6 +169,13 @@ final class IndexService {
         // No row, soft-deleted or filtered out: the document goes, and its
         // content callback is not run — there is nothing to run it for.
         final gone = source == null || !source.indexable;
+        // A row already written in Pass 1 (`contentPending == true`) only owes
+        // its content: skip redundant FTS5 / search_lookup re-writes unless it
+        // disappeared or no longer declares a content callback.
+        if (queued.contentPending && !gone && binding.hasContent) {
+          pendingContent.add((row: queued, binding: binding, source: row!));
+          continue;
+        }
         planned.add((
           row: queued,
           document: gone ? null : _document(queued, source),
@@ -184,46 +195,51 @@ final class IndexService {
     //    so that the write is that row's failure and the rest commit.
     var indexed = 0;
     var removed = 0;
-    final pendingContent = <PendingContent>[];
+    final writtenContent = <PendingContent>[];
     if (planned.isNotEmpty) {
       try {
-        (indexed, removed) = await _writeTogether(planned, pendingContent);
+        (indexed, removed) = await _writeTogether(planned, writtenContent);
       } catch (_) {
-        pendingContent.clear();
+        writtenContent.clear();
         (indexed, removed) = await _writeOneByOne(
           planned,
-          pendingContent,
+          writtenContent,
           failures,
         );
       }
     }
+    pendingContent.addAll(writtenContent);
 
     // 3. Book the failures, outside the transaction that wrote the rest.
-    await _queue.failAll(
-      [for (final f in failures) (row: f.row, error: f.error)],
-      now: _clock(),
-      config: _config,
-    );
-    for (final failure in failures) {
-      reporter.report(
-        failure.row,
-        failure.error,
-        stage: failure.stage,
-        willRetry: failure.row.tryCount + 1 < _config.maxTryCount,
-        // Nothing here waits for the world outside: a document that cannot
-        // be built or written is about this row.
-        isEnvironmental: false,
+    if (failures.isNotEmpty) {
+      await _queue.failAll(
+        [for (final f in failures) (row: f.row, error: f.error)],
+        now: _clock(),
+        config: _config,
       );
+      for (final failure in failures) {
+        reporter.report(
+          failure.row,
+          failure.error,
+          stage: failure.stage,
+          willRetry: failure.row.tryCount + 1 < _config.maxTryCount,
+          // Nothing here waits for the world outside: a document that cannot
+          // be built or written is about this row.
+          isEnvironmental: false,
+        );
+      }
     }
 
     // 4. Fetch what is not in the rows. Documents are already searchable by
     //    title, so this can take as long as it takes — `contentTimeout` a
     //    callback at most, and not a moment longer once the user is left.
-    final content = await _content.resolve(
-      pendingContent,
-      reporter,
-      attachment: attachment,
-    );
+    final content = pendingContent.isEmpty
+        ? const IndexStats()
+        : await _content.resolve(
+            pendingContent,
+            reporter,
+            attachment: attachment,
+          );
 
     return IndexStats(
           indexed: indexed,
@@ -272,8 +288,8 @@ final class IndexService {
     }
     await _transport.writeBatch(() async {
       await _transport.writeAll(writes);
-      await _queue.ackAll(done);
-      await _queue.markContentPendingAll(owing);
+      if (done.isNotEmpty) await _queue.ackAll(done);
+      if (owing.isNotEmpty) await _queue.markContentPendingAll(owing);
     });
     return (indexed, removed);
   }

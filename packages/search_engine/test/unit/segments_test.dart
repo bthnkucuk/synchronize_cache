@@ -168,5 +168,41 @@ void main() {
         );
       });
     });
+
+    test('finds the earliest match across 4096-unit chunk boundaries', () {
+      // Place a longer match starting at 4093 (straddling 4096) and a shorter
+      // variant at 4094 inside the overlap so the earlier start must win.
+      final content = '${'a' * 4093}rhubarb${'b' * 5000}';
+      final snippet = snippetOf(content, ['hub', 'rhubarb'], tokens: 32);
+
+      expect(marked(snippet), equals(['rhubarb']));
+      expect(snippet.first, equals(const SearchSegment('…')));
+      expect(snippet.last, equals(const SearchSegment('…')));
+    });
+
+    test('marks variants straddling the window start and end boundaries', () {
+      // Window of 34 chars around 'target'; place 'abcdef' straddling both
+      // window edges so partial matches inside the window are still marked.
+      final content =
+          '${'x' * 50}abcdef${'y' * 8}target${'z' * 14}abcdef${'w' * 50}';
+      final snippet = snippetOf(content, ['target', 'abcdef'], tokens: 32);
+      final joined = plain(snippet);
+
+      expect(joined, startsWith('…'));
+      expect(joined, endsWith('…'));
+      expect(marked(snippet), contains('target'));
+      // Partial leading/trailing overlap of 'abcdef' is highlighted inside the
+      // window just as a full-document mark scan would highlight it.
+      expect(snippet.where((s) => s.isMatch).length, greaterThanOrEqualTo(2));
+    });
+
+    test('handles large documents with Turkish diacritics accurately', () {
+      final large = '${'dolgu metni ' * 15000}Büyük Şehir Işığı${' son' * 200}';
+      final variants = foldedVariants(turkish.terms('sehir'));
+      final snippet = snippetOf(large, variants, tokens: 32);
+
+      expect(marked(snippet), equals(['Şehir']));
+      expect(plain(snippet), contains('Büyük Şehir Işığı'));
+    });
   });
 }

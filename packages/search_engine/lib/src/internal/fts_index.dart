@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -327,7 +328,10 @@ final class FtsIndex {
       var target = targets[slot];
       if (target == null &&
           (write is SearchUpsert || !targets.containsKey(slot))) {
-        target = await _targetOf(slot, create: write is SearchUpsert);
+        final resolved = _targetOf(slot, create: write is SearchUpsert);
+        target = resolved is Future<({String table, int generation})?>
+            ? await resolved
+            : resolved;
         targets[slot] = target;
       }
       if (target == null) continue;
@@ -601,35 +605,47 @@ final class FtsIndex {
   /// and its `search_index` row are made when this is the first document of
   /// a kind and user; without it, a kind and user that have no table get
   /// `null`.
-  Future<({String table, int generation})?> _targetOf(
+  FutureOr<({String table, int generation})?> _targetOf(
+    _Slot slot, {
+    required bool create,
+  }) {
+    if (_generations[slot] case final state?) {
+      final generation = state.building ?? state.live;
+      return (
+        table: tableOf(slot.kind, slot.scope, generation),
+        generation: generation,
+      );
+    }
+    return _loadOrCreateTarget(slot, create: create);
+  }
+
+  Future<({String table, int generation})?> _loadOrCreateTarget(
     _Slot slot, {
     required bool create,
   }) async {
-    var state = _generations[slot];
-    if (state == null) {
-      final row = await (_db.select(
-        _index,
-      )..where((t) => _isSlot(t, slot))).getSingleOrNull();
-      if (row != null) {
-        state = (live: row.liveGeneration, building: row.buildingGeneration);
-      } else if (create) {
-        await _tables.create(tableOf(slot.kind, slot.scope, 0));
-        await _db
-            .into(_index)
-            .insert(
-              SearchIndexCompanion.insert(
-                kind: slot.kind,
-                userId: slot.scope,
-                liveGeneration: 0,
-                storageVersion: searchStorageVersion,
-              ),
-            );
-        state = (live: 0, building: null);
-      } else {
-        return null;
-      }
-      _generations[slot] = state;
+    final ({int live, int? building}) state;
+    final row = await (_db.select(
+      _index,
+    )..where((t) => _isSlot(t, slot))).getSingleOrNull();
+    if (row != null) {
+      state = (live: row.liveGeneration, building: row.buildingGeneration);
+    } else if (create) {
+      await _tables.create(tableOf(slot.kind, slot.scope, 0));
+      await _db
+          .into(_index)
+          .insert(
+            SearchIndexCompanion.insert(
+              kind: slot.kind,
+              userId: slot.scope,
+              liveGeneration: 0,
+              storageVersion: searchStorageVersion,
+            ),
+          );
+      state = (live: 0, building: null);
+    } else {
+      return null;
     }
+    _generations[slot] = state;
     final generation = state.building ?? state.live;
     return (
       table: tableOf(slot.kind, slot.scope, generation),

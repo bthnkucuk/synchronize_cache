@@ -30,6 +30,11 @@ final class EngineDrain {
   late final WakeUps wakeUps = WakeUps(
     debounce: _services.config.indexDebounce,
     onWake: runInBackground,
+    shouldWake: () =>
+        !_state.isDisposed &&
+        _state.userId != null &&
+        !_state.attachment.isOver &&
+        !_state.pause.isPaused,
   );
 
   /// `SearchEngine.indexNow`: a pass right now, for a caller who wants to
@@ -84,9 +89,15 @@ final class EngineDrain {
       }
     }
     if (_state.pause.isPaused) return const IndexStats();
-    _setIndexing(indexing: true);
+    // This pass is about to drain everything currently queued, so any
+    // already-armed post-write debounce timer is obsolete; writes arriving
+    // after this point will re-arm it.
+    wakeUps.cancelAfterWrite();
     try {
-      await _repairDamaged(userId);
+      if (_state.repairsDue.isNotEmpty) {
+        _setIndexing(indexing: true);
+        await _repairDamaged(userId);
+      }
       final stats = await _services.index.drain(
         userId: userId,
         attachment: attachment,
@@ -95,12 +106,18 @@ final class EngineDrain {
         // ending is how the pass notices — at the next batch, and at once
         // while it waits for `content` callbacks.
         shouldContinue: () => !attachment.isOver && !_state.pause.isPaused,
+        onStart: () => _setIndexing(indexing: true),
       );
       final swapped = await _services.afterPass.swapRebuiltKinds(userId);
       // A kind built again is sound: found damaged once more, that is news
       // again — reported, and repaired by the pass after.
       _state.damagedKinds.removeAll(swapped);
-      await _services.afterPass.maintain(userId);
+      if (stats.indexed > 0 ||
+          stats.removed > 0 ||
+          stats.contentResolved > 0 ||
+          swapped.isNotEmpty) {
+        await _services.afterPass.maintain(userId);
+      }
       await _armRetry(userId, attachment);
       return stats;
     } catch (error, stackTrace) {
@@ -161,10 +178,15 @@ final class EngineDrain {
   }
 
   /// Schedules the next pass for the earliest document that is waiting out a
-  /// backoff — unless the user was left while this pass ran.
+  /// backoff — unless the user was left while this pass ran. Cancels any stale
+  /// backoff timer once nothing is waiting.
   Future<void> _armRetry(String userId, Attachment attachment) async {
     final due = await _services.afterPass.nextWakeUp(userId);
-    if (due == null || attachment.isOver) return;
+    if (attachment.isOver) return;
+    if (due == null) {
+      wakeUps.cancelAfterBackoff();
+      return;
+    }
     wakeUps.afterBackoff(due.difference(_services.clock()));
   }
 }

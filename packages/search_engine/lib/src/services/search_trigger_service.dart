@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:search_engine/src/internal/dependency_binding.dart';
+import 'package:search_engine/src/internal/queue_filters.dart';
 import 'package:search_engine/src/internal/search_schema.dart';
 import 'package:search_engine/src/internal/source_binding.dart';
 import 'package:search_engine/src/tables/search_queue.dart';
@@ -186,32 +187,15 @@ final class SearchTriggerService {
     String when = '1',
   }) {
     final queue = quoteIdentifier(_queue.actualTableName);
-    final target = [
-      _q.kind,
-      _q.entityId,
-      _q.userId,
-      _q.seq,
-      _q.enqueuedAtMs,
-      _q.tryCount,
-      _q.lastError,
-      _q.lastTriedAtMs,
-      _q.nextAttemptAtMs,
-      _q.contentPending,
-    ].map(_name).join(', ');
-    final key = [_q.kind, _q.entityId, _q.userId].map(_name).join(', ');
-
-    return 'INSERT INTO $queue ($target) '
-        'SELECT ${_text(kind)}, $entityId, $user, '
-        '(SELECT IFNULL(MAX(${_name(_q.seq)}), 0) + 1 FROM $queue), '
-        '$_nowMs, 0, NULL, NULL, NULL, 0 WHERE $when '
-        'ON CONFLICT ($key) DO UPDATE SET '
-        '${_name(_q.seq)} = excluded.${_name(_q.seq)}, '
-        '${_name(_q.enqueuedAtMs)} = excluded.${_name(_q.enqueuedAtMs)}, '
-        '${_name(_q.tryCount)} = 0, '
-        '${_name(_q.lastError)} = NULL, '
-        '${_name(_q.lastTriedAtMs)} = NULL, '
-        '${_name(_q.nextAttemptAtMs)} = NULL, '
-        '${_name(_q.contentPending)} = excluded.${_name(_q.contentPending)}';
+    return queueUpsertSql(
+      _queue,
+      kind: _text(kind),
+      entityId: entityId,
+      userId: user,
+      seq: '(SELECT IFNULL(MAX(${_name(_q.seq)}), 0) + 1 FROM $queue)',
+      enqueuedAtMs: _nowMs,
+      where: when,
+    );
   }
 
   /// Milliseconds since epoch, in an expression every SQLite understands.

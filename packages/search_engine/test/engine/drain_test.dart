@@ -1,10 +1,15 @@
+import 'dart:async';
+
 import 'package:drift/drift.dart' hide isNull, isNotNull;
+import 'package:drift/native.dart';
+import 'package:fake_async/fake_async.dart';
 import 'package:search_engine/search_engine.dart';
 import 'package:search_engine/src/models/search_document.dart';
 import 'package:test/test.dart';
 
 import '../support/harness.dart';
 import '../support/hook_transport.dart';
+import '../support/statement_log.dart';
 import '../support/test_database.dart';
 import '../support/test_database.drift.dart';
 
@@ -264,5 +269,85 @@ void main() {
 
     expect(stats.indexed, equals(7));
     expect(await queued(db), isEmpty);
+  });
+
+  test('a no-op update skipped by trigger WHEN runs 0 _idx segment scans and '
+      '0 isIndexing flickers', () {
+    fakeAsync((async) {
+      final log = StatementLog();
+      final watched = TestDatabase(NativeDatabase.memory().interceptWith(log));
+      final search = SearchEngine(
+        db: watched,
+        tables: [watched.notes, watched.tags],
+        config: const SearchConfig(
+          indexDebounce: Duration(milliseconds: 50),
+          watchThrottle: Duration(milliseconds: 10),
+          backoffMin: Duration.zero,
+          backoffMax: Duration.zero,
+        ),
+      );
+      StreamSubscription<IndexState>? sub;
+      try {
+        unawaited(() async {
+          await search.start(userId: 'u1');
+          await putNote(watched, id: 'n1', title: 'steady title');
+          await putTag(watched, id: 't1', label: 'steady tag');
+          await search.indexNow();
+        }());
+        async.elapse(const Duration(seconds: 1));
+
+        final states = <IndexState>[];
+        sub = search.watchIndexState().listen(states.add);
+        async.elapse(const Duration(milliseconds: 100));
+        expect(states.last, equals(const IndexState(documents: 2)));
+        states.clear();
+        log.reset();
+
+        var queueAfterUpdate = -1;
+        unawaited(() async {
+          await (watched.update(watched.notes)..where((t) => t.id.equals('n1')))
+              .write(const NotesCompanion(title: Value('steady title')));
+          queueAfterUpdate = (await queued(watched)).length;
+        }());
+        async.elapse(const Duration(seconds: 1));
+
+        expect(queueAfterUpdate, isZero);
+        expect(
+          log.count((sql) => sql.contains('COUNT(DISTINCT segid)')),
+          isZero,
+        );
+        expect(states.where((state) => state.isIndexing), isEmpty);
+      } finally {
+        if (sub != null) unawaited(sub.cancel());
+        search.dispose();
+        unawaited(watched.close());
+        async.flushMicrotasks();
+      }
+    });
+  });
+
+  test('a single-batch drain allocates 0 Duration.zero yield timers', () async {
+    final search = engineFor(
+      db,
+      tables: [db.notes],
+      config: quiet.copyWith(batchSize: 100),
+    );
+    await search.start(userId: 'u1');
+    await putNote(db, id: 'n1', title: 'only document');
+    await pumpEventQueue();
+
+    var zeroDelayTimers = 0;
+    final stats = await runZoned(
+      search.indexNow,
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, duration, f) {
+          if (duration == Duration.zero) zeroDelayTimers++;
+          return parent.createTimer(zone, duration, f);
+        },
+      ),
+    );
+
+    expect(stats.indexed, equals(1));
+    expect(zeroDelayTimers, isZero);
   });
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:math' as math;
 
@@ -51,13 +52,16 @@ final class ChunkedWriter<T> {
   bool get _full => _waiting.length >= _size || _waitingBytes >= _maxBytes;
 
   /// Adds [item], and writes a chunk when this completes one.
-  Future<void> add(T item) async {
-    if (hasFailed) return;
+  ///
+  /// Returns synchronously when the buffer is not yet full so callers avoid
+  /// allocating a `Future` or scheduling a microtask on the in-memory fast path.
+  FutureOr<void> add(T item) {
+    if (hasFailed) return null;
     final bytes = _sizeOf(item);
     _waiting.add((item, bytes));
     _waitingBytes += bytes;
-    if (!_full) return;
-    await _lock.synchronized(() => _writeWhile(() => _full));
+    if (!_full) return null;
+    return _lock.synchronized(() => _writeWhile(() => _full));
   }
 
   /// Writes what is left, and throws the error of a write that failed.

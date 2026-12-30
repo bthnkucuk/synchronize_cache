@@ -22,16 +22,6 @@ final class SearchStateService {
   Future<List<SearchStateRow>> statesOf(Set<String> userIds) =>
       (_db.select(_state)..where((t) => t.userId.isIn(userIds))).get();
 
-  /// The state of one `(user, kind)` pair, or `null` when it was never
-  /// indexed.
-  Future<SearchStateRow?> readState({
-    required String userId,
-    required String kind,
-  }) =>
-      (_db.select(_state)
-            ..where((t) => t.userId.equals(userId) & t.kind.equals(kind)))
-          .getSingleOrNull();
-
   /// Records that `(userId, kind)` has been queued for [indexVersion].
   Future<void> writeState({
     required String userId,

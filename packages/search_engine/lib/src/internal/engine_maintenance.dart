@@ -30,6 +30,7 @@ final class EngineMaintenance {
   void pause() {
     _state.checkNotDisposed();
     _state.pause.pause();
+    _drain.wakeUps.cancel();
   }
 
   /// `SearchEngine.resume`.

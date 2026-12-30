@@ -1,5 +1,6 @@
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
+import 'package:search_engine/src/internal/search_schema.dart';
 
 /// The tables of the FTS5 index: making them, dropping them, and keeping
 /// them in shape.
@@ -80,17 +81,8 @@ final class FtsTables {
   /// be dropped — a damaged one, say — is left for the next start, and does
   /// not stop this one.
   Future<void> dropUnexpected(Set<String> expected) async {
-    final rows = await _db
-        .customSelect(
-          "SELECT name FROM sqlite_master WHERE type = 'table' "
-          r"AND name LIKE 'global\_search\_\_%' ESCAPE '\'",
-        )
-        .get();
-    for (final row in rows) {
-      final name = row.read<String>('name');
-      // Shadow tables (`…_data`, `…_idx`) do not match and are dropped with
-      // the table they belong to.
-      if (!_tablePattern.hasMatch(name) || expected.contains(name)) continue;
+    for (final name in await documentTableNames(_db)) {
+      if (expected.contains(name)) continue;
       try {
         await drop(name);
       } catch (_) {
@@ -128,7 +120,9 @@ final class FtsTables {
       final after = await _totalChanges();
       if (after == before) return;
       before = after;
-      await Future<void>.delayed(Duration.zero);
+      if (step + 1 < maxSteps) {
+        await Future<void>.delayed(Duration.zero);
+      }
     }
   }
 
@@ -191,12 +185,4 @@ final class FtsTables {
     }
     return broken;
   }
-
-  /// A document table of this package — of this release or of the one
-  /// before it, which had no user in the name — as opposed to the shadow
-  /// tables FTS5 keeps beside one (`…_data`, `…_idx`), which go with it when
-  /// it is dropped.
-  static final RegExp _tablePattern = RegExp(
-    r'^global_search__[A-Za-z0-9_]+__g\d+$',
-  );
 }

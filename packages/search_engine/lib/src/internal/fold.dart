@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:meta/meta.dart';
 
 /// Folds text the way the index's tokenizer does — `trigram` with
@@ -19,10 +21,13 @@ import 'package:meta/meta.dart';
 /// altogether are kept, so an accent written as a separate mark may go
 /// unhighlighted; the match itself is SQLite's and is not affected.
 @internal
-String fold(String text) {
-  final units = List<int>.filled(text.length, 0);
-  for (var i = 0; i < text.length; i++) {
-    units[i] = foldCodeUnit(text.codeUnitAt(i));
+String fold(String text, [int start = 0, int? end]) {
+  final stop = end ?? text.length;
+  final length = stop - start;
+  if (length <= 0) return '';
+  final units = Uint16List(length);
+  for (var i = 0; i < length; i++) {
+    units[i] = foldCodeUnit(text.codeUnitAt(start + i));
   }
   return String.fromCharCodes(units);
 }

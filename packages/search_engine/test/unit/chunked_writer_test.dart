@@ -62,7 +62,10 @@ void main() {
     // The first chunk is still being written while the other five arrive:
     // more than a chunk is waiting when the next one is taken, so a chunk
     // taken from the wrong end would show.
-    final adds = [for (var i = 1; i <= 8; i++) writer.add(i)];
+    final adds = [
+      for (var i = 1; i <= 8; i++)
+        if (writer.add(i) case final Future<void> pending) pending,
+    ];
     slowWrite.complete();
     await Future.wait(adds);
     await writer.close();
@@ -227,8 +230,8 @@ void main() {
     final writer = failingWriterOf(1, error: StateError('disk full'));
     await writer.add(1);
 
-    await expectLater(writer.add(2), completes);
-    await expectLater(writer.add(3), completes);
+    await expectLater(Future<void>.value(writer.add(2)), completes);
+    await expectLater(Future<void>.value(writer.add(3)), completes);
     expect(
       written,
       equals([
@@ -284,4 +287,32 @@ void main() {
       unorderedEquals(List.generate(50, (i) => i)),
     );
   });
+
+  test(
+    'below-threshold adds return synchronously and schedule 0 microtasks',
+    () async {
+      final writer = writerOf(200);
+      var microtasks = 0;
+      var asyncReturns = 0;
+
+      runZoned(
+        () {
+          for (var i = 0; i < 100; i++) {
+            if (writer.add(i) is Future<void>) asyncReturns++;
+          }
+        },
+        zoneSpecification: ZoneSpecification(
+          scheduleMicrotask: (self, parent, zone, f) {
+            microtasks++;
+            parent.scheduleMicrotask(zone, f);
+          },
+        ),
+      );
+      await writer.close();
+
+      expect(asyncReturns, isZero);
+      expect(microtasks, isZero);
+      expect(written.single, hasLength(100));
+    },
+  );
 }

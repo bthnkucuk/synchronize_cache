@@ -3,11 +3,15 @@
 // statements measured side by side, never a number of milliseconds: a
 // stopwatch alone says how busy this machine is, a comparison says whether
 // the work is O(batch) or O(queue).
+import 'dart:async';
+
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
 import 'package:search_engine/search_engine.dart';
 import 'package:search_engine/src/internal/due_query.dart';
 import 'package:search_engine/src/internal/sql_statement.dart';
+import 'package:search_engine/src/services/search_queue_service.dart';
+import 'package:search_engine/src/tables/search_queue.drift.dart';
 import 'package:test/test.dart';
 
 import '../support/cost.dart';
@@ -101,6 +105,43 @@ void main() {
         '${seqCost.inMicroseconds / 1000} ms, kind index '
         '${kindCost.inMicroseconds / 1000} ms',
       );
+    });
+
+    test('takeDue maps rows synchronously with O(1) microtasks', () async {
+      final queue = SearchQueueService(db);
+      await db.batch((b) {
+        b.insertAll(db.searchQueue, [
+          for (var i = 0; i < 200; i++)
+            SearchQueueCompanion.insert(
+              kind: 'notes',
+              entityId: 'n$i',
+              userId: 'u1',
+              seq: i + 1,
+              enqueuedAtMs: 0,
+            ),
+        ]);
+      });
+
+      var microtasks = 0;
+      final rows = await runZoned(
+        () => queue.takeDue(
+          userId: 'u1',
+          kinds: const {'notes'},
+          afterSeq: 0,
+          now: DateTime.utc(2026),
+          maxTryCount: 5,
+          limit: 200,
+        ),
+        zoneSpecification: ZoneSpecification(
+          scheduleMicrotask: (self, parent, zone, f) {
+            microtasks++;
+            parent.scheduleMicrotask(zone, f);
+          },
+        ),
+      );
+
+      expect(rows, hasLength(200));
+      expect(microtasks, lessThan(50));
     });
   });
 

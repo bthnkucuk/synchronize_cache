@@ -12,13 +12,17 @@ import 'package:meta/meta.dart';
 /// keep a device busy.
 @internal
 final class WakeUps {
-  WakeUps({required this.debounce, required this.onWake});
+  WakeUps({required this.debounce, required this.onWake, this.shouldWake});
 
   /// How long a write is given to be followed by more writes.
   final Duration debounce;
 
   /// Run one pass, on whatever schedule brought us here.
   final void Function() onWake;
+
+  /// When provided, gates arming timers so paused, stopped, or disposed
+  /// engines never allocate wake-up timers.
+  final bool Function()? shouldWake;
 
   // Cancelled by [detach] and [cancel]; this is as long as it must live.
   // ignore: cancel_subscriptions
@@ -42,14 +46,28 @@ final class WakeUps {
   /// Schedules a pass one debounce from now, replacing the one that was
   /// scheduled before.
   void afterWrite() {
-    _afterWrite?.cancel();
+    cancelAfterWrite();
+    if (shouldWake != null && !shouldWake!()) return;
     _afterWrite = Timer(debounce, onWake);
   }
 
   /// Schedules a pass in [delay], or after the debounce when that is longer.
   void afterBackoff(Duration delay) {
-    _afterBackoff?.cancel();
+    cancelAfterBackoff();
+    if (shouldWake != null && !shouldWake!()) return;
     _afterBackoff = Timer(delay < debounce ? debounce : delay, onWake);
+  }
+
+  /// Cancels any pending post-write debounce timer.
+  void cancelAfterWrite() {
+    _afterWrite?.cancel();
+    _afterWrite = null;
+  }
+
+  /// Cancels any pending backoff retry timer.
+  void cancelAfterBackoff() {
+    _afterBackoff?.cancel();
+    _afterBackoff = null;
   }
 
   /// Stops listening and forgets what was scheduled.
@@ -67,9 +85,7 @@ final class WakeUps {
 
   /// Forgets what was scheduled, without giving up the subscription.
   void cancel() {
-    _afterWrite?.cancel();
-    _afterWrite = null;
-    _afterBackoff?.cancel();
-    _afterBackoff = null;
+    cancelAfterWrite();
+    cancelAfterBackoff();
   }
 }

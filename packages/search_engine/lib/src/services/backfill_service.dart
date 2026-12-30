@@ -7,6 +7,7 @@ import 'package:search_engine/src/internal/source_binding.dart';
 import 'package:search_engine/src/search_events.dart';
 import 'package:search_engine/src/services/search_queue_service.dart';
 import 'package:search_engine/src/services/search_state_service.dart';
+import 'package:search_engine/src/tables/search_state.drift.dart';
 import 'package:search_engine/src/transport/search_transport.dart';
 
 /// Everything that queues whole tables at once: the backfill of a user that
@@ -61,8 +62,12 @@ final class BackfillService {
   }) async {
     final now = _clock();
 
+    final knownStates = <(String, String), SearchStateRow>{};
     for (final state in await _state.statesOf({userId, ''})) {
-      if (_bindings.containsKey(state.kind)) continue;
+      if (_bindings.containsKey(state.kind)) {
+        knownStates[(state.userId, state.kind)] = state;
+        continue;
+      }
       await _transport.deleteKind(userId: state.userId, kind: state.kind);
       await _queue.forgetKind(userId: state.userId, kind: state.kind);
       await _state.forgetKind(userId: state.userId, kind: state.kind);
@@ -71,7 +76,7 @@ final class BackfillService {
     final reasons = <RebuildReason, Set<String>>{};
     for (final binding in _bindings.values) {
       final scope = binding.userScope(userId);
-      final state = await _state.readState(userId: scope, kind: binding.kind);
+      final state = knownStates[(scope, binding.kind)];
       // Nothing of this kind is indexed: no state for this user, and a table
       // the transport did not report as holding anything of an older shape.
       final empty = state == null && !stale.contains(binding.kind);

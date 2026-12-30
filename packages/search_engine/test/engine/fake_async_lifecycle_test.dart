@@ -59,4 +59,155 @@ void main() {
       isTrue,
     );
   });
+
+  group('wake-up timer hygiene', () {
+    const armed = SearchConfig(
+      indexDebounce: Duration(seconds: 30),
+      backoffMin: Duration(minutes: 5),
+      backoffMax: Duration(minutes: 10),
+    );
+
+    void withFakeEngine({
+      List<SearchSource> Function(TestDatabase db)? tables,
+      TestClock? clock,
+      bool start = true,
+      required void Function(
+        FakeAsync async,
+        TestDatabase db,
+        SearchEngine<TestDatabase> search,
+      )
+      body,
+    }) {
+      fakeAsync((async) {
+        final db = TestDatabase();
+        final search = SearchEngine(
+          db: db,
+          tables: tables?.call(db) ?? [db.notes],
+          config: armed,
+          clock: clock?.now,
+        );
+        try {
+          if (start) {
+            unawaited(search.start(userId: 'u1'));
+            async.elapse(const Duration(seconds: 31));
+            expect(async.pendingTimers, isEmpty);
+          }
+          body(async, db, search);
+        } finally {
+          search.dispose();
+          unawaited(db.close());
+          async.flushMicrotasks();
+        }
+      });
+    }
+
+    test('stale backoff timer is cancelled once the queue drains empty', () {
+      final clock = TestClock();
+      var allowContent = false;
+      withFakeEngine(
+        clock: clock,
+        tables: (db) => [
+          notesWithContent(
+            db,
+            content: (note) async => allowContent
+                ? 'resolved transcript'
+                : throw const SearchRetryLater('offline'),
+          ),
+        ],
+        body: (async, db, search) {
+          unawaited(putNote(db, id: 'n1', title: 'interview'));
+          async.flushMicrotasks();
+
+          var pass1Done = false;
+          unawaited(search.indexNow().then((_) => pass1Done = true));
+          async.elapse(const Duration(seconds: 35));
+          expect(pass1Done, isTrue);
+          expect(async.pendingTimers, hasLength(1));
+
+          allowContent = true;
+          clock.advance(const Duration(minutes: 6));
+          var pass2Done = false;
+          unawaited(search.indexNow().then((_) => pass2Done = true));
+          async.elapse(const Duration(milliseconds: 1));
+          expect(pass2Done, isTrue);
+          expect(async.pendingTimers, isEmpty);
+        },
+      );
+    });
+
+    test('stale debounce timer is cancelled when indexNow() drains', () {
+      withFakeEngine(
+        body: (async, db, search) {
+          unawaited(putNote(db, id: 'n1', title: 'fresh note'));
+          async.flushMicrotasks();
+          expect(async.pendingTimers, hasLength(1));
+
+          var done = false;
+          unawaited(search.indexNow().then((_) => done = true));
+          async.elapse(const Duration(milliseconds: 1));
+          expect(done, isTrue);
+          expect(async.pendingTimers, isEmpty);
+        },
+      );
+    });
+
+    test(
+      'writes while paused allocate 0 wake-up timers and leave 0 pending',
+      () {
+        fakeAsync((async) {
+          var timersCreated = 0;
+          runZoned(
+            () {
+              final db = TestDatabase();
+              final search = SearchEngine(
+                db: db,
+                tables: [db.notes],
+                config: armed,
+              );
+              try {
+                unawaited(search.start(userId: 'u1'));
+                async.elapse(const Duration(seconds: 31));
+                expect(async.pendingTimers, isEmpty);
+
+                search.pause();
+                timersCreated = 0;
+
+                for (var i = 0; i < 10; i++) {
+                  unawaited(putNote(db, id: 'p$i', title: 'paused $i'));
+                }
+                async.flushMicrotasks();
+
+                expect(timersCreated, isZero);
+                expect(async.pendingTimers, isEmpty);
+              } finally {
+                search.dispose();
+                unawaited(db.close());
+                async.flushMicrotasks();
+              }
+            },
+            zoneSpecification: ZoneSpecification(
+              createTimer: (self, parent, zone, duration, f) {
+                timersCreated++;
+                return parent.createTimer(zone, duration, f);
+              },
+            ),
+          );
+        });
+      },
+    );
+
+    test('resume() while stopped arms 0 timers', () {
+      withFakeEngine(
+        start: false,
+        body: (async, db, search) {
+          search
+            ..pause()
+            ..resume();
+          async.flushMicrotasks();
+
+          expect(async.pendingTimers, isEmpty);
+        },
+      );
+    });
+  });
 }

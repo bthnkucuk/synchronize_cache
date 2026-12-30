@@ -124,10 +124,11 @@ final class ContentService {
         if (content == null || attachment.isOver) return;
         answered++;
         resolved++;
-        await writer.add((
+        final flush = writer.add((
           row: item.row,
           content: cutContent(content, _config.maxContentLength),
         ));
+        if (flush is Future<void>) await flush;
       },
     );
     // A callback may never answer, and a sign-out must not wait for one:
@@ -144,26 +145,32 @@ final class ContentService {
     await writer.close();
 
     // 2. Book what did not work out, and say so.
-    final now = _clock();
-    await _queue.failAll(failed, now: now, config: _config);
-    await _queue.postponeAll(postponed, now: now, config: _config);
-    for (final failure in failed) {
-      reporter.report(
-        failure.row,
-        failure.error,
-        stage: IndexStage.content,
-        willRetry: failure.row.tryCount + 1 < _config.maxTryCount,
-        isEnvironmental: false,
-      );
-    }
-    for (final failure in postponed) {
-      reporter.report(
-        failure.row,
-        failure.error,
-        stage: IndexStage.content,
-        willRetry: !failure.givenUp,
-        isEnvironmental: true,
-      );
+    if (failed.isNotEmpty || postponed.isNotEmpty) {
+      final now = _clock();
+      if (failed.isNotEmpty) {
+        await _queue.failAll(failed, now: now, config: _config);
+      }
+      if (postponed.isNotEmpty) {
+        await _queue.postponeAll(postponed, now: now, config: _config);
+      }
+      for (final failure in failed) {
+        reporter.report(
+          failure.row,
+          failure.error,
+          stage: IndexStage.content,
+          willRetry: failure.row.tryCount + 1 < _config.maxTryCount,
+          isEnvironmental: false,
+        );
+      }
+      for (final failure in postponed) {
+        reporter.report(
+          failure.row,
+          failure.error,
+          stage: IndexStage.content,
+          willRetry: !failure.givenUp,
+          isEnvironmental: true,
+        );
+      }
     }
 
     return IndexStats(

@@ -26,6 +26,27 @@ final class _Offline implements Exception {
   String toString() => 'offline';
 }
 
+/// Captures batched statement SQL to verify redundant writes are avoided.
+final class _BatchedWriteLog extends QueryInterceptor {
+  final List<String> batched = [];
+
+  void reset() => batched.clear();
+
+  int countBatched(bool Function(String sql) test) =>
+      batched.where(test).length;
+
+  @override
+  Future<void> runBatched(
+    QueryExecutor executor,
+    BatchedStatements statements,
+  ) {
+    for (final args in statements.arguments) {
+      batched.add(statements.statements[args.statementIndex]);
+    }
+    return super.runBatched(executor, statements);
+  }
+}
+
 /// Far longer than anything here takes, far shorter than the minute of
 /// `contentTimeout`: a call that has not returned by then waits for a
 /// callback it should not wait for.
@@ -87,6 +108,62 @@ void main() {
 
     expect(await hits(search, 'transcript'), equals(['n1']));
     expect(await queued(db), isEmpty);
+  });
+
+  test('retrying a contentPending row updates only content without rewriting '
+      'search_lookup or FTS5 text', () async {
+    final log = _BatchedWriteLog();
+    final watched = TestDatabase(NativeDatabase.memory().interceptWith(log));
+    addTearDown(watched.close);
+    var allowContent = false;
+
+    final search = engineFor(
+      watched,
+      clock: clock,
+      tables: [
+        notesWithContent(
+          watched,
+          content: (note) async => allowContent
+              ? 'the delayed transcript'
+              : throw const SearchRetryLater('offline'),
+        ),
+      ],
+    );
+    await search.start(userId: 'u1');
+    await putNote(watched, id: 'n1', title: 'an interview');
+
+    final firstPass = await search.indexNow();
+    expect(firstPass.indexed, equals(1));
+    expect(firstPass.contentPending, equals(1));
+    expect((await queued(watched)).single.contentPending, isTrue);
+
+    allowContent = true;
+    clock.advance(const Duration(minutes: 10));
+    log.reset();
+
+    await search.indexNow();
+
+    expect(await hits(search, 'transcript'), equals(['n1']));
+    expect(await queued(watched), isEmpty);
+    expect(
+      log.countBatched((sql) => sql.startsWith('UPDATE search_lookup SET')),
+      isZero,
+    );
+    expect(
+      log.countBatched(
+        (sql) => sql.startsWith('INSERT OR REPLACE INTO global_search__'),
+      ),
+      isZero,
+    );
+    expect(
+      log.countBatched(
+        (sql) =>
+            sql.startsWith('INSERT OR REPLACE INTO global_search__') ||
+            sql.startsWith('INSERT INTO global_search__') ||
+            sql.startsWith('UPDATE global_search__'),
+      ),
+      equals(1),
+    );
   });
 
   group('what counts as worth retrying', () {

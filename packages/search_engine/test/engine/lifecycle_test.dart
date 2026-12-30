@@ -1,9 +1,12 @@
+import 'package:drift/drift.dart' hide isNotNull, isNull;
+import 'package:drift/native.dart';
 import 'package:search_engine/search_engine.dart';
 import 'package:search_engine/src/models/search_document.dart';
 import 'package:test/test.dart';
 
 import '../support/harness.dart';
 import '../support/hook_transport.dart';
+import '../support/statement_log.dart';
 import '../support/test_database.dart';
 
 void main() {
@@ -177,6 +180,28 @@ void main() {
         unorderedEquals(['shared-1', 'u1-1']),
       );
     });
+
+    test(
+      'start() with multiple tables queries search_state at most once',
+      () async {
+        final log = StatementLog();
+        final watched = TestDatabase(
+          NativeDatabase.memory().interceptWith(log),
+        );
+        addTearDown(watched.close);
+
+        final search = engineFor(watched, tables: allTables(watched));
+        await watched.select(watched.searchState).get();
+        log.reset();
+
+        await search.start(userId: 'u1');
+
+        expect(
+          log.count((sql) => sql.contains('FROM "search_state"')),
+          lessThanOrEqualTo(1),
+        );
+      },
+    );
   });
 
   group('start, stop and dispose', () {
