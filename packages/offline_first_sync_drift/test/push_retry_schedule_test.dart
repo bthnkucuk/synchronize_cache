@@ -8,6 +8,7 @@ import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:test/test.dart';
 
 import 'fixtures/test_database.dart';
+import 'fixtures/versioned_server.dart';
 
 const _kind = 'test_item';
 
@@ -306,5 +307,70 @@ void main() {
       final waited = transport.pushedAt[1].difference(transport.pushedAt[0]);
       expect(waited, greaterThanOrEqualTo(const Duration(milliseconds: 60)));
     });
+  });
+
+  test('a conflict resolution push failing with an environmental error '
+      'schedules an automatic retry under pushOnEnqueue', () async {
+    final server = VersionedServer();
+    final table = SyncableTable<Card>(
+      kind: 'card',
+      table: db.cards,
+      fromJson: Card.fromJson,
+      toJson: (c) => c.toJson(),
+      toInsertable: (c) => c.toInsertable(),
+      getId: (c) => c.id,
+      getUpdatedAt: (c) => c.updatedAt,
+    );
+    final conflictEngine = SyncEngine<TestDatabase>(
+      db: db,
+      transport: server,
+      tables: [table],
+      config: const SyncConfig(
+        conflictStrategy: ConflictStrategy.autoPreserve,
+        pushOnEnqueue: true,
+        enqueuePushDebounce: Duration(milliseconds: 10),
+        backoffMin: Duration(seconds: 30),
+        backoffMax: Duration(minutes: 1),
+      ),
+    );
+    addTearDown(conflictEngine.dispose);
+
+    server.writeAsAnotherDevice('c1', {
+      'title': 'Initial',
+      'body': 'Initial body',
+    });
+    await conflictEngine.sync();
+    final v1 = server.versionOf('c1');
+
+    server
+      ..writeAsAnotherDevice('c1', {'body': 'Server body'})
+      ..answer = (op) => op.opId.contains(':resolve:')
+          ? const PushError(NetworkException('connection dropped'))
+          : null;
+
+    await SyncWriter<TestDatabase>(db)
+        .forTable(table)
+        .replaceAndEnqueue(
+          Card(
+            id: 'c1',
+            updatedAt: DateTime.utc(2026, 5, 1, 14),
+            title: 'Local title',
+            body: 'Initial body',
+          ),
+          baseUpdatedAt: v1,
+          changedFields: const {'title'},
+        );
+
+    await until(
+      () async =>
+          (await conflictEngine.getOutboxEntries(ids: const {'c1'}))
+              .single
+              .nextAttemptAt !=
+          null,
+    );
+
+    final entry = (await conflictEngine.getOutboxEntries(ids: const {'c1'}))
+        .single;
+    expect(entry.nextAttemptAt, isNotNull);
   });
 }

@@ -4,6 +4,24 @@ import 'package:test/test.dart';
 
 import '../fixtures/test_database.dart';
 
+final class _FlakyPullTransport extends MockTransport {
+  bool failPull = true;
+
+  @override
+  Future<PullPage> pull({
+    required String kind,
+    required DateTime updatedSince,
+    required int pageSize,
+    String? pageToken,
+    String? afterId,
+    bool includeDeleted = true,
+  }) async {
+    pullCallCount++;
+    if (failPull) throw const NetworkException('offline');
+    return const PullPage(items: []);
+  }
+}
+
 void main() {
   group('SyncCoordinator', () {
     late TestDatabase db;
@@ -150,6 +168,50 @@ void main() {
         final remaining = await db.takeOutbox();
         expect(remaining.length, 1);
         expect(remaining.first.opId, 'stuck-op');
+      },
+    );
+
+    test(
+      'failed pullOnStartup does not brick subsequent start() calls',
+      () async {
+        await db.setCursor(
+          CursorKinds.fullResync,
+          Cursor(ts: DateTime.now().toUtc(), lastId: ''),
+        );
+
+        final flaky = _FlakyPullTransport();
+        final flakyEngine = SyncEngine<TestDatabase>(
+          db: db,
+          transport: flaky,
+          tables: [
+            SyncableTable<TestItem>(
+              kind: 'test_item',
+              table: db.testItems,
+              fromJson: TestItem.fromJson,
+              toJson: (item) => item.toJson(),
+              toInsertable: (item) => item.toInsertable(),
+            ),
+          ],
+          config: const SyncConfig(fullResyncInterval: Duration(days: 365)),
+        );
+        addTearDown(flakyEngine.dispose);
+
+        final coordinator = SyncCoordinator(
+          engine: flakyEngine,
+          pullOnStartup: true,
+          autoInterval: const Duration(minutes: 1),
+        );
+        addTearDown(coordinator.dispose);
+
+        await expectLater(
+          coordinator.start(),
+          throwsA(isA<NetworkException>()),
+        );
+        expect(flaky.pullCallCount, 1);
+
+        flaky.failPull = false;
+        await coordinator.start();
+        expect(flaky.pullCallCount, 2);
       },
     );
   });

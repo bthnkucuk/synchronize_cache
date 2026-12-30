@@ -24,6 +24,7 @@ final class ConflictResolutionResult {
     this.resolution,
     this.alreadyOnServer = false,
     this.givenUp = false,
+    this.error,
   });
 
   /// Whether the conflict settled itself because the server had what the
@@ -56,6 +57,10 @@ final class ConflictResolutionResult {
   /// server's row for `AcceptServer`, the row returned by the force push
   /// otherwise. Its `updated_at` is the version later ops must be based on.
   final Map<String, Object?>? serverData;
+
+  /// The transport error that kept the resolution push from going through,
+  /// when it failed with a [PushError].
+  final Object? error;
 }
 
 /// Service for sync conflict resolution.
@@ -390,7 +395,7 @@ class ConflictService<DB extends SyncDatabaseMixin> {
         );
 
       case AcceptClient():
-        final (:done, :newer) = await _pushResolution(
+        final (:done, :newer, :error) = await _pushResolution(
           op,
           conflict,
           force: strategy == ConflictStrategy.clientWins,
@@ -415,6 +420,7 @@ class ConflictService<DB extends SyncDatabaseMixin> {
             resultData: done != null ? conflict.localData : null,
             serverData: done?.serverData,
             resolution: resolution,
+            error: error,
           ),
         );
 
@@ -449,7 +455,7 @@ class ConflictService<DB extends SyncDatabaseMixin> {
             mergedData: mergedData,
           ),
         );
-        final (:done, :newer) = await _pushResolution(
+        final (:done, :newer, :error) = await _pushResolution(
           op,
           conflict,
           merged: mergedData,
@@ -475,6 +481,7 @@ class ConflictService<DB extends SyncDatabaseMixin> {
             resultData: done != null ? mergedData : null,
             serverData: done?.serverData,
             resolution: resolution,
+            error: error,
           ),
         );
 
@@ -538,18 +545,20 @@ class ConflictService<DB extends SyncDatabaseMixin> {
   /// very version — it cannot match its own versions as the client sends
   /// them back, and would turn down every conditional write (see
   /// [resolve]).
-  Future<({PushSuccess? done, PushConflict? newer})> _pushResolution(
+  Future<({PushSuccess? done, PushConflict? newer, Object? error})>
+  _pushResolution(
     Op op,
     Conflict conflict, {
     Map<String, Object?>? merged,
     required bool force,
   }) async {
-    Future<({PushSuccess? done, PushConflict? newer})> forced() async => (
-      done: merged == null
+    Future<({PushSuccess? done, PushConflict? newer, Object? error})>
+    forced() async {
+      final (:done, :error) = merged == null
           ? await _forcePushOp(op)
-          : await _pushMergedData(op, merged),
-      newer: null,
-    );
+          : await _pushMergedData(op, merged);
+      return (done: done, newer: null, error: error);
+    }
 
     final base = force ? null : _versionOf(conflict.serverData);
     if (base == null) return forced();
@@ -565,18 +574,20 @@ class ConflictService<DB extends SyncDatabaseMixin> {
         // Prefer the row the server returned: it carries the version the
         // write produced. Merged data still has the version it replaced.
         await _writeServerRow(op, success.serverData ?? merged);
-        return (done: success, newer: null);
+        return (done: success, newer: null, error: null);
       // A newer record that cannot be this one's: nothing to resolve
       // against, and the resolution did not go through.
       case final PushConflict newer
           when whyNotTheRow(_tables[op.kind], op.id, newer.serverData) != null:
-        return (done: null, newer: null);
+        return (done: null, newer: null, error: null);
       case final PushConflict newer:
         final version = _versionOf(newer.serverData);
         if (version != null && version.isAtSameMomentAs(base)) return forced();
-        return (done: null, newer: newer);
+        return (done: null, newer: newer, error: null);
+      case PushError(:final error):
+        return (done: null, newer: null, error: error);
       case _:
-        return (done: null, newer: null);
+        return (done: null, newer: null, error: null);
     }
   }
 
@@ -678,15 +689,15 @@ class ConflictService<DB extends SyncDatabaseMixin> {
     });
   }
 
-  /// Force-pushes [op]; returns the server's success, or `null` on failure.
-  Future<PushSuccess?> _forcePushOp(Op op) async {
+  /// Force-pushes [op]; returns the server's success or failure error.
+  Future<({PushSuccess? done, Object? error})> _forcePushOp(Op op) async {
     var retries = 0;
     while (retries < _config.maxConflictRetries) {
       final result = await _transport.forcePush(op);
 
       if (result is PushSuccess) {
         await _writeServerRow(op, result.serverData);
-        return result;
+        return (done: result, error: null);
       }
 
       if (result is PushConflict) {
@@ -697,17 +708,17 @@ class ConflictService<DB extends SyncDatabaseMixin> {
         continue;
       }
 
-      return null;
+      return (done: null, error: result is PushError ? result.error : null);
     }
-    return null;
+    return (done: null, error: null);
   }
 
-  /// Force-pushes [mergedData]; returns the server's success, or `null`.
-  Future<PushSuccess?> _pushMergedData(
+  /// Force-pushes [mergedData]; returns the server's success or failure error.
+  Future<({PushSuccess? done, Object? error})> _pushMergedData(
     Op op,
     Map<String, Object?> mergedData,
   ) async {
-    if (op is! UpsertOp) return null;
+    if (op is! UpsertOp) return (done: null, error: null);
 
     final mergedOp = UpsertOp(
       opId: op.opId,
@@ -725,7 +736,7 @@ class ConflictService<DB extends SyncDatabaseMixin> {
         // Prefer the row the server returned: it carries the version the
         // write produced. The merged data still has the version it replaced.
         await _writeServerRow(op, result.serverData ?? mergedData);
-        return result;
+        return (done: result, error: null);
       }
 
       if (result is PushConflict) {
@@ -736,9 +747,9 @@ class ConflictService<DB extends SyncDatabaseMixin> {
         continue;
       }
 
-      return null;
+      return (done: null, error: result is PushError ? result.error : null);
     }
-    return null;
+    return (done: null, error: null);
   }
 }
 

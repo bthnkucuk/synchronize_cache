@@ -10,6 +10,7 @@ import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:test/test.dart';
 
 import 'fixtures/test_database.dart';
+import 'fixtures/versioned_server.dart';
 
 const _kind = 'test_item';
 final _v1 = DateTime.utc(2026, 10, 3, 9);
@@ -227,6 +228,152 @@ void main() {
           isNot(contains('deferred')),
         ),
       );
+    });
+
+    test('skipConflictingOps: true — giving up op1 rebases queued op2 onto '
+        'the server row so op2 succeeds without carrying op1', () async {
+      final db = TestDatabase();
+      addTearDown(db.close);
+      final server = VersionedServer();
+      final table = SyncableTable<Card>(
+        kind: 'card',
+        table: db.cards,
+        fromJson: Card.fromJson,
+        toJson: (c) => c.toJson(),
+        toInsertable: (c) => c.toInsertable(),
+        getId: (c) => c.id,
+        getUpdatedAt: (c) => c.updatedAt,
+      );
+      final engine = SyncEngine<TestDatabase>(
+        db: db,
+        transport: server,
+        tables: [table],
+        config: const SyncConfig(
+          conflictStrategy: ConflictStrategy.manual,
+          skipConflictingOps: true,
+        ),
+      );
+      addTearDown(engine.dispose);
+
+      server.writeAsAnotherDevice('c1', {
+        'title': 'v0 title',
+        'body': 'v0 body',
+      });
+      await engine.sync();
+      final v1 = server.versionOf('c1');
+
+      server.writeAsAnotherDevice('c1', {'title': 'Server v2 title'});
+
+      final writer = SyncWriter<TestDatabase>(
+        db,
+        coalesce: false,
+      ).forTable(table);
+      final t1 = DateTime.utc(2026, 5, 1, 13);
+      await writer.replaceAndEnqueue(
+        Card(id: 'c1', updatedAt: t1, title: 'Given-up title', body: 'v0 body'),
+        baseUpdatedAt: v1,
+        changedFields: const {'title'},
+        localTimestamp: t1,
+      );
+      final t2 = DateTime.utc(2026, 5, 1, 13, 1);
+      await writer.replaceAndEnqueue(
+        Card(
+          id: 'c1',
+          updatedAt: t2,
+          title: 'Given-up title',
+          body: 'Follow-up body',
+        ),
+        baseUpdatedAt: v1,
+        changedFields: const {'body'},
+        localTimestamp: t2,
+      );
+
+      await engine.sync(pushKinds: const {'card'}, pullKinds: const {});
+
+      expect(server.rows['c1']!['title'], 'Server v2 title');
+      expect(server.rows['c1']!['body'], 'Follow-up body');
+    });
+
+    test('skipConflictingOps: true — an incomplete conflict serverData '
+        'fragment does not strip required fields from queued op2', () async {
+      final db = TestDatabase();
+      addTearDown(db.close);
+      final server = VersionedServer();
+      final table = SyncableTable<Card>(
+        kind: 'card',
+        table: db.cards,
+        fromJson: Card.fromJson,
+        toJson: (c) => c.toJson(),
+        toInsertable: (c) => c.toInsertable(),
+        getId: (c) => c.id,
+        getUpdatedAt: (c) => c.updatedAt,
+      );
+      final engine = SyncEngine<TestDatabase>(
+        db: db,
+        transport: server,
+        tables: [table],
+        config: const SyncConfig(
+          conflictStrategy: ConflictStrategy.manual,
+          skipConflictingOps: true,
+        ),
+      );
+      addTearDown(engine.dispose);
+
+      server.writeAsAnotherDevice('c1', {
+        'title': 'v0 title',
+        'body': 'v0 body',
+      });
+      await engine.sync();
+      final v1 = server.versionOf('c1');
+
+      server.writeAsAnotherDevice('c1', {'title': 'Server v2 title'});
+      final v2 = server.versionOf('c1');
+
+      // Conflict answer for op1 returns an incomplete fragment missing `title`
+      // and `body`; op2's subsequent push sees the normal server.
+      var returnedFragment = false;
+      server.answer = (op) {
+        if (!returnedFragment &&
+            op is UpsertOp &&
+            op.changedFields!.contains('title')) {
+          returnedFragment = true;
+          return PushConflict(
+            serverData: {'id': 'c1', 'updated_at': v2.toIso8601String()},
+            serverTimestamp: v2,
+          );
+        }
+        return null;
+      };
+
+      final writer = SyncWriter<TestDatabase>(
+        db,
+        coalesce: false,
+      ).forTable(table);
+      final t1 = DateTime.utc(2026, 5, 1, 13);
+      await writer.replaceAndEnqueue(
+        Card(id: 'c1', updatedAt: t1, title: 'Given-up title', body: 'v0 body'),
+        baseUpdatedAt: v1,
+        changedFields: const {'title'},
+        localTimestamp: t1,
+      );
+      final t2 = DateTime.utc(2026, 5, 1, 13, 1);
+      await writer.replaceAndEnqueue(
+        Card(
+          id: 'c1',
+          updatedAt: t2,
+          title: 'Given-up title',
+          body: 'Follow-up body',
+        ),
+        baseUpdatedAt: v1,
+        changedFields: const {'body'},
+        localTimestamp: t2,
+      );
+
+      await engine.sync(pushKinds: const {'card'}, pullKinds: const {});
+
+      expect(server.rows['c1']!['title'], isNotNull);
+      expect(server.rows['c1']!['body'], 'Follow-up body');
+      expect(await db.takeOutbox(), isEmpty);
     });
   });
 }

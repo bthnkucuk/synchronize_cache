@@ -154,6 +154,52 @@ void main() {
       await Future.wait([first, second]);
       expect(transport.pullCallCount, 1);
     });
+
+    test('a push asked for after an in-flight push+pull entered its pull phase '
+        'still pushes the new write without double-counting', () async {
+      await enqueue('before-pull');
+      transport.pullGate = Completer<void>();
+      final fullSync = engine.sync();
+      await _until(() => transport.pullCallCount == 1);
+
+      await enqueue('written-during-pull');
+      final pushAfterWrite = engine.sync(
+        pushKinds: {'kind_a'},
+        pullKinds: const {},
+        trigger: SyncTrigger.enqueue,
+      );
+
+      transport.pullGate.complete();
+      final fullStats = await fullSync;
+      final pushStats = await pushAfterWrite;
+
+      expect(fullStats.pushed, 1);
+      expect(pushStats.pushed, 1);
+      expect(transport.calls, ['push', 'pull', 'push']);
+      expect(await db.takeOutbox(), isEmpty);
+    });
+
+    test('a push asked for during a failing pull still runs and succeeds once '
+        'the pull finishes', () async {
+      transport.pullGate = Completer<void>();
+      final fullSync = engine.sync();
+      await _until(() => transport.pullCallCount == 1);
+
+      await enqueue('written-during-failing-pull');
+      final pushAfterWrite = engine.sync(
+        pushKinds: {'kind_a'},
+        pullKinds: const {},
+        trigger: SyncTrigger.enqueue,
+      );
+
+      transport.pullGate.completeError(const NetworkException('pull offline'));
+      await expectLater(fullSync, throwsA(isA<SyncException>()));
+      final pushStats = await pushAfterWrite;
+
+      expect(pushStats.pushed, 1);
+      expect(transport.calls, ['pull', 'push']);
+      expect(await db.takeOutbox(), isEmpty);
+    });
   });
 
   group('every run is named on the events stream', () {

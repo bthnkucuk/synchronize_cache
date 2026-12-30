@@ -109,7 +109,7 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
     Map<(String, String), DateTime> serverVersions, {
     Map<(String, String), Map<String, Object?>> serverRows = const {},
   }) async {
-    if (serverVersions.isEmpty) return;
+    if (serverVersions.isEmpty && serverRows.isEmpty) return;
     try {
       await _db.rebaseQueuedOutboxOps(serverVersions, serverRows: serverRows);
     } catch (e, st) {

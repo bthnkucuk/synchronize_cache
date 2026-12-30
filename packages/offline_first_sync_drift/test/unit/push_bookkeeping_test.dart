@@ -6,9 +6,10 @@
 // transport which does not answer an op cannot keep the push loop spinning.
 import 'dart:async';
 
-import 'package:drift/drift.dart';
+import 'package:drift/drift.dart' hide isNull;
 import 'package:drift/native.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
+import 'package:offline_first_sync_drift/src/internal/sql_limits.dart';
 import 'package:test/test.dart';
 
 import '../fixtures/test_database.dart';
@@ -20,12 +21,18 @@ final _v0 = DateTime.utc(2026, 4, 30, 8);
 class _Counter extends QueryInterceptor {
   int transactions = 0;
   int batches = 0;
+  int maxBoundArgs = 0;
   final List<String> writes = [];
 
   void reset() {
     transactions = 0;
     batches = 0;
+    maxBoundArgs = 0;
     writes.clear();
+  }
+
+  void _recordArgs(List<Object?> args) {
+    if (args.length > maxBoundArgs) maxBoundArgs = args.length;
   }
 
   @override
@@ -50,6 +57,7 @@ class _Counter extends QueryInterceptor {
     List<Object?> args,
   ) {
     writes.add(statement);
+    _recordArgs(args);
     return super.runInsert(executor, statement, args);
   }
 
@@ -60,7 +68,19 @@ class _Counter extends QueryInterceptor {
     List<Object?> args,
   ) {
     writes.add(statement);
+    _recordArgs(args);
     return super.runUpdate(executor, statement, args);
+  }
+
+  @override
+  Future<int> runDelete(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) {
+    writes.add(statement);
+    _recordArgs(args);
+    return super.runDelete(executor, statement, args);
   }
 
   @override
@@ -70,6 +90,7 @@ class _Counter extends QueryInterceptor {
     List<Object?> args,
   ) {
     writes.add(statement);
+    _recordArgs(args);
     return super.runCustom(executor, statement, args);
   }
 }
@@ -586,6 +607,65 @@ void main() {
         });
       }
     });
+
+    test('removes a cleared field listed in changedFields when omitted from '
+        'the queued payload', () async {
+      await db.enqueue(
+        UpsertOp.create(
+          opId: 'op-clear-notes',
+          kind: _kind,
+          id: 'c1',
+          payloadJson: const {'id': 'c1', 'title': 'Old'},
+          baseUpdatedAt: _v0,
+          changedFields: const {'notes'},
+        ),
+      );
+
+      await db.rebaseQueuedOutboxOps(
+        {(_kind, 'c1'): v1},
+        serverRows: {
+          (_kind, 'c1'): {
+            'id': 'c1',
+            'title': 'From server',
+            'notes': 'Stale server note',
+            'updated_at': v1.toIso8601String(),
+          },
+        },
+      );
+
+      final op = (await db.takeOutbox()).single as UpsertOp;
+      expect(op.payloadJson['title'], 'From server');
+      expect(op.payloadJson.containsKey('notes'), isFalse);
+      expect(op.payloadJson['notes'], isNull);
+    });
+  });
+
+  group('chunked SQL IN (...) writes', () {
+    final overLimitIds = [for (var i = 0; i < 1100; i++) 'op-$i'];
+    final overLimitKinds = {for (var i = 0; i < 1100; i++) 'kind-$i'};
+
+    final callers = <(String, Future<void> Function(TestDatabase db))>[
+      ('ackOutbox', (db) => db.ackOutbox(overLimitIds)),
+      (
+        'incrementOutboxTryCount',
+        (db) => db.incrementOutboxTryCount(overLimitIds),
+      ),
+      ('resetOutboxTryCount', (db) => db.resetOutboxTryCount(overLimitIds)),
+      ('deleteOutboxMeta', (db) => db.deleteOutboxMeta(overLimitIds)),
+      ('resetAllCursors', (db) => db.resetAllCursors(overLimitKinds)),
+    ];
+
+    for (final (name, action) in callers) {
+      test('$name binds at most maxSqlVariables ($maxSqlVariables) variables '
+          'per SQL statement', () async {
+        await db.getSyncOwner();
+        counter.reset();
+
+        await action(db);
+
+        expect(counter.maxBoundArgs, lessThanOrEqualTo(maxSqlVariables));
+      });
+    }
   });
 
   group('recordOutboxFailures', () {

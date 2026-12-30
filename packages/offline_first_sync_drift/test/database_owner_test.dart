@@ -5,10 +5,36 @@
 // would push the first user's queued changes with its own credentials and
 // pull its rows into the first user's tables. The answer is a database per
 // user; this check makes a mistake in that loud instead of silent.
+import 'dart:async';
+
+import 'package:drift/drift.dart' hide isNotNull, isNull;
+import 'package:drift/native.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:test/test.dart';
 
 import 'fixtures/test_database.dart';
+
+final class _OwnerClaimGate extends QueryInterceptor {
+  _OwnerClaimGate(this.entered, this.release);
+
+  final Completer<void> entered;
+  final Completer<void> release;
+  bool _tripped = false;
+
+  @override
+  Future<int> runInsert(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) async {
+    if (!_tripped && statement.contains('sync_cursors')) {
+      _tripped = true;
+      entered.complete();
+      await release.future;
+    }
+    return super.runInsert(executor, statement, args);
+  }
+}
 
 const _kind = 'test_item';
 
@@ -218,6 +244,51 @@ void main() {
         throwsArgumentError,
       );
     });
+
+    test(
+      'disposing while _checkOwner is awaiting prevents launching a sync',
+      () async {
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        final gatedDb = TestDatabase(
+          NativeDatabase.memory().interceptWith(
+            _OwnerClaimGate(entered, release),
+          ),
+        );
+        addTearDown(gatedDb.close);
+
+        final transport = MockTransport();
+        final gatedEngine = SyncEngine<TestDatabase>(
+          db: gatedDb,
+          transport: transport,
+          tables: [
+            SyncableTable<TestItem>(
+              kind: _kind,
+              table: gatedDb.testItems,
+              fromJson: TestItem.fromJson,
+              toJson: (item) => item.toJson(),
+              toInsertable: (item) => item.toInsertable(),
+              getId: (item) => item.id,
+              getUpdatedAt: (item) => item.updatedAt,
+            ),
+          ],
+          owner: 'user-1',
+        );
+        addTearDown(gatedEngine.dispose);
+
+        final running = gatedEngine.sync();
+        await entered.future;
+
+        gatedEngine.dispose();
+        release.complete();
+
+        await expectLater(running, throwsStateError);
+        expect((
+          push: transport.pushCallCount,
+          pull: transport.pullCallCount,
+        ), equals((push: 0, pull: 0)));
+      },
+    );
   });
 
   test(

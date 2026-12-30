@@ -375,9 +375,10 @@ final class PushService {
           final settledConflictOpIds = <String>{};
           final resolvedVersions = <(String, String), DateTime>{};
           final resolvedRows = <(String, String), Map<String, Object?>>{};
-          // The server's row, for an op given up on
-          // (ConflictResolutionResult.givenUp).
-          Map<String, Object?>? restore;
+          // Parsed server row for an op given up on
+          // (ConflictResolutionResult.givenUp), and any restore/parse error.
+          Insertable<dynamic>? restoreRow;
+          (Object, StackTrace)? unrestored;
 
           // Written down before the resolver is asked: that may be a dialog
           // the app is closed over, and the conflict must still be known
@@ -436,9 +437,31 @@ final class PushService {
             // nothing would mark it as unsent any more: the row becomes what
             // the server reported — written with the acknowledgement below,
             // unless newer operations of the row are queued: those own it
-            // until they are through.
-            restore = conflict.serverData;
+            // until they are through, re-based onto the server's row so the
+            // dropped edit does not travel with them.
             settledConflictOpIds.add(op.opId);
+            final tableConfig = _tables[op.kind];
+            if (tableConfig != null) {
+              try {
+                restoreRow = tableConfig.serverRow(
+                  tableConfig.fromJson(conflict.serverData),
+                );
+              } on Object catch (e, st) {
+                // What the server sent is not a complete record: the op is
+                // skipped as configured; the local row stays as it is until a
+                // pull brings that record, and queued follow-up ops do not
+                // carry the incomplete fragment.
+                unrestored = (e, st);
+              }
+            }
+            if (unrestored == null) {
+              resolvedRows[(op.kind, op.id)] = conflict.serverData;
+            }
+            _noteServerVersion(resolvedVersions, op, conflict.serverData);
+            resolvedVersions.putIfAbsent((
+              op.kind,
+              op.id,
+            ), () => conflict.serverTimestamp);
           } else {
             hadUnresolvedConflicts = true;
             if (result.resolution is! DeferResolution) {
@@ -450,23 +473,36 @@ final class PushService {
                 triedAt: _config.now(),
                 countAttempts: false,
               );
+              if (result.error case final error?
+                  when SyncErrorInfo.fromError(error).isEnvironmental) {
+                final rows = _config.eventsCarryRows;
+                _events.emit(
+                  OperationFailedEvent(
+                    opId: op.opId,
+                    kind: op.kind,
+                    entityId: op.id,
+                    error: error,
+                    willRetry: true,
+                    payload: rows ? _payloadOf(op) : null,
+                    changedFields: rows ? _changedFieldsOf(op) : null,
+                    baseUpdatedAt: rows ? _baseOf(op) : null,
+                  ),
+                );
+              }
             }
           }
 
           if (settledConflictOpIds.isNotEmpty) {
-            (Object, StackTrace)? unrestored;
-            final serverRow = restore;
+            final row = restoreRow;
             await _db.transaction(() async {
               await _outbox.ack(settledConflictOpIds);
-              if (serverRow != null &&
-                  _tables.containsKey(op.kind) &&
+              if (row != null &&
                   (await _outbox.queued([(op.kind, op.id)])).isEmpty) {
                 try {
-                  await _applyServerRow(op.kind, serverRow);
+                  await _db
+                      .into(_tables[op.kind]!.table)
+                      .insertOnConflictUpdate(row);
                 } on Object catch (e, st) {
-                  // What the server sent is not a complete record. The op is
-                  // skipped as configured; the row stays as it is until a
-                  // pull brings that record.
                   unrestored = (e, st);
                 }
               }
@@ -550,33 +586,9 @@ final class PushService {
     }
   }
 
-  /// Write the server's canonical row back to the local entity table.
-  ///
-  /// Mirrors [ConflictService._applyServerData]: convert the server JSON to
-  /// an entity via the registered [SyncableTable.fromJson], turn it into an
-  /// `Insertable` and `insertOnConflictUpdate` it. Used after a successful
-  /// push so the local row picks up server-bumped fields (`updated_at`,
-  /// trigger-derived columns, etc.) that the server returned in its response.
-  ///
-  /// If the [kind] is not registered, this is a no-op — the same defensive
-  /// stance taken by `_applyServerData`.
-  Future<void> _applyServerRow(
-    String kind,
-    Map<String, Object?> serverData,
-  ) async {
-    final tableConfig = _tables[kind];
-    if (tableConfig == null) return;
-
-    final entity = tableConfig.fromJson(serverData);
-    await _db
-        .into(tableConfig.table)
-        .insertOnConflictUpdate(tableConfig.serverRow(entity));
-  }
-
-  /// [_applyServerRow] for the answer to a pushed operation of `(kind, id)`:
-  /// null once it is written, or what kept it from that — a
-  /// [ParseException] for a row this app cannot read, a [DatabaseException]
-  /// for one the database refuses.
+  /// Writes the server's canonical row for `(kind, id)` back to its local
+  /// table: returns null once stored, or a [ParseException] /
+  /// [DatabaseException] when the answer cannot be read or stored.
   Future<SyncException?> _writeBack(
     String kind,
     String id,

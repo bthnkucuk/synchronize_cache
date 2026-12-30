@@ -40,3 +40,24 @@ String? whyNotTheRow(
   }
   return answered == id ? null : 'it is the record ${jsonEncode(answered)}';
 }
+
+/// Lays [changedFields] from [local] over [serverRow]: present fields take
+/// [local]'s value, while fields in [changedFields] omitted from [local]
+/// (e.g. `toJson` with `includeIfNull: false` after clearing a field) are
+/// removed rather than keeping the server's stale value.
+@internal
+Map<String, Object?> overlayChangedFields(
+  Map<String, Object?> serverRow,
+  Map<String, Object?> local,
+  Iterable<String> changedFields,
+) {
+  final merged = Map<String, Object?>.from(serverRow);
+  for (final field in changedFields) {
+    if (local.containsKey(field)) {
+      merged[field] = local[field];
+    } else {
+      merged.remove(field);
+    }
+  }
+  return merged;
+}

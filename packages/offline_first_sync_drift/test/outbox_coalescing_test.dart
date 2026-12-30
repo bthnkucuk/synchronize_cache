@@ -269,6 +269,38 @@ void main() {
     expect(server.rows['a']!['name'], 'renamed');
   });
 
+  test('folding a replaceAndEnqueueDiff soft-delete into an untaken create '
+      'preserves deleted_at and updated_at', () async {
+    final t0 = DateTime.utc(2026, 5, 1, 10);
+    final created = Card(
+      id: 'c1',
+      updatedAt: t0,
+      title: 'Draft',
+      body: 'Initial',
+    );
+    await cardWriter.insertAndEnqueue(created, localTimestamp: t0);
+
+    final t1 = DateTime.utc(2026, 5, 1, 10, 5);
+    final softDeleted = Card(
+      id: 'c1',
+      updatedAt: t1,
+      deletedAt: t1,
+      title: 'Cancelled draft',
+      body: 'Initial',
+    );
+    await cardWriter.replaceAndEnqueueDiff(
+      before: created,
+      after: softDeleted,
+      baseUpdatedAt: t0,
+      localTimestamp: t1,
+    );
+
+    final op = (await db.takeOutbox()).single as UpsertOp;
+    expect(op.payloadJson['title'], 'Cancelled draft');
+    expect(op.payloadJson['deleted_at'], t1.toIso8601String());
+    expect(op.payloadJson['updated_at'], t1.toIso8601String());
+  });
+
   test('an edit while the row\'s operation is being pushed is a second '
       'operation, re-based once the first is through', () async {
     final e = engine();

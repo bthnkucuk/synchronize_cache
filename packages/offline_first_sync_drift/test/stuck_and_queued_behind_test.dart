@@ -228,5 +228,127 @@ void main() {
       expect(await db.takeOutbox(limit: 10), hasLength(2));
       expect((await card('c'))!.title, 'refused title');
     });
+
+    test('dropping a stuck create (baseUpdatedAt == null) carries the server '
+        'row into a later queued op', () async {
+      final e = engine(config: const SyncConfig(maxOutboxTryCount: 2));
+      server.writeAsAnotherDevice('c1', {
+        'title': 'Server title',
+        'body': 'Server body',
+      });
+
+      final createdAt = DateTime.utc(2026, 5, 1, 11);
+      final writer = SyncWriter<TestDatabase>(db).forTable(table());
+      await writer.insertAndEnqueue(
+        Card(
+          id: 'c1',
+          updatedAt: createdAt,
+          title: 'Refused create title',
+          body: 'Create body',
+        ),
+        localTimestamp: createdAt,
+      );
+
+      server.answer = (op) =>
+          op is UpsertOp && op.payloadJson['title'] == 'Refused create title'
+          ? PushError(TransportException.httpError(422))
+          : null;
+      await e.sync(pushKinds: {_kind}, pullKinds: const {});
+      await e.sync(pushKinds: {_kind}, pullKinds: const {});
+      expect(await e.getStuckOperations(), hasLength(1));
+
+      final editedAt = DateTime.utc(2026, 5, 1, 11, 5);
+      await writer.replaceAndEnqueue(
+        Card(
+          id: 'c1',
+          updatedAt: editedAt,
+          title: 'Refused create title',
+          body: 'Valid follow-up body',
+        ),
+        baseUpdatedAt: createdAt,
+        changedFields: const {'body'},
+        localTimestamp: editedAt,
+      );
+
+      await e.dropStuckOperations();
+
+      final local = (await card('c1'))!;
+      expect(local.title, 'Server title');
+      expect(local.body, 'Valid follow-up body');
+
+      final remaining = (await db.takeOutbox()).single as UpsertOp;
+      expect(remaining.payloadJson['title'], 'Server title');
+      expect(remaining.payloadJson['body'], 'Valid follow-up body');
+    });
+
+    test('dropping a stuck op removes a cleared field omitted by toJson from '
+        'both the local row and later queued op', () async {
+      final omitEmptyBodyTable = SyncableTable<Card>(
+        kind: _kind,
+        table: db.cards,
+        fromJson: (json) =>
+            Card.fromJson({...json, 'body': json['body'] ?? ''}),
+        toJson: (c) => {
+          for (final entry in c.toJson().entries)
+            if (entry.key != 'body' || c.body.isNotEmpty)
+              entry.key: entry.value,
+        },
+        toInsertable: (c) => c.toInsertable(),
+        getId: (c) => c.id,
+        getUpdatedAt: (c) => c.updatedAt,
+      );
+      server.writeAsAnotherDevice('c2', {
+        'title': 'Server title',
+        'body': 'Server body',
+      });
+      final e = SyncEngine<TestDatabase>(
+        db: db,
+        transport: server,
+        tables: [omitEmptyBodyTable],
+        config: const SyncConfig(maxOutboxTryCount: 2),
+      );
+      addTearDown(e.dispose);
+      await e.sync();
+
+      final version = server.versionOf('c2');
+      final writer = SyncWriter<TestDatabase>(db).forTable(omitEmptyBodyTable);
+      server.answer = (op) =>
+          op is UpsertOp && op.payloadJson['title'] == 'Refused title'
+          ? PushError(TransportException.httpError(422))
+          : null;
+      await writer.replaceAndEnqueue(
+        Card(
+          id: 'c2',
+          updatedAt: DateTime.utc(2026, 5, 1, 12),
+          title: 'Refused title',
+          body: 'Server body',
+        ),
+        baseUpdatedAt: version,
+        changedFields: const {'title'},
+      );
+      await e.sync(pushKinds: {_kind}, pullKinds: const {});
+      await e.sync(pushKinds: {_kind}, pullKinds: const {});
+
+      // Follow-up edit clears `body`, which `toJson` omits (`includeIfNull: false`).
+      await writer.replaceAndEnqueue(
+        Card(
+          id: 'c2',
+          updatedAt: DateTime.utc(2026, 5, 1, 12, 5),
+          title: 'Refused title',
+          body: '',
+        ),
+        baseUpdatedAt: version,
+        changedFields: const {'body'},
+      );
+
+      await e.dropStuckOperations();
+
+      final local = (await card('c2'))!;
+      expect(local.title, 'Server title');
+      expect(local.body, '');
+      final remaining = (await db.takeOutbox()).single as UpsertOp;
+      expect(remaining.payloadJson['title'], 'Server title');
+      expect(remaining.payloadJson.containsKey('body'), isFalse);
+    });
   });
 }

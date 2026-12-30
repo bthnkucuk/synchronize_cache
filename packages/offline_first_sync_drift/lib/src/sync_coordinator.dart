@@ -55,15 +55,29 @@ class SyncCoordinator {
   Timer? _pushDebounceTimer;
   bool _started = false;
   bool _disposed = false;
+  int _startEpoch = 0;
 
   /// Start coordinator automation.
   Future<void> start() async {
     _ensureNotDisposed();
     if (_started) return;
     _started = true;
+    final epoch = ++_startEpoch;
 
     if (pullOnStartup && _engine.pullableKinds.isNotEmpty) {
-      await _engine.sync(pushKinds: const <String>{});
+      try {
+        await _engine.sync(pushKinds: const <String>{});
+      } catch (_) {
+        if (_startEpoch == epoch) _started = false;
+        rethrow;
+      }
+      if (!_started ||
+          _disposed ||
+          _engine.isDisposed ||
+          _startEpoch != epoch) {
+        if (_startEpoch == epoch) _started = false;
+        return;
+      }
     }
 
     if (autoInterval != null) {
@@ -84,6 +98,7 @@ class SyncCoordinator {
   void stop() {
     if (!_started) return;
     _started = false;
+    _startEpoch++;
     _engine.stopAuto();
     _outboxSubscription?.cancel();
     _outboxSubscription = null;

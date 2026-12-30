@@ -340,22 +340,16 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
     Map<String, Object?> serverJson,
   ) async {
     final kind = tableConfig.kind;
-    if (base != null) {
-      await _outbox.rebaseAll(
-        {(kind, id): base},
-        serverRows: {(kind, id): serverJson},
-      );
-    }
+    await _outbox.rebaseAll(
+      {(kind, id): ?base},
+      serverRows: {(kind, id): serverJson},
+    );
     if (later.any((op) => op.isDelete || op.changedFields == null)) return;
     final theirs = {for (final op in later) ...?op.changedFields};
     try {
       final local = await _localJson(tableConfig, id);
       if (local == null) return;
-      final row = {
-        ...serverJson,
-        for (final field in theirs)
-          if (local.containsKey(field)) field: local[field],
-      };
+      final row = overlayChangedFields(serverJson, local, theirs);
       await _db
           .into(tableConfig.table)
           .insertOnConflictUpdate(

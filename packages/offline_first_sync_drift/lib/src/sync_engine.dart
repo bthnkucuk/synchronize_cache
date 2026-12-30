@@ -160,9 +160,11 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     kinds: kinds,
   );
 
+  bool _outboxIndexesEnsured = false;
   Future<void>? _outboxIndexesReady;
 
   /// The claim of [owner] once it held: read once per engine.
+  bool _ownerVerified = false;
   Future<void>? _ownerClaimed;
 
   /// Claims the database for [owner], or checks that it is theirs — once
@@ -174,6 +176,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     final claimed = _ownerClaimed ??= _db.claimSyncOwner(owner);
     try {
       await claimed;
+      _ownerVerified = true;
     } on Object catch (e, st) {
       if (identical(_ownerClaimed, claimed)) _ownerClaimed = null;
       if (e is DatabaseOwnerException) {
@@ -191,6 +194,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   Future<void> _createOutboxIndexes() async {
     try {
       await _db.ensureSyncIndexes();
+      _outboxIndexesEnsured = true;
     } catch (_) {
       // They only make the outbox queries faster: never fail a sync over
       // them, try again with the next one.
@@ -315,7 +319,13 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   /// kinds otherwise — a new retry budget, so that the next sync sends it
   /// again.
   Future<void> retryStuckOperations({Set<String>? kinds}) async {
-    if (owner case final owner?) await _checkOwner(owner, SyncPhase.push);
+    _checkNotDisposed();
+    if (!_ownerVerified) {
+      if (owner case final owner?) {
+        await _checkOwner(owner, SyncPhase.push);
+        _checkNotDisposed();
+      }
+    }
     await _stuckOperations.retry(kinds: kinds);
   }
 
@@ -355,7 +365,13 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   /// names the table. Both drop the operations as asked. A row the server
   /// does not have keeps its newer operations as they are.
   Future<void> dropStuckOperations({Set<String>? kinds}) async {
-    if (owner case final owner?) await _checkOwner(owner, SyncPhase.push);
+    _checkNotDisposed();
+    if (!_ownerVerified) {
+      if (owner case final owner?) {
+        await _checkOwner(owner, SyncPhase.push);
+        _checkNotDisposed();
+      }
+    }
     await _stuckOperations.drop(kinds: kinds);
   }
 
@@ -680,15 +696,21 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     SyncTrigger trigger = SyncTrigger.manual,
   }) async {
     _checkNotDisposed();
-    if (owner case final owner?) {
-      await _checkOwner(
-        owner,
-        pushKinds.isEmpty && pullKinds.isNotEmpty
-            ? SyncPhase.pull
-            : SyncPhase.push,
-      );
+    if (!_ownerVerified) {
+      if (owner case final owner?) {
+        await _checkOwner(
+          owner,
+          pushKinds.isEmpty && pullKinds.isNotEmpty
+              ? SyncPhase.pull
+              : SyncPhase.push,
+        );
+        _checkNotDisposed();
+      }
     }
-    await _ensureOutboxIndexes();
+    if (!_outboxIndexesEnsured) {
+      await _ensureOutboxIndexes();
+      _checkNotDisposed();
+    }
 
     // 1. If a full resync is already in flight, share it.
     if (_fullResyncFuture case final resync?) {
@@ -706,6 +728,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
           lastFullResync == null ||
           now.difference(lastFullResync) >= _config.fullResyncInterval ||
           await _cursorService.isFullResyncInProgress();
+      _checkNotDisposed();
 
       if (needsFullResync) {
         return _ensureFullResync(
@@ -787,11 +810,30 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     if (inFlight == null) {
       return _startKindRun(kind, push: push, pull: pull, trigger: trigger);
     }
-    final covered = (!push || inFlight.push) && (!pull || inFlight.pull);
-    if (covered) return inFlight.future;
-    final missingPush = push && !inFlight.push;
-    final missingPull = pull && !inFlight.pull;
+    // A run whose push phase already completed will not push new writes
+    // enqueued while its pull phase is in flight.
+    final sharedPush = push && inFlight.push && !inFlight.pushed;
+    final sharedPull = pull && inFlight.pull;
+    final missingPush = push && !sharedPush;
+    final missingPull = pull && !sharedPull;
+    if (!missingPush && !missingPull) return inFlight.future;
+    if (!sharedPush && !sharedPull) {
+      // Zero shared phases: wait only for the kind slot to clear (even if the
+      // unrelated in-flight run fails) and do not merge its stats into ours.
+      return inFlight.future.then<void>((_) {}, onError: (Object _) {}).then((
+        _,
+      ) {
+        _checkNotDisposed();
+        return _runForKind(
+          kind,
+          push: missingPush,
+          pull: missingPull,
+          trigger: trigger,
+        );
+      });
+    }
     return inFlight.future.then((first) async {
+      _checkNotDisposed();
       final rest = await _runForKind(
         kind,
         push: missingPush,
@@ -810,6 +852,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   }) {
     // Register a cleanup before storing so the entry is always removed
     // when the run finishes, even if it throws.
+    late final _KindRun kindRun;
     late final Future<SyncRunResult> guarded;
     guarded =
         _doSyncRunForKind(
@@ -817,6 +860,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
           pushKinds: push ? {kind} : const {},
           pullKinds: pull ? {kind} : const {},
           trigger: trigger,
+          onPushed: () => kindRun.pushed = true,
         ).whenComplete(() {
           // Only remove if the map still holds this exact run, avoiding a
           // race where a new run for the same kind has already been stored.
@@ -824,7 +868,8 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
             _kindRuns.remove(kind);
           }
         });
-    _kindRuns[kind] = _KindRun(push: push, pull: pull, future: guarded);
+    kindRun = _KindRun(push: push, pull: pull, future: guarded);
+    _kindRuns[kind] = kindRun;
     return guarded;
   }
 
@@ -834,6 +879,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     required Set<String> pushKinds,
     required Set<String> pullKinds,
     required SyncTrigger trigger,
+    required void Function() onPushed,
   }) => _reportedRun(
     started: _config.now(),
     runId: _runIds++,
@@ -847,7 +893,10 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
       stackTrace: st,
     ),
     steps: (run) async {
-      if (pushKinds.isNotEmpty) await run.push(pushKinds);
+      if (pushKinds.isNotEmpty) {
+        await run.push(pushKinds);
+        onPushed();
+      }
       if (pullKinds.isNotEmpty) await run.pull(pullKinds);
     },
   );
@@ -1103,11 +1152,17 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   Future<SyncRunResult> resumeConflicts({Set<String>? kinds}) async {
     _checkNotDisposed();
     final own = _ownKinds(kinds, 'kinds');
-    if (owner case final owner?) await _checkOwner(owner, SyncPhase.push);
+    if (!_ownerVerified) {
+      if (owner case final owner?) {
+        await _checkOwner(owner, SyncPhase.push);
+        _checkNotDisposed();
+      }
+    }
     final pending = {
       for (final conflict in await getUnresolvedConflicts(kinds: own))
         conflict.kind,
     };
+    _checkNotDisposed();
     if (pending.isEmpty) return SyncRunResult.merge(const []);
     return syncRun(pushKinds: pending, pullKinds: const {});
   }
@@ -1165,7 +1220,16 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
         'Cannot run fullResync when SyncConfig.pullEnabled is false',
       );
     }
-    if (owner case final owner?) await _checkOwner(owner, SyncPhase.push);
+    if (!_ownerVerified) {
+      if (owner case final owner?) {
+        await _checkOwner(owner, SyncPhase.push);
+        _checkNotDisposed();
+      }
+    }
+    if (!_outboxIndexesEnsured) {
+      await _ensureOutboxIndexes();
+      _checkNotDisposed();
+    }
     return _ensureFullResync(
       reason: FullResyncReason.manual,
       clearData: clearData,
@@ -1230,7 +1294,9 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
       stackTrace: st,
     ),
     steps: (run) async {
-      await _ensureOutboxIndexes();
+      if (!_outboxIndexesEnsured) {
+        await _ensureOutboxIndexes();
+      }
 
       // Per-kind runs that are under way — the debounced push after a
       // local write, a sync of one kind — have taken operations from the
@@ -1463,9 +1529,13 @@ class _Run {
   }
 }
 
-/// A run of one kind that is under way: what it does, and its future.
-final class const _KindRun({
-  required final bool push,
-  required final bool pull,
-  required final Future<SyncRunResult> future,
-});
+/// A run of one kind that is under way: what it does, whether its push phase
+/// has already finished, and its future.
+final class _KindRun {
+  _KindRun({required this.push, required this.pull, required this.future});
+
+  final bool push;
+  final bool pull;
+  final Future<SyncRunResult> future;
+  bool pushed = false;
+}

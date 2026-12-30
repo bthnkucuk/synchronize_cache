@@ -280,6 +280,14 @@ abstract final class ConflictUtils {
     Map<String, Object?> local,
     Map<String, Object?> server, {
     Set<String>? changedFields,
+  }) =>
+      _preservingMerge(local, server, changedFields: changedFields, root: true);
+
+  static PreservingMergeResult _preservingMerge(
+    Map<String, Object?> local,
+    Map<String, Object?> server, {
+    Set<String>? changedFields,
+    required bool root,
   }) {
     final result = Map<String, Object?>.from(server);
     final localFieldsUsed = <String>{};
@@ -294,8 +302,9 @@ abstract final class ConflictUtils {
     }
 
     for (final key in local.keys) {
-      // System fields always come from server
-      if (systemFields.contains(key)) continue;
+      // Top-level system fields always come from server; nested objects may
+      // legitimately carry domain keys named `id`, `uuid`, `updated_at`, etc.
+      if (root && systemFields.contains(key)) continue;
 
       final localVal = local[key];
       final serverVal = server[key];
@@ -335,10 +344,13 @@ abstract final class ConflictUtils {
         // Lists were merged; both sources were used
       } else if (localVal is Map<String, Object?> &&
           serverVal is Map<String, Object?>) {
-        final nestedResult = preservingMerge(localVal, serverVal);
+        final nestedResult = _preservingMerge(localVal, serverVal, root: false);
         result[key] = nestedResult.data;
         if (nestedResult.localFields.isNotEmpty) {
           localFieldsUsed.add(key);
+        }
+        if (nestedResult.serverFields.isEmpty) {
+          serverFieldsUsed.remove(key);
         }
       } else {
         // Primitive values: use local (user changed it)

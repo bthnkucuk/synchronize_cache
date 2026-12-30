@@ -319,6 +319,49 @@ void main() {
       expect(result.data['updatedAt'], equals('2024-01-02'));
     });
 
+    test('nested objects keep local system-named keys instead of reverting '
+        'them to the server', () {
+      final local = <String, Object?>{
+        'id': 'todo-1',
+        'updated_at': '2026-05-01T10:00:00Z',
+        'title': 'Old title',
+        'assignee': <String, Object?>{
+          'id': 'user-2',
+          'uuid': 'u-222',
+          'name': 'Bob',
+          'updated_at': '2026-05-01T10:05:00Z',
+        },
+      };
+      final server = <String, Object?>{
+        'id': 'todo-1',
+        'updated_at': '2026-05-01T10:01:00Z',
+        'title': 'Server title',
+        'assignee': <String, Object?>{
+          'id': 'user-1',
+          'uuid': 'u-111',
+          'name': 'Alice',
+          'updated_at': '2026-05-01T09:00:00Z',
+        },
+      };
+
+      final merged = ConflictUtils.preservingMerge(
+        local,
+        server,
+        changedFields: const {'assignee'},
+      );
+
+      expect(merged.data['updated_at'], '2026-05-01T10:01:00Z');
+      expect(merged.data['title'], 'Server title');
+      expect(merged.data['assignee'], <String, Object?>{
+        'id': 'user-2',
+        'uuid': 'u-222',
+        'name': 'Bob',
+        'updated_at': '2026-05-01T10:05:00Z',
+      });
+      expect(merged.localFields, {'assignee'});
+      expect(merged.serverFields, {'updated_at', 'title'});
+    });
+
     test('respects changedFields filter', () {
       final local = <String, Object?>{
         'title': 'Local Title',
