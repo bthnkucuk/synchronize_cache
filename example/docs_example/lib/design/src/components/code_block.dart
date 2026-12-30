@@ -10,9 +10,9 @@ import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/theme.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A block of code, printed on its own sheet: a header strip with the
 /// language stamped on it and a Copy button, then the code in JetBrains

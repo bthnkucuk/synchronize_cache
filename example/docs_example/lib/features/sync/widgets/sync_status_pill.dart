@@ -6,7 +6,7 @@ import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/sync/cubit/sync_status_cubit.dart';
 import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 
 /// The demo window's word on sync — Online, Offline, Syncing, "Needs you"
 /// (a conflict waits for an answer) or "Sync failed", and how many changes

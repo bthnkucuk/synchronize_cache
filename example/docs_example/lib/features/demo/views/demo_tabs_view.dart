@@ -29,9 +29,9 @@ import 'package:docs_example/features/shell/site_navigation.dart';
 import 'package:docs_example/features/sync/cubit/conflict_handler.dart';
 import 'package:docs_example/features/sync/widgets/sync_status_pill.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenrouter/zenrouter.dart';
 
 // The window's layout route is in the main bundle — the route module binds

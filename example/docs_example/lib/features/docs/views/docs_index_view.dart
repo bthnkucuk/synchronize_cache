@@ -12,7 +12,7 @@ import 'package:docs_example/features/docs/cubit/docs_cubits.dart';
 import 'package:docs_example/features/docs/data/docs_source.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
 import 'package:docs_example/features/docs/views/docs_view.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
 /// `/docs`: every page, in the sidebar's order.

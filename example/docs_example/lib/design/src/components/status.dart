@@ -7,8 +7,8 @@ import 'package:docs_example/design/src/components/tooltip.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A verdict or a label printed like a rubber stamp: PASS, FAIL, DART,
 /// ARMED, CHANGED. Mono, bold, upper case, on a sticker of its [tone].

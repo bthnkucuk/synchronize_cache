@@ -1,7 +1,7 @@
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// The head of a section, printed like a newspaper's: a 2 px ink rule on
 /// top, an optional upper-case eyebrow, the title, and a line under it.

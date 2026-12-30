@@ -3,9 +3,9 @@ import 'dart:math' as math;
 
 import 'package:docs_example/design/src/components/status.dart';
 import 'package:docs_example/design/src/tokens.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 // Transient states — what is on its way: a list, a page, a sheet's content,
 // a sync, the work a button started. DESIGN.md, "Transient states", is the

@@ -3,7 +3,7 @@ import 'package:docs_example/design/src/components/pending.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/theme.dart';
 import 'package:docs_example/design/src/tokens.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A sheet of paper on the page: an ink outline and a hard shadow.
 ///

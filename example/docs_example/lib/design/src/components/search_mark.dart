@@ -1,5 +1,5 @@
 import 'package:docs_example/design/src/colors.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:search_engine/search_engine.dart';
 
 /// How a search hit's text is drawn: the parts that matched are marked

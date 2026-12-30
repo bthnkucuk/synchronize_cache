@@ -2,7 +2,7 @@ import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/notes/model/note.dart';
 import 'package:docs_example/features/sync/cubit/item_sync_state_store.dart';
 import 'package:docs_example/features/sync/widgets/sync_state_chip.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 /// One note in the list: its title, the start of its body, where it stands

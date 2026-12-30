@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// What a colored thing means. Every colored element of the app — a toast,
 /// a sync chip, a callout, a PASS/FAIL stamp — picks one of these, never a

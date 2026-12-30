@@ -25,8 +25,8 @@ import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/shell/site_navigation.dart';
 import 'package:docs_example/features/sync/data/sync_leadership.dart';
 import 'package:drift/native.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zentoast/zentoast.dart';
 
 import 'docs_bundle.dart';

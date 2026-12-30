@@ -5,8 +5,8 @@ import 'package:docs_example/features/lab/views/search_lab_view.dart';
 import 'package:docs_example/features/lab/views/users_lab_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/data/session.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../helpers/docs_bundle.dart';
 import '../../helpers/test_app.dart';

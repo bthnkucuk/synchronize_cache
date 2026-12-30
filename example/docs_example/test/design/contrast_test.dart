@@ -1,5 +1,5 @@
 import 'package:docs_example/design/design.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Text needs 4.5:1 (WCAG 2 AA); outlines, the focus ring and the hard

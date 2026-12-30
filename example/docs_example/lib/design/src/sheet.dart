@@ -8,8 +8,8 @@ import 'package:docs_example/design/src/focus_trap.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/over_page.dart';
 import 'package:docs_example/design/src/tokens.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:stupid_simple_sheet/stupid_simple_sheet.dart';
 
 /// Sheets: a form, a pick list, a detail — anything that is not a screen of

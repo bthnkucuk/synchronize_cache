@@ -6,8 +6,8 @@ import 'package:docs_example/features/lab/cubit/index_state_cubit.dart';
 import 'package:docs_example/features/lab/cubit/search_lab_runner.dart';
 import 'package:docs_example/features/lab/data/search_lab_data.dart';
 import 'package:docs_example/features/session/data/session.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:search_engine/search_engine.dart';
 
 /// The buttons that fill the index, and what they are doing right now.

@@ -7,7 +7,7 @@ import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/design/views/design_view.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// `/design/sheet`: a form as a sheet route over the gallery — the shape of
 /// `/app/todos/:id/edit` to come. Pushed from the gallery, the gallery stays

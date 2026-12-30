@@ -10,7 +10,7 @@ import 'package:docs_example/features/demo/demo_windows.dart';
 import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// `/app/todos/:id/close`, `/app/notes/:id/close`: "Close this tab?" — the
 /// question a tab with unsaved edits asks before it closes, as a dialog

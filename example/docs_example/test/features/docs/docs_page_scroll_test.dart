@@ -1,6 +1,6 @@
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/docs_bundle.dart';

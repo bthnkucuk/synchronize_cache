@@ -16,7 +16,7 @@ import 'package:docs_example/features/session/model/user_names.dart';
 import 'package:docs_example/features/session/views/another_user_sheet_view.dart';
 import 'package:docs_example/features/session/views/forget_user_dialog_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 /// `/app/user`: who is signed in on this device, and the way to somebody

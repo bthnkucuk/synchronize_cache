@@ -4,8 +4,8 @@ import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/over_page.dart';
 import 'package:docs_example/design/src/tokens.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zentoast/zentoast.dart';
 
 /// What a toast says, and how loudly.

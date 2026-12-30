@@ -7,8 +7,8 @@ import 'package:docs_example/features/notes/views/note_detail_view.dart';
 import 'package:docs_example/features/sync_log/model/run_story.dart';
 import 'package:docs_example/features/sync_log/model/sync_run.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// One record of a run, told ([storyOf]): its verdict and its kind, what
 /// happened in plain words, and a row per field — each side's value, what

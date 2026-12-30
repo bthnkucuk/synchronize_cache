@@ -1,5 +1,5 @@
-import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Text a reader can select — a docs page, a code block, a log line — that
 /// is no stop of the keyboard's Tab.

@@ -4,8 +4,8 @@ import 'package:docs_example/design/src/components/pending.dart';
 import 'package:docs_example/design/src/components/status.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Where a scenario run stands.
 enum AppResultState {

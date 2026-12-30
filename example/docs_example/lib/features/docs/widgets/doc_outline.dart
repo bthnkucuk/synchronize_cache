@@ -2,8 +2,7 @@ import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/docs/model/doc_page.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
-import 'package:flutter/material.dart';
-import 'package:signals_core/signals_core.dart' show SignalOptions;
+import 'package:material_ui/material_ui.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
 /// A page's `##` and `###` headings — the table of contents of one page —

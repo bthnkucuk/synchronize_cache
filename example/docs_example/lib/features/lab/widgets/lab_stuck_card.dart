@@ -4,7 +4,7 @@ import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/lab/cubit/lab_stuck_cubit.dart';
 import 'package:docs_example/features/lab/widgets/lab_card.dart';
 import 'package:docs_example/features/search/data/app_search.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// The documents the engine has given up on, with the two things to do
 /// about them. Two ways to get one here: an attachment that answers 403 (a

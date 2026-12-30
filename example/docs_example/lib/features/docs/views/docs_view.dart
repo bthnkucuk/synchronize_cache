@@ -8,7 +8,7 @@ import 'package:docs_example/features/docs/views/docs_page_view.dart';
 import 'package:docs_example/features/docs/widgets/docs_sidebar.dart';
 import 'package:docs_example/features/docs/widgets/docs_toc.dart';
 import 'package:docs_example/features/shell/views/site_shell_view.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:zenrouter/zenrouter.dart';
 
 /// The documentation's section: its stack of pages, framed by [DocsView].

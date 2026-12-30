@@ -1,7 +1,7 @@
 import 'package:bloc_signals_hydrate/bloc_signals_hydrate.dart';
 import 'package:docs_example/config/theme/theme_mode_cubit.dart';
-import 'package:flutter/material.dart' show ThemeMode;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show ThemeMode;
 
 /// The theme as a hydrated cubit: light or dark and nothing else, one tap
 /// to the other, and remembered — read back, synchronously, by the next

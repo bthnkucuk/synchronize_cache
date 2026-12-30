@@ -2,9 +2,9 @@ import 'package:bloc_signals_hydrate/bloc_signals_hydrate.dart';
 import 'package:docs_example/config/di.dart';
 import 'package:docs_example/config/theme/theme_mode_cubit.dart';
 import 'package:docs_example/features/shell/widgets/theme_mode_button.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../design/harness.dart';
 

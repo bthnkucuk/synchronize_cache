@@ -2,7 +2,7 @@ import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/focus_return.dart';
 import 'package:docs_example/design/src/focus_trap.dart';
 import 'package:docs_example/design/src/over_page.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Dialogs: a decision — "Discard this change?", "Forget alice on this
 /// device?" — over the page that asked.

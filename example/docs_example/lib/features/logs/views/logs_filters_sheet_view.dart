@@ -10,8 +10,8 @@ import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/logs/cubit/log_facets_cubit.dart';
 import 'package:docs_example/features/logs/model/logs_query.dart';
 import 'package:docs_example/features/logs/views/logs_view.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenrouter/zenrouter.dart';
 
 /// `/logs/filters?levels=&since=&order=…`: what the log shows beyond its

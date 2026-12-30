@@ -1,7 +1,7 @@
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/model/demo_section.dart';
 import 'package:docs_example/features/demo/views/look_inside_sheet_view.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/demo_window.dart';

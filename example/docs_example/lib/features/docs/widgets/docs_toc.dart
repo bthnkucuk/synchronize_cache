@@ -6,7 +6,7 @@ import 'package:docs_example/features/docs/cubit/docs_cubits.dart';
 import 'package:docs_example/features/docs/model/doc_page.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
 import 'package:docs_example/features/docs/widgets/doc_outline.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 
 /// The docs' third column: the headings of the page on screen, the one the
 /// reader is at marked, each a link to itself.

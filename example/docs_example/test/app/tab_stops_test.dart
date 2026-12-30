@@ -7,9 +7,9 @@ import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/sync_log/data/sync_run_store.dart';
 import 'package:docs_example/features/sync_log/model/sync_run.dart';
 import 'package:docs_example/features/todos/model/todo.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
     show SyncTrigger;

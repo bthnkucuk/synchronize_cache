@@ -21,8 +21,8 @@ import 'package:docs_example/features/sync_log/views/sync_run_sheet_view.dart';
 import 'package:docs_example/features/sync_log/widgets/sync_log_row.dart';
 import 'package:docs_example/features/sync_log/widgets/sync_run_row.dart';
 import 'package:docs_example/features/tables/views/tables_view.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
 /// `/app/sync-log`: what the sync of this session did, newest first — a

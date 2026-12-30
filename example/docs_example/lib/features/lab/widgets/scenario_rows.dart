@@ -5,8 +5,8 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/lab/cubit/scenarios_cubit.dart';
 import 'package:docs_example/features/lab/views/scenario_reset_dialog_view.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// The rows of a scenario runner — DESIGN.md's "a summary line, a Run all
 /// button, then `AppResultRow`s" — for a page's list to splice in: the

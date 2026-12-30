@@ -5,7 +5,7 @@ import 'package:docs_example/features/lab/data/scenarios/sync_scenarios.dart';
 import 'package:docs_example/features/lab/views/search_lab_view.dart';
 import 'package:docs_example/features/lab/views/sync_lab_view.dart';
 import 'package:docs_example/features/lab/views/users_lab_view.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/demo_window.dart';

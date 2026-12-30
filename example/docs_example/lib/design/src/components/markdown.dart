@@ -3,9 +3,9 @@ import 'package:docs_example/design/src/components/callout.dart';
 import 'package:docs_example/design/src/components/code_block.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
-import 'package:flutter/material.dart';
 import 'package:markdown/markdown.dart' as m;
 import 'package:markdown_widget/markdown_widget.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// How the docs pages render Markdown with `markdown_widget`, in the
 /// theme's fonts and inks.

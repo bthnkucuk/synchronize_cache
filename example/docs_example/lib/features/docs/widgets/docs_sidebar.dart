@@ -10,7 +10,7 @@ import 'package:docs_example/features/docs/data/docs_source.dart';
 import 'package:docs_example/features/docs/model/doc_page.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
 import 'package:docs_example/features/docs/widgets/doc_outline.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
 /// The docs' sidebar: the pages in their groups, the current one marked —

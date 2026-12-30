@@ -2,8 +2,8 @@ import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/todos/model/todo.dart';
 import 'package:docs_example/features/todos/widgets/todo_stamps.dart';
 import 'package:drift/drift.dart' show Value;
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// One field of a todo, and how each side has it — the diff's rows and the
 /// merge editor's pairs.

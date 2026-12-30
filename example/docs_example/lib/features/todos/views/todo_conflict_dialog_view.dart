@@ -19,8 +19,8 @@ import 'package:docs_example/features/todos/failures/todo_message.dart';
 import 'package:docs_example/features/todos/model/todo.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
 import 'package:docs_example/features/todos/widgets/diff_viewer.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// `/app/todos/:id/conflict`: the todo changed here and on another device,
 /// and the sync waits for a decision — a dialog route over the window that

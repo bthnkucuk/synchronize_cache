@@ -4,10 +4,9 @@ import 'package:docs_example/config/router/devtools.dart';
 import 'package:docs_example/config/router/module.dart';
 import 'package:docs_example/features/shell/site_navigation.dart';
 import 'package:docs_example/features/shell/widgets/theme_mode_button.dart';
-import 'package:flutter/cupertino.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenrouter/zenrouter.dart';
 import 'package:zenrouter_devtools/zenrouter_devtools.dart';
 
@@ -221,7 +220,7 @@ void main() {
       final report = <String>[];
       for (final MapEntry(key: uri, value: nodes) in expected.entries) {
         await tester.enterText(
-          find.descendant(of: panel, matching: find.byType(CupertinoTextField)),
+          find.descendant(of: panel, matching: find.byType(EditableText)),
           uri,
         );
         await tester.tap(

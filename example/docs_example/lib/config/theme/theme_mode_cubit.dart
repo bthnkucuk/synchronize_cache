@@ -1,5 +1,5 @@
 import 'package:bloc_signals_hydrate/bloc_signals_hydrate.dart';
-import 'package:flutter/material.dart' show ThemeMode;
+import 'package:material_ui/material_ui.dart' show ThemeMode;
 import 'package:signals_core/signals_core.dart' show SignalOptions;
 
 /// Light or dark — the paper, or the print as a negative — remembered on

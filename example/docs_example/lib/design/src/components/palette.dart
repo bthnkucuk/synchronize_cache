@@ -11,8 +11,8 @@ import 'package:docs_example/design/src/over_page.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A key of the keyboard, printed like a keycap: `⌘K`, `esc`, `↵`, `↑`.
 ///

@@ -5,8 +5,8 @@ import 'package:docs_example/features/search/model/app_search_query.dart';
 import 'package:docs_example/features/search/views/search_item_sheet_view.dart';
 import 'package:docs_example/features/search/views/search_tab_view.dart';
 import 'package:docs_example/features/session/data/session.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../helpers/demo_window.dart';
 import '../../helpers/docs_bundle.dart';

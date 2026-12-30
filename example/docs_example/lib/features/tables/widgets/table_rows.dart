@@ -12,8 +12,8 @@ import 'package:docs_example/features/tables/cubit/tables_cubit.dart';
 import 'package:docs_example/features/tables/data/feature_sync.dart';
 import 'package:docs_example/features/tables/data/readings_sync.dart';
 import 'package:docs_example/features/tables/model/row_words.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart'
     show OutboxEntry;
 

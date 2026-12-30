@@ -6,9 +6,9 @@ import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/sync_log/views/sync_log_view.dart';
 import 'package:docs_example/features/sync_log/views/sync_run_sheet_view.dart';
 import 'package:docs_example/features/sync_log/widgets/sync_run_row.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../helpers/docs_bundle.dart';
 import '../../helpers/sync_harness.dart' show backendUrl, signIn;

@@ -4,10 +4,10 @@ import 'package:docs_example/design/src/components/tooltip.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// One tab of an [AppTabStrip]: what the tab shows. What it opens is the
 /// app's business — the strip only reports [id]s.

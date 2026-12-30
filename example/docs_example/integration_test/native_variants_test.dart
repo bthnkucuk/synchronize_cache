@@ -21,9 +21,9 @@ import 'package:docs_example/features/sync/cubit/sync_service.dart';
 import 'package:docs_example/features/sync/data/live_feed_socket.dart';
 import 'package:docs_example/features/sync/data/sync_leadership.dart';
 import 'package:docs_example/features/sync/model/auto_sync.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:sync_socket_wake_listener/sync_socket_wake_listener.dart';
 import 'package:web_socket_channel/io.dart';
 

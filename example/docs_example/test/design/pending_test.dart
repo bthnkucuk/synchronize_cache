@@ -1,9 +1,9 @@
 import 'package:docs_example/design/design.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'harness.dart';
 
@@ -286,7 +286,8 @@ void main() {
       Widget withReason(AppConnection connection, String reason) => Center(
         child: AppStatusPill(connection: connection, tooltip: reason),
       );
-      String reason() => tester.widget<Tooltip>(find.byType(Tooltip)).message!;
+      String reason() =>
+          tester.widget<AppTooltip>(find.byType(AppTooltip)).message;
       await pumpDesign(
         tester,
         withReason(AppConnection.online, 'Live updates on'),

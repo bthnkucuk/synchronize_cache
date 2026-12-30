@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// The three bundled font families, declared under `flutter: fonts:` in the
 /// app's pubspec. Nothing is downloaded at run time.

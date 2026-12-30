@@ -4,8 +4,8 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/model/demo_section.dart';
 import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// The head of an item tab of the demo's window — a todo, a note, a page of
 /// the lab: the way back to its [section], and what the page is. The window's

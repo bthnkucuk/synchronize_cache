@@ -2,10 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// The design's tooltip: Flutter's tooltip — its waits, its gestures, its
 /// fade, the theme's box ([TooltipThemeData]) — with two rules Flutter's
@@ -485,20 +485,29 @@ class AppTooltipState extends State<AppTooltip>
         ),
       ),
     );
-    // `find.byTooltip` knows Flutter's tooltips only: a [Tooltip] excluded
-    // from the tree by its message, a `RawTooltip` by what it tells the
-    // tree. This one is neither, so a Tooltip that never shows — its
-    // visibility off — names it; the tooltips inside see the visibility of
-    // the place again.
-    return TooltipVisibility(
-      visible: false,
-      child: Tooltip(
-        message: widget.message,
-        excludeFromSemantics: true,
-        child: TooltipVisibility(visible: _visible, child: hovered),
-      ),
-    );
+    // `find.byTooltip` matches `RawTooltip` by `semanticsTooltip`. Wrapping
+    // `hovered` in a pass-through `RawTooltip` subclass names this widget for
+    // tests without adding a second overlay or duplicating semantics.
+    return _TooltipMarker(semanticsTooltip: widget.message, child: hovered);
   }
+}
+
+/// Pass-through [RawTooltip] marker so `find.byTooltip` matches [AppTooltip]
+/// even when [AppTooltip.excludeFromSemantics] is true.
+final class _TooltipMarker extends RawTooltip {
+  const new({required super.semanticsTooltip, required super.child})
+    : super(tooltipBuilder: _unusedTooltip);
+
+  static Widget _unusedTooltip(BuildContext context, Animation<double> _) =>
+      const SizedBox.shrink();
+
+  @override
+  State<RawTooltip> createState() => _TooltipMarkerState();
+}
+
+final class _TooltipMarkerState extends State<RawTooltip> {
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 /// Where the box goes: Flutter's place for a tooltip — below the widget,

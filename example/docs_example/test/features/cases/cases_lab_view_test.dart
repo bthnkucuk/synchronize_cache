@@ -9,7 +9,7 @@ import 'package:docs_example/features/sync/cubit/sync_service.dart';
 import 'package:docs_example/features/sync_log/model/run_story.dart';
 import 'package:docs_example/features/sync_log/model/sync_run.dart';
 import 'package:docs_example/features/sync_log/views/sync_run_sheet_view.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:sync_socket_wake_listener/sync_socket_wake_listener.dart'

@@ -5,7 +5,7 @@ import 'package:docs_example/design/src/components/status.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// One table of a database, shown row by row: a sheet with a wash head —
 /// the table's [name] in mono, [badges] (what the table is about: a

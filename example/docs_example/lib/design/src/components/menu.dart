@@ -7,11 +7,11 @@ import 'package:docs_example/design/src/focus_return.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// One entry of an [AppMenu]: an item ([AppMenuItem]), a rule
 /// ([AppMenuDivider]) or a group's name ([AppMenuHeading]).

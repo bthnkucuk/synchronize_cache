@@ -1,7 +1,7 @@
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/search/model/search_kind.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:search_engine/search_engine.dart';
 
 /// One search hit — the earlier demo's `SearchHitTile` in the design's list

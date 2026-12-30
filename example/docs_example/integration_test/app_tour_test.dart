@@ -29,11 +29,11 @@ import 'package:docs_example/bootstrap.dart';
 import 'package:docs_example/config/di.dart';
 import 'package:docs_example/design/design.dart' show AppWindowBottomBar;
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:integration_test/integration_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'support/on_device.dart';

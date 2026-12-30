@@ -8,8 +8,8 @@ import 'package:docs_example/features/notes/views/notes_view.dart';
 import 'package:docs_example/features/notes/widgets/note_form.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/sync/widgets/sync_state_chip.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../helpers/demo_window.dart';
 import '../../helpers/docs_bundle.dart';

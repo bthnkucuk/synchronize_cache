@@ -14,7 +14,7 @@ import 'package:docs_example/features/sync_log/model/run_story.dart';
 import 'package:docs_example/features/tables/data/feature_repository.dart';
 import 'package:docs_example/features/tables/data/feature_sync.dart';
 import 'package:docs_example/features/tables/views/tables_view.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// `/app/tables/purge`: "Give up on the label edits never sent?" — the
 /// confirm before the label edits that waited longer than a minute leave

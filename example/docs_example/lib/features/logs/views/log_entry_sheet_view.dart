@@ -14,9 +14,9 @@ import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/logs/data/log_store.dart';
 import 'package:docs_example/features/logs/model/logs_message.dart';
 import 'package:docs_example/features/logs/views/logs_view.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// `/logs/:id?levels=&since=…`: one line of the log, whole — its message,
 /// its error and its stack trace — as a sheet over the log. Pushed from the

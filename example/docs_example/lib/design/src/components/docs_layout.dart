@@ -1,7 +1,7 @@
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/focus_traversal.dart';
 import 'package:docs_example/design/src/tokens.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Which columns a docs page shows at the window's width.
 enum AppDocsColumns {

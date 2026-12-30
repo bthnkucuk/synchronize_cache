@@ -614,10 +614,11 @@ class $$ChecklistsTableTableManager
               getPrefetchedDataCallback: (items) async {
                 return [
                   if (checklistItemsRefs)
-                    await i0.$_getPrefetchedData<
+                    await i0.$_getPrefetchedDataByColumns<
                       i1.Checklist,
                       i2.$ChecklistsTable,
-                      i1.ChecklistItem
+                      i1.ChecklistItem,
+                      i2.$ChecklistItemsTable
                     >(
                       currentTable: table,
                       referencedTable: i2.$$ChecklistsTableReferences
@@ -625,10 +626,8 @@ class $$ChecklistsTableTableManager
                       managerFromTypedResult: (p0) => i2
                           .$$ChecklistsTableReferences(db, table, p0)
                           .checklistItemsRefs,
-                      referencedItemsForCurrentItem: (item, referencedItems) =>
-                          referencedItems.where(
-                            (e) => e.checklistId == item.id,
-                          ),
+                      currentColumn: 'id',
+                      referencedColumn: 'checklist_id',
                       typedResults: items,
                     ),
                 ];

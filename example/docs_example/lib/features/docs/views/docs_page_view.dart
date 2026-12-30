@@ -19,9 +19,8 @@ import 'package:docs_example/features/docs/views/doc_blocks.dart'
 import 'package:docs_example/features/docs/views/docs_index_view.dart';
 import 'package:docs_example/features/docs/views/docs_view.dart';
 import 'package:docs_example/features/docs/widgets/doc_outline.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:signals_core/signals_core.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 import 'package:zenrouter/zenrouter.dart';

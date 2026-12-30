@@ -5,8 +5,8 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/notes/cubit/note_form_cubit.dart';
 import 'package:docs_example/features/notes/model/note.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show MaxLengthEnforcement;
+import 'package:material_ui/material_ui.dart';
 
 /// The note form, in a sheet over the window: the title (as long as the
 /// table stores it), the body, pinned or not; Cancel and Save. A save that

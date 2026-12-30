@@ -7,9 +7,9 @@ import 'package:docs_example/features/docs/views/docs_page_view.dart';
 import 'package:docs_example/features/sync_log/views/sync_log_view.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../helpers/demo_window.dart';
 import '../helpers/docs_bundle.dart';

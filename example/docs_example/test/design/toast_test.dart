@@ -1,7 +1,7 @@
 import 'package:docs_example/design/design.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'harness.dart';
 
@@ -78,8 +78,7 @@ void main() {
         matching: find.byIcon(LucideIcons.x),
       ),
     );
-    await tester.pump(const Duration(milliseconds: 800));
-    await tester.pump(const Duration(milliseconds: 800));
+    await tester.pumpAndSettle();
     expect(find.text('Log cleared'), findsNothing);
     await _finish(tester);
   });
@@ -112,8 +111,7 @@ void main() {
       ),
     );
     tester.semantics.tap(find.semantics.byLabel('Close'));
-    await tester.pump(const Duration(milliseconds: 800));
-    await tester.pump(const Duration(milliseconds: 800));
+    await tester.pumpAndSettle();
     expect(find.text('Log cleared'), findsNothing);
     await _finish(tester);
     semantics.dispose();
@@ -127,8 +125,7 @@ void main() {
     await _show(tester);
     expect(find.text('Log cleared'), findsOneWidget);
     await tester.pump(AppToastLayer.duration);
-    await tester.pump(const Duration(seconds: 1));
-    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
     expect(find.text('Log cleared'), findsNothing);
     await _finish(tester);
   });

@@ -18,7 +18,7 @@ import 'package:docs_example/features/lab/views/sync_lab_view.dart';
 import 'package:docs_example/features/lab/views/users_lab_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/tables/views/tables_view.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A list of the lab's scenarios: what it is called, where it lives, and
 /// the URL of the dialog that resets its scratch database.

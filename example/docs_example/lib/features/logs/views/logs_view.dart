@@ -19,9 +19,9 @@ import 'package:docs_example/features/logs/views/logs_download_sheet_view.dart';
 import 'package:docs_example/features/logs/views/logs_filters_sheet_view.dart';
 import 'package:docs_example/features/logs/views/logs_layout.dart';
 import 'package:docs_example/features/search/widgets/search_shortcuts.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 import 'package:zenrouter/zenrouter.dart';
 

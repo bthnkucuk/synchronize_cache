@@ -1,5 +1,5 @@
 import 'package:docs_example/design/design.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenrouter/zenrouter.dart';
 
 /// Dismisses every tooltip that shows when [coordinator] commits a

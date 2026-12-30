@@ -2,7 +2,6 @@ import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
 import 'package:docs_example/features/sync/cubit/item_sync_state_store.dart';
 import 'package:docs_example/features/sync/model/item_sync_state.dart';
 import 'package:flutter/widgets.dart';
-import 'package:signals_core/signals_core.dart' show SignalOptions;
 
 /// Where one item stands, for as long as somebody shows it: tells the
 /// session's [ItemSyncStateStore] that the item is on screen when it is

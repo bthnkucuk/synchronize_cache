@@ -3,9 +3,9 @@ import 'dart:math' as math;
 
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/design/markdown.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:markdown_widget/markdown_widget.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:search_engine/search_engine.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 

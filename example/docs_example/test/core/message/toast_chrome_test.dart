@@ -2,8 +2,8 @@ import 'package:docs_example/core/message/message.dart';
 import 'package:docs_example/core/message/message_sink.dart';
 import 'package:docs_example/core/message/toast_chrome.dart';
 import 'package:docs_example/design/design.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 final class _Detailed extends Message with HasToastDetail {
   new(super.localized, {required this.detail})

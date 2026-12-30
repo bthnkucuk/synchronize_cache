@@ -1,8 +1,8 @@
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/tokens.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A note set apart from the text around it: the docs' "> Important: …",
 /// and an explanation in a sheet ("Last attempt: no connection…").

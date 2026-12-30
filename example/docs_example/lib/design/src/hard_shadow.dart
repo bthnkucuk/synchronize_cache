@@ -2,7 +2,7 @@ import 'dart:ui' show lerpDouble;
 
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/tokens.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// The shape of every raised thing in Hard Copy: a rounded rectangle with an
 /// ink outline and a solid, unblurred shadow offset to the bottom right.

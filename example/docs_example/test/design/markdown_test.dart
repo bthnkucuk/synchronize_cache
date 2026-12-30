@@ -1,6 +1,6 @@
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/design/markdown.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_widget/markdown_widget.dart';
 
@@ -57,6 +57,7 @@ That is all.
 Widget _markdown({ValueChanged<String>? onLink}) => Builder(
   builder: (context) => MarkdownBlock(
     data: _page,
+    selectable: false,
     config: AppMarkdownStyle.of(context, onLinkTap: onLink ?? (_) {}),
     generator: AppMarkdownStyle.generator(),
   ),
@@ -106,6 +107,7 @@ void main() {
         Builder(
           builder: (context) => MarkdownBlock(
             data: source,
+            selectable: false,
             config: AppMarkdownStyle.of(context),
             generator: AppMarkdownStyle.generator(),
           ),
@@ -164,6 +166,7 @@ void main() {
         Builder(
           builder: (context) => MarkdownBlock(
             data: '```\nplain text\n```\n\nThen:\n\n    indented code\n',
+            selectable: false,
             config: AppMarkdownStyle.of(context),
             generator: AppMarkdownStyle.generator(),
           ),

@@ -15,7 +15,7 @@ import 'package:docs_example/features/notes/model/note.dart';
 import 'package:docs_example/features/notes/views/note_detail_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/todos/failures/todo_message.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// `/app/notes/:id/delete`: "Delete this note?" — a dialog route over the
 /// window. It deletes the note itself once it is closed, closes the note's

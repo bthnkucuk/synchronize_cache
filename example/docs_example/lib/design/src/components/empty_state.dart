@@ -1,8 +1,8 @@
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/tokens.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// What a screen shows when it has nothing to show — no todos yet, no sync
 /// events, no search hits — or when loading it failed.

@@ -8,7 +8,7 @@ import 'package:docs_example/config/router/stacked_route.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// `/app/devices/:id/close`: "Close Device B?" — asked before a window
 /// whose tabs hold unsaved edits closes, as a dialog route; the close-tab

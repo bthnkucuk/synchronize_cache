@@ -24,8 +24,8 @@ import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/sync/cubit/sync_service.dart';
 import 'package:docs_example/features/sync/views/item_sync_sheet_view.dart';
 import 'package:docs_example/features/tables/views/tables_view.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 import 'package:url_launcher/url_launcher.dart';
 

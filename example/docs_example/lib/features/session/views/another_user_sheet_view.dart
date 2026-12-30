@@ -15,7 +15,7 @@ import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/cubit/user_name_field_cubit.dart';
 import 'package:docs_example/features/session/views/user_sheet_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// `/app/users/new`: "Another user…" from the user sheet — any name, in a
 /// sheet over the demo. ire's sheet route with a typed result: it pops the

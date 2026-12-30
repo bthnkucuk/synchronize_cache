@@ -9,8 +9,8 @@ import 'package:docs_example/features/tables/data/feature_repository.dart';
 import 'package:docs_example/features/tables/model/table_catalogue.dart';
 import 'package:docs_example/features/tables/views/tables_purge_dialog_view.dart';
 import 'package:docs_example/features/tables/views/tables_view.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenrouter/zenrouter.dart';
 
 import '../../helpers/docs_bundle.dart';

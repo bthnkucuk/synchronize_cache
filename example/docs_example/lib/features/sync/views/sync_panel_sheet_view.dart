@@ -21,8 +21,8 @@ import 'package:docs_example/features/sync/model/last_sync.dart';
 import 'package:docs_example/features/sync/views/sync_discard_dialog_view.dart';
 import 'package:docs_example/features/sync_log/model/run_story.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// `/app/sync`: "When will it sync, and how do I make it sync now?" — the
 /// sync panel, a sheet over the demo's window, opened by the sync status in

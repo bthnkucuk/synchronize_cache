@@ -28,9 +28,9 @@ import 'dart:ui';
 import 'package:docs_example/bootstrap.dart';
 import 'package:docs_example/config/di.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'support/on_device.dart';
 

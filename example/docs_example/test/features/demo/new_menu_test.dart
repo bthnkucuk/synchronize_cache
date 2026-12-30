@@ -3,8 +3,8 @@ import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/demo/views/new_sheet_view.dart';
 import 'package:docs_example/features/notes/views/note_new_sheet_view.dart';
 import 'package:docs_example/features/todos/views/todo_new_sheet_view.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/demo_window.dart';

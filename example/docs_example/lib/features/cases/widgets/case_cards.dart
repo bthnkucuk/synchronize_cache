@@ -24,8 +24,8 @@ import 'package:docs_example/features/sync_log/views/sync_run_sheet_view.dart';
 import 'package:docs_example/features/tables/data/feature_sync.dart';
 import 'package:docs_example/features/tables/model/table_catalogue.dart';
 import 'package:docs_example/features/tables/views/tables_view.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A button of a case: its own work in place, blocked while another
 /// button's runs — the lab's buttons ([AppBusyButton]).

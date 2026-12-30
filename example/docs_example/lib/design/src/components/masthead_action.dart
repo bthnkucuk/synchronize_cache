@@ -3,8 +3,8 @@ import 'dart:math' as math;
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/tokens.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// One action of the masthead, laid out like every other: hit
 /// [AppTokens.minTarget] tall, drawn [AppTokens.mastheadActionHeight] tall

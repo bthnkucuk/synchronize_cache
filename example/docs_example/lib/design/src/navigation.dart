@@ -3,7 +3,7 @@ import 'package:docs_example/design/src/components/masthead_action.dart';
 import 'package:docs_example/design/src/components/menu.dart';
 import 'package:docs_example/design/src/focus_traversal.dart';
 import 'package:docs_example/design/src/tokens.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// One destination of the app's navigation: what [AppNavRail] and
 /// [AppBottomBar] show for it.

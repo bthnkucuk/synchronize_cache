@@ -4,8 +4,8 @@ import 'package:docs_example/config/di.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/session/views/user_sheet_view.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// The signed-in user in the demo window's title bar — their name, or in a
 /// narrow window their icon — which opens the window's users: the design's

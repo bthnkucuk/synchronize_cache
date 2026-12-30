@@ -10,7 +10,7 @@ import 'package:docs_example/core/value_cubit.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/logs/cubit/logs_cubit.dart';
 import 'package:docs_example/features/logs/views/logs_view.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenrouter/zenrouter.dart';
 
 /// `/logs/download`: the format the lines on screen are saved in, as a

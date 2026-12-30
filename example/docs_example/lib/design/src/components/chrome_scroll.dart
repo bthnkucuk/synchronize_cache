@@ -1,6 +1,6 @@
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 
 /// A sideways scroll view for the window's chrome — the tab strip, the
 /// pills of the title bar: no scrollbar and no overscroll glow, a vertical

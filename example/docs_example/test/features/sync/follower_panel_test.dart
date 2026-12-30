@@ -1,8 +1,8 @@
 import 'package:docs_example/features/sync/cubit/live_updates.dart';
 import 'package:docs_example/features/sync/model/last_sync.dart';
 import 'package:docs_example/features/sync/model/lead_news.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 
 import '../../helpers/docs_bundle.dart';

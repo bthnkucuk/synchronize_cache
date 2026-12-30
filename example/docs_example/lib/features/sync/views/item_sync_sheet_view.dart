@@ -20,8 +20,8 @@ import 'package:docs_example/features/sync/model/item_sync_state.dart';
 import 'package:docs_example/features/sync/views/sync_discard_dialog_view.dart';
 import 'package:docs_example/features/sync/widgets/item_sync_state_builder.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// `/app/todos/:id/sync`, `/app/notes/:id/sync`: "What happens next?" for
 /// one item — where it stands between this device and the server, why, and

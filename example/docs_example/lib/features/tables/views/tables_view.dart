@@ -21,8 +21,8 @@ import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/tables/cubit/tables_cubit.dart';
 import 'package:docs_example/features/tables/model/table_catalogue.dart';
 import 'package:docs_example/features/tables/widgets/table_sections.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 import 'package:zenrouter/zenrouter.dart';
 

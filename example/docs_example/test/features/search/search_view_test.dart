@@ -6,9 +6,9 @@ import 'package:docs_example/features/home/views/landing_view.dart';
 import 'package:docs_example/features/search/cubit/search_palette_cubit.dart';
 import 'package:docs_example/features/search/views/search_view.dart';
 import 'package:docs_example/features/shell/views/site_shell_view.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../helpers/docs_bundle.dart';
 import '../../helpers/test_app.dart';

@@ -15,7 +15,7 @@ import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/model/unsent_changes.dart';
 import 'package:docs_example/features/session/views/user_sheet_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenrouter/zenrouter.dart';
 
 /// `/app/users/:id/forget`: "Forget … on this device?" — a confirm as a

@@ -16,9 +16,9 @@ import 'package:docs_example/features/shell/site_navigation.dart';
 import 'package:docs_example/features/shell/views/site_shell_view.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
 import 'package:docs_example/features/todos/views/todos_view.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenrouter/zenrouter.dart';
 
 import '../../helpers/demo_window.dart';

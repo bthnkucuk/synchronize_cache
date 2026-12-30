@@ -1,6 +1,6 @@
 import 'package:docs_example/design/design.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// One experiment of the lab — the earlier demo's `ExperimentCard` on the
 /// design's card.

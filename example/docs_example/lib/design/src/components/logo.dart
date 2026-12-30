@@ -1,6 +1,6 @@
 import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/typography.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 
 /// The mark and the wordmark of offline_first_sync_drift.
 ///

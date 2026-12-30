@@ -3,7 +3,7 @@ import 'package:docs_example/features/sync/cubit/sync_service.dart'
     show SyncService;
 import 'package:docs_example/features/sync_log/model/run_story.dart';
 import 'package:docs_example/features/sync_log/model/sync_run.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 

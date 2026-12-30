@@ -9,8 +9,8 @@ import 'package:docs_example/features/tables/data/feature_sync.dart';
 import 'package:docs_example/features/tables/model/table_catalogue.dart';
 import 'package:docs_example/features/tables/views/tables_purge_dialog_view.dart';
 import 'package:docs_example/features/tables/widgets/table_rows.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// One table of the page — [table]'s head, its features, its buttons, and
 /// its rows on this device.

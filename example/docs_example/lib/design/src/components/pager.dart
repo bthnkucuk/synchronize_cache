@@ -2,9 +2,9 @@ import 'package:docs_example/design/src/colors.dart';
 import 'package:docs_example/design/src/components/tooltip.dart';
 import 'package:docs_example/design/src/tokens.dart';
 import 'package:docs_example/design/src/typography.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// A row of pages with one on screen at a time — the operations of a sync
 /// run, a page each — stepped with the arrows, a swipe, or the keyboard

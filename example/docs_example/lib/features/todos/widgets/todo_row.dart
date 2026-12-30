@@ -3,8 +3,8 @@ import 'package:docs_example/features/sync/cubit/item_sync_state_store.dart';
 import 'package:docs_example/features/sync/widgets/sync_state_chip.dart';
 import 'package:docs_example/features/todos/model/todo.dart';
 import 'package:docs_example/features/todos/widgets/todo_stamps.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// One todo in the list: done or not, its title — struck through and muted
 /// once done — its description, and under them where it stands with the

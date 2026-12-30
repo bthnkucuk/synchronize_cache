@@ -1,5 +1,5 @@
 import 'package:docs_example/config/router/branch_stack.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// A child of an IndexedStack of routes that is not on screen keeps the

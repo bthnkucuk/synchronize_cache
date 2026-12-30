@@ -3,8 +3,8 @@ import 'package:docs_example/features/lab/data/search_lab_data.dart';
 import 'package:docs_example/features/lab/views/lab_new_item_sheet_view.dart';
 import 'package:docs_example/features/lab/views/search_lab_view.dart';
 import 'package:docs_example/features/session/data/session.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../helpers/demo_window.dart';
 import '../../helpers/docs_bundle.dart';

@@ -17,7 +17,7 @@ import 'package:docs_example/features/todos/cubit/todo_form_cubit.dart';
 import 'package:docs_example/features/todos/model/todo.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
 import 'package:docs_example/features/todos/widgets/todo_form.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// `/app/todos/:id/edit`: the edit of a todo — a sheet over the demo's
 /// window, from the todo's tab.

@@ -22,8 +22,8 @@ import 'package:docs_example/features/notes/views/note_edit_sheet_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/data/session.dart';
 import 'package:docs_example/features/sync/widgets/sync_state_chip.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
 /// `/app/notes/:id`: one note, in a tab of its own in the demo's window.

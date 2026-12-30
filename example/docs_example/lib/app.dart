@@ -10,7 +10,7 @@ import 'package:docs_example/features/demo/views/demo_windows_view.dart';
 import 'package:docs_example/features/search/widgets/search_shortcuts.dart';
 import 'package:docs_example/features/shell/widgets/part_loading_stamp.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// The app's root — ire's `App`: a thin shell over `MaterialApp.router`.
 ///

@@ -7,11 +7,11 @@ import 'package:docs_example/design/src/components/masthead_action.dart'
 import 'package:docs_example/features/session/widgets/user_pill.dart';
 import 'package:docs_example/features/sync/views/sync_panel_sheet_view.dart';
 import 'package:docs_example/features/todos/model/todo.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../features/tables/tables_view_test.dart' show press, sendReadings;
 import '../helpers/docs_bundle.dart';

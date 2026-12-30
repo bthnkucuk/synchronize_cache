@@ -9,7 +9,7 @@ import 'package:docs_example/core/message/message_sink.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/logs/model/logs_message.dart';
 import 'package:docs_example/features/logs/views/logs_view.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// `/logs/clear`: "Clear the log?" — a confirm as a dialog route, ire's
 /// `WorkflowDiscardRoute`: pushed over the log and popped with `true` when

@@ -6,9 +6,9 @@ import 'package:docs_example/features/demo/views/demo_tabs_view.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
 import 'package:docs_example/features/shell/site_navigation.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
-import 'package:flutter/material.dart' show AlertDialog;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show AlertDialog;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:zenrouter/zenrouter.dart';
 

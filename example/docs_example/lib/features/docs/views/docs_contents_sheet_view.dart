@@ -14,7 +14,7 @@ import 'package:docs_example/features/docs/model/doc_page.dart';
 import 'package:docs_example/features/docs/views/docs_page_view.dart';
 import 'package:docs_example/features/docs/widgets/doc_outline.dart';
 import 'package:docs_example/features/docs/widgets/docs_sidebar.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 
 /// `/docs/:slug/contents`: the sidebar and the page's headings, as a sheet
 /// over the page — how a phone reaches them. ire's sheet route: pushed over

@@ -15,8 +15,8 @@ import 'package:docs_example/features/lab/data/scenarios/user_scenarios.dart';
 import 'package:docs_example/features/lab/views/lab_run_query.dart';
 import 'package:docs_example/features/lab/widgets/scenario_rows.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 import 'package:zenrouter/zenrouter.dart';
 

@@ -8,8 +8,8 @@ import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/home/views/landing_view.dart';
 import 'package:docs_example/features/search/model/docs_search_query.dart';
 import 'package:docs_example/features/search/views/search_view.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenrouter/zenrouter.dart';
 
 /// A URL no pattern of the manifest matches. It keeps the URL — a refresh

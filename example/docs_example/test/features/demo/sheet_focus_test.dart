@@ -3,8 +3,8 @@ import 'dart:ui';
 import 'package:docs_example/core/lost_focus_keys.dart';
 import 'package:docs_example/features/search/views/search_view.dart';
 import 'package:docs_example/features/todos/views/todo_detail_view.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/docs_bundle.dart';

@@ -13,7 +13,7 @@ import 'package:docs_example/features/demo/device_scope.dart';
 import 'package:docs_example/features/demo/views/demo_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
 import 'package:docs_example/features/session/data/session.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// `/app/lab/cases/preferences`: this device's preferences — the clientWins
 /// case's record — as a sheet over the Cases page. Every pick is written at

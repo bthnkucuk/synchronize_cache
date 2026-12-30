@@ -9,7 +9,7 @@ import 'package:docs_example/core/message/message.dart';
 import 'package:docs_example/core/message/message_sink.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/design/views/design_view.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenrouter/zenrouter.dart';
 
 /// `/design/discard`: "Discard this change?" — a confirm as a dialog route

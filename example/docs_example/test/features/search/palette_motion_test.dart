@@ -1,7 +1,7 @@
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/search/views/search_view.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../helpers/docs_bundle.dart';

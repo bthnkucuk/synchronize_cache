@@ -13,7 +13,7 @@ import 'package:docs_example/features/lab/data/search_lab_data.dart';
 import 'package:docs_example/features/search/model/search_kind.dart';
 import 'package:docs_example/features/search/views/search_tab_view.dart';
 import 'package:docs_example/features/session/cubit/session_cubit.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// `/app/search/items/:kind/:id`: one of the Search lab's rows — an
 /// article, a quote, a message — as a search hit opens it: a sheet over the

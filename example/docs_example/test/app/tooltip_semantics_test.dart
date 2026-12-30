@@ -1,10 +1,10 @@
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/logs/views/logs_view.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../helpers/docs_bundle.dart';
 import '../helpers/test_app.dart';

@@ -8,8 +8,8 @@ import 'package:docs_example/design/src/components/window_row.dart';
 import 'package:docs_example/design/src/hard_shadow.dart';
 import 'package:docs_example/design/src/toast.dart';
 import 'package:docs_example/design/src/tokens.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zentoast/zentoast.dart';
 
 /// The demo as an app of its own inside the site: a sheet of paper with a

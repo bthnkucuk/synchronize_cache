@@ -16,8 +16,8 @@ import 'package:docs_example/features/docs/views/docs_page_view.dart';
 import 'package:docs_example/features/search/views/search_view.dart';
 import 'package:docs_example/features/shell/site_navigation.dart';
 import 'package:docs_example/features/shell/widgets/theme_mode_button.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:zenrouter/zenrouter.dart';
 
 /// The frame around every section — ire's `MainTabLayout`: the layout of

@@ -1,6 +1,6 @@
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/sync/cubit/sync_log.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 /// One line of the sync log: its level as an icon in the level's tone —

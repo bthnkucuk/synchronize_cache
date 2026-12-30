@@ -4,8 +4,8 @@ import 'package:bloc_signals_flutter/bloc_signals_flutter.dart';
 import 'package:docs_example/design/design.dart';
 import 'package:docs_example/features/lab/cubit/lab_cubit.dart';
 import 'package:docs_example/features/lab/widgets/lab_card.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// The attachment experiments: the one place where indexing leaves the
 /// device and has to survive somebody else's server. Its buttons are the

@@ -22,8 +22,8 @@ import 'package:docs_example/features/todos/model/todo.dart';
 import 'package:docs_example/features/todos/views/todo_delete_dialog_view.dart';
 import 'package:docs_example/features/todos/views/todo_edit_sheet_view.dart';
 import 'package:docs_example/features/todos/widgets/todo_stamps.dart';
-import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
 /// `/app/todos/:id`: one todo, in a tab of its own in the demo's window —
