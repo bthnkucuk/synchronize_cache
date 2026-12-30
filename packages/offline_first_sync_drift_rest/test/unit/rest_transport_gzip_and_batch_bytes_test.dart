@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show gzip;
 import 'dart:typed_data';
@@ -193,6 +194,33 @@ void main() {
           expect((a.enc, a.key), ('gzip', plainKey));
           expect(a.bytes, seen.first.bytes);
         }
+
+        // Same-origin 308 redirect preserves Content-Encoding: gzip & bytes.
+        final redirected = <({Uri url, String? enc, Uint8List bytes})>[];
+        final redir = _transport(
+          (r) async {
+            redirected.add((
+              url: r.url,
+              enc: r.headers['Content-Encoding'],
+              bytes: Uint8List.fromList(r.bodyBytes),
+            ));
+            if (redirected.length == 1) {
+              return http.Response(
+                '',
+                308,
+                headers: {'location': '/v2${r.url.path}'},
+              );
+            }
+            return http.Response('{}', 200);
+          },
+          compress: true,
+          threshold: 64,
+        );
+        expect((await redir.push([op])).allSuccess, isTrue);
+        expect(redirected, hasLength(2));
+        expect(redirected[1].url.path, '/v2/events/r1');
+        expect(redirected[1].enc, 'gzip');
+        expect(redirected[1].bytes, redirected[0].bytes);
       },
     );
   });
@@ -232,14 +260,26 @@ void main() {
       }
 
       final byCount = await pushBodies(
-        [for (var i = 0; i < 5; i++) _op('c-$i')],
+        [
+          for (var i = 0; i < 4; i++) _op('c-$i'),
+          DeleteOp(
+            opId: 'op-del',
+            kind: 'events',
+            id: 'del-1',
+            localTimestamp: DateTime.utc(2026, 10, 1, 12),
+            baseUpdatedAt: DateTime.utc(2026, 10, 1, 11),
+          ),
+        ],
         batchSize: 2,
         maxBytes: 100 * 1024,
       );
       expect([for (final b in byCount) _opsIn(b).length], [2, 2, 1]);
+      final delJson = _opsIn(byCount.last).single;
+      expect(delJson['type'], 'delete');
+      expect(delJson['baseUpdatedAt'], '2026-10-01T11:00:00.000Z');
     });
 
-    test('oversized op and pushConcurrency > 1 preserve order', () async {
+    test('oversized op, deterministic concurrency, and per-op bad JSON', () async {
       final chunks = <List<String>>[];
       final singleBig = _transport(
         (r) async {
@@ -263,12 +303,15 @@ void main() {
         ['op-s2'],
       ]);
 
+      // Deterministic barrier: release once 2 concurrent chunks are in flight.
       var active = 0;
       var peak = 0;
+      final twoInFlight = Completer<void>();
       final par = _transport(
         (r) async {
           if (++active > peak) peak = active;
-          await Future<void>.delayed(const Duration(milliseconds: 10));
+          if (active >= 2 && !twoInFlight.isCompleted) twoInFlight.complete();
+          await twoInFlight.future.timeout(const Duration(seconds: 5));
           active--;
           return _batchOk(r);
         },
@@ -284,7 +327,43 @@ void main() {
       expect(parRes.results.map((r) => r.opId), [
         for (var i = 0; i < 6; i++) 'op-p-$i',
       ]);
-      expect(peak, greaterThan(1));
+      expect(peak, greaterThanOrEqualTo(2));
+
+      // Per-op unencodable JSON in multi-chunk batch preserves chunk 1 & 2 and
+      // returns a non-environmental PushError(TransportException) in order.
+      final sentChunks = <List<String>>[];
+      final badBatch = _transport(
+        (r) async {
+          sentChunks.add([
+            for (final o in _opsIn(r.body)) o['opId']! as String,
+          ]);
+          return _batchOk(r);
+        },
+        batch: true,
+        batchSize: 2,
+      );
+      final res = await badBatch.push([
+        _op('ok1'),
+        _op('ok2'),
+        _op('bad', {'id': 'bad', 'cycle': Object()}),
+        _op('ok3'),
+      ]);
+      expect(sentChunks, [
+        ['op-ok1', 'op-ok2'],
+        ['op-ok3'],
+      ]);
+      expect(res.results.map((r) => r.opId), [
+        'op-ok1',
+        'op-ok2',
+        'op-bad',
+        'op-ok3',
+      ]);
+      expect(res.results[0].isSuccess, isTrue);
+      expect(res.results[1].isSuccess, isTrue);
+      expect(res.results[3].isSuccess, isTrue);
+      final badErr = (res.results[2].result as PushError).error;
+      expect(badErr, isA<TransportException>());
+      expect(SyncErrorInfo.fromError(badErr).isEnvironmental, isFalse);
     });
   });
 

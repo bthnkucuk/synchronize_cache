@@ -263,8 +263,8 @@ class RestTransport implements TransportAdapter {
     String method,
     Uri url,
     Map<String, String> headers, {
-    String? body,
-    Uint8List? compressedBody,
+    Uint8List? bodyBytes,
+    bool gzipped = false,
   }) async {
     final limit = requestTimeout;
     final abort = Completer<void>();
@@ -297,12 +297,9 @@ class RestTransport implements TransportAdapter {
         heard();
       },
     )..headers.addAll(headers);
-    if (compressedBody != null) {
-      request
-        ..headers['Content-Encoding'] = 'gzip'
-        ..bodyBytes = compressedBody;
-    } else if (body != null) {
-      request.body = body;
+    if (bodyBytes != null) {
+      if (gzipped) request.headers['Content-Encoding'] = 'gzip';
+      request.bodyBytes = bodyBytes;
     }
 
     heard();
@@ -443,8 +440,11 @@ class RestTransport implements TransportAdapter {
   /// its own, `{opId}:force:{fingerprint of the body}`. It used to carry the
   /// op's key: a server that stores its answers by key, 409s included,
   /// replayed the rejection, and the conflict could never be resolved.
-  String _idempotencyKey(Op op, {required bool force, String body = ''}) =>
-      force ? '${op.opId}:force:${_fingerprint(body)}' : op.opId;
+  String _idempotencyKey(
+    Op op, {
+    required bool force,
+    List<int> bodyBytes = const [],
+  }) => force ? '${op.opId}:force:${_fingerprint(bodyBytes)}' : op.opId;
 
   /// Pulls entities from the server with pagination.
   ///
@@ -652,35 +652,52 @@ class RestTransport implements TransportAdapter {
   OpPushResult _notAttempted(Op op, PushError blocked) =>
       OpPushResult(opId: op.opId, result: blocked);
 
-  static const _batchPrefix = '{"ops":[';
-  static const _batchSuffix = ']}';
-  static const _batchEnvelopeBytes = _batchPrefix.length + _batchSuffix.length;
+  static final _jsonUtf8 = JsonUtf8Encoder();
+  static final _batchPrefixBytes = utf8.encode('{"ops":[');
+  static final _batchSuffixBytes = utf8.encode(']}');
+  static const _commaByte = 0x2c;
+
+  static Uint8List _jsonBytes(Object? value) {
+    final bytes = _jsonUtf8.convert(value);
+    return bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+  }
+
+  PushError _encodeError(Op op, Object error, StackTrace stackTrace) =>
+      PushError(
+        TransportException(
+          'Payload of ${op.kind}/${op.id} cannot be encoded as JSON: $error',
+          cause: error,
+          stackTrace: stackTrace,
+        ),
+        stackTrace,
+      );
 
   Future<BatchPushResult> _pushBatch(List<Op> ops, String auth) async {
-    final results = <OpPushResult>[];
+    final resultsById = <String, OpPushResult>{};
+
+    Future<void> sendChunk(({List<Op> ops, Uint8List body}) chunk) async {
+      final batchRes = await _pushBatchChunk(chunk.ops, chunk.body, auth);
+      for (final r in batchRes.results) {
+        resultsById[r.opId] = r;
+      }
+    }
+
     try {
       if (pushConcurrency > 1) {
-        final group = <({List<Op> ops, String body})>[];
+        final group = <({List<Op> ops, Uint8List body})>[];
         Future<void> flushGroup() async {
-          final groupResults = await Future.wait([
-            for (final chunk in group)
-              _pushBatchChunk(chunk.ops, chunk.body, auth),
-          ]);
-          for (final batchRes in groupResults) {
-            results.addAll(batchRes.results);
-          }
+          await Future.wait([for (final chunk in group) sendChunk(chunk)]);
           group.clear();
         }
 
-        for (final chunk in _batchChunks(ops)) {
+        for (final chunk in _batchChunks(ops, onEncodeError: resultsById)) {
           group.add(chunk);
           if (group.length == pushConcurrency) await flushGroup();
         }
         if (group.isNotEmpty) await flushGroup();
       } else {
-        for (final chunk in _batchChunks(ops)) {
-          final batchRes = await _pushBatchChunk(chunk.ops, chunk.body, auth);
-          results.addAll(batchRes.results);
+        for (final chunk in _batchChunks(ops, onEncodeError: resultsById)) {
+          await sendChunk(chunk);
         }
       }
     } on SyncException {
@@ -689,50 +706,62 @@ class RestTransport implements TransportAdapter {
       throw NetworkException.fromError(e, st);
     }
 
-    return BatchPushResult(results: results);
+    return BatchPushResult(
+      results: [for (final op in ops) resultsById[op.opId]!],
+    );
   }
 
-  /// Lazily splits [ops] into JSON batch chunks bounded by [batchSize] and
-  /// optional [maxBatchBytes] (UTF-8), encoding each op once.
-  Iterable<({List<Op> ops, String body})> _batchChunks(List<Op> ops) sync* {
+  /// Lazily encodes [ops] directly to UTF-8 JSON batch chunks bounded by
+  /// [batchSize] and optional [maxBatchBytes]. An op whose payload cannot be
+  /// encoded is recorded in [onEncodeError] without aborting valid chunks.
+  Iterable<({List<Op> ops, Uint8List body})> _batchChunks(
+    List<Op> ops, {
+    required Map<String, OpPushResult> onEncodeError,
+  }) sync* {
     final byteLimit = maxBatchBytes;
     var currentOps = <Op>[];
-    var currentEncoded = <String>[];
-    var currentBytes = _batchEnvelopeBytes;
+    var builder = BytesBuilder(copy: false)..add(_batchPrefixBytes);
+
+    ({List<Op> ops, Uint8List body}) takeChunk() {
+      builder.add(_batchSuffixBytes);
+      final chunk = (ops: currentOps, body: builder.takeBytes());
+      currentOps = <Op>[];
+      builder = BytesBuilder(copy: false)..add(_batchPrefixBytes);
+      return chunk;
+    }
 
     for (final op in ops) {
-      final encoded = _encodeBatchOp(op);
-      final opBytes = byteLimit == null ? 0 : utf8.encode(encoded).length;
-      final addedBytes = currentOps.isEmpty ? opBytes : opBytes + 1;
+      final Uint8List encoded;
+      try {
+        encoded = _encodeBatchOpBytes(op);
+      } on Object catch (e, st) {
+        onEncodeError[op.opId] = OpPushResult(
+          opId: op.opId,
+          result: _encodeError(op, e, st),
+        );
+        continue;
+      }
 
       if (currentOps.isNotEmpty &&
           (currentOps.length >= batchSize ||
-              (byteLimit != null && currentBytes + addedBytes > byteLimit))) {
-        yield (
-          ops: currentOps,
-          body: '$_batchPrefix${currentEncoded.join(',')}$_batchSuffix',
-        );
-        currentOps = <Op>[];
-        currentEncoded = <String>[];
-        currentBytes = _batchEnvelopeBytes;
+              (byteLimit != null &&
+                  builder.length +
+                          1 +
+                          encoded.length +
+                          _batchSuffixBytes.length >
+                      byteLimit))) {
+        yield takeChunk();
       }
 
+      if (currentOps.isNotEmpty) builder.addByte(_commaByte);
+      builder.add(encoded);
       currentOps.add(op);
-      currentEncoded.add(encoded);
-      if (byteLimit != null) {
-        currentBytes += currentOps.length == 1 ? opBytes : opBytes + 1;
-      }
     }
 
-    if (currentOps.isNotEmpty) {
-      yield (
-        ops: currentOps,
-        body: '$_batchPrefix${currentEncoded.join(',')}$_batchSuffix',
-      );
-    }
+    if (currentOps.isNotEmpty) yield takeChunk();
   }
 
-  String _encodeBatchOp(Op op) => jsonEncode({
+  Uint8List _encodeBatchOpBytes(Op op) => _jsonBytes({
     'opId': op.opId,
     'kind': op.kind,
     'id': op.id,
@@ -748,14 +777,14 @@ class RestTransport implements TransportAdapter {
 
   Future<BatchPushResult> _pushBatchChunk(
     List<Op> chunk,
-    String body,
+    Uint8List bodyBytes,
     String auth,
   ) async {
     final res = await _withRetry(
       'POST',
       _url(batchPath),
       headers: _headers(auth),
-      body: body,
+      bodyBytes: bodyBytes,
     );
 
     if (res.statusCode >= 200 && res.statusCode < 300) {
@@ -993,18 +1022,11 @@ class RestTransport implements TransportAdapter {
     // Encoded once, outside the retry loop: a payload that cannot be encoded
     // fails the same way on every attempt, and it is this op's problem — not
     // a network failure that would stop the batch and be retried forever.
-    final String body;
+    final Uint8List bodyBytes;
     try {
-      body = jsonEncode(payload);
+      bodyBytes = _jsonBytes(payload);
     } on Object catch (e, st) {
-      return PushError(
-        TransportException(
-          'Payload of ${op.kind}/$id cannot be encoded as JSON: $e',
-          cause: e,
-          stackTrace: st,
-        ),
-        st,
-      );
+      return _encodeError(op, e, st);
     }
 
     final headers = _headers(
@@ -1014,7 +1036,7 @@ class RestTransport implements TransportAdapter {
     headers['X-Idempotency-Key'] = _idempotencyKey(
       op,
       force: force,
-      body: body,
+      bodyBytes: bodyBytes,
     );
     if (force) {
       headers['X-Force-Update'] = 'true';
@@ -1024,7 +1046,12 @@ class RestTransport implements TransportAdapter {
       headers['If-None-Match'] = '*';
     }
 
-    final res = await _withRetry(method, uri, headers: headers, body: body);
+    final res = await _withRetry(
+      method,
+      uri,
+      headers: headers,
+      bodyBytes: bodyBytes,
+    );
 
     return _parseResponse(res, '$method ${uri.path}');
   }
@@ -1292,18 +1319,19 @@ class RestTransport implements TransportAdapter {
     String method,
     Uri url, {
     required Map<String, String> headers,
-    String? body,
+    Uint8List? bodyBytes,
   }) async {
     // Compress once per logical request so retries and redirects reuse the
     // same wire payload without repeating gzip work.
-    Uint8List? compressedBody;
-    if (body != null && compressRequests) {
-      final rawBytes = utf8.encode(body);
-      if (rawBytes.length >= compressionThresholdBytes) {
-        final encoded = await gzipCompress(rawBytes);
-        if (encoded != null && encoded.length < rawBytes.length) {
-          compressedBody = encoded;
-        }
+    var wireBytes = bodyBytes;
+    var gzipped = false;
+    if (wireBytes != null &&
+        compressRequests &&
+        wireBytes.length >= compressionThresholdBytes) {
+      final encoded = await gzipCompress(wireBytes);
+      if (encoded != null && encoded.length < wireBytes.length) {
+        wireBytes = encoded;
+        gzipped = true;
       }
     }
 
@@ -1321,8 +1349,8 @@ class RestTransport implements TransportAdapter {
           method,
           target,
           headers,
-          body: body,
-          compressedBody: compressedBody,
+          bodyBytes: wireBytes,
+          gzipped: gzipped,
         );
         if (_redirectOf(method, target, res) case final next?
             when redirects < _maxRedirects) {
@@ -1471,14 +1499,14 @@ class RestTransport implements TransportAdapter {
   }
 }
 
-/// FNV-1a (32 bit) of [text]'s UTF-8 bytes, as 8 hex digits.
+/// FNV-1a (32 bit) of [bytes], as 8 hex digits.
 ///
 /// Stable across runs, platforms and Dart versions, which `String.hashCode`
 /// is not. The multiplication by the FNV prime (2^24 + 403) is split in two
 /// so that it stays exact on the web, where an int is a double.
-String _fingerprint(String text) {
+String _fingerprint(List<int> bytes) {
   var hash = 0x811c9dc5;
-  for (final byte in utf8.encode(text)) {
+  for (final byte in bytes) {
     hash ^= byte;
     hash = (((hash << 24) & 0xffffffff) + hash * 403) & 0xffffffff;
   }
