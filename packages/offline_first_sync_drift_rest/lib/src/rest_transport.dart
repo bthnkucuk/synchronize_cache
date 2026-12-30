@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
+import 'package:offline_first_sync_drift_rest/src/internal/gzip_codec.dart';
 
 /// Provider function for authorization token.
 typedef AuthTokenProvider = Future<String> Function();
@@ -42,7 +43,13 @@ class RestTransport implements TransportAdapter {
   /// [enableBatch] enables batch API mode (default: false).
   /// [batchSize] is the maximum operations per batch request (default: 100,
   /// at least 1).
+  /// [maxBatchBytes] caps the UTF-8 byte size of each batch request body
+  /// (default: `null`, unbounded; at least 1 when set).
   /// [batchPath] is the batch endpoint path (default: 'batch').
+  /// [compressRequests] enables gzip request-body compression on `dart:io`
+  /// platforms (default: false).
+  /// [compressionThresholdBytes] is the minimum raw UTF-8 body size in bytes
+  /// before attempting gzip compression (default: 1024).
   /// [refreshToken] renews the credentials after a `401`; see its field.
   /// [sendIfMatch] sends the base version as `If-Match`; see its field.
   /// [sendIfNoneMatch] sends a creation with `If-None-Match: *`; see its
@@ -61,15 +68,32 @@ class RestTransport implements TransportAdapter {
     this.pushConcurrency = 1,
     this.enableBatch = false,
     this.batchSize = 100,
+    this.maxBatchBytes,
     this.batchPath = 'batch',
     this.requestTimeout = const Duration(seconds: 30),
     this.maxResponseBytes = 32 * 1024 * 1024,
+    this.compressRequests = false,
+    this.compressionThresholdBytes = 1024,
   }) : client = client ?? http.Client(),
        _ownsClient = client == null {
     // Chunks of no operations never get to the end of the queue: the push
     // looped forever, collecting empty chunks.
     if (batchSize < 1) {
       throw ArgumentError.value(batchSize, 'batchSize', 'must be at least 1');
+    }
+    if (maxBatchBytes != null && maxBatchBytes! < 1) {
+      throw ArgumentError.value(
+        maxBatchBytes,
+        'maxBatchBytes',
+        'must be at least 1',
+      );
+    }
+    if (compressionThresholdBytes < 0) {
+      throw ArgumentError.value(
+        compressionThresholdBytes,
+        'compressionThresholdBytes',
+        'must be >= 0',
+      );
     }
   }
 
@@ -150,8 +174,31 @@ class RestTransport implements TransportAdapter {
   /// Maximum operations per batch request.
   final int batchSize;
 
+  /// Optional UTF-8 byte budget per batch request body when [enableBatch] is
+  /// true.
+  ///
+  /// When set, each batch chunk stops before adding another operation that
+  /// would push its JSON body past [maxBatchBytes] (or past [batchSize]
+  /// operations, whichever comes first). A single operation whose own encoded
+  /// envelope exceeds [maxBatchBytes] is still sent in its own 1-operation
+  /// chunk so the queue never stalls.
+  final int? maxBatchBytes;
+
   /// Batch endpoint path (relative to [base]).
   final String batchPath;
+
+  /// Whether to gzip-compress HTTP request bodies (`Content-Encoding: gzip`)
+  /// when running on `dart:io` platforms.
+  ///
+  /// Only bodies whose UTF-8 byte length is at least
+  /// [compressionThresholdBytes] and whose gzip output is strictly smaller
+  /// than the raw bytes are sent compressed. On JS/Web platforms without
+  /// `dart:io`, requests are sent uncompressed.
+  final bool compressRequests;
+
+  /// Minimum raw UTF-8 request body size in bytes before [compressRequests]
+  /// attempts gzip compression. Defaults to 1024 bytes.
+  final int compressionThresholdBytes;
 
   /// How long one HTTP attempt may go without sending or receiving
   /// anything: getting a connection, then between the parts of the request
@@ -215,9 +262,10 @@ class RestTransport implements TransportAdapter {
   Future<http.Response> _attempt(
     String method,
     Uri url,
-    Map<String, String> headers, [
+    Map<String, String> headers, {
     String? body,
-  ]) async {
+    Uint8List? compressedBody,
+  }) async {
     final limit = requestTimeout;
     final abort = Completer<void>();
     final stalled = Completer<Never>();
@@ -249,7 +297,13 @@ class RestTransport implements TransportAdapter {
         heard();
       },
     )..headers.addAll(headers);
-    if (body != null) request.body = body;
+    if (compressedBody != null) {
+      request
+        ..headers['Content-Encoding'] = 'gzip'
+        ..bodyBytes = compressedBody;
+    } else if (body != null) {
+      request.body = body;
+    }
 
     heard();
     Future<http.StreamedResponse>? sent;
@@ -598,116 +652,142 @@ class RestTransport implements TransportAdapter {
   OpPushResult _notAttempted(Op op, PushError blocked) =>
       OpPushResult(opId: op.opId, result: blocked);
 
+  static const _batchPrefix = '{"ops":[';
+  static const _batchSuffix = ']}';
+  static const _batchEnvelopeBytes = _batchPrefix.length + _batchSuffix.length;
+
   Future<BatchPushResult> _pushBatch(List<Op> ops, String auth) async {
     final results = <OpPushResult>[];
+    try {
+      if (pushConcurrency > 1) {
+        final group = <({List<Op> ops, String body})>[];
+        Future<void> flushGroup() async {
+          final groupResults = await Future.wait([
+            for (final chunk in group)
+              _pushBatchChunk(chunk.ops, chunk.body, auth),
+          ]);
+          for (final batchRes in groupResults) {
+            results.addAll(batchRes.results);
+          }
+          group.clear();
+        }
 
-    // Split operations into chunks by batchSize
-    final chunks = <List<Op>>[];
-    for (var i = 0; i < ops.length; i += batchSize) {
-      final end = (i + batchSize < ops.length) ? i + batchSize : ops.length;
-      chunks.add(ops.sublist(i, end));
-    }
-
-    if (pushConcurrency > 1) {
-      // Process chunks in parallel
-      for (var i = 0; i < chunks.length; i += pushConcurrency) {
-        final end = (i + pushConcurrency < chunks.length)
-            ? i + pushConcurrency
-            : chunks.length;
-        final batchGroup = chunks.sublist(i, end);
-
-        final groupResults = await Future.wait(
-          batchGroup.map((chunk) => _pushBatchChunk(chunk, auth)),
-        );
-
-        for (final batchRes in groupResults) {
+        for (final chunk in _batchChunks(ops)) {
+          group.add(chunk);
+          if (group.length == pushConcurrency) await flushGroup();
+        }
+        if (group.isNotEmpty) await flushGroup();
+      } else {
+        for (final chunk in _batchChunks(ops)) {
+          final batchRes = await _pushBatchChunk(chunk.ops, chunk.body, auth);
           results.addAll(batchRes.results);
         }
       }
-    } else {
-      // Process chunks sequentially
-      for (final chunk in chunks) {
-        final batchRes = await _pushBatchChunk(chunk, auth);
-        results.addAll(batchRes.results);
-      }
-    }
-
-    return BatchPushResult(results: results);
-  }
-
-  Future<BatchPushResult> _pushBatchChunk(List<Op> chunk, String auth) async {
-    try {
-      final payload = {
-        'ops': chunk.map((op) {
-          final map = <String, Object?>{
-            'opId': op.opId,
-            'kind': op.kind,
-            'id': op.id,
-            'type': op is UpsertOp ? 'upsert' : 'delete',
-          };
-
-          if (op is UpsertOp) {
-            map['payload'] = op.payloadJson;
-            if (op.baseUpdatedAt != null) {
-              map['baseUpdatedAt'] = op.baseUpdatedAt!
-                  .toUtc()
-                  .toIso8601String();
-            }
-          } else if (op is DeleteOp) {
-            if (op.baseUpdatedAt != null) {
-              map['baseUpdatedAt'] = op.baseUpdatedAt!
-                  .toUtc()
-                  .toIso8601String();
-            }
-          }
-          return map;
-        }).toList(),
-      };
-
-      final res = await _withRetry(
-        'POST',
-        _url(batchPath),
-        headers: _headers(auth),
-        body: jsonEncode(payload),
-      );
-
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        final body = jsonDecode(res.body) as Map<String, Object?>;
-        final resultsJson =
-            (body['results'] as List?)?.cast<Map<String, Object?>>() ?? [];
-
-        // Build result map for fast lookup
-        final resultsMap = <String, OpPushResult>{};
-        for (final item in resultsJson) {
-          final opRes = _parseBatchItem(item);
-          resultsMap[opRes.opId] = opRes;
-        }
-
-        // Build final list while preserving original op order within chunk
-        final results = chunk.map((op) {
-          if (resultsMap.containsKey(op.opId)) {
-            return resultsMap[op.opId]!;
-          }
-          // If server did not return a result for this operation
-          return OpPushResult(
-            opId: op.opId,
-            result: PushError(
-              TransportException(
-                'No result for op ${op.opId} in batch response',
-              ),
-            ),
-          );
-        }).toList();
-
-        return BatchPushResult(results: results);
-      }
-
-      throw _httpError(res);
     } on SyncException {
       rethrow;
     } catch (e, st) {
       throw NetworkException.fromError(e, st);
     }
+
+    return BatchPushResult(results: results);
+  }
+
+  /// Lazily splits [ops] into JSON batch chunks bounded by [batchSize] and
+  /// optional [maxBatchBytes] (UTF-8), encoding each op once.
+  Iterable<({List<Op> ops, String body})> _batchChunks(List<Op> ops) sync* {
+    final byteLimit = maxBatchBytes;
+    var currentOps = <Op>[];
+    var currentEncoded = <String>[];
+    var currentBytes = _batchEnvelopeBytes;
+
+    for (final op in ops) {
+      final encoded = _encodeBatchOp(op);
+      final opBytes = byteLimit == null ? 0 : utf8.encode(encoded).length;
+      final addedBytes = currentOps.isEmpty ? opBytes : opBytes + 1;
+
+      if (currentOps.isNotEmpty &&
+          (currentOps.length >= batchSize ||
+              (byteLimit != null && currentBytes + addedBytes > byteLimit))) {
+        yield (
+          ops: currentOps,
+          body: '$_batchPrefix${currentEncoded.join(',')}$_batchSuffix',
+        );
+        currentOps = <Op>[];
+        currentEncoded = <String>[];
+        currentBytes = _batchEnvelopeBytes;
+      }
+
+      currentOps.add(op);
+      currentEncoded.add(encoded);
+      if (byteLimit != null) {
+        currentBytes += currentOps.length == 1 ? opBytes : opBytes + 1;
+      }
+    }
+
+    if (currentOps.isNotEmpty) {
+      yield (
+        ops: currentOps,
+        body: '$_batchPrefix${currentEncoded.join(',')}$_batchSuffix',
+      );
+    }
+  }
+
+  String _encodeBatchOp(Op op) => jsonEncode({
+    'opId': op.opId,
+    'kind': op.kind,
+    'id': op.id,
+    'type': op is UpsertOp ? 'upsert' : 'delete',
+    if (op is UpsertOp) 'payload': op.payloadJson,
+    if (switch (op) {
+          UpsertOp(:final baseUpdatedAt) => baseUpdatedAt,
+          DeleteOp(:final baseUpdatedAt) => baseUpdatedAt,
+        }
+        case final base?)
+      'baseUpdatedAt': base.toUtc().toIso8601String(),
+  });
+
+  Future<BatchPushResult> _pushBatchChunk(
+    List<Op> chunk,
+    String body,
+    String auth,
+  ) async {
+    final res = await _withRetry(
+      'POST',
+      _url(batchPath),
+      headers: _headers(auth),
+      body: body,
+    );
+
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      final decoded = jsonDecode(res.body) as Map<String, Object?>;
+      final resultsJson =
+          (decoded['results'] as List?)?.cast<Map<String, Object?>>() ?? [];
+
+      // Build result map for fast lookup
+      final resultsMap = <String, OpPushResult>{};
+      for (final item in resultsJson) {
+        final opRes = _parseBatchItem(item);
+        resultsMap[opRes.opId] = opRes;
+      }
+
+      // Build final list while preserving original op order within chunk
+      final results = chunk.map((op) {
+        if (resultsMap.containsKey(op.opId)) {
+          return resultsMap[op.opId]!;
+        }
+        // If server did not return a result for this operation
+        return OpPushResult(
+          opId: op.opId,
+          result: PushError(
+            TransportException('No result for op ${op.opId} in batch response'),
+          ),
+        );
+      }).toList();
+
+      return BatchPushResult(results: results);
+    }
+
+    throw _httpError(res);
   }
 
   OpPushResult _parseBatchItem(Map<String, Object?> item) {
@@ -1214,6 +1294,19 @@ class RestTransport implements TransportAdapter {
     required Map<String, String> headers,
     String? body,
   }) async {
+    // Compress once per logical request so retries and redirects reuse the
+    // same wire payload without repeating gzip work.
+    Uint8List? compressedBody;
+    if (body != null && compressRequests) {
+      final rawBytes = utf8.encode(body);
+      if (rawBytes.length >= compressionThresholdBytes) {
+        final encoded = await gzipCompress(rawBytes);
+        if (encoded != null && encoded.length < rawBytes.length) {
+          compressedBody = encoded;
+        }
+      }
+    }
+
     var attempt = 0;
     var delay = backoffMin;
     var renewed = false;
@@ -1224,7 +1317,13 @@ class RestTransport implements TransportAdapter {
       attempt++;
       _useRenewedAuth(headers);
       try {
-        final res = await _attempt(method, target, headers, body);
+        final res = await _attempt(
+          method,
+          target,
+          headers,
+          body: body,
+          compressedBody: compressedBody,
+        );
         if (_redirectOf(method, target, res) case final next?
             when redirects < _maxRedirects) {
           redirects++;

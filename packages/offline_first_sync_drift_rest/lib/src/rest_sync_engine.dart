@@ -8,11 +8,9 @@ import 'package:offline_first_sync_drift_rest/src/rest_transport.dart';
 /// HTTP client it creates: pass a [client] of your own, and close it, when
 /// the engine does not live as long as the app.
 ///
-/// [refreshToken], [sendIfMatch] and [sendIfNoneMatch]: see
-/// [RestTransport.refreshToken], [RestTransport.sendIfMatch] and
-/// [RestTransport.sendIfNoneMatch]. [owner]: see [SyncEngine.owner] — the
-/// user the database is synced for, which an engine of anybody else is
-/// refused.
+/// [refreshToken], [sendIfMatch], [sendIfNoneMatch], [maxBatchBytes],
+/// [compressRequests] and [compressionThresholdBytes]: see the corresponding
+/// fields on [RestTransport]. [outboxOnlyKinds] and [owner]: see [SyncEngine].
 SyncEngine<DB> createRestSyncEngine<DB extends SyncDatabaseMixin>({
   required DB db,
   required Uri base,
@@ -20,7 +18,8 @@ SyncEngine<DB> createRestSyncEngine<DB extends SyncDatabaseMixin>({
   AuthTokenProvider? refreshToken,
   bool sendIfMatch = false,
   bool sendIfNoneMatch = true,
-  required List<SyncableTable<dynamic>> tables,
+  List<SyncableTable<dynamic>> tables = const [],
+  Set<String> outboxOnlyKinds = const {},
   SyncConfig config = const SyncConfig(),
   Map<String, TableConflictConfig>? tableConflictConfigs,
   http.Client? client,
@@ -30,8 +29,11 @@ SyncEngine<DB> createRestSyncEngine<DB extends SyncDatabaseMixin>({
   int pushConcurrency = 1,
   bool enableBatch = false,
   int batchSize = 100,
+  int? maxBatchBytes,
   String batchPath = 'batch',
   Duration? requestTimeout = const Duration(seconds: 30),
+  bool compressRequests = false,
+  int compressionThresholdBytes = 1024,
   String? owner,
 }) {
   final transport = RestTransport(
@@ -47,14 +49,18 @@ SyncEngine<DB> createRestSyncEngine<DB extends SyncDatabaseMixin>({
     pushConcurrency: pushConcurrency,
     enableBatch: enableBatch,
     batchSize: batchSize,
+    maxBatchBytes: maxBatchBytes,
     batchPath: batchPath,
     requestTimeout: requestTimeout,
+    compressRequests: compressRequests,
+    compressionThresholdBytes: compressionThresholdBytes,
   );
 
   return SyncEngine<DB>(
     db: db,
     transport: transport,
     tables: tables,
+    outboxOnlyKinds: outboxOnlyKinds,
     config: config,
     tableConflictConfigs: tableConflictConfigs,
     owner: owner,
