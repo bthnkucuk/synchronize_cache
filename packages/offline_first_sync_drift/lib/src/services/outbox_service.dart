@@ -165,6 +165,22 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
     }
   }
 
+  /// Keep at most the newest [keepLatest] operations of [kind], deleting the
+  /// oldest excess rows and their metadata. See
+  /// [SyncDatabaseMixin.purgeOutboxExcess].
+  Future<int> purgeExcess({
+    required String kind,
+    required int keepLatest,
+  }) async {
+    try {
+      return await _db.purgeOutboxExcess(kind: kind, keepLatest: keepLatest);
+    } on ArgumentError {
+      rethrow;
+    } catch (e, st) {
+      throw DatabaseException.fromError(e, st);
+    }
+  }
+
   /// Check whether queue contains operations.
   Future<bool> hasOperations({Set<String>? kinds}) async {
     final ops = await take(limit: 1, kinds: kinds);

@@ -60,7 +60,15 @@ import 'package:offline_first_sync_drift/src/transport_adapter.dart';
 class SyncEngine<DB extends SyncDatabaseMixin>({
   required final DB _db,
   required final TransportAdapter _transport,
-  required List<SyncableTable<dynamic>> tables,
+  List<SyncableTable<dynamic>> tables = const [],
+
+  /// Kinds that exist only in the outbox — pushed by this engine without a
+  /// corresponding local Drift table or pull loop (for example, telemetry,
+  /// analytics events, or write-only audit logs).
+  ///
+  /// Every entry must be non-empty after trimming and distinct from both
+  /// other [outboxOnlyKinds] entries and all [tables] kinds.
+  Set<String> outboxOnlyKinds = const {},
   final SyncConfig _config = const SyncConfig(),
   Map<String, TableConflictConfig>? tableConflictConfigs,
 
@@ -94,6 +102,13 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   }
 
   final Map<String, SyncableTable<dynamic>> _tables = _buildTablesMap(tables);
+
+  /// The kinds this engine pushes from the outbox without a local Drift table
+  /// or pull loop.
+  final Set<String> outboxOnlyKinds = _buildOutboxOnlyKinds(
+    outboxOnlyKinds,
+    tables,
+  );
   final Map<String, TableConflictConfig> _tableConflictConfigs =
       tableConflictConfigs ?? {};
 
@@ -115,6 +130,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     transport: _transport,
     conflictService: _conflictService,
     tables: _tables,
+    ownKinds: kinds,
     config: _config,
     events: _events,
   );
@@ -133,6 +149,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
         outbox: _outboxService,
         transport: _transport,
         tables: _tables,
+        ownKinds: kinds,
         config: _config,
         events: _events,
       );
@@ -204,10 +221,43 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     return map;
   }
 
+  static Set<String> _buildOutboxOnlyKinds(
+    Set<String> kinds,
+    List<SyncableTable<dynamic>> tables,
+  ) {
+    if (kinds.isEmpty) return const {};
+    final tableKinds = {for (final table in tables) table.kind.trim()};
+    final normalized = <String>{};
+    for (final raw in kinds) {
+      final kind = raw.trim();
+      if (kind.isEmpty) {
+        throw ArgumentError.value(
+          raw,
+          'outboxOnlyKinds',
+          'kind must not be empty',
+        );
+      }
+      if (tableKinds.contains(kind)) {
+        throw ArgumentError(
+          'Kind "$kind" is registered in both tables and outboxOnlyKinds. '
+          'Each kind must be either table-backed or outbox-only.',
+        );
+      }
+      if (!normalized.add(kind)) {
+        throw ArgumentError(
+          'Duplicate outbox-only kind "$kind". '
+          'Each outboxOnlyKinds entry must be unique.',
+        );
+      }
+    }
+    return Set.unmodifiable(normalized);
+  }
+
   /// Stream of sync events for monitoring progress and errors.
   Stream<SyncEvent> get events => _events.stream;
 
-  /// The kinds this engine syncs: those of its tables.
+  /// The kinds this engine syncs: its table-backed kinds plus its
+  /// [outboxOnlyKinds].
   ///
   /// They are all it pushes. Another engine on the same database — one with
   /// a transport of its own for a kind, say — queues its operations in the
@@ -221,12 +271,24 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   /// ([getOutboxEntries], [watchOutboxEntries], [watchPendingPushCount],
   /// [getUnresolvedConflicts]) read the database's outbox — every engine's,
   /// unless their `kinds` narrow it.
-  late final Set<String> kinds = Set.unmodifiable(_tables.keys);
+  late final Set<String> kinds = Set.unmodifiable({
+    ..._tables.keys,
+    ...outboxOnlyKinds,
+  });
+
+  /// The kinds this engine may pull: its table-backed kinds when
+  /// [SyncConfig.pullEnabled] is true, empty otherwise.
+  late final Set<String> _pullableKinds = _config.pullEnabled
+      ? Set.unmodifiable(_tables.keys)
+      : const {};
+
+  /// Whether pulling is enabled on this engine ([SyncConfig.pullEnabled]).
+  bool get pullEnabled => _config.pullEnabled;
 
   /// [requested] when every kind in it is one of [kinds], and [kinds] when
   /// it is `null`; an [ArgumentError] naming the parameter [name] otherwise.
   Set<String> _ownKinds(Set<String>? requested, String name) =>
-      ownKindsOf(_tables, requested, name);
+      ownKindsOf(kinds, requested, name);
 
   /// Service for managing outbox operations.
   OutboxService get outbox => _outboxService;
@@ -527,19 +589,14 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     Set<String>? pullKinds,
     SyncTrigger trigger = SyncTrigger.manual,
   }) async {
-    if (kinds != null && (pushKinds != null || pullKinds != null)) {
-      throw ArgumentError(
-        'Do not combine legacy "kinds" with "pushKinds"/"pullKinds".',
-      );
-    }
-    _checkOwnKinds(kinds: kinds, pushKinds: pushKinds, pullKinds: pullKinds);
-
-    final targetPushKinds = pushKinds ?? kinds;
-    final targetPullKinds = pullKinds ?? kinds;
-
+    final (:push, :pull) = _resolveSyncKinds(
+      kinds: kinds,
+      pushKinds: pushKinds,
+      pullKinds: pullKinds,
+    );
     return (await _runSync(
-      pushKinds: targetPushKinds,
-      pullKinds: targetPullKinds,
+      pushKinds: push,
+      pullKinds: pull,
       trigger: trigger,
     )).stats;
   }
@@ -551,30 +608,57 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     Set<String>? pullKinds,
     SyncTrigger trigger = SyncTrigger.manual,
   }) async {
+    final (:push, :pull) = _resolveSyncKinds(
+      kinds: kinds,
+      pushKinds: pushKinds,
+      pullKinds: pullKinds,
+    );
+    return _runSync(pushKinds: push, pullKinds: pull, trigger: trigger);
+  }
+
+  /// Validates and resolves [kinds], [pushKinds], and [pullKinds] into
+  /// concrete push/pull sets against [SyncEngine.kinds] and [_pullableKinds].
+  ({Set<String> push, Set<String> pull}) _resolveSyncKinds({
+    required Set<String>? kinds,
+    required Set<String>? pushKinds,
+    required Set<String>? pullKinds,
+  }) {
     if (kinds != null && (pushKinds != null || pullKinds != null)) {
       throw ArgumentError(
         'Do not combine legacy "kinds" with "pushKinds"/"pullKinds".',
       );
     }
-    _checkOwnKinds(kinds: kinds, pushKinds: pushKinds, pullKinds: pullKinds);
-    final targetPushKinds = pushKinds ?? kinds;
-    final targetPullKinds = pullKinds ?? kinds;
-    return _runSync(
-      pushKinds: targetPushKinds,
-      pullKinds: targetPullKinds,
-      trigger: trigger,
-    );
-  }
-
-  /// The kinds a caller named are this engine's: see [kinds].
-  void _checkOwnKinds({
-    required Set<String>? kinds,
-    required Set<String>? pushKinds,
-    required Set<String>? pullKinds,
-  }) {
     if (kinds != null) _ownKinds(kinds, 'kinds');
     if (pushKinds != null) _ownKinds(pushKinds, 'pushKinds');
-    if (pullKinds != null) _ownKinds(pullKinds, 'pullKinds');
+    if (pullKinds != null) {
+      if (!_config.pullEnabled && pullKinds.isNotEmpty) {
+        throw ArgumentError.value(
+          pullKinds,
+          'pullKinds',
+          'Cannot pull when SyncConfig.pullEnabled is false',
+        );
+      }
+      _ownKinds(pullKinds, 'pullKinds');
+      final nonPullable = [
+        for (final kind in pullKinds)
+          if (!_pullableKinds.contains(kind)) kind,
+      ]..sort();
+      if (nonPullable.isNotEmpty) {
+        throw ArgumentError.value(
+          pullKinds,
+          'pullKinds',
+          'names outbox-only ${nonPullable.length == 1 ? 'kind' : 'kinds'} '
+              'that cannot be pulled: ${nonPullable.join(', ')}',
+        );
+      }
+    }
+
+    return (
+      push: pushKinds ?? kinds ?? this.kinds,
+      pull:
+          pullKinds ??
+          (kinds != null ? kinds.intersection(_pullableKinds) : _pullableKinds),
+    );
   }
 
   /// When the last full resync was done, as of [now]: a stamp ahead of [now]
@@ -591,14 +675,16 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
 
   /// Core dispatch: full-resync gate → per-kind incremental.
   Future<SyncRunResult> _runSync({
-    Set<String>? pushKinds,
-    Set<String>? pullKinds,
+    required Set<String> pushKinds,
+    required Set<String> pullKinds,
     SyncTrigger trigger = SyncTrigger.manual,
   }) async {
     _checkNotDisposed();
     if (owner case final owner?) {
-      final pushes = pushKinds == null || pushKinds.isNotEmpty;
-      await _checkOwner(owner, pushes ? SyncPhase.push : SyncPhase.pull);
+      await _checkOwner(
+        owner,
+        pushKinds.isNotEmpty ? SyncPhase.push : SyncPhase.pull,
+      );
     }
     await _ensureOutboxIndexes();
 
@@ -608,65 +694,47 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     }
 
     // 2. If a full resync is due, trigger one (fullResync() manages its own
-    //    single-flight _fullResyncFuture lock). One that was interrupted is
-    //    due as well, whenever the last complete one was: the marker must not
-    //    outlive the work, or the next scheduled resync would "continue" a
-    //    resync that incremental pulls finished long ago instead of starting
-    //    from zero.
-    final now = _config.now();
-    final lastFullResync = await _lastFullResyncBy(now);
-    final needsFullResync =
-        lastFullResync == null ||
-        now.difference(lastFullResync) >= _config.fullResyncInterval ||
-        await _cursorService.isFullResyncInProgress();
+    //    single-flight _fullResyncFuture lock). Push-only runs (`pullKinds`
+    //    empty — including `pullEnabled: false` and outbox-only engines)
+    //    neither trigger a full resync nor touch the global resync cursors.
+    if (pullKinds.isNotEmpty) {
+      final now = _config.now();
+      final lastFullResync = await _lastFullResyncBy(now);
+      final needsFullResync =
+          lastFullResync == null ||
+          now.difference(lastFullResync) >= _config.fullResyncInterval ||
+          await _cursorService.isFullResyncInProgress();
 
-    // The periodic full resync is a pull of everything. A caller that asked
-    // for a push only — the debounced push after a local write, "Send now" —
-    // must not get it as a side effect; the next sync that pulls will.
-    final pushOnly = pullKinds != null && pullKinds.isEmpty;
+      if (needsFullResync) {
+        return _ensureFullResync(
+          reason: FullResyncReason.scheduled,
+          clearData: false,
+          started: now,
+          trigger: trigger,
+        );
+      }
 
-    if (needsFullResync && !pushOnly) {
-      // Delegate to fullResync() so _fullResyncFuture is properly set and all
-      // concurrent callers hitting this branch share the same run.
-      return _ensureFullResync(
-        reason: FullResyncReason.scheduled,
-        clearData: false,
-        started: now,
-        trigger: trigger,
-      );
-    }
-
-    // A full resync may have started while the cursors were read. From here
-    // to the registration of the per-kind runs nothing is awaited, so a full
-    // resync that starts later finds them and waits.
-    if (_fullResyncFuture case final resync?) {
-      return _joinResync(resync, pushKinds, pullKinds, trigger);
+      // A full resync may have started while the cursors were read. From here
+      // to the registration of the per-kind runs nothing is awaited, so a full
+      // resync that starts later finds them and waits.
+      if (_fullResyncFuture case final resync?) {
+        return _joinResync(resync, pushKinds, pullKinds, trigger);
+      }
     }
 
     // 3. Per-kind incremental sync.
-    final allKinds = (pushKinds ?? const <String>{}).union(
-      pullKinds ?? const <String>{},
-    );
+    final targetKinds = pushKinds.union(pullKinds);
+    if (targetKinds.isEmpty) return SyncRunResult.merge(const []);
 
-    final targetKinds = allKinds.isEmpty ? _tables.keys.toSet() : allKinds;
-
-    final futures = targetKinds.map((kind) {
-      final pushForKind = (pushKinds == null || pushKinds.contains(kind))
-          ? <String>{kind}
-          : <String>{};
-      final pullForKind = (pullKinds == null || pullKinds.contains(kind))
-          ? <String>{kind}
-          : <String>{};
-
-      return _runForKind(
-        kind,
-        push: pushForKind.isNotEmpty,
-        pull: pullForKind.isNotEmpty,
-        trigger: trigger,
-      );
-    }).toList();
-
-    final results = await Future.wait(futures);
+    final results = await Future.wait([
+      for (final kind in targetKinds)
+        _runForKind(
+          kind,
+          push: pushKinds.contains(kind),
+          pull: pullKinds.contains(kind),
+          trigger: trigger,
+        ),
+    ]);
     return SyncRunResult.merge(results);
   }
 
@@ -682,17 +750,14 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   /// change of its kind.
   Future<SyncRunResult> _joinResync(
     Future<SyncRunResult> resync,
-    Set<String>? pushKinds,
-    Set<String>? pullKinds,
+    Set<String> pushKinds,
+    Set<String> pullKinds,
     SyncTrigger trigger,
   ) {
     final run = _resyncRun;
     if (run == null) return resync;
-    final all = _tables.keys.toSet();
-    final latePush = run.pushed
-        ? (pushKinds ?? all).intersection(all)
-        : const <String>{};
-    final latePull = (pullKinds ?? all).intersection(run.pullStarted);
+    final latePush = run.pushed ? pushKinds : const <String>{};
+    final latePull = pullKinds.intersection(run.pullStarted);
     if (latePush.isEmpty && latePull.isEmpty) return resync;
     return resync.then((first) async {
       final rest = await _runSync(
@@ -1093,6 +1158,11 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   /// full resync due — share one run and get the same result.
   Future<SyncRunResult> fullResyncRun({bool clearData = false}) async {
     _checkNotDisposed();
+    if (!_config.pullEnabled) {
+      throw StateError(
+        'Cannot run fullResync when SyncConfig.pullEnabled is false',
+      );
+    }
     if (owner case final owner?) await _checkOwner(owner, SyncPhase.push);
     return _ensureFullResync(
       reason: FullResyncReason.manual,
@@ -1145,80 +1215,79 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     required bool clearData,
     required DateTime started,
     required SyncTrigger trigger,
-  }) {
-    final allKinds = _tables.keys.toSet();
-    return _reportedRun(
-      started: started,
-      runId: _runIds++,
-      trigger: trigger,
-      kindsPushed: allKinds,
-      kindsPulled: allKinds,
-      failure: (e, st) => SyncOperationException(
-        'Full resync failed',
-        phase: 'fullResync',
-        cause: e,
-        stackTrace: st,
-      ),
-      steps: (run) async {
-        await _ensureOutboxIndexes();
+  }) => _reportedRun(
+    started: started,
+    runId: _runIds++,
+    trigger: trigger,
+    kindsPushed: kinds,
+    kindsPulled: _pullableKinds,
+    failure: (e, st) => SyncOperationException(
+      'Full resync failed',
+      phase: 'fullResync',
+      cause: e,
+      stackTrace: st,
+    ),
+    steps: (run) async {
+      await _ensureOutboxIndexes();
 
-        // Per-kind runs that are under way — the debounced push after a
-        // local write, a sync of one kind — have taken operations from the
-        // outbox and not acknowledged them yet. Pushing now would send those
-        // a second time. No new one can start: `_runSync` joins this resync
-        // instead.
-        while (_kindRuns.isNotEmpty) {
-          await Future.wait([
-            for (final kindRun in _kindRuns.values.toList())
-              kindRun.future.then<void>((_) {}, onError: (Object _) {}),
-          ]);
-        }
+      // Per-kind runs that are under way — the debounced push after a
+      // local write, a sync of one kind — have taken operations from the
+      // outbox and not acknowledged them yet. Pushing now would send those
+      // a second time. No new one can start: `_runSync` joins this resync
+      // instead.
+      while (_kindRuns.isNotEmpty) {
+        await Future.wait([
+          for (final kindRun in _kindRuns.values.toList())
+            kindRun.future.then<void>((_) {}, onError: (Object _) {}),
+        ]);
+      }
 
-        _resyncRun = run;
-        _events.emit(FullResyncStarted(reason));
-        // This engine's kinds only: another engine's operations in the same
-        // outbox are that engine's to send, with its transport (QA N17).
-        await run.push(allKinds);
+      _resyncRun = run;
+      _events.emit(FullResyncStarted(reason));
+      // This engine's kinds only: another engine's operations in the same
+      // outbox are that engine's to send, with its transport (QA N17).
+      if (kinds.isNotEmpty) await run.push(kinds);
 
-        // A full resync can be hundreds of requests. Every page it stores
-        // moves that kind's cursor, so an interrupted one has not lost
-        // anything — as long as the next attempt does not reset the cursors
-        // (and wipe the tables) again. It used to: on a connection that
-        // drops now and then the resync started over every time and might
-        // never finish. `clearData` is an explicit request for a clean
-        // slate, so it always starts over; call `fullResync()` without it to
-        // continue instead.
-        final resuming =
-            !clearData && await _cursorService.isFullResyncInProgress();
-        if (!resuming) {
-          // The cursors reset, the tables cleared when asked, and the mark
-          // that a resync is under way: one commit, not one per statement.
-          await _db.transaction(() async {
-            await _cursorService.resetAll(allKinds);
+      if (_pullableKinds.isEmpty) return;
 
-            if (clearData) await _clearSyncedRows();
-            await _cursorService.setFullResyncInProgress(
-              inProgress: true,
-              at: _config.now(),
-            );
-          });
-        }
-
-        // Each kind on its own: one that fails is reported and the others
-        // are pulled all the same; the first failure is thrown at the end.
-        // The mark then stays, and the next sync continues this resync —
-        // the kind that failed from where it stopped, the kinds that
-        // arrived from their cursors, not from zero again.
-        await run.pullEach(allKinds);
-
-        // Done: when, and the mark taken away — together.
+      // A full resync can be hundreds of requests. Every page it stores
+      // moves that kind's cursor, so an interrupted one has not lost
+      // anything — as long as the next attempt does not reset the cursors
+      // (and wipe the tables) again. It used to: on a connection that
+      // drops now and then the resync started over every time and might
+      // never finish. `clearData` is an explicit request for a clean
+      // slate, so it always starts over; call `fullResync()` without it to
+      // continue instead.
+      final resuming =
+          !clearData && await _cursorService.isFullResyncInProgress();
+      if (!resuming) {
+        // The cursors reset, the tables cleared when asked, and the mark
+        // that a resync is under way: one commit, not one per statement.
         await _db.transaction(() async {
-          await _cursorService.setLastFullResync(_config.now());
-          await _cursorService.setFullResyncInProgress(inProgress: false);
+          await _cursorService.resetAll(_pullableKinds);
+
+          if (clearData) await _clearSyncedRows();
+          await _cursorService.setFullResyncInProgress(
+            inProgress: true,
+            at: _config.now(),
+          );
         });
-      },
-    );
-  }
+      }
+
+      // Each kind on its own: one that fails is reported and the others
+      // are pulled all the same; the first failure is thrown at the end.
+      // The mark then stays, and the next sync continues this resync —
+      // the kind that failed from where it stopped, the kinds that
+      // arrived from their cursors, not from zero again.
+      await run.pullEach(_pullableKinds);
+
+      // Done: when, and the mark taken away — together.
+      await _db.transaction(() async {
+        await _cursorService.setLastFullResync(_config.now());
+        await _cursorService.setFullResyncInProgress(inProgress: false);
+      });
+    },
+  );
 
   /// The clean slate of `fullResync(clearData: true)`: the synced rows of
   /// every table go — except the rows with operations queued here. Those are

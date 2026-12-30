@@ -34,6 +34,7 @@ class SyncConfig {
     this.clock,
     this.eventsCarryRows = false,
     this.stampFields = const {},
+    this.pullEnabled = true,
   });
 
   /// Page size for pull operations, and the most operations one push batch
@@ -233,6 +234,16 @@ class SyncConfig {
   /// that wrote it at least. See `ConflictResolvedEvent.alreadyOnServer`.
   final Set<String> stampFields;
 
+  /// Whether this engine pulls changes from the server.
+  ///
+  /// Defaults to `true`. Set to `false` for push-only engines (such as
+  /// telemetry, audit logs, or write-only upload streams): `sync()`,
+  /// `syncRun()`, and `startAuto()` only push queued operations and never
+  /// pull or read/write the global full-resync cursors, passing non-empty
+  /// `pullKinds` throws [ArgumentError], and `fullResync()` /
+  /// `fullResyncRun()` throw [StateError].
+  final bool pullEnabled;
+
   /// "Now" by [clock], or by the device when there is none.
   DateTime now() => (clock ?? DateTime.now)();
 
@@ -263,6 +274,7 @@ class SyncConfig {
     SyncClock? clock,
     bool? eventsCarryRows,
     Set<String>? stampFields,
+    bool? pullEnabled,
   }) => SyncConfig(
     pageSize: pageSize ?? this.pageSize,
     backoffMin: backoffMin ?? this.backoffMin,
@@ -290,6 +302,7 @@ class SyncConfig {
     clock: clock ?? this.clock,
     eventsCarryRows: eventsCarryRows ?? this.eventsCarryRows,
     stampFields: stampFields ?? this.stampFields,
+    pullEnabled: pullEnabled ?? this.pullEnabled,
   );
 }
 

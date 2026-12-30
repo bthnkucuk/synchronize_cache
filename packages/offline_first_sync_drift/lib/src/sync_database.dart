@@ -1443,26 +1443,86 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
       Variable.withInt(th),
       ...?kindList?.map(Variable.withString),
     ];
+    return transaction(() => _deleteOutboxWhere(where, variables));
+  }
+
+  /// Caps the outbox queue for [kind] to its newest [keepLatest] operations,
+  /// deleting the oldest excess rows (and their `sync_outbox_meta` entries) in
+  /// one transaction and returning how many operations were removed.
+  ///
+  /// Recency is determined by `(ts DESC, rowid DESC)` using
+  /// `idx_sync_outbox_kind_ts`. Passing `keepLatest: 0` deletes every queued
+  /// operation of [kind] directly. Operations of every other kind are
+  /// untouched.
+  ///
+  /// Useful as a bounded ring buffer for high-volume outbox-only streams
+  /// (telemetry, analytics, audit logs) while offline. Throws [ArgumentError]
+  /// when [kind] is blank or [keepLatest] is negative.
+  Future<int> purgeOutboxExcess({
+    required String kind,
+    required int keepLatest,
+  }) async {
+    if (kind.trim().isEmpty) {
+      throw ArgumentError.value(kind, 'kind', 'must not be empty');
+    }
+    if (keepLatest < 0) {
+      throw ArgumentError.value(keepLatest, 'keepLatest', 'must be >= 0');
+    }
+
+    const kindCol = TableColumns.kind;
+    const tsCol = TableColumns.ts;
+
     return transaction(() async {
-      try {
-        await customUpdate(
-          'DELETE FROM ${TableNames.syncOutboxMeta} '
-          'WHERE ${TableColumns.opId} IN (SELECT ${TableColumns.opId} '
-          'FROM ${TableNames.syncOutbox} WHERE $where)',
-          variables: variables,
-          updates: {_outboxMeta},
-          updateKind: UpdateKind.delete,
-        );
-      } catch (_) {
-        // Metadata is optional.
+      if (keepLatest == 0) {
+        return _deleteOutboxWhere('$kindCol = ?', [Variable.withString(kind)]);
       }
-      return customUpdate(
-        'DELETE FROM ${TableNames.syncOutbox} WHERE $where',
-        variables: variables,
-        updates: {_outbox},
-        updateKind: UpdateKind.delete,
+
+      final boundary = await customSelect(
+        'SELECT $tsCol, rowid FROM ${TableNames.syncOutbox} '
+        'WHERE $kindCol = ? '
+        'ORDER BY $tsCol DESC, rowid DESC '
+        'LIMIT 1 OFFSET ?',
+        variables: [Variable.withString(kind), Variable.withInt(keepLatest)],
+        readsFrom: {_outbox},
+      ).get();
+      if (boundary.isEmpty) return 0;
+
+      final cutTs = boundary.single.read<int>(tsCol);
+      final cutRowid = boundary.single.read<int>('rowid');
+      return _deleteOutboxWhere(
+        '$kindCol = ? AND $tsCol <= ? AND ($tsCol < ? OR rowid <= ?)',
+        [
+          Variable.withString(kind),
+          Variable.withInt(cutTs),
+          Variable.withInt(cutTs),
+          Variable.withInt(cutRowid),
+        ],
       );
     });
+  }
+
+  Future<int> _deleteOutboxWhere(
+    String where,
+    List<Variable<Object>> variables,
+  ) async {
+    try {
+      await customUpdate(
+        'DELETE FROM ${TableNames.syncOutboxMeta} '
+        'WHERE ${TableColumns.opId} IN (SELECT ${TableColumns.opId} '
+        'FROM ${TableNames.syncOutbox} WHERE $where)',
+        variables: variables,
+        updates: {_outboxMeta},
+        updateKind: UpdateKind.delete,
+      );
+    } catch (_) {
+      // Metadata is optional.
+    }
+    return customUpdate(
+      'DELETE FROM ${TableNames.syncOutbox} WHERE $where',
+      variables: variables,
+      updates: {_outbox},
+      updateKind: UpdateKind.delete,
+    );
   }
 
   /// Reset all cursors for the specified kinds.

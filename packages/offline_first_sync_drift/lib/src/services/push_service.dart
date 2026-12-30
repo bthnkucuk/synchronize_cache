@@ -56,6 +56,7 @@ final class PushService {
     required this._transport,
     required this._conflictService,
     required this._tables,
+    this._ownKinds,
     required this._config,
     required this._events,
   });
@@ -65,6 +66,7 @@ final class PushService {
   final TransportAdapter _transport;
   final ConflictService<dynamic> _conflictService;
   final Map<String, SyncableTable<dynamic>> _tables;
+  final Set<String>? _ownKinds;
   final SyncConfig _config;
   final StreamController<SyncEvent> _events;
 
@@ -81,7 +83,7 @@ final class PushService {
   Future<PushStats> pushAll({Set<String>? kinds, int? runId}) async {
     final counters = _PushCounters();
     // Outside the `try`: a mistake of the caller, not a failed push.
-    final own = ownKindsOf(_tables, kinds, 'kinds');
+    final own = ownKindsOf(_ownKinds ?? _tables.keys.toSet(), kinds, 'kinds');
 
     try {
       if (own.isEmpty) {
