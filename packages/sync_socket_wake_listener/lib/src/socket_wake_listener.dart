@@ -33,7 +33,7 @@ import 'package:sync_socket_wake_listener/src/wake_link_status.dart';
 ///   the device of each wake, when the server says (default: push and pull
 ///   that kind, as a
 ///   `SyncTrigger.wake` run — nothing for a kind the engine does not sync,
-///   `SyncEngine.kinds`). A kind never runs
+///   `SyncEngine.pullableKinds`). A kind never runs
 ///   twice at once; wakes that arrive during its run cause one more run
 ///   after it — the engine joins a caller to a run of that kind that is
 ///   already going, and that run may have pulled before the change.
@@ -555,9 +555,9 @@ final class SocketWakeListener<DB extends SyncDatabaseMixin>
         // another engine's on the same database, a feature this app does not
         // have: nothing of it to pull here, and naming it to the engine is a
         // mistake (an ArgumentError) since it syncs only its own kinds.
-        if (!engine.kinds.contains(kind)) {
+        if (!engine.pullableKinds.contains(kind)) {
           _log(
-            'SocketWakeListener: wake kind=$kind is not a kind of the '
+            'SocketWakeListener: wake kind=$kind is not a pullable kind of the '
             'engine; nothing to pull',
           );
           return;

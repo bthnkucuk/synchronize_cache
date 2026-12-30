@@ -38,6 +38,7 @@ void main() {
     engine = _MockEngine();
     when(() => engine.isDisposed).thenReturn(false);
     when(() => engine.kinds).thenReturn(const {'todos', 'notes'});
+    when(() => engine.pullableKinds).thenReturn(const {'todos', 'notes'});
     when(() => engine.sync(trigger: any(named: 'trigger')))
         .thenAnswer((_) async => const SyncStats());
     when(
@@ -735,6 +736,55 @@ void main() {
             trigger: any(named: 'trigger'),
           ),
         );
+      });
+    });
+
+    test('wakes for outbox-only kinds or push-only engines are skipped '
+        'without calling engine.sync or throwing', () {
+      fakeAsync((async) {
+        when(() => engine.kinds).thenReturn(const {'todos', 'telemetry'});
+        when(() => engine.pullableKinds).thenReturn(const {'todos'});
+
+        final l = listener(engineDefaults: true);
+        connect(async, l);
+        clearInteractions(engine);
+
+        channel
+          ..wake('telemetry')
+          ..wake('todos');
+        async.elapse(_window);
+
+        expect(errors, isEmpty);
+        verifyNever(
+          () => engine.sync(
+            pushKinds: const {'telemetry'},
+            pullKinds: const {'telemetry'},
+            trigger: any(named: 'trigger'),
+          ),
+        );
+        verify(
+          () => engine.sync(
+            pushKinds: const {'todos'},
+            pullKinds: const {'todos'},
+            trigger: SyncTrigger.wake,
+          ),
+        ).called(1);
+
+        // Push-only engine (`pullEnabled: false` -> `pullableKinds` empty).
+        clearInteractions(engine);
+        when(() => engine.pullableKinds).thenReturn(const {});
+        channel.wake('todos');
+        async.elapse(_window);
+
+        expect(errors, isEmpty);
+        verifyNever(
+          () => engine.sync(
+            pushKinds: any(named: 'pushKinds'),
+            pullKinds: any(named: 'pullKinds'),
+            trigger: any(named: 'trigger'),
+          ),
+        );
+        unawaited(l.dispose());
       });
     });
   });
