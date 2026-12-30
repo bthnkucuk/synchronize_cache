@@ -56,6 +56,53 @@ class SyncWriter<DB extends SyncDatabaseMixin> {
         clock: clock,
         coalesce: coalesce,
       );
+
+  /// Enqueue an outbox-only [op] (no local table write), validating its id and
+  /// payload text and notifying [SyncConfig.pushOnEnqueue] listeners after
+  /// commit.
+  Future<void> enqueueOp(Op op) =>
+      _persistAndNotify(db, op: op, coalesce: coalesce);
+
+  /// Enqueue an outbox-only upsert operation (for example, for a kind
+  /// registered in `SyncEngine.outboxOnlyKinds`) with id/text validation and
+  /// post-commit `pushOnEnqueue` notification.
+  Future<void> enqueueUpsert({
+    required String kind,
+    required String id,
+    required Map<String, Object?> payloadJson,
+    String? opId,
+    DateTime? localTimestamp,
+    DateTime? baseUpdatedAt,
+    Set<String>? changedFields,
+  }) => enqueueOp(
+    UpsertOp.create(
+      kind: kind,
+      id: id,
+      localTimestamp: (localTimestamp ?? clock()).toUtc(),
+      opId: opId ?? opIdFactory(),
+      payloadJson: payloadJson,
+      baseUpdatedAt: baseUpdatedAt,
+      changedFields: changedFields,
+    ),
+  );
+
+  /// Enqueue an outbox-only delete operation with id validation and
+  /// post-commit `pushOnEnqueue` notification.
+  Future<void> enqueueDelete({
+    required String kind,
+    required String id,
+    String? opId,
+    DateTime? localTimestamp,
+    DateTime? baseUpdatedAt,
+  }) => enqueueOp(
+    DeleteOp.create(
+      kind: kind,
+      id: id,
+      localTimestamp: (localTimestamp ?? clock()).toUtc(),
+      opId: opId ?? opIdFactory(),
+      baseUpdatedAt: baseUpdatedAt,
+    ),
+  );
 }
 
 /// A typed writer for a single entity kind/table.
@@ -74,16 +121,6 @@ class SyncEntityWriter<T, DB extends SyncDatabaseMixin> {
   final OpIdFactory _opIdFactory;
   final SyncClock _clock;
   final bool _coalesce;
-
-  /// Queues [op]: folded into the queued operation of its row when the
-  /// writer coalesces and that operation can take it.
-  Future<void> _enqueue(Op op) async {
-    if (_coalesce) {
-      await _db.enqueueCoalescing(op);
-    } else {
-      await _db.enqueue(op);
-    }
-  }
 
   String _entityId(T entity) => _table.idOf(entity);
 
@@ -132,33 +169,12 @@ class SyncEntityWriter<T, DB extends SyncDatabaseMixin> {
   Future<void> writeAndEnqueueOp({
     required Future<void> Function() localWrite,
     required Op op,
-  }) async {
-    _refuseUnreadableId(op);
-    if (op case UpsertOp(:final payloadJson)) {
-      _refuseUnreadableText(payloadJson);
-    }
-    try {
-      await _db.transaction(() async {
-        await localWrite();
-        await _enqueue(op);
-      });
-    } on CouldNotRollBackException catch (e, st) {
-      final sqlite = sqliteErrorOf(e, st);
-      final what = sqlite == null
-          ? '${e.cause}'
-          : '${sqliteCodeName(sqlite.extendedCode)}: '
-                '${firstLineOf(sqlite.error)}';
-      throw DatabaseException(
-        'The local write of "${op.kind}" ${op.id} was not stored ($what); '
-        'neither the row nor its operation was written',
-        sqlite?.error ?? e.cause,
-        sqlite?.stackTrace ?? e.originalStackTrace,
-      );
-    }
-    // Notify after the transaction has committed. If the transaction throws,
-    // control never reaches here, so the hook is not fired on rollback.
-    _db.notifyOutboxCommitted(op.kind);
-  }
+  }) => _persistAndNotify(
+    _db,
+    op: op,
+    coalesce: _coalesce,
+    localWrite: localWrite,
+  );
 
   /// Insert [entity] into local DB and enqueue an upsert operation.
   Future<void> insertAndEnqueue(
@@ -271,18 +287,17 @@ class SyncEntityWriter<T, DB extends SyncDatabaseMixin> {
     DateTime? baseUpdatedAt,
     String? opId,
     DateTime? localTimestamp,
-  }) async {
-    final op = DeleteOp.create(
+  }) => _persistAndNotify(
+    _db,
+    op: DeleteOp.create(
       kind: _table.kind,
       id: id,
       baseUpdatedAt: baseUpdatedAt,
       opId: opId ?? _opIdFactory(),
       localTimestamp: (localTimestamp ?? _clock()).toUtc(),
-    );
-    _refuseUnreadableId(op);
-    await _enqueue(op);
-    _db.notifyOutboxCommitted(op.kind);
-  }
+    ),
+    coalesce: _coalesce,
+  );
 
   /// Run a custom local write and enqueue a delete operation atomically.
   Future<void> writeAndEnqueueDelete({
@@ -319,6 +334,50 @@ extension SyncWriterDatabaseExtension<DB extends SyncDatabaseMixin> on DB {
     clock: clock,
     coalesce: coalesce,
   );
+}
+
+/// Shared validation, persistence, rollback wrapping, and post-commit
+/// notification for both table-backed and outbox-only writes.
+Future<void> _persistAndNotify(
+  SyncDatabaseMixin db, {
+  required Op op,
+  required bool coalesce,
+  Future<void> Function()? localWrite,
+}) async {
+  if (op.kind.trim().isEmpty) {
+    throw ArgumentError.value(op.kind, 'kind', 'kind must not be empty');
+  }
+  _refuseUnreadableId(op);
+  if (op case UpsertOp(:final payloadJson)) {
+    _refuseUnreadableText(payloadJson);
+  }
+  Future<void> enqueue() =>
+      coalesce && op is UpsertOp ? db.enqueueCoalescing(op) : db.enqueue(op);
+  try {
+    if (localWrite != null) {
+      await db.transaction(() async {
+        await localWrite();
+        await enqueue();
+      });
+    } else {
+      await enqueue();
+    }
+  } on CouldNotRollBackException catch (e, st) {
+    final sqlite = sqliteErrorOf(e, st);
+    final what = sqlite == null
+        ? '${e.cause}'
+        : '${sqliteCodeName(sqlite.extendedCode)}: '
+              '${firstLineOf(sqlite.error)}';
+    throw DatabaseException(
+      'The local write of "${op.kind}" ${op.id} was not stored ($what); '
+      'neither the row nor its operation was written',
+      sqlite?.error ?? e.cause,
+      sqlite?.stackTrace ?? e.originalStackTrace,
+    );
+  }
+  // Notify after commit. If the write or enqueue threw, control never reaches
+  // here, so listeners are not notified on rollback.
+  db.notifyOutboxCommitted(op.kind);
 }
 
 /// Throws an [ArgumentError] naming the first value of [payload] — a

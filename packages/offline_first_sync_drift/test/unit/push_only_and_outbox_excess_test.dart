@@ -9,7 +9,7 @@ import '../fixtures/test_database.dart';
 final class _Transport extends MockTransport {
   final List<String> pulledKinds = [];
   final List<(String, String)> fetchedRows = [];
-  PushResult Function(Op op)? onOp;
+  FutureOr<PushResult> Function(Op op)? onOp;
 
   @override
   Future<PullPage> pull({
@@ -34,7 +34,7 @@ final class _Transport extends MockTransport {
         for (final op in ops)
           OpPushResult(
             opId: op.opId,
-            result: handler == null ? const PushSuccess() : handler(op),
+            result: handler == null ? const PushSuccess() : await handler(op),
           ),
       ],
     );
@@ -167,14 +167,14 @@ void main() {
     );
 
     test(
-      'startAuto, pushOnEnqueue, and SyncCoordinator pullOnStartup',
+      'startAuto, pushOnEnqueue via SyncWriter, and SyncCoordinator',
       () async {
         final auto = makeEngine(outboxOnlyKinds: const {'telemetry'});
         await db.enqueue(_op('telemetry', 'a1'));
         final autoDone = _nextDone(auto);
         auto.startAuto(interval: const Duration(milliseconds: 15));
         final a = await autoDone;
-        auto.stopAuto();
+        auto.dispose();
         expect(
           (a.trigger, a.stats?.pushed, a.stats?.pulled),
           (SyncTrigger.auto, 1, 0),
@@ -189,10 +189,41 @@ void main() {
           ),
         );
         final enqDone = _nextDone(enq);
-        await db.enqueue(_op('telemetry', 'e1'));
-        db.notifyOutboxCommitted('telemetry');
+        final writer = db.syncWriter();
+        await writer.enqueueUpsert(
+          kind: 'telemetry',
+          id: 'e1',
+          payloadJson: const {'id': 'e1', 'event': 'tap'},
+        );
         final e = await enqDone;
+        enq.dispose();
         expect((e.trigger, e.stats?.pushed), (SyncTrigger.enqueue, 1));
+
+        // SyncWriter outbox-only delete + unreadable id/text/blank-kind checks.
+        await writer.enqueueDelete(kind: 'telemetry', id: 'd1');
+        expect((await db.takeOutbox()).single, isA<DeleteOp>());
+        await db.purgeOutboxExcess(kind: 'telemetry', keepLatest: 0);
+        for (final bad in [
+          () => writer.enqueueUpsert(
+            kind: '  ',
+            id: 'x',
+            payloadJson: const {'id': 'x'},
+          ),
+          () => writer.enqueueUpsert(
+            kind: 'telemetry',
+            id: 'bad\u0000id',
+            payloadJson: const {'id': 'x'},
+          ),
+          () => writer.enqueueUpsert(
+            kind: 'telemetry',
+            id: 'x',
+            payloadJson: const {'id': 'x', 'msg': 'lone \uD83D'},
+          ),
+          () => writer.enqueueDelete(kind: 'telemetry', id: '\uFEFFbom'),
+        ]) {
+          await expectLater(bad(), throwsArgumentError);
+        }
+        expect(await db.takeOutbox(), isEmpty);
 
         final coordEng = makeEngine(outboxOnlyKinds: const {'telemetry'});
         final coord = SyncCoordinator(
@@ -266,6 +297,46 @@ void main() {
           (1, 1, 0),
         );
         expect(await db.takeOutbox(), isEmpty);
+        engine.dispose();
+
+        // autoPreserve conflict resolution on outbox-only kind pushes merged
+        // resolution without failing on null local table.
+        var firstAttempt = true;
+        transport.onOp = (op) {
+          if (firstAttempt) {
+            firstAttempt = false;
+            return PushConflict(
+              serverData: {
+                'id': op.id,
+                'updated_at': '2026-10-01T14:00:00.000Z',
+                'server_tag': 's',
+              },
+              serverTimestamp: DateTime.utc(2026, 10, 1, 14),
+            );
+          }
+          return PushSuccess(
+            serverData: {
+              'id': op.id,
+              'updated_at': '2026-10-01T14:01:00.000Z',
+              'server_tag': 's',
+              'name': op.id,
+            },
+          );
+        };
+        final autoPreserve = makeEngine(
+          outboxOnlyKinds: const {'telemetry'},
+          config: const SyncConfig(
+            pullEnabled: false,
+            conflictStrategy: ConflictStrategy.autoPreserve,
+          ),
+        );
+        await db.enqueue(_op('telemetry', 'c-auto'));
+        final ap = await autoPreserve.syncRun();
+        expect(
+          (ap.stats.conflicts, ap.stats.conflictsResolved, ap.stats.errors),
+          (1, 1, 0),
+        );
+        expect(await db.takeOutbox(), isEmpty);
       },
     );
 
@@ -295,10 +366,15 @@ void main() {
 
       reject = true;
       await db.enqueue(_op('telemetry', 'drop-1'));
+      await db.enqueue(_op('telemetry', 'drop-2'));
       await engine.sync();
       await engine.sync();
       await engine.dropStuckOperations();
       expect(await db.takeOutbox(), isEmpty);
+      expect(
+        await db.customSelect('SELECT op_id FROM sync_outbox_meta').get(),
+        isEmpty,
+      );
       expect(transport.fetchedRows, isEmpty);
     });
 
@@ -443,5 +519,36 @@ void main() {
         expect(last, 1);
       },
     );
+
+    test('purgeOutboxExcess racing an in-flight failed push or conflict '
+        'leaves zero orphan sync_outbox_meta rows', () async {
+      final pushEntered = Completer<void>();
+      final releasePush = Completer<void>();
+      transport.onOp = (_) async {
+        if (!pushEntered.isCompleted) pushEntered.complete();
+        await releasePush.future;
+        return PushError(TransportException.httpError(422));
+      };
+
+      final engine = makeEngine(outboxOnlyKinds: const {'telemetry'});
+      await db.enqueue(_op('telemetry', 'evicted'));
+
+      final syncFuture = engine.sync();
+      await pushEntered.future;
+
+      // Evict the in-flight op while the push request is mid-flight.
+      expect(await db.purgeOutboxExcess(kind: 'telemetry', keepLatest: 0), 1);
+      releasePush.complete();
+      await syncFuture;
+
+      // Recording conflict metadata for an evicted op must also be a no-op.
+      await db.recordOutboxConflict(
+        'telemetry-evicted',
+        serverData: const {'id': 'evicted'},
+        serverTimestamp: DateTime.utc(2026, 10, 1),
+      );
+      expect(await db.takeOutbox(), isEmpty);
+      expect(await metaIds(), isEmpty);
+    });
   });
 }

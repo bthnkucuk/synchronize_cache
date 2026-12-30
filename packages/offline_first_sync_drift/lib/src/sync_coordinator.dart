@@ -62,7 +62,7 @@ class SyncCoordinator {
     if (_started) return;
     _started = true;
 
-    if (pullOnStartup && _engine.pullEnabled) {
+    if (pullOnStartup && _engine.pullableKinds.isNotEmpty) {
       await _engine.sync(pushKinds: const <String>{});
     }
 

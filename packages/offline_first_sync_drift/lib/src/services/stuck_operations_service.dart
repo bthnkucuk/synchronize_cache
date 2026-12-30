@@ -27,7 +27,7 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
     required this._outbox,
     required this._transport,
     required this._tables,
-    this._ownKinds,
+    required this._ownKinds,
     required this._config,
     required this._events,
   });
@@ -36,33 +36,31 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
   final OutboxService _outbox;
   final TransportAdapter _transport;
   final Map<String, SyncableTable<dynamic>> _tables;
-  final Set<String>? _ownKinds;
+  final Set<String> _ownKinds;
   final SyncConfig _config;
   final StreamController<SyncEvent> _events;
 
   /// How many stuck rows [drop] reads at a time.
   static const _dropPageSize = 100;
 
-  Set<String> get _effectiveKinds => _ownKinds ?? _tables.keys.toSet();
-
   /// Operations that reached the stuck threshold, oldest first: all of them,
   /// or with [limit] the oldest [limit].
   ///
-  /// Here and in [retry] and [drop], only the kinds this service has tables
-  /// for — the ones in [kinds] when given, and naming another is an
-  /// [ArgumentError]: another engine's stuck operations on the same
-  /// database are that engine's to show, retry or drop.
+  /// Here and in [retry] and [drop], only the kinds this service owns
+  /// (table-backed and outbox-only) — the ones in [kinds] when given, and
+  /// naming another is an [ArgumentError]: another engine's stuck operations
+  /// on the same database are that engine's to show, retry or drop.
   Future<List<Op>> getStuck({Set<String>? kinds, int? limit}) async =>
       _outbox.getStuck(
         minTryCount: _config.maxOutboxTryCount,
         limit: limit,
-        kinds: ownKindsOf(_effectiveKinds, kinds, 'kinds'),
+        kinds: ownKindsOf(_ownKinds, kinds, 'kinds'),
       );
 
   /// Gives every stuck operation a new retry budget, in one statement.
   Future<void> retry({Set<String>? kinds}) async => _outbox.resetStuck(
     minTryCount: _config.maxOutboxTryCount,
-    kinds: ownKindsOf(_effectiveKinds, kinds, 'kinds'),
+    kinds: ownKindsOf(_ownKinds, kinds, 'kinds'),
   );
 
   /// Drops the stuck operations and restores their rows from the server; see
@@ -77,10 +75,29 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
   /// rows, not operations, so the operations of one row are never split
   /// between two pages.
   Future<void> drop({Set<String>? kinds}) async {
-    final own = ownKindsOf(_effectiveKinds, kinds, 'kinds');
+    final own = ownKindsOf(_ownKinds, kinds, 'kinds');
+    // Outbox-only kinds have no local row to fetch/restore: bulk-delete their
+    // stuck ops and metadata in one transaction instead of 3N queries.
+    final outboxOnly = {
+      for (final kind in own)
+        if (!_tables.containsKey(kind)) kind,
+    };
+    if (outboxOnly.isNotEmpty) {
+      await _outbox.deleteStuck(
+        minTryCount: _config.maxOutboxTryCount,
+        kinds: outboxOnly,
+      );
+    }
+
+    final tableBacked = {
+      for (final kind in own)
+        if (_tables.containsKey(kind)) kind,
+    };
+    if (tableBacked.isEmpty) return;
+
     (String, String)? after;
     while (true) {
-      final page = await _stuckRows(kinds: own, after: after);
+      final page = await _stuckRows(kinds: tableBacked, after: after);
       // Row by row, each one settled on its own: a row that cannot be
       // restored (or an error while trying) does not keep the others.
       for (final (kind, id) in page) {

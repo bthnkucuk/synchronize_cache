@@ -545,6 +545,19 @@ void main() {
       );
     });
 
+    test('purging excess ops uses (kind, ts) without sorting', () async {
+      await seed();
+
+      await db.purgeOutboxExcess(kind: _kind, keepLatest: 2);
+
+      await expectIndexed(
+        (s) =>
+            (s.startsWith('SELECT ts, rowid FROM sync_outbox') &&
+                s.contains('OFFSET')) ||
+            s.startsWith('DELETE FROM sync_outbox '),
+      );
+    });
+
     // `watchOutboxEntry(kind, id)` — what every item's sync badge follows —
     // was planned on (kind, ts): it avoided the sort by walking every
     // operation of the kind to find the row's few (package gap of

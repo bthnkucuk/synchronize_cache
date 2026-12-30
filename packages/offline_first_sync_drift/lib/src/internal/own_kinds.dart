@@ -15,7 +15,7 @@ Set<String> ownKindsOf(
   Set<String>? requested,
   String name,
 ) {
-  if (requested == null) return ownKinds.toSet();
+  if (requested == null) return ownKinds;
   final foreign = [
     for (final kind in requested)
       if (!ownKinds.contains(kind)) kind,

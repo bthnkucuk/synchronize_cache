@@ -254,6 +254,25 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
     }
   }
 
+  /// Deletes every operation with at least [minTryCount] attempts — of [kinds]
+  /// when given — along with its metadata in one transaction. See
+  /// [SyncDatabaseMixin.deleteStuckOutbox].
+  Future<int> deleteStuck({
+    required int minTryCount,
+    Set<String>? kinds,
+  }) async {
+    try {
+      return await _db.deleteStuckOutbox(
+        minTryCount: minTryCount,
+        kinds: kinds,
+      );
+    } on ArgumentError {
+      rethrow;
+    } catch (e, st) {
+      throw DatabaseException.fromError(e, st);
+    }
+  }
+
   /// Operations with at least [minTryCount] attempts — of [kinds] when given
   /// — oldest first: all of them, or with [limit] the oldest [limit].
   Future<List<Op>> getStuck({

@@ -12,7 +12,6 @@ import 'package:offline_first_sync_drift/src/op.dart';
 import 'package:offline_first_sync_drift/src/outbox_entry.dart';
 import 'package:offline_first_sync_drift/src/tables/cursors.drift.dart';
 import 'package:offline_first_sync_drift/src/tables/outbox.drift.dart';
-import 'package:offline_first_sync_drift/src/tables/outbox_meta.drift.dart';
 import 'package:offline_first_sync_drift/src/tables/sync_data_classes.dart';
 
 /// Callback invoked after a successful, durable outbox enqueue for [kind].
@@ -822,6 +821,32 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     );
   }
 
+  /// Deletes every operation with at least [minTryCount] attempts — of [kinds]
+  /// when given — along with its `sync_outbox_meta` entry, in one transaction.
+  /// Returns how many operations were deleted.
+  Future<int> deleteStuckOutbox({
+    required int minTryCount,
+    Set<String>? kinds,
+  }) async {
+    if (minTryCount <= 0) {
+      throw ArgumentError.value(minTryCount, 'minTryCount', 'must be > 0');
+    }
+    if (kinds != null && kinds.isEmpty) return 0;
+
+    final whereParts = <String>['${TableColumns.tryCount} >= ?'];
+    final variables = <Variable<Object>>[Variable.withInt(minTryCount)];
+    if (kinds != null) {
+      final kindList = kinds.toList()..sort();
+      final placeholders = List.filled(kindList.length, '?').join(', ');
+      whereParts.add('${TableColumns.kind} IN ($placeholders)');
+      variables.addAll(kindList.map(Variable.withString));
+    }
+
+    return transaction(
+      () => _deleteOutboxWhere(whereParts.join(' AND '), variables),
+    );
+  }
+
   /// Record outbox failures: increment tryCount and store last error metadata.
   ///
   /// With [countAttempts] false only the metadata is stored. Use it for
@@ -841,17 +866,37 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
         await incrementOutboxTryCount(errors.keys);
       }
 
+      const perStatement = maxSqlVariables ~/ 3;
+      final entries = errors.entries.toList();
       try {
-        await batch(
-          (b) => b.insertAllOnConflictUpdate(_outboxMeta, [
-            for (final MapEntry(key: opId, value: error) in errors.entries)
-              SyncOutboxMetaCompanion.insert(
-                opId: opId,
-                lastTriedAt: Value(ts),
-                lastError: Value(error),
-              ),
-          ]),
-        );
+        await batch((b) {
+          for (var from = 0; from < entries.length; from += perStatement) {
+            final chunk = entries.skip(from).take(perStatement).toList();
+            b.customStatement(
+              'WITH entries(${TableColumns.opId}, ${TableColumns.lastTriedAt}, '
+              '${TableColumns.lastError}) AS '
+              '(VALUES ${List.filled(chunk.length, '(?, ?, ?)').join(', ')}) '
+              'INSERT INTO ${TableNames.syncOutboxMeta} '
+              '(${TableColumns.opId}, ${TableColumns.lastTriedAt}, '
+              '${TableColumns.lastError}) '
+              'SELECT e.${TableColumns.opId}, e.${TableColumns.lastTriedAt}, '
+              'e.${TableColumns.lastError} FROM entries e '
+              'WHERE EXISTS (SELECT 1 FROM ${TableNames.syncOutbox} o '
+              'WHERE o.${TableColumns.opId} = e.${TableColumns.opId}) '
+              'ON CONFLICT(${TableColumns.opId}) DO UPDATE SET '
+              '${TableColumns.lastTriedAt} = excluded.${TableColumns.lastTriedAt}, '
+              '${TableColumns.lastError} = excluded.${TableColumns.lastError}',
+              [
+                for (final MapEntry(key: opId, value: error) in chunk) ...[
+                  opId,
+                  ts,
+                  error,
+                ],
+              ],
+            );
+          }
+        });
+        markTablesUpdated({_outboxMeta});
       } catch (_) {
         // Metadata is optional; ignore if table is unavailable.
       }
@@ -881,11 +926,12 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
       await customInsert(
         'INSERT INTO ${TableNames.syncOutboxMeta} '
         '(${TableColumns.opId}, ${TableColumns.lastTriedAt}, '
-        '${TableColumns.lastError}) VALUES (?, ?, ?) '
+        '${TableColumns.lastError}) '
+        'SELECT ${TableColumns.opId}, ?, ? FROM ${TableNames.syncOutbox} '
+        'WHERE ${TableColumns.opId} = ? '
         'ON CONFLICT(${TableColumns.opId}) DO UPDATE SET '
         '${TableColumns.lastError} = excluded.${TableColumns.lastError}',
         variables: [
-          Variable.withString(opId),
           Variable.withInt(ts),
           Variable.withString(
             encodeConflictMark(
@@ -894,6 +940,7 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
               serverVersion: serverVersion,
             ),
           ),
+          Variable.withString(opId),
         ],
         updates: {_outboxMeta},
       );

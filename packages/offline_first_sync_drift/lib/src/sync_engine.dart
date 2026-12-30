@@ -278,7 +278,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
 
   /// The kinds this engine may pull: its table-backed kinds when
   /// [SyncConfig.pullEnabled] is true, empty otherwise.
-  late final Set<String> _pullableKinds = _config.pullEnabled
+  late final Set<String> pullableKinds = _config.pullEnabled
       ? Set.unmodifiable(_tables.keys)
       : const {};
 
@@ -617,7 +617,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   }
 
   /// Validates and resolves [kinds], [pushKinds], and [pullKinds] into
-  /// concrete push/pull sets against [SyncEngine.kinds] and [_pullableKinds].
+  /// concrete push/pull sets against [SyncEngine.kinds] and [pullableKinds].
   ({Set<String> push, Set<String> pull}) _resolveSyncKinds({
     required Set<String>? kinds,
     required Set<String>? pushKinds,
@@ -641,7 +641,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
       _ownKinds(pullKinds, 'pullKinds');
       final nonPullable = [
         for (final kind in pullKinds)
-          if (!_pullableKinds.contains(kind)) kind,
+          if (!pullableKinds.contains(kind)) kind,
       ]..sort();
       if (nonPullable.isNotEmpty) {
         throw ArgumentError.value(
@@ -657,7 +657,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
       push: pushKinds ?? kinds ?? this.kinds,
       pull:
           pullKinds ??
-          (kinds != null ? kinds.intersection(_pullableKinds) : _pullableKinds),
+          (kinds != null ? kinds.intersection(pullableKinds) : pullableKinds),
     );
   }
 
@@ -683,7 +683,9 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     if (owner case final owner?) {
       await _checkOwner(
         owner,
-        pushKinds.isNotEmpty ? SyncPhase.push : SyncPhase.pull,
+        pushKinds.isEmpty && pullKinds.isNotEmpty
+            ? SyncPhase.pull
+            : SyncPhase.push,
       );
     }
     await _ensureOutboxIndexes();
@@ -1220,7 +1222,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     runId: _runIds++,
     trigger: trigger,
     kindsPushed: kinds,
-    kindsPulled: _pullableKinds,
+    kindsPulled: pullableKinds,
     failure: (e, st) => SyncOperationException(
       'Full resync failed',
       phase: 'fullResync',
@@ -1248,7 +1250,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
       // outbox are that engine's to send, with its transport (QA N17).
       if (kinds.isNotEmpty) await run.push(kinds);
 
-      if (_pullableKinds.isEmpty) return;
+      if (pullableKinds.isEmpty) return;
 
       // A full resync can be hundreds of requests. Every page it stores
       // moves that kind's cursor, so an interrupted one has not lost
@@ -1264,7 +1266,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
         // The cursors reset, the tables cleared when asked, and the mark
         // that a resync is under way: one commit, not one per statement.
         await _db.transaction(() async {
-          await _cursorService.resetAll(_pullableKinds);
+          await _cursorService.resetAll(pullableKinds);
 
           if (clearData) await _clearSyncedRows();
           await _cursorService.setFullResyncInProgress(
@@ -1279,7 +1281,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
       // The mark then stays, and the next sync continues this resync —
       // the kind that failed from where it stopped, the kinds that
       // arrived from their cursors, not from zero again.
-      await run.pullEach(_pullableKinds);
+      await run.pullEach(pullableKinds);
 
       // Done: when, and the mark taken away — together.
       await _db.transaction(() async {

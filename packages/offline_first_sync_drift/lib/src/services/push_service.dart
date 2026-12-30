@@ -50,31 +50,31 @@ class PushStats {
 /// Service for pushing local changes to the server.
 @immutable
 final class PushService {
-  const PushService({
+  PushService({
     required this._db,
     required this._outbox,
     required this._transport,
     required this._conflictService,
     required this._tables,
-    this._ownKinds,
+    Set<String>? ownKinds,
     required this._config,
     required this._events,
-  });
+  }) : _ownKinds = Set.unmodifiable(ownKinds ?? _tables.keys);
 
   final GeneratedDatabase _db;
   final OutboxService _outbox;
   final TransportAdapter _transport;
   final ConflictService<dynamic> _conflictService;
   final Map<String, SyncableTable<dynamic>> _tables;
-  final Set<String>? _ownKinds;
+  final Set<String> _ownKinds;
   final SyncConfig _config;
   final StreamController<SyncEvent> _events;
 
   /// Push operations from outbox.
   ///
-  /// Only the kinds this service has tables for: all of them by default,
-  /// the ones in [kinds] when given — and naming a kind it has no table for
-  /// is an [ArgumentError]. Another engine on the same database queues its
+  /// Only the kinds this service owns (table-backed and outbox-only): all of
+  /// them by default, the ones in [kinds] when given — and naming a foreign
+  /// kind is an [ArgumentError]. Another engine on the same database queues its
   /// operations in the same outbox; they used to be taken by a push of every
   /// kind and sent with this transport (QA N17).
   ///
@@ -83,7 +83,7 @@ final class PushService {
   Future<PushStats> pushAll({Set<String>? kinds, int? runId}) async {
     final counters = _PushCounters();
     // Outside the `try`: a mistake of the caller, not a failed push.
-    final own = ownKindsOf(_ownKinds ?? _tables.keys.toSet(), kinds, 'kinds');
+    final own = ownKindsOf(_ownKinds, kinds, 'kinds');
 
     try {
       if (own.isEmpty) {
@@ -295,18 +295,26 @@ final class PushService {
             // used to be written here, over the newer edit — or over the
             // soft-deleted row, whose DELETE then wrote nothing back: a row
             // deleted here came back, "synced", until a pull.
-            final waiting = await _outbox.queued(serverRowsByEntity.keys);
-            for (final MapEntry(key: (kind, id), value: row)
-                in serverRowsByEntity.entries) {
-              if (waiting.contains((kind, id))) continue;
-              // An answer this app cannot read or store must not take the
-              // acknowledgement with it: the server has the operation. It
-              // used to fail the transaction — the operation, applied on the
-              // server, was sent again at every sync and failed the same way.
-              // The row stays as this device wrote it; the version the answer
-              // names still re-bases what is queued behind.
-              if (await _writeBack(kind, id, row) case final failure?) {
-                unwritten.add((kind, failure));
+            final writeBackEntries = [
+              for (final entry in serverRowsByEntity.entries)
+                if (_tables.containsKey(entry.key.$1)) entry,
+            ];
+            if (writeBackEntries.isNotEmpty) {
+              final waiting = await _outbox.queued([
+                for (final entry in writeBackEntries) entry.key,
+              ]);
+              for (final MapEntry(key: (kind, id), value: row)
+                  in writeBackEntries) {
+                if (waiting.contains((kind, id))) continue;
+                // An answer this app cannot read or store must not take the
+                // acknowledgement with it: the server has the operation. It
+                // used to fail the transaction — the operation, applied on the
+                // server, was sent again at every sync and failed the same way.
+                // The row stays as this device wrote it; the version the answer
+                // names still re-bases what is queued behind.
+                if (await _writeBack(kind, id, row) case final failure?) {
+                  unwritten.add((kind, failure));
+                }
               }
             }
             if (failed.isNotEmpty) {
@@ -451,6 +459,7 @@ final class PushService {
             await _db.transaction(() async {
               await _outbox.ack(settledConflictOpIds);
               if (serverRow != null &&
+                  _tables.containsKey(op.kind) &&
                   (await _outbox.queued([(op.kind, op.id)])).isEmpty) {
                 try {
                   await _applyServerRow(op.kind, serverRow);

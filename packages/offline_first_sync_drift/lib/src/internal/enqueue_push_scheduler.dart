@@ -26,7 +26,7 @@ final class EnqueuePushScheduler {
   final SyncDatabaseMixin _db;
   final SyncConfig _config;
 
-  /// The kinds a write of which schedules a push: the engine's tables'.
+  /// The kinds a write of which schedules a push: the engine's own kinds.
   final Set<String> _kinds;
 
   /// Starts a push of one kind; fire-and-forget.
