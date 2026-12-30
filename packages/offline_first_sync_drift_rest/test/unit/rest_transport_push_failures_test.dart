@@ -6,7 +6,9 @@
 //    tell an expired token or a server outage from a rejected operation.
 //  * With the network gone every op of the batch was still sent, each one
 //    running through all of its retries and timeouts first.
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -452,6 +454,269 @@ void main() {
         ['POST /v1/batch', 'POST /v2/batch'],
       );
       expect(sent[1].body, sent[0].body);
+    });
+
+    test('POST creation (empty id) answered 303 via dart:io IOClient fails '
+        'with NetworkException instead of following as GET', () async {
+      final seen = <String>[];
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((req) async {
+        await req.drain<void>();
+        seen.add('${req.method} ${req.uri.path}');
+        if (req.method == 'POST' && req.uri.path == '/todos') {
+          req.response
+            ..statusCode = 303
+            ..headers.set('location', '/todos');
+          await req.response.close();
+          return;
+        }
+        req.response
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json
+          ..write('{"items":[]}');
+        await req.response.close();
+      });
+
+      final transport = RestTransport(
+        base: Uri.parse('http://127.0.0.1:${server.port}'),
+        token: () => 'Bearer tok',
+        maxRetries: 0,
+      );
+      addTearDown(transport.close);
+
+      final createOp = UpsertOp(
+        opId: 'op-create',
+        kind: 'todos',
+        id: '',
+        localTimestamp: DateTime.utc(2026),
+        payloadJson: const {'id': '', 'title': 'T'},
+      );
+      final res = await transport.push([createOp]);
+
+      expectNotFollowed(res.results.single.result, 303);
+      expect(seen, ['POST /todos']);
+    });
+
+    test('POST /batch answered 303 via dart:io IOClient does not follow '
+        'cross-origin redirect as GET', () async {
+      final otherOriginSeen = <String>[];
+      final otherOrigin = await HttpServer.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      addTearDown(() => otherOrigin.close(force: true));
+      otherOrigin.listen((req) async {
+        await req.drain<void>();
+        otherOriginSeen.add('${req.method} ${req.uri.path}');
+        req.response
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json
+          ..write('{}');
+        await req.response.close();
+      });
+
+      final api = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => api.close(force: true));
+      api.listen((req) async {
+        await req.drain<void>();
+        req.response
+          ..statusCode = 303
+          ..headers.set(
+            'location',
+            'http://127.0.0.1:${otherOrigin.port}/hijacked',
+          );
+        await req.response.close();
+      });
+
+      final transport = RestTransport(
+        base: Uri.parse('http://127.0.0.1:${api.port}'),
+        token: () => 'Bearer secret',
+        enableBatch: true,
+        maxRetries: 0,
+      );
+      addTearDown(transport.close);
+
+      await expectLater(
+        transport.push([upsert(1)]),
+        throwsA(
+          isA<NetworkException>().having(
+            (e) => e.cause,
+            'cause',
+            isA<TransportException>().having(
+              (e) => e.statusCode,
+              'status',
+              303,
+            ),
+          ),
+        ),
+      );
+      expect(otherOriginSeen, isEmpty);
+    });
+  });
+
+  group('401 token renewal', () {
+    test('concurrent 401 on newer token (T2) while older token (T1) renewal '
+        'is in flight still refreshes T2 to T3', () async {
+      final refreshStart = Completer<void>();
+      final releaseFirstRefresh = Completer<void>();
+      final t2Received = Completer<void>();
+      var tokenCall = 0;
+      var refreshCall = 0;
+
+      final client = MockClient((req) async {
+        final auth = req.headers['Authorization'];
+        if (auth == 'Bearer T2' && !t2Received.isCompleted) {
+          t2Received.complete();
+        }
+        if (auth == 'Bearer T3') {
+          return http.Response(jsonEncode({'items': <Object?>[]}), 200);
+        }
+        return http.Response('unauthorized', 401);
+      });
+      addTearDown(client.close);
+
+      final transport = RestTransport(
+        base: Uri.parse('https://api.example.com'),
+        client: client,
+        token: () => ++tokenCall == 1 ? 'Bearer T1' : 'Bearer T2',
+        refreshToken: () async {
+          if (++refreshCall == 1) {
+            refreshStart.complete();
+            await releaseFirstRefresh.future;
+            return 'Bearer T2';
+          }
+          return 'Bearer T3';
+        },
+        maxRetries: 0,
+      );
+      addTearDown(transport.close);
+
+      final reqA = transport.pull(
+        kind: 'kind_a',
+        updatedSince: DateTime.utc(2026),
+        pageSize: 10,
+      );
+      await refreshStart.future;
+
+      final reqB = transport.pull(
+        kind: 'kind_b',
+        updatedSince: DateTime.utc(2026),
+        pageSize: 10,
+      );
+      await t2Received.future;
+      await pumpEventQueue();
+
+      final reqAExpect = expectLater(reqA, throwsA(isA<TransportException>()));
+      releaseFirstRefresh.complete();
+
+      final (_, pageB) = await (reqAExpect, reqB).wait;
+      expect(pageB.items, isEmpty);
+      expect(refreshCall, 2);
+    });
+
+    test('after two rotations (T1 -> T2 -> T3) in one push(), subsequent ops '
+        'send T3 without replaying T1', () async {
+      final sentAuths = <String>[];
+      var activeToken = 'Bearer T2';
+      var refreshCalls = 0;
+
+      final client = MockClient((req) async {
+        final auth = req.headers['Authorization']!;
+        sentAuths.add(auth);
+        if (req.url.path.endsWith('/id-2') && auth == 'Bearer T2') {
+          activeToken = 'Bearer T3';
+          return http.Response('expired T2', 401);
+        }
+        if (auth == activeToken) {
+          return http.Response(
+            jsonEncode({'id': req.url.pathSegments.last}),
+            200,
+          );
+        }
+        return http.Response('unauthorized', 401);
+      });
+      addTearDown(client.close);
+
+      final transport = RestTransport(
+        base: Uri.parse('https://api.example.com'),
+        client: client,
+        token: () => 'Bearer T1',
+        refreshToken: () {
+          refreshCalls++;
+          return activeToken;
+        },
+        maxRetries: 0,
+      );
+      addTearDown(transport.close);
+
+      final res = await transport.push([upsert(1), upsert(2), upsert(3)]);
+
+      expect(res.allSuccess, isTrue);
+      expect(sentAuths, [
+        'Bearer T1',
+        'Bearer T2',
+        'Bearer T2',
+        'Bearer T3',
+        'Bearer T3',
+      ]);
+      expect(refreshCalls, 2);
+    });
+
+    test('interleaved pushes carrying different stale tokens (T1 and T2) keep '
+        'both mapped to T3 without ping-pong refreshes', () async {
+      final sentAuths = <String>[];
+      var tokenCalls = 0;
+      var refreshCalls = 0;
+      final push1Refreshed = Completer<void>();
+      final push2Refreshed = Completer<void>();
+
+      final client = MockClient((req) async {
+        final auth = req.headers['Authorization']!;
+        final id = req.url.pathSegments.last;
+        sentAuths.add('$id:$auth');
+        if (auth != 'Bearer T3') {
+          return http.Response('unauthorized', 401);
+        }
+        if (id == 'id-1' && !push1Refreshed.isCompleted) {
+          push1Refreshed.complete();
+          await push2Refreshed.future;
+        } else if (id == 'id-3' && !push2Refreshed.isCompleted) {
+          push2Refreshed.complete();
+        }
+        return http.Response(jsonEncode({'id': id}), 200);
+      });
+      addTearDown(client.close);
+
+      final transport = RestTransport(
+        base: Uri.parse('https://api.example.com'),
+        client: client,
+        token: () => ++tokenCalls == 1 ? 'Bearer T1' : 'Bearer T2',
+        refreshToken: () {
+          refreshCalls++;
+          return 'Bearer T3';
+        },
+        maxRetries: 0,
+      );
+      addTearDown(transport.close);
+
+      // Start p1 (T1 -> 401 -> refresh #1 -> T3), then start p2 (T2 -> 401 ->
+      // refresh #2 -> T3) while p1 is still mid-batch. Neither push may wipe
+      // the other's stale token mapping.
+      final p1 = transport.push([upsert(1), upsert(2)]);
+      await push1Refreshed.future;
+      final p2 = transport.push([upsert(3), upsert(4)]);
+      final (r1, r2) = await (p1, p2).wait;
+
+      expect(r1.allSuccess, isTrue);
+      expect(r2.allSuccess, isTrue);
+      expect(refreshCalls, 2);
+      expect(sentAuths.where((entry) => entry.startsWith('id-2:')), [
+        'id-2:Bearer T3',
+      ]);
+      expect(sentAuths.where((entry) => entry.startsWith('id-4:')), [
+        'id-4:Bearer T3',
+      ]);
     });
   });
 }

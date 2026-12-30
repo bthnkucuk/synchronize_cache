@@ -3,12 +3,13 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
 import 'package:http/http.dart' as http;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:offline_first_sync_drift_rest/src/internal/gzip_codec.dart';
 
-/// Provider function for authorization token.
-typedef AuthTokenProvider = Future<String> Function();
+/// Provider function for authorization token (synchronous or asynchronous).
+typedef AuthTokenProvider = FutureOr<String> Function();
 
 /// REST implementation of [TransportAdapter] with full conflict resolution support.
 ///
@@ -243,12 +244,25 @@ class RestTransport implements TransportAdapter {
   /// (`SyncConfig.pageSize`).
   final int? maxResponseBytes;
 
-  /// Closes the HTTP client this transport created.
+  static const _closedError = NetworkException('RestTransport is closed');
+
+  bool _closed = false;
+  final Set<void Function()> _cancelOnClose = {};
+
+  /// Closes the HTTP client this transport created and cancels pending
+  /// retry backoffs and in-flight attempts.
   ///
   /// A [client] passed to the constructor belongs to the caller and stays
   /// open. The connections of a client are only released when it is closed;
   /// `SyncEngine.dispose()` does not call this.
   void close() {
+    if (_closed) return;
+    _closed = true;
+    final pending = _cancelOnClose.toList();
+    _cancelOnClose.clear();
+    for (final cancel in pending) {
+      cancel();
+    }
     if (_ownsClient) client.close();
   }
 
@@ -266,6 +280,7 @@ class RestTransport implements TransportAdapter {
     Uint8List? bodyBytes,
     bool gzipped = false,
   }) async {
+    if (_closed) throw _closedError;
     final limit = requestTimeout;
     final abort = Completer<void>();
     final stalled = Completer<Never>();
@@ -273,14 +288,24 @@ class RestTransport implements TransportAdapter {
     // between them must not be an unhandled error.
     stalled.future.ignore();
     Timer? watchdog;
+    DateTime? lastHeard;
     var established = false;
     var over = false;
 
-    // Something was sent or received: the silence starts again.
-    void heard() {
-      if (limit == null || over || stalled.isCompleted) return;
+    void armWatchdog(Duration delay) {
       watchdog?.cancel();
-      watchdog = Timer(limit, () {
+      watchdog = Timer(delay, () {
+        if (over || stalled.isCompleted) return;
+        final now = clock.now();
+        final silence = now.difference(lastHeard!);
+        // Activity happened since this timer was armed (or the clock stepped
+        // backward): re-arm for the remaining silence window instead of
+        // cancelling and allocating a new Timer on every streamed chunk.
+        if (silence < limit!) {
+          if (silence.isNegative) lastHeard = now;
+          armWatchdog(silence.isNegative ? limit : limit - silence);
+          return;
+        }
         // The silence first: the abort makes the request fail too, and the
         // attempt is to fail with what happened to it.
         stalled.completeError(_Stalled(limit, established: established));
@@ -288,30 +313,51 @@ class RestTransport implements TransportAdapter {
       });
     }
 
-    final request = _TimedRequest(
-      method,
-      url,
-      abortTrigger: abort.future,
-      onSent: () {
-        established = true;
-        heard();
-      },
-    )..headers.addAll(headers);
+    // Something was sent or received: record the timestamp without churning
+    // watchdog timers on every chunk.
+    void heard() {
+      if (limit == null || over || stalled.isCompleted) return;
+      lastHeard = clock.now();
+      if (watchdog == null) armWatchdog(limit);
+    }
+
+    void cancelOnClose() {
+      over = true;
+      watchdog?.cancel();
+      if (!stalled.isCompleted) stalled.completeError(_closedError);
+      if (!abort.isCompleted) abort.complete();
+    }
+
+    final request =
+        _TimedRequest(
+            method,
+            url,
+            abortTrigger: abort.future,
+            onSent: () {
+              established = true;
+              heard();
+            },
+          )
+          // Writes handle safe 307/308 same-origin redirects in `_redirectOf`.
+          // Leaving `followRedirects = true` on `POST` lets `dart:io` follow
+          // `303 See Other` as a `GET` (even cross-origin) and silently drop
+          // the write.
+          ..followRedirects = method == 'GET' || method == 'HEAD'
+          ..headers.addAll(headers);
     if (bodyBytes != null) {
       if (gzipped) request.headers['Content-Encoding'] = 'gzip';
       request.bodyBytes = bodyBytes;
     }
 
-    heard();
     Future<http.StreamedResponse>? sent;
     http.StreamedResponse? answered;
+    _cancelOnClose.add(cancelOnClose);
     try {
+      heard();
       sent = client.send(request);
       // Still bounded for a client that cannot abort: the attempt fails on
       // time, and the request is left to that client.
-      final response = limit == null
-          ? await sent
-          : await Future.any([sent, stalled.future]);
+      final response = await Future.any([sent, stalled.future]);
       answered = response;
       heard();
       final cap = maxResponseBytes;
@@ -351,9 +397,7 @@ class RestTransport implements TransportAdapter {
         cancelOnError: true,
       );
       try {
-        await (limit == null
-            ? read.future
-            : Future.any([read.future, stalled.future]));
+        await Future.any([read.future, stalled.future]);
       } finally {
         if (!read.isCompleted) unawaited(subscription.cancel());
       }
@@ -366,10 +410,10 @@ class RestTransport implements TransportAdapter {
         persistentConnection: response.persistentConnection,
         reasonPhrase: response.reasonPhrase,
       );
-    } on _Stalled {
-      // An answer that comes after the attempt gave up on it is read by
-      // nobody: its connection is let go.
-      if (sent != null && answered == null) {
+    } on Object catch (e) {
+      // An answer that comes after the attempt gave up on it (timeout or
+      // close) is read by nobody: its connection is let go.
+      if (sent != null && answered == null && (e is _Stalled || _closed)) {
         unawaited(
           sent.then(
             (late) => late.stream.listen(null).cancel(),
@@ -381,6 +425,7 @@ class RestTransport implements TransportAdapter {
     } finally {
       over = true;
       watchdog?.cancel();
+      _cancelOnClose.remove(cancelOnClose);
     }
   }
 
@@ -463,7 +508,8 @@ class RestTransport implements TransportAdapter {
     String? afterId,
     bool includeDeleted = true,
   }) async {
-    final auth = await token();
+    final rawAuth = token();
+    final auth = rawAuth is String ? rawAuth : await rawAuth;
     final params = <String, String>{
       'updatedSince': updatedSince.toUtc().toIso8601String(),
       'limit': '$pageSize',
@@ -479,18 +525,19 @@ class RestTransport implements TransportAdapter {
     );
 
     if (res.statusCode >= 200 && res.statusCode < 300) {
+      final text = res.body;
       final Object? body;
       try {
-        body = jsonDecode(res.body);
+        body = jsonDecode(text);
       } on FormatException catch (e, st) {
-        throw TransportException.parseError(res.body, e, st);
+        throw TransportException.parseError(text, e, st);
       }
       // A page that is not the documented object — a list, an `items` that
       // is not one — used to escape as a TypeError, outside the
       // SyncException hierarchy, at every sync of the kind.
       if (body is! Map<String, Object?>) {
         throw TransportException.parseError(
-          res.body,
+          text,
           const FormatException('A page is a JSON object with "items"'),
         );
       }
@@ -498,14 +545,14 @@ class RestTransport implements TransportAdapter {
         null => const <Map<String, Object?>>[],
         final List<Object?> items => items.cast<Map<String, Object?>>(),
         _ => throw TransportException.parseError(
-          res.body,
+          text,
           const FormatException('The page\'s "items" is not a list'),
         ),
       };
       if (_subMicrosecondVersion(body['items'])
           case (final id, final version)?) {
         throw TransportException.parseError(
-          res.body,
+          text,
           FormatException(
             'The version of "$kind" ${jsonEncode(id)} is $version: finer than '
             'a microsecond. A client keeps microseconds (a browser '
@@ -523,7 +570,7 @@ class RestTransport implements TransportAdapter {
         final String token => token,
         final num token => '$token',
         _ => throw TransportException.parseError(
-          res.body,
+          text,
           const FormatException('The page\'s "nextPageToken" is not a string'),
         ),
       };
@@ -576,7 +623,8 @@ class RestTransport implements TransportAdapter {
       return const BatchPushResult(results: []);
     }
 
-    final auth = await token();
+    final rawAuth = token();
+    final auth = rawAuth is String ? rawAuth : await rawAuth;
 
     if (enableBatch) {
       return _pushBatch(ops, auth);
@@ -780,9 +828,10 @@ class RestTransport implements TransportAdapter {
     Uint8List bodyBytes,
     String auth,
   ) async {
+    final uri = _url(batchPath);
     final res = await _withRetry(
       'POST',
-      _url(batchPath),
+      uri,
       headers: _headers(auth),
       bodyBytes: bodyBytes,
     );
@@ -814,6 +863,15 @@ class RestTransport implements TransportAdapter {
       }).toList();
 
       return BatchPushResult(results: results);
+    }
+
+    if (res.statusCode >= 300 && res.statusCode < 400) {
+      throw _notFollowed(
+        res.statusCode,
+        request: 'POST ${uri.path}',
+        location: res.headers['location'],
+        body: res.body,
+      );
     }
 
     throw _httpError(res);
@@ -852,7 +910,7 @@ class RestTransport implements TransportAdapter {
           (item['error'] as Map<String, Object?>?) ?? item,
           status: statusCode,
         ),
-        errorBody: _batchItemError(item),
+        errorBody: () => _batchItemError(item),
       ),
     );
   }
@@ -877,7 +935,7 @@ class RestTransport implements TransportAdapter {
     int status, {
     required PushResult Function() success,
     required PushResult Function() conflict,
-    required String? errorBody,
+    required String? Function() errorBody,
     Duration? retryAfter,
     String? request,
     String? location,
@@ -888,7 +946,7 @@ class RestTransport implements TransportAdapter {
         status,
         request: request,
         location: location,
-        body: errorBody,
+        body: errorBody(),
       ),
     ),
     404 => const PushNotFound(),
@@ -897,7 +955,7 @@ class RestTransport implements TransportAdapter {
       TransportException(
         'HTTP error $status',
         statusCode: status,
-        responseBody: errorBody,
+        responseBody: errorBody(),
         retryAfter: retryAfter,
       ),
     ),
@@ -935,11 +993,12 @@ class RestTransport implements TransportAdapter {
   /// method, body and headers, to another URL (RFC 9110 §15.4.8, §15.4.9) —
   /// when that is on the origin of [url]; null for anything else.
   ///
-  /// dart:io follows no redirect of a `PUT`, a `DELETE` or a `POST` (a `GET`
-  /// it follows by itself, a browser every one). Another origin is not
-  /// followed: the request carries the credentials, which go where [base]
-  /// points only. Nor is a `301`, `302` or `303`, after which a client may
-  /// send the write again as a `GET`.
+  /// `_attempt` disables `followRedirects` on writes (`PUT`, `DELETE`, `POST`)
+  /// so `dart:io` never silently follows a `303` as a `GET` (a `GET` or `HEAD`
+  /// is still followed by the client). Another origin is not followed: the
+  /// request carries the credentials, which go where [base] points only. Nor
+  /// is a `301`, `302` or `303`, after which a client may send the write again
+  /// as a `GET`.
   Uri? _redirectOf(String method, Uri url, http.Response res) {
     if (method == 'GET' || method == 'HEAD') return null;
     if (res.statusCode != 307 && res.statusCode != 308) return null;
@@ -1090,7 +1149,7 @@ class RestTransport implements TransportAdapter {
         _ => const PushSuccess(),
       },
       conflict: () => _parseConflict(res),
-      errorBody: res.body,
+      errorBody: () => res.body,
       retryAfter: _waitAskedBy(res),
       request: request,
       location: res.headers['location'],
@@ -1109,7 +1168,7 @@ class RestTransport implements TransportAdapter {
       ),
     },
     conflict: () => _parseConflict(res),
-    errorBody: res.body,
+    errorBody: () => res.body,
     retryAfter: _waitAskedBy(res),
     request: request,
     location: res.headers['location'],
@@ -1156,7 +1215,7 @@ class RestTransport implements TransportAdapter {
         TransportException(
           'HTTP ${res.statusCode} with a body $what',
           statusCode: res.statusCode,
-          responseBody: res.body,
+          responseBody: text,
         ),
       ),
     );
@@ -1166,9 +1225,10 @@ class RestTransport implements TransportAdapter {
   /// or into a [PushError] when the response does not carry the server's
   /// record.
   PushResult _parseConflict(http.Response res) {
+    final text = res.body;
     Object? body;
     try {
-      body = res.body.isEmpty ? null : jsonDecode(res.body);
+      body = text.isEmpty ? null : jsonDecode(text);
     } on FormatException {
       body = null;
     }
@@ -1176,7 +1236,7 @@ class RestTransport implements TransportAdapter {
       body is Map<String, Object?> ? body : const {},
       status: res.statusCode,
       headerEtag: res.headers['etag'],
-      rawBody: res.body,
+      rawBody: text,
     );
   }
 
@@ -1263,7 +1323,8 @@ class RestTransport implements TransportAdapter {
   /// Sends `X-Force-Update` or `X-Force-Delete` header.
   @override
   Future<PushResult> forcePush(Op op) async {
-    final auth = await token();
+    final rawAuth = token();
+    final auth = rawAuth is String ? rawAuth : await rawAuth;
     return _pushSingleOp(op, auth, force: true);
   }
 
@@ -1274,17 +1335,19 @@ class RestTransport implements TransportAdapter {
   @override
   Future<FetchResult> fetch({required String kind, required String id}) async {
     try {
-      final auth = await token();
+      final rawAuth = token();
+      final auth = rawAuth is String ? rawAuth : await rawAuth;
       final uri = _entityUrl(kind, id);
 
       final res = await _withRetry('GET', uri, headers: _headers(auth));
 
       if (res.statusCode == 200) {
+        final text = res.body;
         final Map<String, Object?> data;
         try {
-          data = jsonDecode(res.body) as Map<String, Object?>;
+          data = jsonDecode(text) as Map<String, Object?>;
         } on FormatException catch (e, st) {
-          return FetchError(TransportException.parseError(res.body, e, st), st);
+          return FetchError(TransportException.parseError(text, e, st), st);
         }
         final version = res.headers['etag'];
         return FetchSuccess(data: data, version: version);
@@ -1321,6 +1384,7 @@ class RestTransport implements TransportAdapter {
     required Map<String, String> headers,
     Uint8List? bodyBytes,
   }) async {
+    if (_closed) throw _closedError;
     // Compress once per logical request so retries and redirects reuse the
     // same wire payload without repeating gzip work.
     var wireBytes = bodyBytes;
@@ -1342,6 +1406,7 @@ class RestTransport implements TransportAdapter {
     var redirects = 0;
 
     while (true) {
+      if (_closed) break;
       attempt++;
       _useRenewedAuth(headers);
       try {
@@ -1365,6 +1430,7 @@ class RestTransport implements TransportAdapter {
             attempt--;
             continue;
           }
+          if (_closed) break;
           return res;
         }
         if (_isRetryable(res.statusCode)) {
@@ -1377,9 +1443,11 @@ class RestTransport implements TransportAdapter {
           if (attempt > maxRetries || (asked != null && asked > backoffMax)) {
             return res;
           }
-          await Future<void>.delayed(
+          if (!await _sleep(
             asked == null ? delay : _clamp(asked, backoffMin, backoffMax),
-          );
+          )) {
+            break;
+          }
           delay = _nextBackoff(delay);
           continue;
         }
@@ -1389,6 +1457,7 @@ class RestTransport implements TransportAdapter {
         // same answer.
         rethrow;
       } catch (e, st) {
+        if (_closed) break;
         if (attempt > maxRetries) {
           throw NetworkException(
             'Request failed after $attempt attempts',
@@ -1396,58 +1465,123 @@ class RestTransport implements TransportAdapter {
             st,
           );
         }
-        await Future<void>.delayed(delay);
+        if (!await _sleep(delay)) break;
         delay = _nextBackoff(delay);
       }
     }
+
+    throw _closedError;
+  }
+
+  /// Sleeps [delay] before the next retry; returns `false` if [close] cancels
+  /// the wait early, and avoids timer allocation for non-positive delays.
+  Future<bool> _sleep(Duration delay) {
+    if (_closed) return Future<bool>.value(false);
+    if (delay <= Duration.zero) return Future<bool>.value(true);
+    final completer = Completer<bool>();
+    late final Timer timer;
+    void cancel() {
+      timer.cancel();
+      if (!completer.isCompleted) completer.complete(false);
+    }
+
+    _cancelOnClose.add(cancel);
+    timer = Timer(delay, () {
+      _cancelOnClose.remove(cancel);
+      if (!completer.isCompleted) completer.complete(true);
+    });
+    return completer.future;
   }
 
   bool _isRetryable(int code) => code == 429 || (code >= 500 && code < 600);
 
-  /// The last renewal of the credentials: what a `401` rejected, and what
-  /// replaced it.
-  ({String rejected, String renewed})? _renewal;
+  /// Rejected credentials replaced by [_renewedAuth] (capped to stay bounded
+  /// on long-lived transports while tracking chained rotations in one `push`).
+  final Set<String> _replacedAuths = {};
+  String? _renewedAuth;
 
-  /// The renewal under way: requests rejected together wait for one.
-  Future<String?>? _renewing;
+  /// The renewal under way and the credentials it is replacing.
+  ({String? rejected, Future<String?> future})? _renewing;
 
   /// Puts renewed credentials into [headers] when the ones they carry were
   /// renewed already, for another request.
   void _useRenewedAuth(Map<String, String> headers) {
-    final renewal = _renewal;
-    if (renewal != null && headers['Authorization'] == renewal.rejected) {
-      headers['Authorization'] = renewal.renewed;
+    final renewed = _renewedAuth;
+    final current = headers['Authorization'];
+    if (renewed != null && current != null && _replacedAuths.remove(current)) {
+      _replacedAuths.add(current);
+      headers['Authorization'] = renewed;
     }
+  }
+
+  void _recordReplaced(String rejected, String fresh) {
+    _replacedAuths.remove(fresh);
+    if (!_replacedAuths.contains(rejected) && _replacedAuths.length >= 16) {
+      _replacedAuths.remove(_replacedAuths.first);
+    }
+    _replacedAuths.add(rejected);
+    _renewedAuth = fresh;
   }
 
   /// Renews the credentials [headers] carry after a `401`; whether they
   /// changed, and so whether the request is worth sending again.
   Future<bool> _renewAuth(Map<String, String> headers) async {
     final rejected = headers['Authorization'];
-    final renewal = _renewal;
-    final String? fresh;
-    if (renewal != null && renewal.rejected == rejected) {
-      fresh = renewal.renewed;
-    } else {
-      fresh = await (_renewing ??= _renew(rejected)
-          .whenComplete(() => _renewing = null));
+    while (true) {
+      if (_closed) return false;
+      final renewed = _renewedAuth;
+      if (renewed != null &&
+          renewed != rejected &&
+          _replacedAuths.contains(rejected)) {
+        headers['Authorization'] = renewed;
+        return true;
+      }
+      if (_renewing case final pending?) {
+        final fresh = await pending.future;
+        if (_closed) return false;
+        if (fresh != null && fresh != rejected) {
+          if (rejected != null && fresh == _renewedAuth) {
+            _recordReplaced(rejected, fresh);
+          }
+          headers['Authorization'] = fresh;
+          return true;
+        }
+        // If this in-flight renewal was already for our rejected token (or
+        // failed to produce any usable token), do not trigger another refresh.
+        if (pending.rejected == rejected || fresh == null) return false;
+        // Otherwise an older token's renewal yielded our already-rejected
+        // token: loop to renew [rejected] (coalescing with any peer).
+        continue;
+      }
+      late final ({String? rejected, Future<String?> future}) entry;
+      entry = (
+        rejected: rejected,
+        future: _renew(rejected).whenComplete(() {
+          if (identical(_renewing, entry)) _renewing = null;
+        }),
+      );
+      _renewing = entry;
+      final fresh = await entry.future;
+      if (_closed || fresh == null || fresh == rejected) return false;
+      headers['Authorization'] = fresh;
+      return true;
     }
-    if (fresh == null || fresh == rejected) return false;
-    headers['Authorization'] = fresh;
-    return true;
   }
 
   Future<String?> _renew(String? rejected) async {
     try {
-      final fresh = await (refreshToken ?? token)();
-      if (rejected != null && fresh != rejected) {
-        _renewal = (rejected: rejected, renewed: fresh);
+      final raw = (refreshToken ?? token)();
+      final fresh = raw is String ? raw : await raw;
+      if (fresh != rejected) {
+        if (rejected != null) _recordReplaced(rejected, fresh);
+        return fresh;
       }
-      return fresh;
     } on Object {
       // No new credentials: the request fails with the 401 it got.
-      return null;
     }
+    _replacedAuths.clear();
+    _renewedAuth = null;
+    return null;
   }
 
   /// How long [res] asks to wait before the next attempt: its `Retry-After`
@@ -1489,8 +1623,10 @@ class RestTransport implements TransportAdapter {
   /// Returns `true` if server responds with 2xx status.
   @override
   Future<bool> health() async {
+    if (_closed) return false;
     try {
-      final auth = await token();
+      final rawAuth = token();
+      final auth = rawAuth is String ? rawAuth : await rawAuth;
       final res = await _attempt('GET', _url('health'), _headers(auth));
       return res.statusCode >= 200 && res.statusCode < 300;
     } catch (_) {

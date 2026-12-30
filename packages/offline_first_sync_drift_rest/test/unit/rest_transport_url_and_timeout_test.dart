@@ -10,6 +10,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:fake_async/fake_async.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
@@ -410,6 +411,61 @@ void main() {
       );
       expect(transport.requestTimeout, const Duration(seconds: 30));
     });
+
+    test('streaming a 50-chunk pull allocates <= 2 watchdog timers', () async {
+      final payload = utf8.encode(
+        jsonEncode({
+          'items': [
+            for (var i = 0; i < 20; i++)
+              {
+                'id': 'row-$i',
+                'updated_at': '2026-01-01T00:00:00.000Z',
+                'title': 'Item $i with enough text to split across chunks',
+              },
+          ],
+          'nextPageToken': null,
+        }),
+      );
+      const chunkCount = 50;
+      final chunkSize = (payload.length / chunkCount).ceil();
+      final chunks = <List<int>>[
+        for (var i = 0; i < payload.length; i += chunkSize)
+          payload.sublist(
+            i,
+            i + chunkSize > payload.length ? payload.length : i + chunkSize,
+          ),
+      ];
+      expect(chunks.length, greaterThanOrEqualTo(45));
+
+      final client = MockClient.streaming(
+        (request, bodyStream) async => http.StreamedResponse(
+          Stream<List<int>>.fromIterable(chunks),
+          200,
+          headers: const {'content-type': 'application/json'},
+        ),
+      );
+      final transport = buildTransport(client);
+      addTearDown(client.close);
+      addTearDown(transport.close);
+
+      var createdTimers = 0;
+      final page = await runZoned(
+        () => transport.pull(
+          kind: 'todos',
+          updatedSince: DateTime.utc(2026),
+          pageSize: 50,
+        ),
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, f) {
+            createdTimers++;
+            return parent.createTimer(zone, duration, f);
+          },
+        ),
+      );
+
+      expect(page.items, hasLength(20));
+      expect(createdTimers, lessThanOrEqualTo(2));
+    });
   });
 
   group('connections', () {
@@ -470,6 +526,98 @@ void main() {
       ).close();
 
       expect(closed, isFalse);
+    });
+
+    test('close() cancels pending retry backoff timer and prevents post-close '
+        'HTTP attempts', () {
+      fakeAsync((async) {
+        var attempts = 0;
+        final client = MockClient((request) async {
+          attempts++;
+          return http.Response('{"error":"unavailable"}', 503);
+        });
+        final transport = RestTransport(
+          base: Uri.parse('https://api.example.com/v1'),
+          token: () => 'Bearer ok',
+          client: client,
+          maxRetries: 3,
+          backoffMin: const Duration(seconds: 10),
+          backoffMax: const Duration(minutes: 1),
+        );
+        try {
+          unawaited(
+            transport
+                .pull(
+                  kind: 'todos',
+                  updatedSince: DateTime.utc(2026),
+                  pageSize: 10,
+                )
+                .catchError((Object _) => const PullPage(items: [])),
+          );
+          async.flushMicrotasks();
+
+          expect(attempts, 1);
+          expect(async.pendingTimers, hasLength(1));
+
+          transport.close();
+          async.flushMicrotasks();
+
+          final timersAfterClose = async.pendingTimers.length;
+          async.elapse(const Duration(seconds: 15));
+
+          expect(timersAfterClose, 0);
+          expect(attempts, 1);
+        } finally {
+          transport.close();
+          client.close();
+        }
+      });
+    });
+
+    test('close() during pending refreshToken throws closed NetworkException '
+        'instead of surfacing stale 401', () async {
+      final refreshStarted = Completer<void>();
+      final releaseRefresh = Completer<String>();
+      var attempts = 0;
+      final client = MockClient((_) async {
+        attempts++;
+        return http.Response('unauthorized', 401);
+      });
+      addTearDown(client.close);
+
+      final transport = RestTransport(
+        base: Uri.parse('https://api.example.com/v1'),
+        token: () => 'Bearer expired',
+        refreshToken: () {
+          refreshStarted.complete();
+          return releaseRefresh.future;
+        },
+        client: client,
+        maxRetries: 0,
+      );
+      addTearDown(transport.close);
+
+      final pullFuture = transport.pull(
+        kind: 'todos',
+        updatedSince: DateTime.utc(2026),
+        pageSize: 10,
+      );
+      await refreshStarted.future;
+
+      transport.close();
+      releaseRefresh.completeError(StateError('aborted'));
+
+      await expectLater(
+        pullFuture,
+        throwsA(
+          isA<NetworkException>().having(
+            (e) => e.message,
+            'message',
+            'RestTransport is closed',
+          ),
+        ),
+      );
+      expect(attempts, 1);
     });
   });
 }
