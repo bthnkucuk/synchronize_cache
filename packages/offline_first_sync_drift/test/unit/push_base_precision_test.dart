@@ -10,6 +10,7 @@ import 'dart:async';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
+import 'package:offline_first_sync_drift/src/internal/base_precision.dart';
 import 'package:test/test.dart';
 
 import '../fixtures/test_database.dart';
@@ -257,4 +258,100 @@ void main() {
       },
     );
   });
+
+  test('withPreciseBases over 200 rows schedules O(1) microtasks', () async {
+    const rowCount = 200;
+    final precise = _cut.add(const Duration(microseconds: 456));
+    await db.batch((b) {
+      b.insertAll(db.testItems, [
+        for (var i = 0; i < rowCount; i++)
+          TestItemsCompanion.insert(
+            id: 'item-$i',
+            name: 'Item $i',
+            updatedAt: precise,
+          ),
+      ]);
+    });
+
+    final tableConfig = SyncableTable<TestItem>(
+      kind: _kind,
+      table: db.testItems,
+      fromJson: TestItem.fromJson,
+      toJson: (item) => item.toJson(),
+      toInsertable: (item) => item.toInsertable(),
+      getId: (item) => item.id,
+      getUpdatedAt: (item) => item.updatedAt,
+    );
+    final recovery = BasePrecisionRecovery(db, {_kind: tableConfig});
+    final ops = [
+      for (var i = 0; i < rowCount; i++)
+        UpsertOp(
+          opId: 'op-$i',
+          kind: _kind,
+          id: 'item-$i',
+          localTimestamp: _cut,
+          payloadJson: {'id': 'item-$i', 'name': 'Item $i'},
+          baseUpdatedAt: _cut,
+        ),
+    ];
+
+    // Warm DB connection so first-open setup microtasks are excluded.
+    await db.getSyncOwner();
+
+    var microtasks = 0;
+    final recovered = await runZoned(
+      () => recovery.withPreciseBases(ops),
+      zoneSpecification: ZoneSpecification(
+        scheduleMicrotask: (self, parent, zone, f) {
+          microtasks++;
+          parent.scheduleMicrotask(zone, f);
+        },
+      ),
+    );
+
+    expect(recovered, hasLength(rowCount));
+    expect((recovered.first as UpsertOp).baseUpdatedAt, precise);
+    expect(microtasks, lessThanOrEqualTo(25));
+  });
+
+  test(
+    'withPreciseBases returns synchronously with 0 microtasks on no-op path',
+    () async {
+      final tableConfig = SyncableTable<TestItem>(
+        kind: _kind,
+        table: db.testItems,
+        fromJson: TestItem.fromJson,
+        toJson: (item) => item.toJson(),
+        toInsertable: (item) => item.toInsertable(),
+        getId: (item) => item.id,
+        getUpdatedAt: (item) => item.updatedAt,
+      );
+      final recovery = BasePrecisionRecovery(db, {_kind: tableConfig});
+      final ops = [
+        for (var i = 0; i < 50; i++)
+          UpsertOp(
+            opId: 'create-$i',
+            kind: _kind,
+            id: 'item-$i',
+            localTimestamp: DateTime.utc(2026, 1, 1),
+            payloadJson: {'id': 'item-$i', 'name': 'Item $i'},
+          ),
+      ];
+
+      var microtasks = 0;
+      final FutureOr<List<Op>> result = runZoned(
+        () => recovery.withPreciseBases(ops),
+        zoneSpecification: ZoneSpecification(
+          scheduleMicrotask: (self, parent, zone, f) {
+            microtasks++;
+            parent.scheduleMicrotask(zone, f);
+          },
+        ),
+      );
+      final resolved = result is Future<List<Op>> ? await result : result;
+
+      expect(resolved, same(ops));
+      expect(microtasks, 0);
+    },
+  );
 }

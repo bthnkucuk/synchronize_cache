@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:mocktail/mocktail.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
@@ -16,6 +17,39 @@ import '../fixtures/test_database.dart';
 // a new @DriftDatabase class (which would require running build_runner).
 
 class _MockTransport extends Mock implements TransportAdapter {}
+
+final class _CountingMap extends MapBase<String, Object?> {
+  _CountingMap(
+    this._inner, {
+    required this.trackedKey,
+    required this.onTrackedRead,
+  });
+
+  final Map<String, Object?> _inner;
+  final String trackedKey;
+  final void Function() onTrackedRead;
+
+  @override
+  Object? operator [](Object? key) {
+    if (key == trackedKey) onTrackedRead();
+    return _inner[key];
+  }
+
+  @override
+  void operator []=(String key, Object? value) => _inner[key] = value;
+
+  @override
+  void clear() => _inner.clear();
+
+  @override
+  Iterable<String> get keys => _inner.keys;
+
+  @override
+  Iterable<Object?> get values => _inner.values;
+
+  @override
+  Object? remove(Object? key) => _inner.remove(key);
+}
 
 void main() {
   setUpAll(() {
@@ -602,6 +636,67 @@ void main() {
         ).called(1);
       },
     );
+
+    test('scans backward from the end of a page and reads updated_at at most once for cursor position', () async {
+      const rowCount = 200;
+      var updatedAtReads = 0;
+      final baseTime = DateTime.utc(2026, 1, 1);
+      final items = <Map<String, Object?>>[
+        for (var i = 0; i < rowCount; i++)
+          _CountingMap(
+            {
+              'id': 'item-${i.toString().padLeft(4, '0')}',
+              'name': 'Item $i',
+              'updated_at': baseTime
+                  .add(Duration(seconds: i))
+                  .toIso8601String(),
+            },
+            trackedKey: 'updated_at',
+            onTrackedRead: () => updatedAtReads++,
+          ),
+      ];
+
+      // fromJson avoids reading updated_at so every counted lookup comes from
+      // PullService's cursor position scan.
+      tables['test_item'] = SyncableTable<TestItem>(
+        kind: 'test_item',
+        table: db.testItems,
+        fromJson: (json) => TestItem(
+          id: json['id'] as String,
+          updatedAt: baseTime,
+          name: json['name'] as String,
+        ),
+        toJson: (item) => item.toJson(),
+        toInsertable: (item) => item.toInsertable(),
+        getId: (item) => item.id,
+        getUpdatedAt: (item) => item.updatedAt,
+      );
+
+      var served = false;
+      when(
+        () => transport.pull(
+          kind: any(named: 'kind'),
+          updatedSince: any(named: 'updatedSince'),
+          pageSize: any(named: 'pageSize'),
+          pageToken: any(named: 'pageToken'),
+          afterId: any(named: 'afterId'),
+          includeDeleted: any(named: 'includeDeleted'),
+        ),
+      ).thenAnswer((_) async {
+        if (served) return const PullPage(items: []);
+        served = true;
+        return PullPage(items: items);
+      });
+
+      final service = buildService(config: const SyncConfig(pageSize: 500));
+      final stats = await service.pullKind('test_item');
+
+      expect(stats.pulled, rowCount);
+      expect(updatedAtReads, lessThanOrEqualTo(1));
+      final cursor = await cursorService.get('test_item');
+      expect(cursor?.lastId, 'item-0199');
+      expect(cursor?.ts, baseTime.add(const Duration(seconds: rowCount - 1)));
+    });
   });
 
   group('PullService.pullKinds', () {

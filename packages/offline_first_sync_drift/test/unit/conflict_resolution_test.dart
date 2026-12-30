@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:offline_first_sync_drift/src/conflict_resolution.dart';
 import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/internal/deep_equals.dart';
+import 'package:offline_first_sync_drift/src/server_timestamp.dart';
 import 'package:test/test.dart';
 
 /// A separately allocated, structurally equal copy — what both sides hold
@@ -832,6 +833,30 @@ void main() {
 
       expect(result, equals(DateTime.utc(2024, 1, 1)));
     });
+
+    test(
+      'parses int epoch milliseconds identically to parseServerTimestamp',
+      () {
+        const epochMs = 1700000000000;
+
+        final result = ConflictUtils.extractTimestamp({'updated_at': epochMs});
+
+        expect(result, equals(parseServerTimestamp(epochMs)));
+      },
+    );
+
+    test(
+      'normalizes local DateTime to UTC identically to parseServerTimestamp',
+      () {
+        final local = DateTime(2026, 1, 2, 3, 4, 5);
+
+        final result = ConflictUtils.extractTimestamp({'updated_at': local});
+
+        expect(result, isNotNull);
+        expect(result!.isUtc, isTrue);
+        expect(result, equals(parseServerTimestamp(local)));
+      },
+    );
   });
 
   group('PreservingMergeResult', () {

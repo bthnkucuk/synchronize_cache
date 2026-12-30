@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:drift/drift.dart' show Value;
+import 'package:fake_async/fake_async.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:test/test.dart';
 
@@ -214,5 +217,73 @@ void main() {
         expect(flaky.pullCallCount, 2);
       },
     );
+  });
+
+  test('SyncCoordinator cancels pending push debounce timer when outbox empties before it fires', () {
+    fakeAsync((async) {
+      final fakeDb = TestDatabase();
+      final fakeEngine = SyncEngine<TestDatabase>(
+        db: fakeDb,
+        transport: MockTransport(),
+        tables: [
+          SyncableTable<TestItem>(
+            kind: 'test_item',
+            table: fakeDb.testItems,
+            fromJson: TestItem.fromJson,
+            toJson: (item) => item.toJson(),
+            toInsertable: (item) => item.toInsertable(),
+            getId: (item) => item.id,
+            getUpdatedAt: (item) => item.updatedAt,
+          ),
+        ],
+        config: const SyncConfig(fullResyncInterval: Duration(days: 365)),
+      );
+      final coord = SyncCoordinator(
+        engine: fakeEngine,
+        pushOnOutboxChanges: true,
+        pushDebounce: const Duration(seconds: 5),
+      );
+      final syncStarts = <SyncRunStarted>[];
+      final sub = fakeEngine.events.listen((event) {
+        if (event is SyncRunStarted) syncStarts.add(event);
+      });
+      try {
+        final op = UpsertOp.create(
+          kind: 'test_item',
+          id: 'd1',
+          localTimestamp: DateTime.utc(2026, 1, 1),
+          payloadJson: const {'id': 'd1', 'name': 'd1'},
+        );
+        unawaited(
+          fakeDb
+              .setCursor(
+                CursorKinds.fullResync,
+                Cursor(ts: DateTime.utc(2026, 1, 1), lastId: ''),
+              )
+              .then((_) => coord.start())
+              .then((_) => fakeDb.enqueue(op)),
+        );
+        async.flushMicrotasks();
+        expect(async.pendingTimers, hasLength(1));
+
+        unawaited(fakeDb.ackOutbox([op.opId]));
+        async.flushMicrotasks();
+
+        expect(async.pendingTimers, isEmpty);
+        syncStarts.clear();
+
+        async.elapse(const Duration(seconds: 10));
+        expect(syncStarts, isEmpty);
+      } finally {
+        unawaited(sub.cancel());
+        coord.dispose();
+        fakeEngine.dispose();
+        unawaited(fakeDb.close());
+        async
+          ..flushMicrotasks()
+          ..elapse(Duration.zero)
+          ..flushMicrotasks();
+      }
+    });
   });
 }

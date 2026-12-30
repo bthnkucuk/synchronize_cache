@@ -1022,5 +1022,23 @@ void main() {
       expect(keys[1], keys[0]);
       expect(keys[2], isNot(keys[0]));
     });
+
+    test(
+      'accepts a synchronous ConflictResolver returning ConflictResolution',
+      () async {
+        final conflict = conflictWith({'name': 'Server'});
+        final service = serviceOn(
+          SyncConfig(
+            conflictStrategy: ConflictStrategy.manual,
+            conflictResolver: (_) => const AcceptServer(),
+          ),
+        );
+
+        final result = await service.resolve(edit(), conflict);
+
+        expect(result.resolved, isTrue);
+        expect(result.resolution, isA<AcceptServer>());
+      },
+    );
   });
 }

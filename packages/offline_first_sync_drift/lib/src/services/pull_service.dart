@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:offline_first_sync_drift/src/config.dart';
+import 'package:offline_first_sync_drift/src/conflict_resolution.dart';
 import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/cursor.dart';
 import 'package:offline_first_sync_drift/src/exceptions.dart';
@@ -111,13 +112,21 @@ final class PullService<DB extends SyncDatabaseMixin> {
   /// the table cannot pick rows out by their entity id
   /// ([SyncableTable.entityIdColumn]) — every row is then stored as it
   /// always was.
-  Future<Set<String>?> _presentIds(
+  FutureOr<Set<String>?> _presentIds(
     SyncableTable<dynamic> table,
     List<String> ids,
-  ) async {
+  ) {
     final idColumn = table.entityIdColumn;
     if (idColumn == null) return null;
     if (ids.isEmpty) return const {};
+    return _queryPresentIds(table, idColumn, ids);
+  }
+
+  Future<Set<String>> _queryPresentIds(
+    SyncableTable<dynamic> table,
+    GeneratedColumn<Object> idColumn,
+    List<String> ids,
+  ) async {
     final present = <String>{};
     final name = table.table.actualTableName;
     for (var from = 0; from < ids.length; from += maxSqlVariables) {
@@ -182,17 +191,28 @@ final class PullService<DB extends SyncDatabaseMixin> {
   /// Where a pulled row is in `(updated_at, id)` order, or `null` when it
   /// does not say: either is missing, or the version is not a timestamp.
   (DateTime, String)? _positionOf(Map<String, Object?> json) {
-    final ts = json[SyncFields.updatedAt] ?? json[SyncFields.updatedAtSnake];
     final id =
         json[SyncFields.id] ??
         json[SyncFields.idUpper] ??
         json[SyncFields.uuid];
-    if (ts == null || id == null) return null;
-    try {
-      return (parseServerTimestamp(ts), id.toString());
-    } on Object {
-      return null;
+    if (id == null) return null;
+    final ts = ConflictUtils.extractTimestamp(json);
+    if (ts == null) return null;
+    return (ts, id.toString());
+  }
+
+  /// Scans [items] backward to find the last row that names a readable
+  /// `(updated_at, id)` position, avoiding per-row timestamp parsing across
+  /// the whole page.
+  (DateTime, String)? _lastPositionOf(List<Map<String, Object?>> items) {
+    for (var i = items.length - 1; i >= 0; i--) {
+      try {
+        if (_positionOf(items[i]) case final position?) return position;
+      } on Object {
+        // Lazily cast lists throw on non-object elements; keep scanning.
+      }
     }
+    return null;
   }
 
   (DateTime, String) _strictPositionOf(String kind, Map<String, Object?> last) {
@@ -316,10 +336,7 @@ final class PullService<DB extends SyncDatabaseMixin> {
         // The JSON each row was read from, so that a row the database
         // refuses is reported with its id.
         final jsons = <Map<String, Object?>?>[];
-        // Where the cursor goes after this page: the last row that names a
-        // version and an id — readable by the app or not.
-        (DateTime, String)? position;
-        // The page's first row, for a page of which no row names one.
+        // The page's first row, for a page of which no row names a position.
         Map<String, Object?>? firstRow;
         for (var i = 0; i < page.items.length; i++) {
           Map<String, Object?>? json;
@@ -331,7 +348,6 @@ final class PullService<DB extends SyncDatabaseMixin> {
             // an element that is not a JSON object.
             json = page.items[i];
             if (i == 0) firstRow = json;
-            position = _positionOf(json) ?? position;
             // Read, stored, encoded into an edit's operation, compared or
             // printed, it would run out of stack.
             if (nestsDeeperThan(json, maxRowDepth)) {
@@ -360,7 +376,7 @@ final class PullService<DB extends SyncDatabaseMixin> {
         // the last row that does. Without it, it is the error it always was —
         // before anything of the page is written.
         final cursorRow = _config.skipInvalidPulledRows
-            ? position
+            ? _lastPositionOf(page.items)
             : _strictPositionOf(kind, page.items.last);
 
         // The page's rows and the cursor that moves past them are one
@@ -384,10 +400,13 @@ final class PullService<DB extends SyncDatabaseMixin> {
           // device's first pull used to store every row ever deleted on the
           // server, and report them as deletions ("1337 received (122
           // deletions)").
-          final present = await _presentIds(tableConfig, [
+          final presentOrFuture = _presentIds(tableConfig, [
             for (var i = 0; i < rows.length; i++)
               if (tombstones[i] && !queued.contains(ids[i])) ?ids[i],
           ]);
+          final present = presentOrFuture is Future<Set<String>?>
+              ? await presentOrFuture
+              : presentOrFuture;
           final stored = <int>[];
           for (var i = 0; i < rows.length; i++) {
             final id = ids[i];

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:collection/collection.dart' show ListExtensions;
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
@@ -33,7 +35,7 @@ final class const BasePrecisionRecovery(
   /// of a registered kind — have their row read, with one SELECT per kind
   /// and [maxSqlVariables] ids. It used to be one per op: 100 round trips
   /// for a batch of 100 such ops.
-  Future<List<Op>> withPreciseBases(List<Op> ops) async {
+  FutureOr<List<Op>> withPreciseBases(List<Op> ops) {
     if (!_keepsMicroseconds) return ops;
 
     final idsByKind = <String, Set<String>>{};
@@ -45,6 +47,13 @@ final class const BasePrecisionRecovery(
     }
     if (idsByKind.isEmpty) return ops;
 
+    return _recover(ops, idsByKind);
+  }
+
+  Future<List<Op>> _recover(
+    List<Op> ops,
+    Map<String, Set<String>> idsByKind,
+  ) async {
     final localVersions = {
       for (final MapEntry(key: kind, value: ids) in idsByKind.entries)
         kind: await _readLocalVersions(_tables[kind]!, ids.toList()),
@@ -113,7 +122,8 @@ final class const BasePrecisionRecovery(
         final id = '${row.data[idColumn.name]}';
         if (!seen.add(id)) continue;
 
-        final entity = await table.map(row.data);
+        final Object? mapped = table.map(row.data);
+        final entity = mapped is Future ? await mapped : mapped;
         try {
           versions[id] = tableConfig.updatedAtOf(entity).toUtc();
         } catch (_) {

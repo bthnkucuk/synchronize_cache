@@ -192,10 +192,9 @@ class SyncEntityWriter<T, DB extends SyncDatabaseMixin> {
       payloadJson: _payload(entity),
     );
 
-    await writeAndEnqueueOp(
-      localWrite: () async {
-        await _db.into(_table.table).insert(_table.getInsertable(entity));
-      },
+    return writeAndEnqueueOp(
+      localWrite: () =>
+          _db.into(_table.table).insert(_table.getInsertable(entity)),
       op: op,
     );
   }
@@ -239,10 +238,9 @@ class SyncEntityWriter<T, DB extends SyncDatabaseMixin> {
       changedFields: changedFields,
     );
 
-    await writeAndEnqueueOp(
-      localWrite: () async {
-        await _db.update(_table.table).replace(_table.getInsertable(entity));
-      },
+    return writeAndEnqueueOp(
+      localWrite: () =>
+          _db.update(_table.table).replace(_table.getInsertable(entity)),
       op: op,
     );
   }
@@ -266,7 +264,7 @@ class SyncEntityWriter<T, DB extends SyncDatabaseMixin> {
       ignoredFields: ignoredFields,
     );
 
-    await _replaceAndEnqueue(
+    return _replaceAndEnqueue(
       after,
       payload: payload,
       baseUpdatedAt: baseUpdatedAt,
@@ -306,16 +304,16 @@ class SyncEntityWriter<T, DB extends SyncDatabaseMixin> {
     DateTime? baseUpdatedAt,
     String? opId,
     DateTime? localTimestamp,
-  }) async {
-    final op = DeleteOp.create(
+  }) => writeAndEnqueueOp(
+    localWrite: localWrite,
+    op: DeleteOp.create(
       kind: _table.kind,
       id: id,
       baseUpdatedAt: baseUpdatedAt,
       opId: opId ?? _opIdFactory(),
       localTimestamp: (localTimestamp ?? _clock()).toUtc(),
-    );
-    await writeAndEnqueueOp(localWrite: localWrite, op: op);
-  }
+    ),
+  );
 }
 
 /// Convenience accessors on databases `with SyncDatabaseMixin` — and only on
@@ -351,16 +349,20 @@ Future<void> _persistAndNotify(
   if (op case UpsertOp(:final payloadJson)) {
     _refuseUnreadableText(payloadJson);
   }
-  Future<void> enqueue() =>
-      coalesce && op is UpsertOp ? db.enqueueCoalescing(op) : db.enqueue(op);
   try {
     if (localWrite != null) {
       await db.transaction(() async {
         await localWrite();
-        await enqueue();
+        if (coalesce && op is UpsertOp) {
+          await db.enqueueCoalescingInTransaction(op);
+        } else {
+          await db.enqueue(op);
+        }
       });
+    } else if (coalesce && op is UpsertOp) {
+      await db.enqueueCoalescing(op);
     } else {
-      await enqueue();
+      await db.enqueue(op);
     }
   } on CouldNotRollBackException catch (e, st) {
     final sqlite = sqliteErrorOf(e, st);

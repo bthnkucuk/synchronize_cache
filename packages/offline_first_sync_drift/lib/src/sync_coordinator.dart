@@ -108,12 +108,17 @@ class SyncCoordinator {
 
   void _onOutboxPendingCountChanged(int pendingCount) {
     if (!_started || _disposed) return;
-    if (pendingCount <= 0) return;
+    if (pendingCount <= 0) {
+      _pushDebounceTimer?.cancel();
+      _pushDebounceTimer = null;
+      return;
+    }
 
     if (_pushDebounceTimer?.isActive ?? false) {
       return;
     }
     _pushDebounceTimer = Timer(pushDebounce, () {
+      _pushDebounceTimer = null;
       if (_disposed || !_started) return;
       unawaited(_pushOnlySync());
     });

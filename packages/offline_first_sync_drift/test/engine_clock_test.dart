@@ -193,4 +193,100 @@ void main() {
     expect(now.isBefore(before), isFalse);
     expect(const SyncConfig().copyWith(clock: clock.call).now(), clock.now);
   });
+
+  test('coalesces retries for multiple offline kinds into 1 shared timer and retries all of them', () async {
+    await db.close();
+    fakeAsync((async) {
+      final fakeDb = TestDatabase();
+      final multiTransport = _Transport()
+        ..failure = const NetworkException('offline')
+        ..elapsed = () => async.elapsed;
+      final e = SyncEngine<TestDatabase>(
+        db: fakeDb,
+        transport: multiTransport,
+        tables: [
+          SyncableTable<TestItem>(
+            kind: _kind,
+            table: fakeDb.testItems,
+            fromJson: TestItem.fromJson,
+            toJson: (item) => item.toJson(),
+            toInsertable: (item) => item.toInsertable(),
+            getId: (item) => item.id,
+            getUpdatedAt: (item) => item.updatedAt,
+          ),
+          SyncableTable<ScopedItem>(
+            kind: 'scoped',
+            table: fakeDb.scopedItems,
+            fromJson: ScopedItem.fromJson,
+            toJson: (item) => item.toJson(),
+            toInsertable: (item) => item.toInsertable(),
+            getId: (item) => item.id,
+            getUpdatedAt: (item) => item.updatedAt,
+          ),
+          SyncableTable<Card>(
+            kind: 'cards',
+            table: fakeDb.cards,
+            fromJson: Card.fromJson,
+            toJson: (card) => card.toJson(),
+            toInsertable: (card) => card.toInsertable(),
+            getId: (card) => card.id,
+            getUpdatedAt: (card) => card.updatedAt,
+          ),
+        ],
+        config: SyncConfig(
+          clock: () => DateTime.utc(2026).add(async.elapsed),
+          pushOnEnqueue: true,
+          backoffMin: const Duration(seconds: 10),
+          backoffMax: const Duration(minutes: 1),
+        ),
+      );
+      try {
+        unawaited(
+          Future.wait([
+            fakeDb.enqueue(
+              UpsertOp.create(
+                kind: _kind,
+                id: 'i1',
+                payloadJson: const {'id': 'i1', 'name': 'i1'},
+              ),
+            ),
+            fakeDb.enqueue(
+              UpsertOp.create(
+                kind: 'scoped',
+                id: 's1',
+                payloadJson: const {'id': 's1', 'user_id': 'u1', 'name': 's1'},
+              ),
+            ),
+            fakeDb.enqueue(
+              UpsertOp.create(
+                kind: 'cards',
+                id: 'c1',
+                payloadJson: const {'id': 'c1', 'title': 'c1'},
+              ),
+            ),
+          ]).then((_) => e.sync(pullKinds: const {})),
+        );
+        async.flushMicrotasks();
+
+        expect(async.pendingTimers.length, 1);
+
+        multiTransport.failure = null;
+        async.elapse(const Duration(seconds: 10));
+
+        expect(async.pendingTimers, isEmpty);
+        expect(multiTransport.pushedOps.map((op) => op.kind).toSet(), {
+          _kind,
+          'scoped',
+          'cards',
+        });
+      } finally {
+        e.dispose();
+        unawaited(fakeDb.close());
+        async
+          ..flushMicrotasks()
+          ..elapse(Duration.zero)
+          ..flushMicrotasks();
+      }
+    });
+  });
 }

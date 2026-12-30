@@ -6,6 +6,7 @@ import 'package:offline_first_sync_drift/src/config.dart';
 import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/conflict_resolution.dart';
 import 'package:offline_first_sync_drift/src/exceptions.dart';
+import 'package:offline_first_sync_drift/src/internal/cancellation.dart';
 import 'package:offline_first_sync_drift/src/internal/enqueue_push_scheduler.dart';
 import 'package:offline_first_sync_drift/src/internal/event_emitter.dart';
 import 'package:offline_first_sync_drift/src/internal/own_kinds.dart';
@@ -98,6 +99,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     if (owner case '') {
       throw ArgumentError.value(owner, 'owner', 'must not be empty');
     }
+    _eventBus.stream.listen(_forwardEvent);
     _enqueuePush.attach();
   }
 
@@ -112,19 +114,49 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   final Map<String, TableConflictConfig> _tableConflictConfigs =
       tableConflictConfigs ?? {};
 
+  /// Public async broadcast stream exposed by [events].
   final _events = StreamController<SyncEvent>.broadcast();
+
+  /// Internal synchronous bus fed by the engine and its services so
+  /// [_reportedRun] observes every [OperationFailedEvent] / [SyncErrorEvent]
+  /// synchronously before scheduling retries or building [SyncRunResult],
+  /// while external listeners on [events] keep async broadcast delivery.
+  final _eventBus = StreamController<SyncEvent>.broadcast(sync: true);
+  int _pendingEventDeliveries = 0;
+  Completer<void>? _eventsDrained;
+  final _cancellation = SyncCancellationToken();
+
+  void _forwardEvent(SyncEvent event) {
+    if (_events.isClosed || !_events.hasListener) return;
+    _events.add(event);
+    if (++_pendingEventDeliveries == 1) {
+      scheduleMicrotask(_stepEventDelivery);
+    }
+  }
+
+  void _stepEventDelivery() {
+    if (_pendingEventDeliveries <= 0) return;
+    if (--_pendingEventDeliveries > 0) {
+      scheduleMicrotask(_stepEventDelivery);
+    } else {
+      final drained = _eventsDrained;
+      _eventsDrained = null;
+      if (drained != null && !drained.isCompleted) drained.complete();
+    }
+  }
 
   late final OutboxService _outboxService = OutboxService(_db);
   late final CursorService _cursorService = CursorService(_db);
-  late final ConflictService<DB> _conflictService = ConflictService<DB>(
+  late final ConflictService<DB> _conflictService = ConflictService<DB>.engine(
     db: _db,
     transport: _transport,
     tables: _tables,
     config: _config,
     tableConflictConfigs: _tableConflictConfigs,
-    events: _events,
+    events: _eventBus,
+    cancellation: _cancellation,
   );
-  late final PushService _pushService = PushService(
+  late final PushService _pushService = PushService.engine(
     db: _db,
     outbox: _outboxService,
     transport: _transport,
@@ -132,7 +164,8 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     tables: _tables,
     ownKinds: kinds,
     config: _config,
-    events: _events,
+    events: _eventBus,
+    cancellation: _cancellation,
   );
   late final PullService<DB> _pullService = PullService<DB>(
     db: _db,
@@ -140,7 +173,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     tables: _tables,
     cursorService: _cursorService,
     config: _config,
-    events: _events,
+    events: _eventBus,
   );
 
   late final StuckOperationsService<DB> _stuckOperations =
@@ -151,7 +184,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
         tables: _tables,
         ownKinds: kinds,
         config: _config,
-        events: _events,
+        events: _eventBus,
       );
   late final EnqueuePushScheduler _enqueuePush = EnqueuePushScheduler(
     db: _db,
@@ -180,7 +213,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     } on Object catch (e, st) {
       if (identical(_ownerClaimed, claimed)) _ownerClaimed = null;
       if (e is DatabaseOwnerException) {
-        _events.emit(SyncErrorEvent.of(phase, e, stackTrace: st));
+        _eventBus.emit(SyncErrorEvent.of(phase, e, stackTrace: st));
       }
       rethrow;
     }
@@ -397,6 +430,14 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   /// connection or a server, while [pushOnEnqueue] is on.
   final Map<String, _Retry> _retries = {};
 
+  /// Single shared next-deadline timer driving all pending entries in
+  /// [_retries].
+  Timer? _retryTimer;
+
+  /// Deadline that [_retryTimer] was armed for, so due entries still fire
+  /// cleanly under a manually frozen clock or 1 ms scheduler jitter.
+  DateTime? _retryTimerTarget;
+
   /// Tells [watchOutboxEntries] that a retry was scheduled or dropped.
   final _retryChanges = StreamController<void>.broadcast();
 
@@ -404,11 +445,11 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   /// zone the run that failed ran in (a transaction's, a test's).
   final Zone _zone = Zone.current;
 
-  /// Current full-resync Future.
+  /// Current full-resync run.
   ///
   /// When a full-resync is in progress all concurrent [sync] and [fullResync]
-  /// callers share this Future and receive the same result.
-  Future<SyncRunResult>? _fullResyncFuture;
+  /// callers share this run and receive the same result.
+  _FullResyncRun? _fullResync;
 
   /// The run of the full resync under way once its steps have begun: how far
   /// it has got, for [_joinResync].
@@ -481,50 +522,89 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     Map<String, Duration> notBefore = const {},
   }) {
     if (_disposed || !_enqueuePush.enabled) return;
+    var changed = false;
+    final now = _config.now().toUtc();
     for (final kind in kinds) {
       if (retryKinds.contains(kind)) {
-        _scheduleRetry(kind, notBefore: notBefore[kind]);
-      } else {
-        _dropRetries([kind]);
+        final attempts = (_retries[kind]?.attempts ?? 0) + 1;
+        final backoff = _retryDelay(attempts);
+        final rawNotBefore = notBefore[kind];
+        final asked = rawNotBefore != null && rawNotBefore > _longestServerWait
+            ? _longestServerWait
+            : rawNotBefore;
+        final delay = asked != null && asked > backoff ? asked : backoff;
+        _retries[kind] = _Retry(attempts: attempts, at: now.add(delay));
+        changed = true;
+      } else if (_retries.remove(kind) != null) {
+        changed = true;
       }
     }
+    if (!changed) return;
+    _armNextRetryTimer();
+    if (!_retryChanges.isClosed) _retryChanges.add(null);
   }
 
-  /// A retry of [kind] after the next backoff: [SyncConfig.backoffMin],
-  /// multiplied by [SyncConfig.backoffMultiplier] for every retry of it that
-  /// failed in a row, up to [SyncConfig.backoffMax] — or after [notBefore],
-  /// when the server asked for longer (`Retry-After`,
-  /// [TransportException.retryAfter]), [_longestServerWait] at most. The
-  /// engine used to come back after its own backoff, before the server
-  /// allowed it.
-  void _scheduleRetry(String kind, {Duration? notBefore}) {
-    final previous = _retries[kind];
-    previous?.timer.cancel();
-    final attempts = (previous?.attempts ?? 0) + 1;
-    final backoff = _retryDelay(attempts);
-    final asked = notBefore != null && notBefore > _longestServerWait
-        ? _longestServerWait
-        : notBefore;
-    final delay = asked != null && asked > backoff ? asked : backoff;
-    late final _Retry retry;
-    retry = _Retry(
-      attempts: attempts,
-      at: _config.now().toUtc().add(delay),
-      timer: _zone.createTimer(delay, () {
-        if (_disposed || !identical(_retries[kind], retry)) return;
-        // Fire-and-forget: the run reports itself on [events], and its
-        // outcome schedules the next retry or drops this one.
-        unawaited(
-          sync(
-            pushKinds: {kind},
-            pullKinds: const <String>{},
-            trigger: SyncTrigger.retry,
-          ).catchError((Object _) => const SyncStats()),
-        );
-      }),
+  /// Arms (or cancels) the single shared [_retryTimer] for the earliest
+  /// pending retry across [_retries].
+  void _armNextRetryTimer() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _retryTimerTarget = null;
+    if (_disposed) return;
+
+    DateTime? earliest;
+    for (final retry in _retries.values) {
+      if (retry.dispatched) continue;
+      if (earliest == null || retry.at.isBefore(earliest)) {
+        earliest = retry.at;
+      }
+    }
+    if (earliest == null) return;
+
+    final delay = earliest.difference(_config.now().toUtc());
+    _retryTimerTarget = earliest;
+    _retryTimer = _zone.createTimer(
+      delay.isNegative ? Duration.zero : delay,
+      _fireDueRetries,
     );
-    _retries[kind] = retry;
-    _retryChanges.add(null);
+  }
+
+  void _fireDueRetries() {
+    final target = _retryTimerTarget;
+    _retryTimer = null;
+    _retryTimerTarget = null;
+    if (_disposed) return;
+
+    final now = _config.now().toUtc();
+    final cutoff = target != null && target.isAfter(now) ? target : now;
+    final due = <(String, _Retry)>[];
+    for (final MapEntry(key: kind, value: retry) in _retries.entries) {
+      if (retry.dispatched) continue;
+      if (!retry.at.isAfter(cutoff)) {
+        retry.dispatched = true;
+        due.add((kind, retry));
+      }
+    }
+    _armNextRetryTimer();
+
+    for (final (kind, retry) in due) {
+      // Fire-and-forget: the run reports itself on [events], and its
+      // outcome schedules the next retry or drops this one. If `sync` fails
+      // before `_reportedRun` (e.g. `DatabaseOwnerException`), clear the
+      // dispatched entry so it is never stranded in `_retries`.
+      unawaited(
+        sync(
+          pushKinds: {kind},
+          pullKinds: const <String>{},
+          trigger: SyncTrigger.retry,
+        ).catchError((Object _) => const SyncStats()).whenComplete(() {
+          if (identical(_retries[kind], retry)) {
+            _retries.remove(kind);
+            if (!_disposed && !_retryChanges.isClosed) _retryChanges.add(null);
+          }
+        }),
+      );
+    }
   }
 
   /// The longest a server's `Retry-After` holds the automatic retry back.
@@ -550,12 +630,11 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   void _dropRetries(Iterable<String> kinds) {
     var dropped = false;
     for (final kind in kinds) {
-      final retry = _retries.remove(kind);
-      if (retry == null) continue;
-      retry.timer.cancel();
-      dropped = true;
+      if (_retries.remove(kind) != null) dropped = true;
     }
-    if (dropped && !_retryChanges.isClosed) _retryChanges.add(null);
+    if (!dropped) return;
+    _armNextRetryTimer();
+    if (!_retryChanges.isClosed) _retryChanges.add(null);
   }
 
   /// The longest wait the server asked for in [error] or what it was caused
@@ -614,6 +693,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
       pushKinds: push,
       pullKinds: pull,
       trigger: trigger,
+      includeStuckCount: false,
     )).stats;
   }
 
@@ -629,7 +709,12 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
       pushKinds: pushKinds,
       pullKinds: pullKinds,
     );
-    return _runSync(pushKinds: push, pullKinds: pull, trigger: trigger);
+    return _runSync(
+      pushKinds: push,
+      pullKinds: pull,
+      trigger: trigger,
+      includeStuckCount: true,
+    );
   }
 
   /// Validates and resolves [kinds], [pushKinds], and [pullKinds] into
@@ -694,6 +779,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     required Set<String> pushKinds,
     required Set<String> pullKinds,
     SyncTrigger trigger = SyncTrigger.manual,
+    required bool includeStuckCount,
   }) async {
     _checkNotDisposed();
     if (!_ownerVerified) {
@@ -713,12 +799,18 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     }
 
     // 1. If a full resync is already in flight, share it.
-    if (_fullResyncFuture case final resync?) {
-      return _joinResync(resync, pushKinds, pullKinds, trigger);
+    if (_fullResync case final resync?) {
+      return _joinResync(
+        resync,
+        pushKinds,
+        pullKinds,
+        trigger,
+        includeStuckCount: includeStuckCount,
+      );
     }
 
     // 2. If a full resync is due, trigger one (fullResync() manages its own
-    //    single-flight _fullResyncFuture lock). Push-only runs (`pullKinds`
+    //    single-flight [_fullResync] lock). Push-only runs (`pullKinds`
     //    empty — including `pullEnabled: false` and outbox-only engines)
     //    neither trigger a full resync nor touch the global resync cursors.
     if (pullKinds.isNotEmpty) {
@@ -736,14 +828,21 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
           clearData: false,
           started: now,
           trigger: trigger,
+          includeStuckCount: includeStuckCount,
         );
       }
 
       // A full resync may have started while the cursors were read. From here
       // to the registration of the per-kind runs nothing is awaited, so a full
       // resync that starts later finds them and waits.
-      if (_fullResyncFuture case final resync?) {
-        return _joinResync(resync, pushKinds, pullKinds, trigger);
+      if (_fullResync case final resync?) {
+        return _joinResync(
+          resync,
+          pushKinds,
+          pullKinds,
+          trigger,
+          includeStuckCount: includeStuckCount,
+        );
       }
     }
 
@@ -760,7 +859,30 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
           trigger: trigger,
         ),
     ]);
-    return SyncRunResult.merge(results);
+    final merged = SyncRunResult.merge(results);
+    if (!includeStuckCount) return merged;
+    return _withStuckOpsCount(merged);
+  }
+
+  /// Attaches this engine's stuck operation count (across all [SyncEngine.kinds],
+  /// not only the run's subset) to [result].
+  Future<SyncRunResult> _withStuckOpsCount(SyncRunResult result) async {
+    if (kinds.isEmpty) return result;
+    final stuckOpsCount = await _outboxService.countStuck(
+      minTryCount: _config.maxOutboxTryCount,
+      kinds: kinds,
+    );
+    if (stuckOpsCount == result.stuckOpsCount) return result;
+    return SyncRunResult(
+      push: result.push,
+      pull: result.pull,
+      stats: result.stats,
+      duration: result.duration,
+      kindsPushed: result.kindsPushed,
+      kindsPulled: result.kindsPulled,
+      stuckOpsCount: stuckOpsCount,
+      firstError: result.firstError,
+    );
   }
 
   /// A request that meets a full resync under way joins it — one run, no
@@ -774,23 +896,43 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   /// waited for the next sync, and the change a wake announced for the next
   /// change of its kind.
   Future<SyncRunResult> _joinResync(
-    Future<SyncRunResult> resync,
+    _FullResyncRun resync,
     Set<String> pushKinds,
     Set<String> pullKinds,
-    SyncTrigger trigger,
-  ) {
+    SyncTrigger trigger, {
+    required bool includeStuckCount,
+  }) {
     final run = _resyncRun;
-    if (run == null) return resync;
+    if (run == null) {
+      return _joinFullResync(resync, includeStuckCount: includeStuckCount);
+    }
     final latePush = run.pushed ? pushKinds : const <String>{};
     final latePull = pullKinds.intersection(run.pullStarted);
-    if (latePush.isEmpty && latePull.isEmpty) return resync;
-    return resync.then((first) async {
+    if (latePush.isEmpty && latePull.isEmpty) {
+      return _joinFullResync(resync, includeStuckCount: includeStuckCount);
+    }
+    return resync.future.then((first) async {
       final rest = await _runSync(
         pushKinds: latePush,
         pullKinds: latePull,
         trigger: trigger,
+        includeStuckCount: includeStuckCount,
       );
       return SyncRunResult.merge([first, rest]);
+    });
+  }
+
+  Future<SyncRunResult> _joinFullResync(
+    _FullResyncRun resync, {
+    required bool includeStuckCount,
+  }) {
+    if (!includeStuckCount) return resync.future;
+    final alreadyRequested = resync.needsStuck;
+    resync.needsStuck = true;
+    if (alreadyRequested || resync.countedStuck) return resync.future;
+    return resync.future.then((result) {
+      if (resync.countedStuck) return result;
+      return _withStuckOpsCount(result);
     });
   }
 
@@ -913,13 +1055,14 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     required SyncOperationException Function(Object error, StackTrace st)
     failure,
     required Future<void> Function(_Run run) steps,
+    bool Function()? countStuck,
   }) async {
-    final run = _Run(_pushService, _pullService, _events, runId);
+    final run = _Run(_pushService, _pullService, _eventBus, runId);
     final kinds = kindsPushed.union(kindsPulled);
     // What the run's failure names: its kind, when it has one; for a full
     // resync the kind it was pulling when it failed.
     String? failedKind() => kinds.length == 1 ? kinds.single : run.pulling;
-    _events.emit(
+    _eventBus.emit(
       SyncRunStarted(
         runId: runId,
         kinds: kinds,
@@ -942,7 +1085,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
       }
     }
 
-    final sub = events.listen((event) {
+    final sub = _eventBus.stream.listen((event) {
       if (event is OperationFailedEvent &&
           event.errorInfo.isEnvironmental &&
           kindsPushed.contains(event.kind)) {
@@ -977,7 +1120,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
 
       final stats = run.stats;
       final finished = _config.now();
-      _events.emit(
+      _eventBus.emit(
         SyncCompleted(
           finished.difference(started),
           finished,
@@ -989,29 +1132,36 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
           trigger: trigger,
         ),
       );
+      scheduleRetries(null);
 
-      final result = SyncRunResult(
+      final stuckOpsCount = (countStuck?.call() ?? false)
+          ? await _outboxService.countStuck(
+              minTryCount: _config.maxOutboxTryCount,
+              // The engine's kinds, not only the run's: another engine's
+              // stuck operations are not this one's to count.
+              kinds: this.kinds,
+            )
+          : 0;
+
+      if (_pendingEventDeliveries > 0) {
+        await (_eventsDrained ??= Completer<void>()).future;
+      }
+
+      return SyncRunResult(
         push: run.pushStats,
         pull: PullStats(pulled: run.pulled, errors: run.pullErrors),
         stats: stats,
         duration: finished.difference(started),
         kindsPushed: kindsPushed,
         kindsPulled: kindsPulled,
-        stuckOpsCount: await _outboxService.countStuck(
-          minTryCount: _config.maxOutboxTryCount,
-          // The engine's kinds, not only the run's: another engine's stuck
-          // operations are not this one's to count.
-          kinds: this.kinds,
-        ),
+        stuckOpsCount: stuckOpsCount,
         firstError: firstError,
       );
-      scheduleRetries(null);
-      return result;
     } on SyncException catch (e, st) {
       // A full resync's pull reports each kind's failure as it happens, and
       // throws the first of them once every kind had its turn.
       if (!run.reported.contains(e)) {
-        _events.emit(
+        _eventBus.emit(
           SyncErrorEvent.of(
             run.phase,
             e,
@@ -1025,7 +1175,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
       rethrow;
     } catch (e, st) {
       final exception = failure(e, st);
-      _events.emit(
+      _eventBus.emit(
         SyncErrorEvent.of(
           run.phase,
           exception,
@@ -1204,7 +1354,10 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   ///
   /// [fullResyncRun] returns the whole [SyncRunResult] instead.
   Future<SyncStats> fullResync({bool clearData = false}) async =>
-      (await fullResyncRun(clearData: clearData)).stats;
+      (await _runFullResync(
+        clearData: clearData,
+        includeStuckCount: false,
+      )).stats;
 
   /// [fullResync], answered with the run's [SyncRunResult] — what [syncRun]
   /// is to [sync]: the push and pull counts, the kinds, how long it took,
@@ -1213,7 +1366,13 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   ///
   /// Callers at the same time — this, [fullResync], a [sync] that finds a
   /// full resync due — share one run and get the same result.
-  Future<SyncRunResult> fullResyncRun({bool clearData = false}) async {
+  Future<SyncRunResult> fullResyncRun({bool clearData = false}) =>
+      _runFullResync(clearData: clearData, includeStuckCount: true);
+
+  Future<SyncRunResult> _runFullResync({
+    required bool clearData,
+    required bool includeStuckCount,
+  }) async {
     _checkNotDisposed();
     if (!_config.pullEnabled) {
       throw StateError(
@@ -1234,6 +1393,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
       reason: FullResyncReason.manual,
       clearData: clearData,
       started: _config.now(),
+      includeStuckCount: includeStuckCount,
     );
   }
 
@@ -1251,29 +1411,35 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
 
   /// Internal single-flight wrapper around [_doFullResyncRun].
   ///
-  /// Sets [_fullResyncFuture] so any concurrent caller (via [_runSync] or
+  /// Sets [_fullResync] so any concurrent caller (via [_runSync] or
   /// [fullResync]) joins the in-progress run rather than starting a new one.
   Future<SyncRunResult> _ensureFullResync({
     required FullResyncReason reason,
     required bool clearData,
     required DateTime started,
     SyncTrigger trigger = SyncTrigger.manual,
+    required bool includeStuckCount,
   }) {
-    if (_fullResyncFuture != null) return _fullResyncFuture!;
+    if (_fullResync case final inFlight?) {
+      return _joinFullResync(inFlight, includeStuckCount: includeStuckCount);
+    }
 
-    final created = _doFullResyncRun(
-      reason: reason,
-      clearData: clearData,
-      started: started,
-      trigger: trigger,
-    );
-    _fullResyncFuture = created;
-    return created.whenComplete(() {
-      if (identical(_fullResyncFuture, created)) {
-        _fullResyncFuture = null;
-        _resyncRun = null;
-      }
-    });
+    final slot = _FullResyncRun(needsStuck: includeStuckCount);
+    slot.future =
+        _doFullResyncRun(
+          reason: reason,
+          clearData: clearData,
+          started: started,
+          trigger: trigger,
+          slot: slot,
+        ).whenComplete(() {
+          if (identical(_fullResync, slot)) {
+            _fullResync = null;
+            _resyncRun = null;
+          }
+        });
+    _fullResync = slot;
+    return slot.future;
   }
 
   Future<SyncRunResult> _doFullResyncRun({
@@ -1281,12 +1447,18 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     required bool clearData,
     required DateTime started,
     required SyncTrigger trigger,
+    required _FullResyncRun slot,
   }) => _reportedRun(
     started: started,
     runId: _runIds++,
     trigger: trigger,
     kindsPushed: kinds,
     kindsPulled: pullableKinds,
+    countStuck: () {
+      if (!slot.needsStuck) return false;
+      slot.countedStuck = true;
+      return true;
+    },
     failure: (e, st) => SyncOperationException(
       'Full resync failed',
       phase: 'fullResync',
@@ -1311,7 +1483,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
       }
 
       _resyncRun = run;
-      _events.emit(FullResyncStarted(reason));
+      _eventBus.emit(FullResyncStarted(reason));
       // This engine's kinds only: another engine's operations in the same
       // outbox are that engine's to send, with its transport (QA N17).
       if (kinds.isNotEmpty) await run.push(kinds);
@@ -1403,21 +1575,40 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   /// to prevent memory leaks from the event stream controller.
   void dispose() {
     _disposed = true;
+    _cancellation.cancel();
     stopAuto();
     _enqueuePush.dispose();
     _dropRetries(_retries.keys.toList());
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _retryTimerTarget = null;
+    _pendingEventDeliveries = 0;
+    final drained = _eventsDrained;
+    _eventsDrained = null;
+    if (drained != null && !drained.isCompleted) drained.complete();
+    _eventBus.close();
     _events.close();
     _retryChanges.close();
   }
 }
 
-/// A retry scheduled for one kind: the how-manieth in a row, when, and its
-/// timer.
-final class const _Retry({
-  required final int attempts,
-  required final DateTime at,
-  required final Timer timer,
-});
+/// An in-flight full resync shared across concurrent callers.
+final class _FullResyncRun {
+  _FullResyncRun({required this.needsStuck});
+
+  bool needsStuck;
+  bool countedStuck = false;
+  late final Future<SyncRunResult> future;
+}
+
+/// A retry scheduled for one kind: the how-manieth in a row and when.
+final class _Retry {
+  _Retry({required this.attempts, required this.at});
+
+  final int attempts;
+  final DateTime at;
+  bool dispatched = false;
+}
 
 /// The progress of one run: which phase it is in and what it has moved so
 /// far — what [SyncEngine._reportedRun] needs to report it, also when it

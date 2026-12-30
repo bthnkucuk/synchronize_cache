@@ -3,6 +3,8 @@
 // keep coming less than a debounce apart held the push back for as long as
 // they came. On a fake clock, at the scheduler: when it asks for a push. The
 // engine-level side, in real time, is SP6/maxWait in `edge_cases_test.dart`.
+import 'dart:async';
+
 import 'package:fake_async/fake_async.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:offline_first_sync_drift/src/internal/enqueue_push_scheduler.dart';
@@ -129,5 +131,43 @@ void main() {
     );
 
     expect(run.pushes, isEmpty);
+  });
+
+  test('allocates 1 timer per burst when enqueuePushMaxWait <= enqueuePushDebounce', () {
+    fakeAsync((async) {
+      var timersCreated = 0;
+      runZoned(
+        () {
+          final db = TestDatabase();
+          final scheduler = EnqueuePushScheduler(
+            db: db,
+            config: const SyncConfig(
+              pushOnEnqueue: true,
+              enqueuePushDebounce: Duration(milliseconds: 250),
+              enqueuePushMaxWait: Duration(milliseconds: 100),
+            ),
+            push: (_) {},
+            kinds: const {_kind},
+          )..attach();
+          try {
+            for (var i = 0; i < 10; i++) {
+              db.notifyOutboxCommitted(_kind);
+              async.elapse(const Duration(milliseconds: 5));
+            }
+            expect(timersCreated, 1);
+          } finally {
+            scheduler.dispose();
+            unawaited(db.close());
+            async.flushMicrotasks();
+          }
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, f) {
+            timersCreated++;
+            return parent.createTimer(zone, duration, f);
+          },
+        ),
+      );
+    });
   });
 }

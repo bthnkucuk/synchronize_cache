@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 
 import 'package:collection/collection.dart' show DeepCollectionEquality;
@@ -133,15 +134,8 @@ class Conflict {
   /// When the server deleted the row, when [isServerDeleted] and its
   /// `deleted_at` is a timestamp this library can read
   /// ([parseServerTimestamp]); null otherwise.
-  DateTime? get serverDeletedAt {
-    final value = _serverDeletedAtValue;
-    if (value == null) return null;
-    try {
-      return parseServerTimestamp(value);
-    } on FormatException {
-      return null;
-    }
-  }
+  DateTime? get serverDeletedAt =>
+      tryParseServerTimestamp(_serverDeletedAtValue);
 
   Object? get _serverDeletedAtValue =>
       serverData[SyncFields.deletedAtSnake] ?? serverData[SyncFields.deletedAt];
@@ -156,7 +150,7 @@ class Conflict {
 }
 
 /// Callback for manual conflict resolution.
-typedef ConflictResolver = Future<ConflictResolution> Function(
+typedef ConflictResolver = FutureOr<ConflictResolution> Function(
   Conflict conflict,
 );
 
@@ -407,12 +401,11 @@ abstract final class ConflictUtils {
     if (deepEquals(local, server)) return true;
     if (local == null || server == null) return false;
     if (!_timestampFields.contains(key)) return false;
-    try {
-      return parseServerTimestamp(local)
-          .isAtSameMomentAs(parseServerTimestamp(server));
-    } on FormatException {
-      return false;
-    }
+    final localTime = tryParseServerTimestamp(local);
+    final serverTime = tryParseServerTimestamp(server);
+    return localTime != null &&
+        serverTime != null &&
+        localTime.isAtSameMomentAs(serverTime);
   }
 
   static const _timestampFields = {
@@ -472,13 +465,11 @@ abstract final class ConflictUtils {
   static Object? _listItemId(Object? item) =>
       item is Map ? item[SyncFields.id] : null;
 
-  /// Extract timestamp from JSON data.
-  static DateTime? extractTimestamp(Map<String, Object?> data) {
-    final ts = data[SyncFields.updatedAt] ?? data[SyncFields.updatedAtSnake];
-    if (ts == null) return null;
-    if (ts is DateTime) return ts;
-    return DateTime.tryParse(ts.toString())?.toUtc();
-  }
+  /// Extract timestamp from JSON data in UTC using [parseServerTimestamp].
+  static DateTime? extractTimestamp(Map<String, Object?> data) =>
+      tryParseServerTimestamp(
+        data[SyncFields.updatedAt] ?? data[SyncFields.updatedAtSnake],
+      );
 }
 
 /// `preservingMerge` result with field source information.

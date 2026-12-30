@@ -20,6 +20,7 @@ class _Commits extends QueryInterceptor {
   final List<List<String>> transactions = [];
   final List<String> outside = [];
   final Map<TransactionExecutor, List<String>> _of = {};
+  int nestedTransactions = 0;
 
   /// The transactions that wrote something.
   List<List<String>> get writing => [
@@ -31,6 +32,7 @@ class _Commits extends QueryInterceptor {
     transactions.clear();
     outside.clear();
     _of.clear();
+    nestedTransactions = 0;
   }
 
   void _write(QueryExecutor executor, String sql) {
@@ -43,6 +45,7 @@ class _Commits extends QueryInterceptor {
     final transaction = super.beginTransaction(parent);
     final outer = parent is TransactionExecutor ? _of[parent] : null;
     if (outer != null) {
+      nestedTransactions++;
       _of[transaction] = outer;
     } else {
       final writes = <String>[];
@@ -277,6 +280,121 @@ void main() {
     expect(await db.getCursor(CursorKinds.fullResyncInProgress), isNull);
     expect((await db.select(db.testItems).get()).length, 5);
   });
+
+  test(
+    'SyncWriter.insertAndEnqueue opens 1 transaction with 0 nested SAVEPOINTs',
+    () async {
+      final writer = db.syncWriter().forTable(
+        SyncableTable<TestItem>(
+          kind: _kind,
+          table: db.testItems,
+          fromJson: TestItem.fromJson,
+          toJson: (item) => item.toJson(),
+          toInsertable: (item) => item.toInsertable(),
+          getId: (item) => item.id,
+          getUpdatedAt: (item) => item.updatedAt,
+        ),
+      );
+      await db.getSyncOwner();
+      commits.reset();
+
+      await writer.insertAndEnqueue(
+        TestItem(
+          id: 'item-1',
+          updatedAt: DateTime.utc(2026, 1, 1),
+          name: 'Alpha',
+        ),
+      );
+
+      expect(commits.nestedTransactions, 0);
+      expect(commits.transactions, hasLength(1));
+    },
+  );
+
+  test('SyncWriter.enqueueDelete opens 0 standalone transactions for a single DeleteOp', () async {
+    final writer = db.syncWriter().forTable(
+      SyncableTable<TestItem>(
+        kind: _kind,
+        table: db.testItems,
+        fromJson: TestItem.fromJson,
+        toJson: (item) => item.toJson(),
+        toInsertable: (item) => item.toInsertable(),
+        getId: (item) => item.id,
+        getUpdatedAt: (item) => item.updatedAt,
+      ),
+    );
+    await db.getSyncOwner();
+    commits.reset();
+
+    await writer.enqueueDelete(
+      id: 'item-1',
+      localTimestamp: DateTime.utc(2026, 1, 1),
+    );
+
+    expect(commits.transactions, isEmpty);
+    expect(commits.nestedTransactions, 0);
+  });
+
+  test('PushService records failed and postponed ops inside its batch transaction with 0 nested SAVEPOINTs', () async {
+    final failingEngine = SyncEngine<TestDatabase>(
+      db: db,
+      transport: _FailingPushTransport(),
+      tables: [
+        SyncableTable<TestItem>(
+          kind: _kind,
+          table: db.testItems,
+          fromJson: TestItem.fromJson,
+          toJson: (item) => item.toJson(),
+          toInsertable: (item) => item.toInsertable(),
+          getId: (item) => item.id,
+          getUpdatedAt: (item) => item.updatedAt,
+        ),
+      ],
+    );
+    addTearDown(failingEngine.dispose);
+
+    await db.enqueue(
+      UpsertOp(
+        opId: 'op-fail',
+        kind: _kind,
+        id: 'item-1',
+        localTimestamp: DateTime.utc(2026, 1, 1),
+        payloadJson: const {'id': 'item-1', 'name': 'Alpha'},
+      ),
+    );
+    await db.enqueue(
+      UpsertOp(
+        opId: 'op-reject',
+        kind: _kind,
+        id: 'item-2',
+        localTimestamp: DateTime.utc(2026, 1, 2),
+        payloadJson: const {'id': 'item-2', 'name': 'Beta'},
+      ),
+    );
+    await db.ensureSyncIndexes();
+    commits.reset();
+
+    await failingEngine.sync(pullKinds: const {});
+
+    expect(commits.nestedTransactions, 0);
+  });
+}
+
+final class _FailingPushTransport extends MockTransport {
+  @override
+  Future<BatchPushResult> push(List<Op> ops) async => BatchPushResult(
+    results: [
+      for (final op in ops)
+        OpPushResult(
+          opId: op.opId,
+          result: PushError(
+            op.opId == 'op-fail'
+                ? const NetworkException('offline')
+                : TransportException.httpError(422),
+          ),
+        ),
+    ],
+  );
 }
 
 /// Serves the first page and fails the second.

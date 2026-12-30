@@ -23,12 +23,14 @@ class _Counter extends QueryInterceptor {
   int batches = 0;
   int maxBoundArgs = 0;
   final List<String> writes = [];
+  final List<String> selects = [];
 
   void reset() {
     transactions = 0;
     batches = 0;
     maxBoundArgs = 0;
     writes.clear();
+    selects.clear();
   }
 
   void _recordArgs(List<Object?> args) {
@@ -39,6 +41,16 @@ class _Counter extends QueryInterceptor {
   TransactionExecutor beginTransaction(QueryExecutor parent) {
     transactions++;
     return super.beginTransaction(parent);
+  }
+
+  @override
+  Future<List<Map<String, Object?>>> runSelect(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) {
+    selects.add(statement);
+    return super.runSelect(executor, statement, args);
   }
 
   @override
@@ -693,6 +705,171 @@ void main() {
       for (var n = 1; n <= 4; n++) {
         expect(await tryCountOf('op-$n'), 1);
       }
+    });
+  });
+
+  group('canonical push write-backs', () {
+    const batchCount = 50;
+
+    Future<int> seedAndPushBatch() async {
+      var fromJsonCalls = 0;
+      final baseTime = DateTime.utc(2026, 1, 1);
+      final serverTime = DateTime.utc(2026, 1, 2);
+      transport.answer = (ops) => BatchPushResult(
+        results: [
+          for (final op in ops)
+            OpPushResult(
+              opId: op.opId,
+              result: PushSuccess(
+                serverData: {
+                  ...(op as UpsertOp).payloadJson,
+                  'updated_at': serverTime.toIso8601String(),
+                },
+              ),
+            ),
+        ],
+      );
+
+      final tableConfig = SyncableTable<TestItem>(
+        kind: _kind,
+        table: db.testItems,
+        fromJson: (json) {
+          fromJsonCalls++;
+          return TestItem.fromJson(json);
+        },
+        toJson: (item) => item.toJson(),
+        toInsertable: (item) => item.toInsertable(),
+        getId: (item) => item.id,
+        getUpdatedAt: (item) => item.updatedAt,
+      );
+      final engine = SyncEngine<TestDatabase>(
+        db: db,
+        transport: transport,
+        tables: [tableConfig],
+        config: const SyncConfig(pageSize: 100),
+      );
+      addTearDown(engine.dispose);
+
+      await db.batch((b) {
+        b.insertAll(db.testItems, [
+          for (var i = 0; i < batchCount; i++)
+            TestItemsCompanion.insert(
+              id: 'item-$i',
+              name: 'Item $i',
+              updatedAt: baseTime,
+            ),
+        ]);
+      });
+      for (var i = 0; i < batchCount; i++) {
+        await db.enqueue(
+          UpsertOp(
+            opId: 'op-$i',
+            kind: _kind,
+            id: 'item-$i',
+            localTimestamp: baseTime.add(Duration(milliseconds: i)),
+            payloadJson: {
+              'id': 'item-$i',
+              'name': 'Item $i',
+              'updated_at': baseTime.toIso8601String(),
+            },
+          ),
+        );
+      }
+
+      counter.reset();
+      fromJsonCalls = 0;
+
+      final stats = await engine.sync(pullKinds: const {});
+      expect(stats.pushed, batchCount);
+      return fromJsonCalls;
+    }
+
+    test('parses each canonical server row once, writes back in batch, and scans outbox once when waiting is empty', () async {
+      final fromJsonCalls = await seedAndPushBatch();
+
+      expect(fromJsonCalls, batchCount);
+      final unbatchedEntityInserts = counter.writes
+          .where((sql) => sql.toLowerCase().contains('test_items'))
+          .length;
+      expect(unbatchedEntityInserts, 0);
+      expect(counter.batches, greaterThanOrEqualTo(1));
+      final selectDistinctOutbox = counter.selects
+          .where(
+            (sql) =>
+                sql.contains('SELECT DISTINCT entity_id') &&
+                sql.contains('FROM sync_outbox'),
+          )
+          .length;
+      expect(selectDistinctOutbox, lessThanOrEqualTo(1));
+    });
+  });
+
+  group('countStuck query budgeting across sync() and syncRun()', () {
+    test('sync() executes 0 countStuck queries while syncRun() executes 1 across 3 tables', () async {
+      final engine = SyncEngine<TestDatabase>(
+        db: db,
+        transport: MockTransport(),
+        tables: [
+          SyncableTable<TestItem>(
+            kind: 'items',
+            table: db.testItems,
+            fromJson: TestItem.fromJson,
+            toJson: (item) => item.toJson(),
+            toInsertable: (item) => item.toInsertable(),
+            getId: (item) => item.id,
+            getUpdatedAt: (item) => item.updatedAt,
+          ),
+          SyncableTable<ScopedItem>(
+            kind: 'scoped',
+            table: db.scopedItems,
+            fromJson: ScopedItem.fromJson,
+            toJson: (item) => item.toJson(),
+            toInsertable: (item) => item.toInsertable(),
+            getId: (item) => item.id,
+            getUpdatedAt: (item) => item.updatedAt,
+          ),
+          SyncableTable<Card>(
+            kind: 'cards',
+            table: db.cards,
+            fromJson: Card.fromJson,
+            toJson: (card) => card.toJson(),
+            toInsertable: (card) => card.toInsertable(),
+            getId: (card) => card.id,
+            getUpdatedAt: (card) => card.updatedAt,
+          ),
+        ],
+        config: const SyncConfig(maxOutboxTryCount: 2),
+      );
+      addTearDown(engine.dispose);
+
+      bool isCountStuck(String sql) =>
+          sql.contains('SELECT COUNT(*)') &&
+          sql.contains('sync_outbox') &&
+          sql.contains('try_count >=');
+
+      // Complete the initial full resync before measuring incremental runs.
+      await engine.sync();
+
+      await db.enqueue(_op(1, id: 'stuck-1').copyWith(kind: 'items'));
+      await db.incrementOutboxTryCount(const ['op-1']);
+      await db.incrementOutboxTryCount(const ['op-1']);
+
+      counter.reset();
+      await engine.sync();
+      expect(counter.selects.where(isCountStuck), isEmpty);
+
+      counter.reset();
+      final run = await engine.syncRun();
+      expect(run.stuckOpsCount, 1);
+      expect(counter.selects.where(isCountStuck), hasLength(1));
+
+      counter.reset();
+      final partialRun = await engine.syncRun(
+        pushKinds: const {'cards'},
+        pullKinds: const {},
+      );
+      expect(partialRun.stuckOpsCount, 1);
+      expect(counter.selects.where(isCountStuck), hasLength(1));
     });
   });
 }

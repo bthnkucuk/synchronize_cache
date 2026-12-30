@@ -271,19 +271,24 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
         );
         return;
       case FetchSuccess(:final data):
-        try {
-          // Asked for this row, the server may answer with another: it is
-          // not written over that one (security pass, 2026-10-02).
-          if (whyNotTheRow(tableConfig, id, data) case final why?) {
-            throw FormatException('The server\'s answer is not the row: $why');
-          }
-          serverRow = tableConfig.serverRow(tableConfig.fromJson(data));
-          serverJson = data;
-        } on Object catch (e, st) {
+        // Asked for this row, the server may answer with another: it is not
+        // written over that one (security pass, 2026-10-02). Parse once.
+        final parsed = parseServerRow(tableConfig, id, data);
+        if (parsed.unusable case final why?) {
+          _reportUnrestoredRow(
+            kind,
+            id,
+            FormatException("The server's answer is not the row: $why"),
+            StackTrace.current,
+          );
+        } else if (parsed.parseError case (final e, final st)) {
           // The server has the row, in a form this app cannot read — a pull
           // skips such a row too. The operations are dropped as asked; the
           // local row cannot be made the server's, and the app is told.
           _reportUnrestoredRow(kind, id, e, st);
+        } else {
+          serverRow = parsed.insertable;
+          serverJson = data;
         }
       case FetchNotFound():
         break;
@@ -378,7 +383,8 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
         )
         .get();
     if (rows.isEmpty) return null;
-    final entity = await table.map(rows.single.data);
+    final Object? mapped = table.map(rows.single.data);
+    final entity = mapped is Future ? await mapped : mapped;
     // Called dynamically: read through `SyncableTable<dynamic>`, the field of
     // a `SyncableTable<Todo>` is a `(Todo) => …`, which is no
     // `(dynamic) => …`. The argument is still checked.

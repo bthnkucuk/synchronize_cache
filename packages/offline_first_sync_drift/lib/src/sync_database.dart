@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:drift/drift.dart';
+import 'package:meta/meta.dart';
 import 'package:offline_first_sync_drift/src/changed_fields.dart';
 import 'package:offline_first_sync_drift/src/conflict_resolution.dart';
 import 'package:offline_first_sync_drift/src/constants.dart';
@@ -311,15 +312,26 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
   ///
   /// `SyncWriter` queues its operations this way unless it was made with
   /// `coalesce: false`.
-  Future<String> enqueueCoalescing(Op op) => transaction(() async {
-    if (op is UpsertOp) {
-      final holder = await _foldIntoQueued(op);
-      if (holder != null) return holder;
-    }
+  Future<String> enqueueCoalescing(Op op) {
+    if (op is! UpsertOp) return enqueue(op).then((_) => op.opId);
+    return transaction(() => _enqueueCoalescingUpsert(op));
+  }
+
+  /// Same as [enqueueCoalescing], for callers that already hold a database
+  /// transaction so no nested `SAVEPOINT` is opened.
+  @internal
+  Future<String> enqueueCoalescingInTransaction(Op op) {
+    if (op is! UpsertOp) return enqueue(op).then((_) => op.opId);
+    return _enqueueCoalescingUpsert(op);
+  }
+
+  Future<String> _enqueueCoalescingUpsert(UpsertOp op) async {
+    final holder = await _foldIntoQueued(op);
+    if (holder != null) return holder;
     await enqueue(op);
-    if (op is UpsertOp) await _markNeverTaken(op.opId);
+    await _markNeverTaken(op.opId);
     return op.opId;
-  });
+  }
 
   /// Folds [op] into the latest queued operation of its row when that is an
   /// upsert no push has taken; returns its id, or null when there is none.
@@ -860,51 +872,78 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     Map<String, String> errors, {
     DateTime? triedAt,
     bool countAttempts = true,
-  }) async {
-    if (errors.isEmpty) return;
+  }) {
+    if (errors.isEmpty) return Future<void>.value();
     final ts = (triedAt ?? DateTime.now().toUtc()).millisecondsSinceEpoch;
-
-    await transaction(() async {
-      if (countAttempts) {
-        await incrementOutboxTryCount(errors.keys);
-      }
-
-      const perStatement = maxSqlVariables ~/ 3;
-      final entries = errors.entries.toList();
-      try {
-        await batch((b) {
-          for (var from = 0; from < entries.length; from += perStatement) {
-            final chunk = entries.skip(from).take(perStatement).toList();
-            b.customStatement(
-              'WITH entries(${TableColumns.opId}, ${TableColumns.lastTriedAt}, '
-              '${TableColumns.lastError}) AS '
-              '(VALUES ${List.filled(chunk.length, '(?, ?, ?)').join(', ')}) '
-              'INSERT INTO ${TableNames.syncOutboxMeta} '
-              '(${TableColumns.opId}, ${TableColumns.lastTriedAt}, '
-              '${TableColumns.lastError}) '
-              'SELECT e.${TableColumns.opId}, e.${TableColumns.lastTriedAt}, '
-              'e.${TableColumns.lastError} FROM entries e '
-              'WHERE EXISTS (SELECT 1 FROM ${TableNames.syncOutbox} o '
-              'WHERE o.${TableColumns.opId} = e.${TableColumns.opId}) '
-              'ON CONFLICT(${TableColumns.opId}) DO UPDATE SET '
-              '${TableColumns.lastTriedAt} = excluded.${TableColumns.lastTriedAt}, '
-              '${TableColumns.lastError} = excluded.${TableColumns.lastError}',
-              [
-                for (final MapEntry(key: opId, value: error) in chunk) ...[
-                  opId,
-                  ts,
-                  error,
-                ],
-              ],
-            );
-          }
-        });
-        markTablesUpdated({_outboxMeta});
-      } catch (_) {
-        // Metadata is optional; ignore if table is unavailable.
-      }
-    });
+    if (!countAttempts) {
+      return _writeOutboxFailureMeta(errors, ts);
+    }
+    return transaction(() => _recordOutboxFailuresBody(errors, ts, true));
   }
+
+  /// Same as [recordOutboxFailures], for callers that already hold a database
+  /// transaction so no nested `SAVEPOINT` is opened.
+  @internal
+  Future<void> recordOutboxFailuresInTransaction(
+    Map<String, String> errors, {
+    DateTime? triedAt,
+    bool countAttempts = true,
+  }) {
+    if (errors.isEmpty) return Future<void>.value();
+    final ts = (triedAt ?? DateTime.now().toUtc()).millisecondsSinceEpoch;
+    return _recordOutboxFailuresBody(errors, ts, countAttempts);
+  }
+
+  Future<void> _recordOutboxFailuresBody(
+    Map<String, String> errors,
+    int ts,
+    bool countAttempts,
+  ) async {
+    if (countAttempts) {
+      await incrementOutboxTryCount(errors.keys);
+    }
+    await _writeOutboxFailureMeta(errors, ts);
+  }
+
+  Future<void> _writeOutboxFailureMeta(
+    Map<String, String> errors,
+    int ts,
+  ) async {
+    const perStatement = maxSqlVariables ~/ 3;
+    final entries = errors.entries.toList();
+    try {
+      await batch((b) {
+        for (var from = 0; from < entries.length; from += perStatement) {
+          final chunk = entries.skip(from).take(perStatement).toList();
+          b.customStatement(_upsertOutboxMetaSql(chunk.length), [
+            for (final MapEntry(key: opId, value: error) in chunk) ...[
+              opId,
+              ts,
+              error,
+            ],
+          ]);
+        }
+      });
+      markTablesUpdated({_outboxMeta});
+    } catch (_) {
+      // Metadata is optional; ignore if table is unavailable.
+    }
+  }
+
+  static String _upsertOutboxMetaSql(int rowCount) =>
+      'WITH entries(${TableColumns.opId}, ${TableColumns.lastTriedAt}, '
+      '${TableColumns.lastError}) AS '
+      '(VALUES ${List.filled(rowCount, '(?, ?, ?)').join(', ')}) '
+      'INSERT INTO ${TableNames.syncOutboxMeta} '
+      '(${TableColumns.opId}, ${TableColumns.lastTriedAt}, '
+      '${TableColumns.lastError}) '
+      'SELECT e.${TableColumns.opId}, e.${TableColumns.lastTriedAt}, '
+      'e.${TableColumns.lastError} FROM entries e '
+      'WHERE EXISTS (SELECT 1 FROM ${TableNames.syncOutbox} o '
+      'WHERE o.${TableColumns.opId} = e.${TableColumns.opId}) '
+      'ON CONFLICT(${TableColumns.opId}) DO UPDATE SET '
+      '${TableColumns.lastTriedAt} = excluded.${TableColumns.lastTriedAt}, '
+      '${TableColumns.lastError} = excluded.${TableColumns.lastError}';
 
   /// Writes down that the operation [opId] ran into a conflict with the
   /// server's row [serverData], so that it is still known when the app
@@ -1338,15 +1377,14 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
   /// pull, and truncated to milliseconds it pointed just before the last row
   /// of a server with microsecond versions, which every pull then delivered
   /// again.
-  Future<void> setCursor(String kind, Cursor cursor) async {
-    await into(_cursors).insertOnConflictUpdate(
-      SyncCursorsCompanion.insert(
-        kind: kind,
-        ts: encodeTimestamp(cursor.ts),
-        lastId: cursor.lastId,
-      ),
-    );
-  }
+  Future<void> setCursor(String kind, Cursor cursor) =>
+      into(_cursors).insertOnConflictUpdate(
+        SyncCursorsCompanion.insert(
+          kind: kind,
+          ts: encodeTimestamp(cursor.ts),
+          lastId: cursor.lastId,
+        ),
+      );
 
   /// The user this database's sync was claimed for ([claimSyncOwner]), or
   /// null while nobody claimed it.
@@ -1419,11 +1457,8 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
   /// given up while the others wait, which took a `getOutboxEntries(kinds:)`
   /// and an [ackOutbox] of what it found; an empty set purges nothing.
   /// Without, every kind's — another engine's on this database too.
-  Future<int> purgeOutboxOlderThan(
-    DateTime threshold, {
-    Set<String>? kinds,
-  }) async {
-    if (kinds != null && kinds.isEmpty) return 0;
+  Future<int> purgeOutboxOlderThan(DateTime threshold, {Set<String>? kinds}) {
+    if (kinds != null && kinds.isEmpty) return Future<int>.value(0);
     final th = threshold.toUtc().millisecondsSinceEpoch;
     final kindList = kinds?.toList()?..sort();
     final where =

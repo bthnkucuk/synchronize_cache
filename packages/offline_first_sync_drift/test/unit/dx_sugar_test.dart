@@ -281,5 +281,30 @@ void main() {
         throwsArgumentError,
       );
     });
+
+    test('SyncableTable.updatedAtOf parses int epoch milliseconds when getUpdatedAt is omitted', () {
+      const epochMs = 1700000000000;
+      final db = TestDatabase();
+      addTearDown(db.close);
+
+      final tableConfig = SyncableTable<TestItem>(
+        kind: 'items',
+        table: db.testItems,
+        fromJson: TestItem.fromJson,
+        toJson: (item) => {
+          'id': item.id,
+          'updated_at': epochMs,
+          'name': item.name,
+        },
+        toInsertable: (item) => item.toInsertable(),
+      );
+      final item = TestItem(
+        id: 'item-1',
+        updatedAt: DateTime.utc(2026, 1, 1),
+        name: 'Alpha',
+      );
+
+      expect(tableConfig.updatedAtOf(item), parseServerTimestamp(epochMs));
+    });
   });
 }

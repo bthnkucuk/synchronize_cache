@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:offline_first_sync_drift/src/constants.dart';
+import 'package:offline_first_sync_drift/src/server_timestamp.dart';
 
 /// Configuration for a syncable table.
 /// Registered in SyncEngine for automatic synchronization.
@@ -129,11 +130,8 @@ class SyncableTable<T> {
     if (getUpdatedAt != null) return getUpdatedAt!(entity);
     final json = toJson(entity);
     for (final key in SyncFields.updatedAtFields) {
-      final value = json[key];
-      if (value is DateTime) return value.toUtc();
-      if (value != null) {
-        final parsed = DateTime.tryParse(value.toString());
-        if (parsed != null) return parsed.toUtc();
+      if (tryParseServerTimestamp(json[key]) case final parsed?) {
+        return parsed;
       }
     }
     throw StateError(

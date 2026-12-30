@@ -1,8 +1,72 @@
 import 'dart:convert';
 
+import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:offline_first_sync_drift/src/internal/json_depth.dart';
 import 'package:offline_first_sync_drift/src/syncable_table.dart';
+
+/// Outcome of validating and (optionally) parsing a canonical server row for
+/// `(table, id)` in a single `table.fromJson` pass.
+@internal
+final class const ParsedServerRow({
+  /// Non-null when the row cannot be taken for `(table, id)` (too deeply nested
+  /// or belongs to another entity id).
+  final String? unusable,
+
+  /// Parsed insertable ready for local DB write-back when [table] is non-null,
+  /// [unusable] is null, and parsing succeeded.
+  final Insertable<dynamic>? insertable,
+
+  /// Parse or insertable-conversion error when the row passed usability checks
+  /// but `table.fromJson` or `table.serverRow` threw.
+  final (Object, StackTrace)? parseError,
+});
+
+/// Validates [row] for `(table, id)` and — when [buildInsertable] is true —
+/// builds its [Insertable] in the same single `table.fromJson` call.
+@internal
+ParsedServerRow parseServerRow(
+  SyncableTable<dynamic>? table,
+  String id,
+  Map<String, Object?> row, {
+  bool buildInsertable = true,
+}) {
+  if (nestsDeeperThan(row, maxRowDepth)) {
+    return const ParsedServerRow(
+      unusable: 'it nests deeper than $maxRowDepth levels',
+    );
+  }
+  if (table == null) return const ParsedServerRow();
+  if (!buildInsertable && id.isEmpty) return const ParsedServerRow();
+
+  final Object? entity;
+  try {
+    entity = table.fromJson(row);
+  } on Object catch (e, st) {
+    return ParsedServerRow(parseError: (e, st));
+  }
+
+  if (id.isNotEmpty) {
+    String? answered;
+    try {
+      answered = table.idOf(entity);
+    } on Object {
+      // Cannot prove it is another record; continue to buildInsertable if asked.
+    }
+    if (answered != null && answered != id) {
+      return ParsedServerRow(
+        unusable: 'it is the record ${jsonEncode(answered)}',
+      );
+    }
+  }
+
+  if (!buildInsertable) return const ParsedServerRow();
+  try {
+    return ParsedServerRow(insertable: table.serverRow(entity));
+  } on Object catch (e, st) {
+    return ParsedServerRow(parseError: (e, st));
+  }
+}
 
 /// Why [row], a record the server answered a write of the entity [id] of
 /// [table]'s kind with, cannot be taken for that entity's row — null when
@@ -27,19 +91,7 @@ String? whyNotTheRow(
   SyncableTable<dynamic>? table,
   String id,
   Map<String, Object?> row,
-) {
-  if (nestsDeeperThan(row, maxRowDepth)) {
-    return 'it nests deeper than $maxRowDepth levels';
-  }
-  if (table == null || id.isEmpty) return null;
-  final String answered;
-  try {
-    answered = table.idOf(table.fromJson(row));
-  } on Object {
-    return null;
-  }
-  return answered == id ? null : 'it is the record ${jsonEncode(answered)}';
-}
+) => parseServerRow(table, id, row, buildInsertable: false).unusable;
 
 /// Lays [changedFields] from [local] over [serverRow]: present fields take
 /// [local]'s value, while fields in [changedFields] omitted from [local]

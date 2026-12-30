@@ -8,11 +8,11 @@ import 'package:offline_first_sync_drift/src/conflict_resolution.dart';
 import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/exceptions.dart';
 import 'package:offline_first_sync_drift/src/internal/base_precision.dart';
+import 'package:offline_first_sync_drift/src/internal/cancellation.dart';
 import 'package:offline_first_sync_drift/src/internal/event_emitter.dart';
 import 'package:offline_first_sync_drift/src/internal/own_kinds.dart';
 import 'package:offline_first_sync_drift/src/internal/server_rows.dart';
 import 'package:offline_first_sync_drift/src/op.dart';
-import 'package:offline_first_sync_drift/src/server_timestamp.dart';
 import 'package:offline_first_sync_drift/src/services/conflict_service.dart';
 import 'package:offline_first_sync_drift/src/services/outbox_service.dart';
 import 'package:offline_first_sync_drift/src/sync_error.dart';
@@ -59,6 +59,20 @@ final class PushService {
     Set<String>? ownKinds,
     required this._config,
     required this._events,
+  }) : _ownKinds = Set.unmodifiable(ownKinds ?? _tables.keys),
+       _cancellation = null;
+
+  @internal
+  PushService.engine({
+    required this._db,
+    required this._outbox,
+    required this._transport,
+    required this._conflictService,
+    required this._tables,
+    Set<String>? ownKinds,
+    required this._config,
+    required this._events,
+    required SyncCancellationToken this._cancellation,
   }) : _ownKinds = Set.unmodifiable(ownKinds ?? _tables.keys);
 
   final GeneratedDatabase _db;
@@ -69,6 +83,7 @@ final class PushService {
   final Set<String> _ownKinds;
   final SyncConfig _config;
   final StreamController<SyncEvent> _events;
+  final SyncCancellationToken? _cancellation;
 
   /// Push operations from outbox.
   ///
@@ -119,10 +134,13 @@ final class PushService {
         });
         if (taken.isEmpty) break;
 
-        final ops = await BasePrecisionRecovery(
+        final preciseOps = BasePrecisionRecovery(
           _db,
           _tables,
         ).withPreciseBases(taken);
+        final ops = preciseOps is Future<List<Op>>
+            ? await preciseOps
+            : preciseOps;
 
         final result = await _pushBatch(ops);
 
@@ -134,6 +152,8 @@ final class PushService {
         // into the local tables, and carried by the ops still queued behind
         // the pushed one, which hold the row as it was before.
         final serverRowsByEntity = <(String, String), Map<String, Object?>>{};
+        // Validated and parsed write-back insertables (one fromJson per row).
+        final parsedWriteBacks = <(String, String), ParsedServerRow>{};
         // Versions the server reported in this pass, per (kind, entity id).
         final serverVersions = <(String, String), DateTime>{};
         final failed = <String, String>{};
@@ -192,7 +212,12 @@ final class PushService {
               // there is nothing to write back.
               var serverData = answer;
               if (serverData != null) {
-                if (_whyUnusable(op, serverData) case final why?) {
+                final parsed = parseServerRow(
+                  _tables[op.kind],
+                  op.id,
+                  serverData,
+                );
+                if (parsed.unusable case final why?) {
                   // The server took the op: it is acknowledged. What it
                   // answered is neither written nor carried by the ops
                   // queued behind it — as with an answer that cannot be
@@ -207,6 +232,7 @@ final class PushService {
                   serverData = null;
                 } else {
                   serverRowsByEntity[(op.kind, op.id)] = serverData;
+                  parsedWriteBacks[(op.kind, op.id)] = parsed;
                   _noteServerVersion(serverVersions, op, serverData);
                 }
               }
@@ -295,33 +321,45 @@ final class PushService {
             // used to be written here, over the newer edit — or over the
             // soft-deleted row, whose DELETE then wrote nothing back: a row
             // deleted here came back, "synced", until a pull.
-            final writeBackEntries = [
-              for (final entry in serverRowsByEntity.entries)
-                if (_tables.containsKey(entry.key.$1)) entry,
-            ];
-            if (writeBackEntries.isNotEmpty) {
-              final waiting = await _outbox.queued([
-                for (final entry in writeBackEntries) entry.key,
-              ]);
-              for (final MapEntry(key: (kind, id), value: row)
-                  in writeBackEntries) {
-                if (waiting.contains((kind, id))) continue;
-                // An answer this app cannot read or store must not take the
-                // acknowledgement with it: the server has the operation. It
-                // used to fail the transaction — the operation, applied on the
-                // server, was sent again at every sync and failed the same way.
-                // The row stays as this device wrote it; the version the answer
-                // names still re-bases what is queued behind.
-                if (await _writeBack(kind, id, row) case final failure?) {
-                  unwritten.add((kind, failure));
+            final waiting = serverRowsByEntity.isEmpty
+                ? const <(String, String)>{}
+                : await _outbox.queued(serverRowsByEntity.keys);
+            if (serverRowsByEntity.isNotEmpty) {
+              final byTable = <String, List<(String, Insertable<dynamic>)>>{};
+              for (final key in serverRowsByEntity.keys) {
+                final (kind, id) = key;
+                if (!_tables.containsKey(kind) || waiting.contains(key)) {
+                  continue;
                 }
+                // An answer this app cannot read or store must not take the
+                // acknowledgement with it: the server has the operation.
+                final parsed = parsedWriteBacks[key]!;
+                if (parsed.parseError case (final e, final st)) {
+                  unwritten.add((
+                    kind,
+                    ParseException(
+                      'The server took the push of "$kind" $id, and its answer '
+                      'could not be read: $e',
+                      e,
+                      st,
+                    ),
+                  ));
+                } else if (parsed.insertable case final row?) {
+                  (byTable[kind] ??= []).add((id, row));
+                }
+              }
+              for (final MapEntry(key: kind, value: rows) in byTable.entries) {
+                await _writeBackBatch(kind, _tables[kind]!, rows, unwritten);
               }
             }
             if (failed.isNotEmpty) {
-              await _outbox.recordFailures(failed, triedAt: _config.now());
+              await _outbox.recordFailuresInTransaction(
+                failed,
+                triedAt: _config.now(),
+              );
             }
             if (postponed.isNotEmpty) {
-              await _outbox.recordFailures(
+              await _outbox.recordFailuresInTransaction(
                 postponed,
                 triedAt: _config.now(),
                 countAttempts: false,
@@ -329,13 +367,17 @@ final class PushService {
             }
             // Ops still queued for these entities were enqueued against the
             // version we just replaced; without this they would be rejected
-            // as conflicts with our own write. They carry the row as the app
-            // had it then, too: the server's row with their own changed
-            // fields is what they push now.
-            await _outbox.rebaseAll(
-              serverVersions,
-              serverRows: serverRowsByEntity,
-            );
+            // as conflicts with our own write. Only touch entities that
+            // actually have queued ops (avoiding a redundant outbox scan when
+            // `waiting` is empty).
+            if (waiting.isNotEmpty) {
+              await _outbox.rebaseAll(
+                {for (final key in waiting) key: ?serverVersions[key]},
+                serverRows: {
+                  for (final key in waiting) key: ?serverRowsByEntity[key],
+                },
+              );
+            }
           });
         }
 
@@ -419,6 +461,13 @@ final class PushService {
             continue;
           }
 
+          if (!result.resolved &&
+              !result.givenUp &&
+              (_cancellation?.isCancelled ?? false)) {
+            hadUnresolvedConflicts = true;
+            break;
+          }
+
           if (result.resolved) {
             counters.conflictsResolved++;
             settledConflictOpIds.add(op.opId);
@@ -496,14 +545,17 @@ final class PushService {
             final row = restoreRow;
             await _db.transaction(() async {
               await _outbox.ack(settledConflictOpIds);
-              if (row != null &&
-                  (await _outbox.queued([(op.kind, op.id)])).isEmpty) {
-                try {
-                  await _db
-                      .into(_tables[op.kind]!.table)
-                      .insertOnConflictUpdate(row);
-                } on Object catch (e, st) {
-                  unrestored = (e, st);
+              if (row != null) {
+                final waiting = await _outbox.queued([(op.kind, op.id)]);
+                if (waiting.isEmpty) {
+                  try {
+                    await _db
+                        .into(_tables[op.kind]!.table)
+                        .insertOnConflictUpdate(row);
+                  } on Object catch (e, st) {
+                    unrestored = (e, st);
+                  }
+                  return;
                 }
               }
               // A queued edit of the same row pushed as it was would put the
@@ -524,6 +576,11 @@ final class PushService {
                 ),
               );
             }
+          }
+
+          if (_cancellation?.isCancelled ?? false) {
+            hadUnresolvedConflicts = true;
+            break;
           }
         }
 
@@ -575,57 +632,72 @@ final class PushService {
     Op op,
     Map<String, Object?> serverData,
   ) {
-    final raw =
-        serverData[SyncFields.updatedAt] ??
-        serverData[SyncFields.updatedAtSnake];
-    if (raw == null) return;
-    try {
-      versions[(op.kind, op.id)] = parseServerTimestamp(raw);
-    } on FormatException {
-      // No usable version: queued ops keep their own base.
+    if (ConflictUtils.extractTimestamp(serverData) case final version?) {
+      versions[(op.kind, op.id)] = version;
     }
   }
 
-  /// Writes the server's canonical row for `(kind, id)` back to its local
-  /// table: returns null once stored, or a [ParseException] /
-  /// [DatabaseException] when the answer cannot be read or stored.
-  Future<SyncException?> _writeBack(
+  /// Writes canonical server rows for [kind] back in one batched statement,
+  /// falling back to per-row writes on error so one bad row does not drop the
+  /// rest of the batch or its acknowledgement.
+  Future<void> _writeBackBatch(
     String kind,
-    String id,
-    Map<String, Object?> serverData,
+    SyncableTable<dynamic> tableConfig,
+    List<(String, Insertable<dynamic>)> rows,
+    List<(String, SyncException)> unwritten,
   ) async {
-    final tableConfig = _tables[kind];
-    if (tableConfig == null) return null;
-    final Insertable<dynamic> row;
     try {
-      row = tableConfig.serverRow(tableConfig.fromJson(serverData));
-    } on Object catch (e, st) {
-      return ParseException(
-        'The server took the push of "$kind" $id, and its answer could not '
-        'be read: $e',
-        e,
-        st,
+      await _db.batch(
+        (b) => b.insertAllOnConflictUpdate(tableConfig.table, [
+          for (final (_, row) in rows) row,
+        ]),
       );
-    }
-    try {
-      await _db.into(tableConfig.table).insertOnConflictUpdate(row);
     } on Object catch (e, st) {
-      return DatabaseException(
-        'The server took the push of "$kind" $id, and its answer could not '
-        'be stored: $e',
-        e,
-        st,
-      );
+      if (rows.length == 1) {
+        unwritten.add((
+          kind,
+          DatabaseException(
+            'The server took the push of "$kind" ${rows.single.$1}, and its '
+            'answer could not be stored: $e',
+            e,
+            st,
+          ),
+        ));
+        return;
+      }
+      for (final (id, row) in rows) {
+        try {
+          await _db.into(tableConfig.table).insertOnConflictUpdate(row);
+        } on Object catch (rowError, rowSt) {
+          unwritten.add((
+            kind,
+            DatabaseException(
+              'The server took the push of "$kind" $id, and its answer could '
+              'not be stored: $rowError',
+              rowError,
+              rowSt,
+            ),
+          ));
+        }
+      }
     }
-    return null;
   }
 
-  Future<BatchPushResult> _pushBatch(List<Op> ops) async {
+  Future<bool> _delay(Duration duration) {
+    if (_cancellation case final token?) return token.delay(duration);
+    if (duration <= Duration.zero) return Future<bool>.value(true);
+    return Future<void>.delayed(duration).then((_) => true);
+  }
+
+  Future<BatchPushResult> _pushBatch(List<Op> ops) {
     if (!_config.retryTransportErrorsInEngine) {
       return _transport.push(ops);
     }
+    return _pushBatchWithRetry(ops);
+  }
 
-    int attempt = 0;
+  Future<BatchPushResult> _pushBatchWithRetry(List<Op> ops) async {
+    var attempt = 0;
     while (true) {
       try {
         attempt++;
@@ -647,7 +719,9 @@ final class PushService {
             ? _config.backoffMax
             : backoff;
 
-        await Future<void>.delayed(delay);
+        if (!await _delay(delay)) {
+          Error.throwWithStackTrace(e, st);
+        }
       }
     }
   }

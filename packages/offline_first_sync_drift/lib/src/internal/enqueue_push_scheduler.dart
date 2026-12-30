@@ -67,7 +67,6 @@ final class EnqueuePushScheduler {
 
   void _schedule(String kind) {
     if (!_enabled || _disposed || !_kinds.contains(kind)) return;
-    _timers[kind]?.cancel();
     // The hook fires inside whatever zone the enqueue ran in — the caller's
     // own drift transaction, when the writer's transaction was nested in it
     // (read, edit, write in one). A timer made there would run the push in
@@ -76,6 +75,14 @@ final class EnqueuePushScheduler {
     // the zone the engine was built in instead: outside any transaction,
     // and — in a widget test — the test's own, so its fake clock still
     // drives the debounce.
+    final maxWait = _config.enqueuePushMaxWait;
+    if (maxWait != null && maxWait <= _config.enqueuePushDebounce) {
+      // The burst deadline always fires at or before any debounce timer, so
+      // allocating and cancelling a debounce timer on every write is pure waste.
+      _deadlines[kind] ??= _zone.createTimer(maxWait, () => _fire(kind));
+      return;
+    }
+    _timers[kind]?.cancel();
     _timers[kind] = _zone.createTimer(
       _config.enqueuePushDebounce,
       () => _fire(kind),
@@ -84,7 +91,6 @@ final class EnqueuePushScheduler {
     // push back for as long as they came (edge-cases round, SP6): the first
     // of them waited the whole burst and a debounce more. The deadline is
     // set once per burst and the writes after it do not move it.
-    final maxWait = _config.enqueuePushMaxWait;
     if (maxWait != null && !_deadlines.containsKey(kind)) {
       _deadlines[kind] = _zone.createTimer(maxWait, () => _fire(kind));
     }

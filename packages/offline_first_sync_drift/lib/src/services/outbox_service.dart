@@ -234,6 +234,25 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
     }
   }
 
+  /// Same as [recordFailures], for callers that already hold a database
+  /// transaction so no nested `SAVEPOINT` is opened.
+  @internal
+  Future<void> recordFailuresInTransaction(
+    Map<String, String> errors, {
+    DateTime? triedAt,
+    bool countAttempts = true,
+  }) async {
+    try {
+      await _db.recordOutboxFailuresInTransaction(
+        errors,
+        triedAt: triedAt,
+        countAttempts: countAttempts,
+      );
+    } catch (e, st) {
+      throw DatabaseException.fromError(e, st);
+    }
+  }
+
   /// Reset try count for operations.
   Future<void> resetTryCount(Iterable<String> opIds) async {
     try {
