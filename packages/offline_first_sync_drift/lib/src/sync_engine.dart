@@ -1490,6 +1490,9 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
 
       if (pullableKinds.isEmpty) return;
 
+      final fk = await _loadForeignKeys();
+      final orderedPullKinds = _sortByParents(pullableKinds, fk.parents);
+
       // A full resync can be hundreds of requests. Every page it stores
       // moves that kind's cursor, so an interrupted one has not lost
       // anything — as long as the next attempt does not reset the cursors
@@ -1506,7 +1509,9 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
         await _db.transaction(() async {
           await _cursorService.resetAll(pullableKinds);
 
-          if (clearData) await _clearSyncedRows();
+          if (clearData) {
+            await _clearSyncedRows(orderedPullKinds, fk.incoming);
+          }
           await _cursorService.setFullResyncInProgress(
             inProgress: true,
             at: _config.now(),
@@ -1514,12 +1519,9 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
         });
       }
 
-      // Each kind on its own: one that fails is reported and the others
-      // are pulled all the same; the first failure is thrown at the end.
-      // The mark then stays, and the next sync continues this resync —
-      // the kind that failed from where it stopped, the kinds that
-      // arrived from their cursors, not from zero again.
-      await run.pullEach(pullableKinds);
+      // Pull parents before children; defer children whose parent failed so
+      // `skipInvalidPulledRows` never skips rows past missing parents.
+      await run.pullEach(orderedPullKinds, parentsByKind: fk.parents);
 
       // Done: when, and the mark taken away — together.
       await _db.transaction(() async {
@@ -1529,29 +1531,129 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     },
   );
 
-  /// The clean slate of `fullResync(clearData: true)`: the synced rows of
-  /// every table go — except the rows with operations queued here. Those are
-  /// this device's, not the server's to give back: the pull leaves a row
-  /// with changes waiting alone, so removed here it would be gone from the
-  /// screen until its operations are through, and for as long as they are
-  /// stuck. A table whose rows cannot be picked out by their entity id
-  /// ([SyncableTable.entityIdColumn]) is cleared whole, as before.
-  Future<void> _clearSyncedRows() async {
-    for (final table in _tables.values) {
+  /// Inspects SQLite `PRAGMA foreign_key_list` across synced tables so full
+  /// resync pulls parents before children and clears children before parents.
+  Future<
+    ({Map<String, Set<String>> parents, Map<String, List<_FkEdge>> incoming})
+  >
+  _loadForeignKeys() async {
+    final byTable = {
+      for (final entry in _tables.entries)
+        entry.value.table.actualTableName.toLowerCase(): entry,
+    };
+    final parents = <String, Set<String>>{};
+    final incoming = <String, List<_FkEdge>>{};
+
+    for (final child in _tables.entries) {
+      final childTable = child.value.table.actualTableName;
+      final fkRows = await _db
+          .customSelect('PRAGMA foreign_key_list(${_quoteId(childTable)})')
+          .get();
+      if (fkRows.isEmpty) continue;
+
+      final groups = <int, List<QueryRow>>{};
+      for (final row in fkRows) {
+        groups.putIfAbsent(row.read<int>('id'), () => []).add(row);
+      }
+      for (final group in groups.values) {
+        group.sort((a, b) => a.read<int>('seq').compareTo(b.read<int>('seq')));
+        final parent = byTable[group.first.read<String>('table').toLowerCase()];
+        if (parent == null) continue;
+        final isSelf = parent.key == child.key;
+        if (!isSelf) {
+          parents.putIfAbsent(child.key, () => {}).add(parent.key);
+        }
+        final pkCols = parent.value.table.$primaryKey.toList(growable: false);
+        final pairs = <(String, String)>[];
+        for (final row in group) {
+          final seq = row.read<int>('seq');
+          final toCol =
+              row.readNullable<String>('to') ??
+              (seq < pkCols.length ? pkCols[seq].name : null);
+          if (toCol == null) {
+            pairs.clear();
+            break;
+          }
+          pairs.add((row.read<String>('from'), toCol));
+        }
+        if (pairs.isNotEmpty) {
+          incoming.putIfAbsent(parent.key, () => []).add((
+            child: childTable,
+            cols: pairs,
+            self: isSelf,
+          ));
+        }
+      }
+    }
+    return (parents: parents, incoming: incoming);
+  }
+
+  /// Orders [kinds] parent-before-child while preserving registration order
+  /// for independent tables and breaking cycles safely.
+  List<String> _sortByParents(
+    Iterable<String> kinds,
+    Map<String, Set<String>> parents,
+  ) {
+    final list = kinds.toList(growable: false);
+    if (list.length <= 1 || parents.isEmpty) return list;
+    final allowed = list.toSet();
+    final visited = <String>{};
+    final active = <String>{};
+    final ordered = <String>[];
+
+    void visit(String kind) {
+      if (visited.contains(kind) || !active.add(kind)) return;
+      for (final parent in parents[kind] ?? const <String>{}) {
+        if (allowed.contains(parent)) visit(parent);
+      }
+      active.remove(kind);
+      visited.add(kind);
+      ordered.add(kind);
+    }
+
+    list.forEach(visit);
+    return ordered;
+  }
+
+  /// Clears synced rows in child-before-parent order, preserving rows with
+  /// queued outbox ops and any ancestor rows still referenced by them (plus
+  /// leaf-first passes for self-FK hierarchies under `ON DELETE RESTRICT`).
+  Future<void> _clearSyncedRows(
+    List<String> orderedKinds,
+    Map<String, List<_FkEdge>> incomingByKind,
+  ) async {
+    for (final kind in orderedKinds.reversed) {
+      final table = _tables[kind]!;
       final name = table.table.actualTableName;
       final idColumn = table.entityIdColumn;
-      if (idColumn == null) {
+      final incoming = incomingByKind[kind] ?? const <_FkEdge>[];
+      if (idColumn == null && incoming.isEmpty) {
         await _db.clearSyncableTables([name]);
         continue;
       }
-      await _db.customUpdate(
-        'DELETE FROM "$name" WHERE "${idColumn.name}" NOT IN '
-        '(SELECT ${TableColumns.entityId} FROM ${TableNames.syncOutbox} '
-        'WHERE ${TableColumns.kind} = ?)',
-        variables: [Variable.withString(table.kind)],
-        updates: {table.table},
-        updateKind: UpdateKind.delete,
-      );
+
+      final quotedTable = _quoteId(name);
+      final whereParts = <String>[
+        if (idColumn != null)
+          '${_quoteId(idColumn.name)} NOT IN '
+              '(SELECT ${TableColumns.entityId} FROM ${TableNames.syncOutbox} '
+              'WHERE ${TableColumns.kind} = ?)',
+        for (final fk in incoming)
+          'NOT EXISTS (SELECT 1 FROM ${_quoteId(fk.child)} AS _fk WHERE '
+              '${fk.cols.map((pair) => '_fk.${_quoteId(pair.$1)} = $quotedTable.${_quoteId(pair.$2)}').join(' AND ')})',
+      ];
+      final sql = 'DELETE FROM $quotedTable WHERE ${whereParts.join(' AND ')}';
+      final variables = [if (idColumn != null) Variable.withString(kind)];
+      final hasSelfFk = incoming.any((fk) => fk.self);
+      do {
+        final deleted = await _db.customUpdate(
+          sql,
+          variables: variables,
+          updates: {table.table},
+          updateKind: UpdateKind.delete,
+        );
+        if (!hasSelfFk || deleted == 0) break;
+      } while (true);
     }
   }
 
@@ -1680,11 +1782,22 @@ class _Run {
   /// kind after it from syncing — on a new device's first sync, and from
   /// the periodic full resync on at every sync, for as long as it failed
   /// (edge-cases round, FA11).
-  Future<void> pullEach(Set<String> kinds) async {
+  Future<void> pullEach(
+    Iterable<String> kinds, {
+    Map<String, Set<String>> parentsByKind = const {},
+  }) async {
     phase = SyncPhase.pull;
     _events.emit(const SyncStarted(SyncPhase.pull));
     (Object, StackTrace)? first;
+    final failedKinds = <String>{};
     for (final kind in kinds) {
+      final parents = parentsByKind[kind];
+      if (parents != null && parents.any(failedKinds.contains)) {
+        // Propagate transitively so grandchildren also wait until their
+        // ancestors arrive, leaving their cursors untouched for the resume.
+        failedKinds.add(kind);
+        continue;
+      }
       pulling = kind;
       pullStarted.add(kind);
       try {
@@ -1692,6 +1805,7 @@ class _Run {
         pulled += stats.pulled;
         pullErrors += stats.errors;
       } on Object catch (e, st) {
+        failedKinds.add(kind);
         final error = e is SyncException
             ? e
             : SyncOperationException(
@@ -1719,6 +1833,10 @@ class _Run {
     }
   }
 }
+
+typedef _FkEdge = ({String child, List<(String, String)> cols, bool self});
+
+String _quoteId(String id) => '"${id.replaceAll('"', '""')}"';
 
 /// A run of one kind that is under way: what it does, whether its push phase
 /// has already finished, and its future.

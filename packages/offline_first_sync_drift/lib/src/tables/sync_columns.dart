@@ -24,3 +24,13 @@ mixin SyncColumns on Table implements SynchronizableTable {
   @override
   DateTimeColumn get deletedAtLocal => dateTime().nullable()();
 }
+
+/// Convenience soft-delete filters for any table with [SyncColumns].
+extension SynchronizableTableFilters on SynchronizableTable {
+  /// Matches rows that have neither a server nor a local tombstone.
+  Expression<bool> get isAlive => deletedAt.isNull() & deletedAtLocal.isNull();
+
+  /// Matches rows that have either a server or a local tombstone.
+  Expression<bool> get isDeleted =>
+      deletedAt.isNotNull() | deletedAtLocal.isNotNull();
+}
