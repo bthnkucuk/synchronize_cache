@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:offline_first_sync_conformance/src/client/conformance_database.drift.dart';
+import 'package:offline_first_sync_conformance/src/wire.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 
 /// The kit's one synced table: the records of whatever kind the run checks.
@@ -38,13 +39,9 @@ class ConformanceDatabase extends $ConformanceDatabase with SyncDatabaseMixin {
 
 /// The fields of a pulled record that are not [ConformanceRecord.data]'s.
 const _syncFields = {
-  'id',
-  'ID',
-  'uuid',
-  'updated_at',
-  'updatedAt',
-  'deleted_at',
-  'deletedAt',
+  ...SyncFields.idFields,
+  ...SyncFields.updatedAtFields,
+  ...SyncFields.deletedAtFields,
 };
 
 /// A record the server sent, as a row: its id, its versions read as the
@@ -53,14 +50,14 @@ const _syncFields = {
 /// Throws for a record without an id or a readable `updated_at`: the engine
 /// skips it and reports it, as it would for an app's model.
 ConformanceRecord recordFromJson(Map<String, dynamic> json) {
-  final Object? id = json['id'] ?? json['ID'] ?? json['uuid'];
-  final Object? updatedAt = json['updated_at'] ?? json['updatedAt'];
-  final Object? deletedAt = json['deleted_at'] ?? json['deletedAt'];
+  final id = idOf(json);
+  final updatedAt = rawUpdatedAtOf(json);
+  final deletedAt = rawDeletedAtOf(json);
   if (id == null || updatedAt == null) {
     throw FormatException('A record without id or updated_at', json);
   }
   return ConformanceRecord(
-    id: '$id',
+    id: id,
     data: jsonEncode({
       for (final MapEntry(:key, :value) in json.entries)
         if (!_syncFields.contains(key)) key: value,

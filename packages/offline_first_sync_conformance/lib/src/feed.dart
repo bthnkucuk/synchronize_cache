@@ -70,6 +70,12 @@ final class _Attempt {
   final List<Object?> messages = [];
   final _done = Completer<void>();
   void Function()? _close;
+  void Function(Object? message)? onMessage;
+
+  void receive(Object? message) {
+    messages.add(message);
+    onMessage?.call(message);
+  }
 
   /// The attempt is over: the first reason given is the one kept.
   void end(String why, {bool refusal = false}) {
@@ -79,7 +85,7 @@ final class _Attempt {
     _done.complete();
   }
 
-  Future<void> close() async {
+  void close() {
     _close?.call();
   }
 }
@@ -112,7 +118,7 @@ Future<_Attempt> _ws(CheckContext ctx, String token) async {
   final channel = IOWebSocketChannel.connect(url);
   attempt._close = () => unawaited(channel.sink.close().catchError((_) {}));
   final subscription = channel.stream.listen(
-    attempt.messages.add,
+    attempt.receive,
     onDone: () {
       final code = channel.closeCode;
       attempt.end(
@@ -182,7 +188,7 @@ Future<_Attempt> _socketIo(CheckContext ctx, String token) async {
         if (ack is Function) Function.apply(ack, const [null]);
         payload = data.isEmpty ? null : data.first;
       }
-      attempt.messages.add(payload);
+      attempt.receive(payload);
     });
   await connected.future.timeout(
     ctx.options.requestTimeout,
@@ -221,7 +227,7 @@ Future<Verdict> _refuse(CheckContext ctx) async {
       'refused sign-in.',
     );
   } finally {
-    await attempt.close();
+    attempt.close();
   }
 }
 
@@ -241,21 +247,35 @@ Future<Verdict> _wake(CheckContext ctx) async {
     final before = attempt.messages.length;
     final version = await ctx.fixtures.create('feed');
     final written = DateTime.now();
-    Map<String, Object?>? wake;
-    var late = false;
-    final deadline = written.add(const Duration(seconds: 5));
-    while (wake == null && DateTime.now().isBefore(deadline)) {
-      for (final message in attempt.messages.skip(before)) {
-        final payload = message is String ? _json(message) : message;
-        if (payload is Map &&
-            payload['kind'] == kind &&
-            (payload['id'] == null || payload['id'] == version.id)) {
-          wake = payload.cast<String, Object?>();
-          break;
-        }
+    Map<String, Object?>? matchWake(Object? message) {
+      final payload = message is String ? _json(message) : message;
+      if (payload is Map &&
+          payload['kind'] == kind &&
+          (payload['id'] == null || payload['id'] == version.id)) {
+        return payload.cast<String, Object?>();
       }
-      if (wake == null) {
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+      return null;
+    }
+
+    Map<String, Object?>? wake;
+    for (final message in attempt.messages.skip(before)) {
+      wake = matchWake(message);
+      if (wake != null) break;
+    }
+    if (wake == null) {
+      final arrived = Completer<Map<String, Object?>?>();
+      attempt.onMessage = (message) {
+        if (arrived.isCompleted) return;
+        final matched = matchWake(message);
+        if (matched != null) arrived.complete(matched);
+      };
+      try {
+        wake = await arrived.future.timeout(
+          const Duration(seconds: 5),
+          onTimeout: () => null,
+        );
+      } finally {
+        attempt.onMessage = null;
       }
     }
     final took = DateTime.now().difference(written);
@@ -267,7 +287,6 @@ Future<Verdict> _wake(CheckContext ctx) async {
                   '${attempt.messages.skip(before).take(3).map((m) => jsonEncode('$m')).join(', ')})' : ''}.',
       );
     }
-    late = took > const Duration(seconds: 1);
     final named = [
       if (wake['id'] == version.id) 'the record',
       if (wake['device'] == ctx.options.device) 'the device (X-Device-Id)',
@@ -277,12 +296,12 @@ Future<Verdict> _wake(CheckContext ctx) async {
         'wake ${jsonEncode(wake)} came ${took.inMilliseconds} ms after the '
         'write\'s answer'
         '${named.isEmpty ? '' : ', naming ${named.join(' and ')}'}.';
-    if (late) {
+    if (took > const Duration(seconds: 1)) {
       return Verdict.fail('$evidence Later than a second.');
     }
     return Verdict.pass(evidence);
   } finally {
-    await attempt.close();
+    attempt.close();
   }
 }
 

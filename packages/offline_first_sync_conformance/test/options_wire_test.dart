@@ -1,7 +1,40 @@
+import 'dart:collection';
+
 import 'package:http/http.dart' as http;
 import 'package:offline_first_sync_conformance/offline_first_sync_conformance.dart';
+import 'package:offline_first_sync_conformance/src/checks/support.dart';
 import 'package:offline_first_sync_conformance/src/wire.dart';
 import 'package:test/test.dart';
+
+/// Map wrapper that counts `operator []` lookups for `'id'` so incremental
+/// counting in [Walk.counts] can be verified deterministically.
+final class _CountingIdMap extends MapBase<String, Object?> {
+  _CountingIdMap(this._inner, {required this.onIdRead});
+
+  final Map<String, Object?> _inner;
+  final void Function() onIdRead;
+
+  @override
+  Object? operator [](Object? key) {
+    if (key == 'id') onIdRead();
+    return _inner[key];
+  }
+
+  @override
+  void operator []=(String key, Object? value) => _inner[key] = value;
+
+  @override
+  void clear() => _inner.clear();
+
+  @override
+  Iterable<String> get keys => _inner.keys;
+
+  @override
+  Iterable<Object?> get values => _inner.values;
+
+  @override
+  Object? remove(Object? key) => _inner.remove(key);
+}
 
 /// What a run is given, and how the kit builds its requests: as
 /// RestTransport builds them.
@@ -129,6 +162,40 @@ void main() {
         reason: 'an integer is milliseconds since the epoch (core 0.3.0)',
       );
       expect(parsedTimestamp('not a time'), isNull);
+    });
+  });
+
+  group('Walk', () {
+    test('counts incrementally across pages in O(N) id lookups', () {
+      const pageCount = 10;
+      const pageSize = 10;
+      const totalItems = pageCount * pageSize;
+      var idReads = 0;
+
+      final walk = Walk();
+      final wanted = {
+        for (var i = 0; i < pageCount; i++) 'rec-${(i * 10) + 9}',
+      };
+
+      for (var page = 0; page < pageCount; page++) {
+        walk.addItems([
+          for (var i = 0; i < pageSize; i++)
+            _CountingIdMap({
+              'id': 'rec-${page * pageSize + i}',
+            }, onIdRead: () => idReads++),
+        ]);
+        wanted.every(walk.counts.containsKey);
+      }
+
+      final counts = walk.counts;
+      expect(counts, hasLength(totalItems));
+      expect(
+        idReads,
+        lessThanOrEqualTo(totalItems),
+        reason:
+            'Walk.counts should maintain id frequencies incrementally as pages '
+            'are added so each record id is read at most once.',
+      );
     });
   });
 }

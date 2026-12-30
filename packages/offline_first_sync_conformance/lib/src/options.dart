@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:meta/meta.dart';
+import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 
 /// The live feed a run checks besides the REST contract (`--feed`).
 enum FeedKind {
@@ -131,13 +132,9 @@ final class ConformanceOptions {
   /// the id is the kit's, the versions are the server's, `_baseUpdatedAt`
   /// is what the kit sends to say which version a write is based on.
   static const reservedFields = {
-    'id',
-    'ID',
-    'uuid',
-    'updated_at',
-    'updatedAt',
-    'deleted_at',
-    'deletedAt',
+    ...SyncFields.idFields,
+    ...SyncFields.updatedAtFields,
+    ...SyncFields.deletedAtFields,
     '_baseUpdatedAt',
   };
 

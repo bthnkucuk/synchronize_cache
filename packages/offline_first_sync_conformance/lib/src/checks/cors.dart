@@ -17,10 +17,10 @@ const corsChecks = <Check>[
     title: 'The preflight allows the methods and the client\'s headers',
     contract:
         'The requests carry `Authorization`, `Content-Type`, '
-        '`X-Idempotency-Key`, `X-Force-Update` and `X-Force-Delete`, plus '
-        '`If-Match` with `sendIfMatch: true` and any header your own `client` '
-        'adds (an `X-Device-Id`, say); `Access-Control-Allow-Headers` has to '
-        'allow them.',
+        '`X-Idempotency-Key`, `X-Force-Update`, `X-Force-Delete` and '
+        '`If-None-Match`, plus `If-Match` with `sendIfMatch: true` and any '
+        'header your own `client` adds (an `X-Device-Id`, say); '
+        '`Access-Control-Allow-Headers` has to allow them.',
     section: 'Automatic Retries — Server Recommendations',
     why:
         'A browser sends nothing whose preflight it was refused: every sync '
@@ -109,6 +109,7 @@ const _alwaysSent = [
   'X-Idempotency-Key',
   'X-Force-Update',
   'X-Force-Delete',
+  'If-None-Match',
 ];
 const _sometimesSent = ['If-Match', 'X-Device-Id'];
 

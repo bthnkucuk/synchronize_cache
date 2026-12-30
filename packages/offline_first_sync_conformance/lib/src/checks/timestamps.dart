@@ -6,6 +6,7 @@ import 'package:offline_first_sync_conformance/src/checks/support.dart';
 import 'package:offline_first_sync_conformance/src/context.dart';
 import 'package:offline_first_sync_conformance/src/fixtures.dart';
 import 'package:offline_first_sync_conformance/src/wire.dart';
+import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 
 /// `device.id` and `timestamps.*`: who wrote a version, and the versions
 /// themselves.
@@ -131,16 +132,16 @@ Future<Verdict> _device(CheckContext ctx) async {
   );
 }
 
+const _timestampFields = {
+  ...SyncFields.updatedAtFields,
+  ...SyncFields.deletedAtFields,
+};
+
 /// Every `updated_at` / `deleted_at` (either case) in [value].
 void _timestampsIn(Object? value, List<Object?> into) {
   if (value is Map<String, Object?>) {
     for (final MapEntry(:key, :value) in value.entries) {
-      if (const {
-        'updated_at',
-        'updatedAt',
-        'deleted_at',
-        'deletedAt',
-      }.contains(key)) {
+      if (_timestampFields.contains(key)) {
         if (value != null) into.add(value);
       } else {
         _timestampsIn(value, into);
@@ -333,10 +334,15 @@ Future<Verdict> _versions(CheckContext ctx) async {
   final list = versions.map((v) => jsonEncode(v.raw)).join(', ');
   // Milliseconds at least: digits a server writes may drop trailing zeros
   // (Go's RFC3339Nano writes `.12Z` for `.120`), so one version of six
-  // showing three is enough.
+  // showing three is enough. Integer timestamps are milliseconds since the
+  // epoch; any non-zero sub-second millisecond proves millisecond precision.
   final digits = [
     for (final version in versions)
-      version.raw is String ? _fractionDigits(version.raw as String) : 0,
+      switch (version.raw) {
+        final String raw => _fractionDigits(raw),
+        final int raw => raw % 1000 == 0 ? 0 : 3,
+        _ => 0,
+      },
   ];
   final finest = digits.reduce((a, b) => a > b ? a : b);
   if (wrong.isEmpty && finest < 3) {
@@ -385,9 +391,18 @@ Future<Verdict> _commitOrder(CheckContext ctx) async {
   var pagesDuringBurst = 0;
   var bursting = true;
   Page? failed;
+  final stored = <String, Version>{};
+  final settled = Completer<void>();
+
+  void checkSettled() {
+    if (settled.isCompleted) return;
+    if (failed != null || (!bursting && stored.keys.every(seen.contains))) {
+      settled.complete();
+    }
+  }
 
   Future<void> poll() async {
-    while (!stop) {
+    while (!stop && !settled.isCompleted) {
       final page = Page.read(
         await ctx.wire.pull(
           since: clientForm(at),
@@ -399,6 +414,7 @@ Future<Verdict> _commitOrder(CheckContext ctx) async {
       if (bursting) pagesDuringBurst++;
       if (page.problem != null) {
         failed = page;
+        checkSettled();
         return;
       }
       for (final id in page.ids) {
@@ -409,35 +425,43 @@ Future<Verdict> _commitOrder(CheckContext ctx) async {
         if (position != null) (at, after) = position;
       }
       token = page.next;
-      if (page.items.length < limit && token == null) {
+      checkSettled();
+      if (!stop &&
+          !settled.isCompleted &&
+          page.items.length < limit &&
+          token == null) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
     }
   }
 
   final poller = poll();
-  final ids = [for (var i = 0; i < writes; i++) ctx.fixtures.newId('burst')];
-  final answers = await Future.wait([
-    for (final id in ids)
-      ctx.wire.put(id, {
-        'id': id,
-        ...ctx.fixtures.body(),
-      }, key: ctx.fixtures.key()),
-  ]);
-  bursting = false;
-  final stored = <String, Version>{};
-  for (final (index, answer) in answers.indexed) {
-    final version = Version.from(answer, id: ids[index]);
-    if (version != null) stored[ids[index]] = version;
+  final List<Exchange> answers;
+  try {
+    final ids = [for (var i = 0; i < writes; i++) ctx.fixtures.newId('burst')];
+    answers = await Future.wait([
+      for (final id in ids)
+        ctx.wire.put(id, {
+          'id': id,
+          ...ctx.fixtures.body(),
+        }, key: ctx.fixtures.key()),
+    ]);
+    for (final (index, answer) in answers.indexed) {
+      final version = Version.from(answer, id: ids[index]);
+      if (version != null) stored[ids[index]] = version;
+    }
+    bursting = false;
+    checkSettled();
+    if (!settled.isCompleted) {
+      await settled.future.timeout(
+        const Duration(seconds: 10),
+        onTimeout: () {},
+      );
+    }
+  } finally {
+    stop = true;
+    await poller;
   }
-  final deadline = DateTime.now().add(const Duration(seconds: 10));
-  while (failed == null &&
-      !stored.keys.every(seen.contains) &&
-      DateTime.now().isBefore(deadline)) {
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-  }
-  stop = true;
-  await poller;
   if (failed != null) {
     return Verdict.fail(
       'A pull while the writes landed ${failed!.problem}.',

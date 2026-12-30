@@ -24,6 +24,12 @@ void main() {
         fails(['lacks X-Idempotency-Key']),
       );
     });
+    test('FAIL: If-None-Match not allowed', () async {
+      expect(
+        await checkWith('cors.preflight', {Fault.corsWithoutIfNoneMatch}),
+        fails(['lacks If-None-Match']),
+      );
+    });
     test('FAIL: "*" does not cover Authorization', () async {
       expect(
         await checkWith('cors.preflight', {Fault.corsWildcardHeaders}),

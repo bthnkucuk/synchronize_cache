@@ -81,6 +81,12 @@ void main() {
         passes(['six later versions']),
       );
     });
+    test('PASS: integer milliseconds since the epoch', () async {
+      expect(
+        await checkWith('timestamps.versions', {Fault.timestampsNumbers}),
+        passes(['to the millisecond']),
+      );
+    });
     test(
       'FAIL: whole seconds — later each time, but no milliseconds',
       () async {

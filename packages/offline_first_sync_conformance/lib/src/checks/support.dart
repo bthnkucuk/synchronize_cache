@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:offline_first_sync_conformance/src/check.dart';
@@ -60,7 +61,7 @@ final class Page {
         records,
         null,
         '"nextPageToken" is ${jsonEncode(next)}, not a string or null: the '
-        'client reads it as a string, and this fails the pull',
+        'contract defines it as a string or null',
       );
     }
     return Page._(exchange, records, next as String?, null);
@@ -107,9 +108,15 @@ enum WalkEnd {
 /// A walk through pages the way the client walks.
 final class Walk {
   final List<Page> pages = [];
+  final List<Map<String, Object?>> _items = [];
+  final Map<String, int> _counts = {};
 
   /// Every record of every page, in order.
-  final List<Map<String, Object?>> items = [];
+  late final List<Map<String, Object?>> items = UnmodifiableListView(_items);
+
+  /// How many times each id came.
+  late final Map<String, int> counts = UnmodifiableMapView(_counts);
+
   WalkEnd end = WalkEnd.tooLong;
 
   /// The cursor the walk ended on.
@@ -118,19 +125,18 @@ final class Walk {
   /// The page that ended a failed walk.
   Page? get failure => end == WalkEnd.failed ? pages.last : null;
 
-  /// How many times each id came.
-  Map<String, int> get counts {
-    final counts = <String, int>{};
-    for (final item in items) {
+  /// Appends [records] from a pulled page, updating [counts] incrementally.
+  void addItems(Iterable<Map<String, Object?>> records) {
+    for (final item in records) {
+      _items.add(item);
       final id = idOf(item);
-      if (id != null) counts[id] = (counts[id] ?? 0) + 1;
+      if (id != null) _counts[id] = (_counts[id] ?? 0) + 1;
     }
-    return counts;
   }
 
   /// The last record pulled with [id], or null.
   Map<String, Object?>? last(String id) {
-    for (final item in items.reversed) {
+    for (final item in _items.reversed) {
       if (idOf(item) == id) return item;
     }
     return null;
@@ -187,7 +193,7 @@ Future<Walk> walk(
       continue;
     }
     emptyPages = 0;
-    result.items.addAll(page.items);
+    result.addItems(page.items);
     final position = positionOf(page.items.last);
     if (position == null) {
       result.end = WalkEnd.failed;

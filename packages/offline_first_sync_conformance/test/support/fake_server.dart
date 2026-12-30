@@ -62,6 +62,7 @@ enum Fault {
   // cors
   noCors,
   corsWithoutIdempotencyHeader,
+  corsWithoutIfNoneMatch,
   corsWildcardHeaders,
   exposeWithoutDateEtag,
   corsOnlyOnSuccess,
@@ -295,6 +296,7 @@ final class FakeServer {
                   'X-Force-Update',
                   'X-Force-Delete',
                   'If-Match',
+                  if (!has(Fault.corsWithoutIfNoneMatch)) 'If-None-Match',
                   'X-Device-Id',
                 ].join(', '),
         );
