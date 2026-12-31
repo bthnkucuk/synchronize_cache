@@ -14,6 +14,7 @@ sealed class Op {
     required this.kind,
     required this.id,
     required this.localTimestamp,
+    this.baseUpdatedAt,
   });
 
   /// Operation UUID used for idempotency.
@@ -27,6 +28,11 @@ sealed class Op {
 
   /// Local timestamp when the operation was created.
   final DateTime localTimestamp;
+
+  /// Timestamp when this entity version was last received from the server.
+  /// Used for conflict detection. Null means no base version (e.g. a new
+  /// record or an unconditional delete).
+  final DateTime? baseUpdatedAt;
 }
 
 /// Create/update operation for an entity.
@@ -38,7 +44,7 @@ class UpsertOp extends Op {
     required super.id,
     required super.localTimestamp,
     required this.payloadJson,
-    this.baseUpdatedAt,
+    super.baseUpdatedAt,
     this.changedFields,
   });
 
@@ -69,11 +75,6 @@ class UpsertOp extends Op {
 
   /// JSON payload sent to the server.
   final Map<String, Object?> payloadJson;
-
-  /// Timestamp when this entity version was last received from the server.
-  /// Used for conflict detection.
-  /// Null means this is a new record.
-  final DateTime? baseUpdatedAt;
 
   /// Set of fields changed by the user.
   /// Null means all fields are considered changed.
@@ -110,7 +111,7 @@ class DeleteOp extends Op {
     required super.kind,
     required super.id,
     required super.localTimestamp,
-    this.baseUpdatedAt,
+    super.baseUpdatedAt,
   });
 
   /// Factory helper for DX: generates [opId] and [localTimestamp] by default.
@@ -133,7 +134,4 @@ class DeleteOp extends Op {
       baseUpdatedAt: baseUpdatedAt,
     );
   }
-
-  /// Timestamp when this entity version was last received from the server.
-  final DateTime? baseUpdatedAt;
 }

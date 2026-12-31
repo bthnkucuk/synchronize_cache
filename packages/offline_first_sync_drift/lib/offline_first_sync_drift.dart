@@ -13,6 +13,7 @@ export 'src/tables/sync_data_classes.dart';
 // Types
 export 'src/constants.dart';
 export 'src/exceptions.dart';
+export 'src/fingerprint.dart';
 export 'src/op.dart';
 export 'src/outbox_entry.dart';
 export 'src/cursor.dart';
@@ -20,7 +21,7 @@ export 'src/config.dart';
 export 'src/conflict_resolution.dart';
 export 'src/sync_events.dart';
 export 'src/sync_error.dart';
-export 'src/server_timestamp.dart';
+export 'src/server_timestamp.dart' show parseServerTimestamp;
 export 'src/syncable_table.dart';
 export 'src/transport_adapter.dart';
 export 'src/changed_fields.dart';

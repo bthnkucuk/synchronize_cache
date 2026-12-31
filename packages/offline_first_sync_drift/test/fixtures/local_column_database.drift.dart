@@ -279,6 +279,7 @@ abstract class $LocalColumnDatabase extends i0.GeneratedDatabase {
     i3.idxSyncOutboxKindTs,
     i3.idxSyncOutboxTs,
     i3.idxSyncOutboxKindEntity,
+    i3.idxSyncOutboxTryKind,
     notes,
   ];
   @override

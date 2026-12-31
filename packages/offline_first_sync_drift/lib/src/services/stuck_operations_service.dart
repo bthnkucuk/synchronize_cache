@@ -9,6 +9,7 @@ import 'package:offline_first_sync_drift/src/exceptions.dart';
 import 'package:offline_first_sync_drift/src/internal/event_emitter.dart';
 import 'package:offline_first_sync_drift/src/internal/own_kinds.dart';
 import 'package:offline_first_sync_drift/src/internal/server_rows.dart';
+import 'package:offline_first_sync_drift/src/internal/sql_limits.dart';
 import 'package:offline_first_sync_drift/src/internal/timestamp_codec.dart';
 import 'package:offline_first_sync_drift/src/op.dart';
 import 'package:offline_first_sync_drift/src/services/outbox_service.dart';
@@ -179,7 +180,7 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
           'FROM ${TableNames.syncOutbox} '
           'WHERE ${TableColumns.kind} = ? AND ${TableColumns.entityId} = ? '
           'AND ${TableColumns.tryCount} >= ? '
-          'ORDER BY ${TableColumns.ts}, rowid',
+          'ORDER BY +${TableColumns.ts}, rowid',
           variables: [
             Variable.withString(kind),
             Variable.withString(id),
@@ -198,15 +199,26 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
   }
 
   /// The operations of `(kind, id)` queued that are not stuck — newer edits
-  /// of the row, still on their way: whether each is a delete, and the
-  /// fields an upsert names as its own (null: every field).
-  Future<List<({bool isDelete, Set<String>? changedFields})>> _laterOps(
-    String kind,
-    String id,
-  ) async {
+  /// of the row, still on their way — read once with all columns needed by
+  /// [_handOver] so no extra `sync_outbox` round-trips run inside the
+  /// transaction.
+  Future<
+    List<
+      ({
+        String opId,
+        bool isDelete,
+        String? payload,
+        Set<String>? changedFields,
+        bool hasBase,
+      })
+    >
+  >
+  _laterOps(String kind, String id) async {
     final rows = await _db
         .customSelect(
-          'SELECT ${TableColumns.op}, ${TableColumns.changedFields} '
+          'SELECT ${TableColumns.opId}, ${TableColumns.op}, '
+          '${TableColumns.payload}, ${TableColumns.changedFields}, '
+          '${TableColumns.baseUpdatedAt} '
           'FROM ${TableNames.syncOutbox} '
           'WHERE ${TableColumns.kind} = ? AND ${TableColumns.entityId} = ? '
           'AND ${TableColumns.tryCount} < ?',
@@ -220,7 +232,9 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
     return [
       for (final row in rows)
         (
+          opId: row.read<String>(TableColumns.opId),
           isDelete: row.read<String>(TableColumns.op) == OpType.delete,
+          payload: row.readNullable<String>(TableColumns.payload),
           changedFields: switch (row.readNullable<String>(
             TableColumns.changedFields,
           )) {
@@ -228,6 +242,7 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
               (jsonDecode(text) as List<Object?>).cast<String>().toSet(),
             null => null,
           },
+          hasBase: row.readNullable<int>(TableColumns.baseUpdatedAt) != null,
         ),
     ];
   }
@@ -341,14 +356,37 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
     SyncableTable<dynamic> tableConfig,
     String id,
     DateTime? base,
-    List<({bool isDelete, Set<String>? changedFields})> later,
+    List<
+      ({
+        String opId,
+        bool isDelete,
+        String? payload,
+        Set<String>? changedFields,
+        bool hasBase,
+      })
+    >
+    later,
     Map<String, Object?> serverJson,
   ) async {
     final kind = tableConfig.kind;
-    await _outbox.rebaseAll(
-      {(kind, id): ?base},
-      serverRows: {(kind, id): serverJson},
-    );
+    final encodedBase = base == null ? null : encodeTimestamp(base);
+    final updates = <(String opId, int? baseUpdatedAt, String? payload)>[];
+    for (final op in later) {
+      final newBase = encodedBase != null && op.hasBase ? encodedBase : null;
+      String? newPayload;
+      if (!op.isDelete && op.payload != null && op.changedFields != null) {
+        final decoded = jsonDecode(op.payload!) as Map<String, Object?>;
+        newPayload = jsonEncode(
+          overlayChangedFields(serverJson, decoded, op.changedFields!),
+        );
+      }
+      if (newBase != null || newPayload != null) {
+        updates.add((op.opId, newBase, newPayload));
+      }
+    }
+    if (updates.isNotEmpty) {
+      await _db.updateOutboxOpFields(updates);
+    }
     if (later.any((op) => op.isDelete || op.changedFields == null)) return;
     final theirs = {for (final op in later) ...?op.changedFields};
     try {
@@ -376,8 +414,8 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
     final table = tableConfig.table;
     final rows = await _db
         .customSelect(
-          'SELECT * FROM "${table.actualTableName}" '
-          'WHERE "${idColumn.name}" = ? LIMIT 1',
+          'SELECT * FROM ${quoteSqlIdentifier(table.actualTableName)} '
+          'WHERE ${quoteSqlIdentifier(idColumn.name)} = ? LIMIT 1',
           variables: [Variable.withString(id)],
           readsFrom: {table},
         )
@@ -416,7 +454,8 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
       );
     }
     await _db.customUpdate(
-      'DELETE FROM "${table.actualTableName}" WHERE "${idColumn.name}" = ?',
+      'DELETE FROM ${quoteSqlIdentifier(table.actualTableName)} '
+      'WHERE ${quoteSqlIdentifier(idColumn.name)} = ?',
       variables: [Variable.withString(id)],
       updates: {table},
       updateKind: UpdateKind.delete,

@@ -707,3 +707,7 @@ i0.Index get idxSyncOutboxKindEntity => i0.Index(
   'idx_sync_outbox_kind_entity',
   'CREATE INDEX IF NOT EXISTS idx_sync_outbox_kind_entity ON sync_outbox (kind, entity_id)',
 );
+i0.Index get idxSyncOutboxTryKind => i0.Index(
+  'idx_sync_outbox_try_kind',
+  'CREATE INDEX IF NOT EXISTS idx_sync_outbox_try_kind ON sync_outbox (try_count, kind)',
+);

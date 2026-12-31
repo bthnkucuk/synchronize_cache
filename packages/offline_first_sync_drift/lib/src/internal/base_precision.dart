@@ -40,7 +40,7 @@ final class const BasePrecisionRecovery(
 
     final idsByKind = <String, Set<String>>{};
     for (final op in ops) {
-      final base = _baseOf(op);
+      final base = op.baseUpdatedAt;
       if (base == null || base.microsecond != 0) continue;
       if (!_tables.containsKey(op.kind)) continue;
       (idsByKind[op.kind] ??= {}).add(op.id);
@@ -66,7 +66,7 @@ final class const BasePrecisionRecovery(
   /// [op] with [local], the version its row holds, as its base — when the
   /// base is that version cut to milliseconds.
   Op _recovered(Op op, DateTime? local) {
-    final base = _baseOf(op);
+    final base = op.baseUpdatedAt;
     if (base == null || base.microsecond != 0) return op;
     if (local == null || local.microsecond == 0) return op;
     if (local.millisecondsSinceEpoch != base.millisecondsSinceEpoch) return op;
@@ -83,11 +83,6 @@ final class const BasePrecisionRecovery(
     };
   }
 
-  static DateTime? _baseOf(Op op) => switch (op) {
-    UpsertOp(:final baseUpdatedAt) => baseUpdatedAt,
-    DeleteOp(:final baseUpdatedAt) => baseUpdatedAt,
-  };
-
   /// The local `updated_at` of the rows of [ids], keyed on the column that
   /// holds the entity id ([SyncableTable.entityIdColumn]).
   ///
@@ -102,14 +97,43 @@ final class const BasePrecisionRecovery(
     if (idColumn == null) return const {};
 
     final table = tableConfig.table;
+    final quotedTable = quoteSqlIdentifier(table.actualTableName);
+    final quotedId = quoteSqlIdentifier(idColumn.name);
+    final updatedAtColumn = !tableConfig.hasCustomUpdatedAt
+        ? tableConfig.updatedAtColumn
+        : null;
     final versions = <String, DateTime>{};
     final seen = <String>{};
+
+    if (updatedAtColumn != null) {
+      final quotedUpdatedAt = quoteSqlIdentifier(updatedAtColumn.name);
+      for (final chunk in ids.slices(maxSqlVariables)) {
+        final placeholders = List.filled(chunk.length, '?').join(', ');
+        final rows = await _db
+            .customSelect(
+              'SELECT $quotedId AS _id, $quotedUpdatedAt AS _ts '
+              'FROM $quotedTable WHERE $quotedId IN ($placeholders)',
+              variables: [for (final id in chunk) Variable.withString(id)],
+              readsFrom: {table},
+            )
+            .get();
+
+        for (final row in rows) {
+          final id = '${row.data['_id']}';
+          if (!seen.add(id)) continue;
+          final ts = row.readNullable<DateTime>('_ts');
+          if (ts != null) versions[id] = ts.toUtc();
+        }
+      }
+      return versions;
+    }
+
     for (final chunk in ids.slices(maxSqlVariables)) {
       final placeholders = List.filled(chunk.length, '?').join(', ');
       final rows = await _db
           .customSelect(
-            'SELECT * FROM "${table.actualTableName}" '
-            'WHERE "${idColumn.name}" IN ($placeholders)',
+            'SELECT * FROM $quotedTable '
+            'WHERE $quotedId IN ($placeholders)',
             variables: [for (final id in chunk) Variable.withString(id)],
             readsFrom: {table},
           )

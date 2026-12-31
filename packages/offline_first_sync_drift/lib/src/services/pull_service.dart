@@ -29,7 +29,8 @@ final class PullService<DB extends SyncDatabaseMixin> {
     required this._cursorService,
     required this._config,
     required this._events,
-  });
+    bool Function()? hasEventListeners,
+  }) : _hasEventListenersCallback = hasEventListeners;
 
   final DB _db;
   final TransportAdapter _transport;
@@ -37,6 +38,10 @@ final class PullService<DB extends SyncDatabaseMixin> {
   final CursorService _cursorService;
   final SyncConfig _config;
   final StreamController<SyncEvent> _events;
+  final bool Function()? _hasEventListenersCallback;
+
+  bool get _hasEventListeners =>
+      _hasEventListenersCallback?.call() ?? _events.hasListener;
 
   /// Empty pages followed in a row before a pull gives up on a server that
   /// never returns rows — and pages that did not move the cursor, before it
@@ -96,9 +101,13 @@ final class PullService<DB extends SyncDatabaseMixin> {
   /// The entity id of a pulled row as the outbox keys it
   /// ([SyncableTable.idOf]), or null when the table cannot tell — such a
   /// row is stored as it always was.
-  static String? _idOf(SyncableTable<dynamic> table, Object? entity) {
+  static String? _idOf(
+    SyncableTable<dynamic> table,
+    Object? entity,
+    Map<String, Object?> json,
+  ) {
     try {
-      return table.idOf(entity);
+      return table.idOfWithJson(entity, json);
     } on Object {
       return null;
     }
@@ -128,13 +137,14 @@ final class PullService<DB extends SyncDatabaseMixin> {
     List<String> ids,
   ) async {
     final present = <String>{};
-    final name = table.table.actualTableName;
+    final quotedTable = quoteSqlIdentifier(table.table.actualTableName);
+    final quotedId = quoteSqlIdentifier(idColumn.name);
     for (var from = 0; from < ids.length; from += maxSqlVariables) {
       final chunk = ids.skip(from).take(maxSqlVariables).toList();
       final rows = await _db
           .customSelect(
-            'SELECT "${idColumn.name}" AS id FROM "$name" '
-            'WHERE "${idColumn.name}" IN '
+            'SELECT $quotedId AS id FROM $quotedTable '
+            'WHERE $quotedId IN '
             '(${List.filled(chunk.length, '?').join(', ')})',
             variables: [for (final id in chunk) Variable.withString(id)],
             readsFrom: {table.table},
@@ -367,7 +377,7 @@ final class PullService<DB extends SyncDatabaseMixin> {
               json[SyncFields.deletedAt] ?? json[SyncFields.deletedAtSnake];
           rows.add(row);
           tombstones.add(deletedAt != null);
-          ids.add(_idOf(tableConfig, entity));
+          ids.add(_idOf(tableConfig, entity, json));
           jsons.add(json);
         }
 
@@ -429,31 +439,33 @@ final class PullService<DB extends SyncDatabaseMixin> {
           // cascades — every pulled update of a parent row took its local
           // child rows with it. The push and conflict paths write the same
           // way.
-          try {
-            await _db.batch(
-              (batch) => batch.insertAllOnConflictUpdate(tableConfig.table, [
-                for (final i in stored) rows[i],
-              ]),
-            );
-          } on Object catch (e) {
-            // Only a row the database refused is a row to skip: store them
-            // one by one to find out which, and keep the rest — an upsert of
-            // a row the batch did write is a no-op. Anything else failed the
-            // page, not a row (edge-cases round, LS3): on a full disk
-            // SQLite rolls the whole transaction back, and every statement
-            // after that ran outside it and stuck — the rows one by one, then
-            // the cursor past the rows that never made it. So it is thrown
-            // before another statement runs.
-            if (!_config.skipInvalidPulledRows || !_refusesARow(e)) rethrow;
-            for (final i in stored) {
-              try {
-                await _db
-                    .into(tableConfig.table)
-                    .insertOnConflictUpdate(rows[i]);
-              } on Object catch (e, st) {
-                if (!_refusesARow(e)) rethrow;
-                tombstones[i] ? deletes-- : upserts--;
-                skipped.add((jsons[i], e, st));
+          if (stored.isNotEmpty) {
+            try {
+              await _db.batch(
+                (batch) => batch.insertAllOnConflictUpdate(tableConfig.table, [
+                  for (final i in stored) rows[i],
+                ]),
+              );
+            } on Object catch (e) {
+              // Only a row the database refused is a row to skip: store them
+              // one by one to find out which, and keep the rest — an upsert of
+              // a row the batch did write is a no-op. Anything else failed the
+              // page, not a row (edge-cases round, LS3): on a full disk
+              // SQLite rolls the whole transaction back, and every statement
+              // after that ran outside it and stuck — the rows one by one, then
+              // the cursor past the rows that never made it. So it is thrown
+              // before another statement runs.
+              if (!_config.skipInvalidPulledRows || !_refusesARow(e)) rethrow;
+              for (final i in stored) {
+                try {
+                  await _db
+                      .into(tableConfig.table)
+                      .insertOnConflictUpdate(rows[i]);
+                } on Object catch (e, st) {
+                  if (!_refusesARow(e)) rethrow;
+                  tombstones[i] ? deletes-- : upserts--;
+                  skipped.add((jsons[i], e, st));
+                }
               }
             }
           }
@@ -478,15 +490,17 @@ final class PullService<DB extends SyncDatabaseMixin> {
             runId: runId,
           );
         }
-        _events.emit(
-          CacheUpdateEvent(
-            kind,
-            upserts: upserts,
-            deletes: deletes,
-            waiting: waiting,
-            unknownDeletes: unknownDeletes,
-          ),
-        );
+        if (_hasEventListeners) {
+          _events.emit(
+            CacheUpdateEvent(
+              kind,
+              upserts: upserts,
+              deletes: deletes,
+              waiting: waiting,
+              unknownDeletes: unknownDeletes,
+            ),
+          );
+        }
 
         var moved = false;
         if (cursorRow != null) {
@@ -499,18 +513,20 @@ final class PullService<DB extends SyncDatabaseMixin> {
         }
 
         done += page.items.length;
-        _events
-          ..emit(
-            PullPageProcessedEvent(
-              kind: kind,
-              pageSize: page.items.length,
-              totalDone: done,
-              // The rows that could be read: the page itself may be a lazily
-              // cast list that throws for an element that is not an object.
-              rows: _config.eventsCarryRows ? [...jsons.nonNulls] : null,
-            ),
-          )
-          ..emit(SyncProgress(SyncPhase.pull, done, done));
+        if (_hasEventListeners) {
+          _events
+            ..emit(
+              PullPageProcessedEvent(
+                kind: kind,
+                pageSize: page.items.length,
+                totalDone: done,
+                // The rows that could be read: the page itself may be a lazily
+                // cast list that throws for an element that is not an object.
+                rows: _config.eventsCarryRows ? [...jsons.nonNulls] : null,
+              ),
+            )
+            ..emit(SyncProgress(SyncPhase.pull, done, done));
+        }
 
         token = page.nextPageToken;
         if (token == null && page.items.length < _config.pageSize) {

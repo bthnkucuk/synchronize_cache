@@ -286,36 +286,32 @@ abstract final class ConflictUtils {
     final result = Map<String, Object?>.from(server);
     final localFieldsUsed = <String>{};
     final serverFieldsUsed = <String>{};
-
-    // Every server field is the server's until a local value replaces it —
-    // but only one that differs from the local value says anything.
-    for (final key in server.keys) {
-      if (!_alike(key, local[key], server[key])) {
-        serverFieldsUsed.add(key);
-      }
-    }
+    final handledServerKeys = <String>{};
 
     for (final key in local.keys) {
       // Top-level system fields always come from server; nested objects may
       // legitimately carry domain keys named `id`, `uuid`, `updated_at`, etc.
       if (root && systemFields.contains(key)) continue;
 
-      final localVal = local[key];
-      final serverVal = server[key];
-
-      // If changedFields is provided, apply only those fields
+      // If changedFields is provided, apply only those fields.
       if (changedFields != null && !changedFields.contains(key)) {
         continue;
       }
 
-      // Both null: skip
-      if (localVal == null && serverVal == null) continue;
+      final localVal = local[key];
+      final serverVal = server[key];
 
-      // Local is present and server is missing: use local
+      // Both null: values are alike, nothing to add to either set.
+      if (localVal == null && serverVal == null) {
+        handledServerKeys.add(key);
+        continue;
+      }
+
+      // Local is present and server is missing: use local.
       if (localVal != null && serverVal == null) {
         result[key] = localVal;
         localFieldsUsed.add(key);
-        serverFieldsUsed.remove(key);
+        handledServerKeys.add(key);
         continue;
       }
 
@@ -326,16 +322,21 @@ abstract final class ConflictUtils {
         if (changedFields != null) {
           result[key] = null;
           localFieldsUsed.add(key);
-          serverFieldsUsed.remove(key);
+        } else {
+          serverFieldsUsed.add(key);
         }
+        handledServerKeys.add(key);
         continue;
       }
 
-      // Both present: smart merge by value type
+      // Both present: smart merge by value type.
       if (localVal is List && serverVal is List) {
         result[key] = _mergeLists(localVal, serverVal);
         localFieldsUsed.add(key);
-        // Lists were merged; both sources were used
+        if (!deepEquals(localVal, serverVal)) {
+          serverFieldsUsed.add(key);
+        }
+        handledServerKeys.add(key);
       } else if (localVal is Map<String, Object?> &&
           serverVal is Map<String, Object?>) {
         final nestedResult = _preservingMerge(localVal, serverVal, root: false);
@@ -343,14 +344,24 @@ abstract final class ConflictUtils {
         if (nestedResult.localFields.isNotEmpty) {
           localFieldsUsed.add(key);
         }
-        if (nestedResult.serverFields.isEmpty) {
-          serverFieldsUsed.remove(key);
+        if (nestedResult.serverFields.isNotEmpty) {
+          serverFieldsUsed.add(key);
         }
+        handledServerKeys.add(key);
       } else {
-        // Primitive values: use local (user changed it)
+        // Primitive values: use local (user changed it).
         result[key] = localVal;
         localFieldsUsed.add(key);
-        serverFieldsUsed.remove(key);
+        handledServerKeys.add(key);
+      }
+    }
+
+    // Remaining server fields not overwritten/merged above: record as
+    // server-sourced whenever their value differs from local.
+    for (final key in server.keys) {
+      if (handledServerKeys.contains(key)) continue;
+      if (!_alike(key, local[key], server[key])) {
+        serverFieldsUsed.add(key);
       }
     }
 

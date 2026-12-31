@@ -97,6 +97,7 @@ const probeTiePageSize = 7;
 const _outboxIndexes = [
   'idx_sync_outbox_kind_entity',
   'idx_sync_outbox_kind_ts',
+  'idx_sync_outbox_try_kind',
   'idx_sync_outbox_ts',
 ];
 

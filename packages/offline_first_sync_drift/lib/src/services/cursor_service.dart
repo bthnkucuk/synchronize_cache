@@ -16,6 +16,15 @@ final class const CursorService(final SyncDatabaseMixin _db) {
     }
   }
 
+  /// Get cursors for multiple entity kinds in a single query.
+  Future<Map<String, Cursor>> getMany(Set<String> kinds) async {
+    try {
+      return await _db.getCursors(kinds);
+    } catch (e, st) {
+      throw DatabaseException.fromError(e, st);
+    }
+  }
+
   /// Save cursor for an entity kind.
   Future<void> set(String kind, Cursor cursor) async {
     try {

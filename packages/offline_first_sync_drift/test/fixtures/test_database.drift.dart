@@ -962,6 +962,7 @@ abstract class $TestDatabase extends i0.GeneratedDatabase {
     i3.idxSyncOutboxKindTs,
     i3.idxSyncOutboxTs,
     i3.idxSyncOutboxKindEntity,
+    i3.idxSyncOutboxTryKind,
     testItems,
     scopedItems,
     slugItems,

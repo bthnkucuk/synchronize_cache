@@ -11,7 +11,9 @@ import 'package:offline_first_sync_drift/src/tables/sync_data_classes.dart';
 ///  * `(ts)` — the same for `takeOutbox` without a kind filter (full resync)
 ///    and for `purgeOutboxOlderThan`;
 ///  * `(kind, entity_id)` — finding and re-basing the ops still queued for an
-///    entity after one of its ops was pushed.
+///    entity after one of its ops was pushed;
+///  * `(try_count, kind)` — covering index for stuck and pending outbox counts
+///    without scanning or heap-fetching payloads.
 ///
 /// They are declared `IF NOT EXISTS` on purpose: databases created before
 /// they existed get them from [SyncDatabaseMixin.ensureSyncIndexes], and a
@@ -26,6 +28,10 @@ import 'package:offline_first_sync_drift/src/tables/sync_data_classes.dart';
 @TableIndex.sql(
   'CREATE INDEX IF NOT EXISTS idx_sync_outbox_kind_entity '
   'ON sync_outbox (kind, entity_id)',
+)
+@TableIndex.sql(
+  'CREATE INDEX IF NOT EXISTS idx_sync_outbox_try_kind '
+  'ON sync_outbox (try_count, kind)',
 )
 @UseRowClass(SyncOutboxData)
 class SyncOutbox extends Table {

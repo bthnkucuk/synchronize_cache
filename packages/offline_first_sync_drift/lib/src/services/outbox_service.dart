@@ -6,37 +6,31 @@ import 'package:offline_first_sync_drift/src/sync_database.dart';
 /// Service for working with the outbox queue.
 @immutable
 final class const OutboxService(final SyncDatabaseMixin _db) {
-  /// Add operation to the send queue.
-  Future<void> enqueue(Op op) async {
+  Future<T> _guard<T>(Future<T> Function() action) async {
     try {
-      await _db.enqueue(op);
+      return await action();
+    } on ArgumentError {
+      rethrow;
     } catch (e, st) {
       throw DatabaseException.fromError(e, st);
     }
   }
+
+  /// Add operation to the send queue.
+  Future<void> enqueue(Op op) => _guard(() => _db.enqueue(op));
 
   /// Add [op] to the send queue, folded into the operation already queued
   /// for the same row when that one can still take it; returns the id of the
   /// operation that holds the change. See
   /// [SyncDatabaseMixin.enqueueCoalescing].
-  Future<String> enqueueCoalescing(Op op) async {
-    try {
-      return await _db.enqueueCoalescing(op);
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
+  Future<String> enqueueCoalescing(Op op) =>
+      _guard(() => _db.enqueueCoalescing(op));
 
   /// Records that the operations [opIds] are being handed to a transport, so
   /// that no edit is folded into them any more. See
   /// [SyncDatabaseMixin.markOutboxTaken].
-  Future<void> markTaken(Iterable<String> opIds, {DateTime? at}) async {
-    try {
-      await _db.markOutboxTaken(opIds, at: at);
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
+  Future<void> markTaken(Iterable<String> opIds, {DateTime? at}) =>
+      _guard(() => _db.markOutboxTaken(opIds, at: at));
 
   /// Writes down that the operation [opId] ran into a conflict with the
   /// server's row, so that it is known across restarts. See
@@ -47,19 +41,15 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
     required DateTime serverTimestamp,
     String? serverVersion,
     DateTime? at,
-  }) async {
-    try {
-      await _db.recordOutboxConflict(
-        opId,
-        serverData: serverData,
-        serverTimestamp: serverTimestamp,
-        serverVersion: serverVersion,
-        at: at,
-      );
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
+  }) => _guard(
+    () => _db.recordOutboxConflict(
+      opId,
+      serverData: serverData,
+      serverTimestamp: serverTimestamp,
+      serverVersion: serverVersion,
+      at: at,
+    ),
+  );
 
   /// Get operations from queue for sending.
   ///
@@ -71,18 +61,14 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
     Set<String>? kinds,
     int? maxTryCountExclusive,
     bool firstPerEntity = false,
-  }) async {
-    try {
-      return await _db.takeOutbox(
-        limit: limit,
-        kinds: kinds,
-        maxTryCountExclusive: maxTryCountExclusive,
-        firstPerEntity: firstPerEntity,
-      );
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
+  }) => _guard(
+    () => _db.takeOutbox(
+      limit: limit,
+      kinds: kinds,
+      maxTryCountExclusive: maxTryCountExclusive,
+      firstPerEntity: firstPerEntity,
+    ),
+  );
 
   /// Re-base the queued ops of one entity onto the version the server just
   /// reported. See [SyncDatabaseMixin.rebaseOutboxOps].
@@ -90,17 +76,13 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
     required String kind,
     required String entityId,
     required DateTime serverVersion,
-  }) async {
-    try {
-      await _db.rebaseOutboxOps(
-        kind: kind,
-        entityId: entityId,
-        serverVersion: serverVersion,
-      );
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
+  }) => _guard(
+    () => _db.rebaseOutboxOps(
+      kind: kind,
+      entityId: entityId,
+      serverVersion: serverVersion,
+    ),
+  );
 
   /// Re-base the ops still queued for the given `(kind, entity id)`s onto the
   /// versions the server just reported, touching only entities that have any.
@@ -110,11 +92,9 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
     Map<(String, String), Map<String, Object?>> serverRows = const {},
   }) async {
     if (serverVersions.isEmpty && serverRows.isEmpty) return;
-    try {
-      await _db.rebaseQueuedOutboxOps(serverVersions, serverRows: serverRows);
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
+    await _guard(
+      () => _db.rebaseQueuedOutboxOps(serverVersions, serverRows: serverRows),
+    );
   }
 
   /// The `(kind, entity id)`s among [rows] that have operations queued,
@@ -129,8 +109,8 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
       (idsByKind[kind] ??= {}).add(id);
     }
     if (idsByKind.isEmpty) return const {};
-    try {
-      return {
+    return _guard(
+      () async => {
         for (final MapEntry(key: kind, value: ids) in idsByKind.entries)
           for (final id in await _db.queuedEntityIds(
             kind,
@@ -138,54 +118,31 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
             exceptOpIds: exceptOpIds,
           ))
             (kind, id),
-      };
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
+      },
+    );
   }
 
   /// Acknowledge sent operations (remove from queue).
   Future<void> ack(Iterable<String> opIds) async {
     if (opIds.isEmpty) return;
-    try {
-      await _db.ackOutbox(opIds);
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
+    await _guard(() => _db.ackOutbox(opIds));
   }
 
   /// Purge operations older than threshold — of [kinds] when given, of
   /// every kind otherwise (this is the database's outbox: another engine's
   /// operations on it too). See [SyncDatabaseMixin.purgeOutboxOlderThan].
-  Future<int> purgeOlderThan(DateTime threshold, {Set<String>? kinds}) async {
-    try {
-      return await _db.purgeOutboxOlderThan(threshold, kinds: kinds);
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
+  Future<int> purgeOlderThan(DateTime threshold, {Set<String>? kinds}) =>
+      _guard(() => _db.purgeOutboxOlderThan(threshold, kinds: kinds));
 
   /// Keep at most the newest [keepLatest] operations of [kind], deleting the
   /// oldest excess rows and their metadata. See
   /// [SyncDatabaseMixin.purgeOutboxExcess].
-  Future<int> purgeExcess({
-    required String kind,
-    required int keepLatest,
-  }) async {
-    try {
-      return await _db.purgeOutboxExcess(kind: kind, keepLatest: keepLatest);
-    } on ArgumentError {
-      rethrow;
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
+  Future<int> purgeExcess({required String kind, required int keepLatest}) =>
+      _guard(() => _db.purgeOutboxExcess(kind: kind, keepLatest: keepLatest));
 
   /// Check whether queue contains operations.
-  Future<bool> hasOperations({Set<String>? kinds}) async {
-    final ops = await take(limit: 1, kinds: kinds);
-    return ops.isNotEmpty;
-  }
+  Future<bool> hasOperations({Set<String>? kinds}) =>
+      _guard(() => _db.hasOutboxOperations(kinds: kinds));
 
   /// Reactive stream of pending operations count.
   Stream<int> watchPendingCount({
@@ -206,13 +163,8 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
   ).map((count) => count > 0);
 
   /// Increment try count for operations.
-  Future<void> incrementTryCount(Iterable<String> opIds) async {
-    try {
-      await _db.incrementOutboxTryCount(opIds);
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
+  Future<void> incrementTryCount(Iterable<String> opIds) =>
+      _guard(() => _db.incrementOutboxTryCount(opIds));
 
   /// Record per-operation failures: increments tryCount and stores metadata.
   ///
@@ -222,17 +174,13 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
     Map<String, String> errors, {
     DateTime? triedAt,
     bool countAttempts = true,
-  }) async {
-    try {
-      await _db.recordOutboxFailures(
-        errors,
-        triedAt: triedAt,
-        countAttempts: countAttempts,
-      );
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
+  }) => _guard(
+    () => _db.recordOutboxFailures(
+      errors,
+      triedAt: triedAt,
+      countAttempts: countAttempts,
+    ),
+  );
 
   /// Same as [recordFailures], for callers that already hold a database
   /// transaction so no nested `SAVEPOINT` is opened.
@@ -241,56 +189,33 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
     Map<String, String> errors, {
     DateTime? triedAt,
     bool countAttempts = true,
-  }) async {
-    try {
-      await _db.recordOutboxFailuresInTransaction(
-        errors,
-        triedAt: triedAt,
-        countAttempts: countAttempts,
-      );
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
+  }) => _guard(
+    () => _db.recordOutboxFailuresInTransaction(
+      errors,
+      triedAt: triedAt,
+      countAttempts: countAttempts,
+    ),
+  );
 
   /// Reset try count for operations.
-  Future<void> resetTryCount(Iterable<String> opIds) async {
-    try {
-      await _db.resetOutboxTryCount(opIds);
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
+  Future<void> resetTryCount(Iterable<String> opIds) =>
+      _guard(() => _db.resetOutboxTryCount(opIds));
 
   /// Gives every operation with at least [minTryCount] attempts — of [kinds]
   /// when given — a new retry budget, in one statement; returns how many
   /// there were. See [SyncDatabaseMixin.resetStuckOutbox].
-  Future<int> resetStuck({required int minTryCount, Set<String>? kinds}) async {
-    try {
-      return await _db.resetStuckOutbox(minTryCount: minTryCount, kinds: kinds);
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
+  Future<int> resetStuck({required int minTryCount, Set<String>? kinds}) =>
+      _guard(
+        () => _db.resetStuckOutbox(minTryCount: minTryCount, kinds: kinds),
+      );
 
   /// Deletes every operation with at least [minTryCount] attempts — of [kinds]
   /// when given — along with its metadata in one transaction. See
   /// [SyncDatabaseMixin.deleteStuckOutbox].
-  Future<int> deleteStuck({
-    required int minTryCount,
-    Set<String>? kinds,
-  }) async {
-    try {
-      return await _db.deleteStuckOutbox(
-        minTryCount: minTryCount,
-        kinds: kinds,
+  Future<int> deleteStuck({required int minTryCount, Set<String>? kinds}) =>
+      _guard(
+        () => _db.deleteStuckOutbox(minTryCount: minTryCount, kinds: kinds),
       );
-    } on ArgumentError {
-      rethrow;
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
 
   /// Operations with at least [minTryCount] attempts — of [kinds] when given
   /// — oldest first: all of them, or with [limit] the oldest [limit].
@@ -298,24 +223,17 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
     required int minTryCount,
     int? limit,
     Set<String>? kinds,
-  }) async {
-    try {
-      return await _db.getStuckOutbox(
-        minTryCount: minTryCount,
-        limit: limit,
-        kinds: kinds,
-      );
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
+  }) => _guard(
+    () => _db.getStuckOutbox(
+      minTryCount: minTryCount,
+      limit: limit,
+      kinds: kinds,
+    ),
+  );
 
-  /// Count operations treated as stuck.
-  Future<int> countStuck({required int minTryCount, Set<String>? kinds}) async {
-    try {
-      return await _db.countStuckOutbox(minTryCount: minTryCount, kinds: kinds);
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
+  /// Count stuck operations with tryCount >= [minTryCount].
+  Future<int> countStuck({required int minTryCount, Set<String>? kinds}) =>
+      _guard(
+        () => _db.countStuckOutbox(minTryCount: minTryCount, kinds: kinds),
+      );
 }

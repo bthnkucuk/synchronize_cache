@@ -23,6 +23,7 @@ class _Counter extends QueryInterceptor {
   int batches = 0;
   int maxBoundArgs = 0;
   final List<String> writes = [];
+  final List<String> batchedWrites = [];
   final List<String> selects = [];
 
   void reset() {
@@ -30,6 +31,7 @@ class _Counter extends QueryInterceptor {
     batches = 0;
     maxBoundArgs = 0;
     writes.clear();
+    batchedWrites.clear();
     selects.clear();
   }
 
@@ -59,6 +61,9 @@ class _Counter extends QueryInterceptor {
     BatchedStatements statements,
   ) {
     batches++;
+    for (final arg in statements.arguments) {
+      batchedWrites.add(statements.statements[arg.statementIndex]);
+    }
     return super.runBatched(executor, statements);
   }
 
@@ -327,7 +332,10 @@ void main() {
       // in a transaction of its own).
       expect(counter.transactions, 2);
       expect(
-        counter.writes.where((w) => w.startsWith('UPDATE sync_outbox')),
+        [
+          ...counter.writes,
+          ...counter.batchedWrites,
+        ].where((w) => w.startsWith('UPDATE') && w.contains('sync_outbox')),
         isEmpty,
       );
     });
@@ -341,10 +349,12 @@ void main() {
         }
         await db.enqueue(_op(++n, id: 'a'));
         var firstBatchWrites = <String>[];
+        var firstBatchBatchedWrites = <String>[];
         var firstBatchTransactions = 0;
         transport.answer = (ops) {
           if (transport.pushCalls == 2) {
             firstBatchWrites = [...counter.writes];
+            firstBatchBatchedWrites = [...counter.batchedWrites];
             firstBatchTransactions = counter.transactions;
           }
           return acceptAll(ops);
@@ -357,7 +367,10 @@ void main() {
         // and the read of the second batch, which is how far it got.
         expect(firstBatchTransactions, 3);
         expect(
-          firstBatchWrites.where((w) => w.startsWith('UPDATE sync_outbox')),
+          [
+            ...firstBatchWrites,
+            ...firstBatchBatchedWrites,
+          ].where((w) => w.startsWith('UPDATE') && w.contains('sync_outbox')),
           hasLength(1),
           reason: 'five ops were pushed, one entity has another op queued',
         );

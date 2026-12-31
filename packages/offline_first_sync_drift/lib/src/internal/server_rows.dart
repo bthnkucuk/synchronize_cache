@@ -49,7 +49,7 @@ ParsedServerRow parseServerRow(
   if (id.isNotEmpty) {
     String? answered;
     try {
-      answered = table.idOf(entity);
+      answered = table.idOfWithJson(entity, row);
     } on Object {
       // Cannot prove it is another record; continue to buildInsertable if asked.
     }

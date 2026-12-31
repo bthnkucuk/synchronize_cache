@@ -33,6 +33,7 @@ class SyncConfig {
     this.enqueuePushDebounce = const Duration(milliseconds: 250),
     this.enqueuePushMaxWait,
     this.pullBlockedByOutboxKinds = const {},
+    this.pullParentsByKind = const {},
     this.clock,
     this.eventsCarryRows = false,
     this.stampFields = const {},
@@ -218,6 +219,15 @@ class SyncConfig {
   /// local state with stale server values.
   final Map<String, Set<String>> pullBlockedByOutboxKinds;
 
+  /// Logical parent dependencies between pullable kinds (`child -> {parents}`),
+  /// merged with SQLite `PRAGMA foreign_key_list` parents.
+  ///
+  /// Used for topological parent-before-child pull ordering, transitive
+  /// blocker lineage ([pullBlockedByOutboxKinds]), and parent-failure
+  /// deferral: when a parent kind fails to pull, dependent child kinds are
+  /// skipped for that run without advancing their cursors.
+  final Map<String, Set<String>> pullParentsByKind;
+
   /// Where the engine reads "now" from; null (the default) is the device's
   /// clock, `DateTime.now`.
   ///
@@ -295,6 +305,7 @@ class SyncConfig {
     Duration? enqueuePushDebounce,
     Duration? enqueuePushMaxWait,
     Map<String, Set<String>>? pullBlockedByOutboxKinds,
+    Map<String, Set<String>>? pullParentsByKind,
     SyncClock? clock,
     bool? eventsCarryRows,
     Set<String>? stampFields,
@@ -326,6 +337,7 @@ class SyncConfig {
     enqueuePushMaxWait: enqueuePushMaxWait ?? this.enqueuePushMaxWait,
     pullBlockedByOutboxKinds:
         pullBlockedByOutboxKinds ?? this.pullBlockedByOutboxKinds,
+    pullParentsByKind: pullParentsByKind ?? this.pullParentsByKind,
     clock: clock ?? this.clock,
     eventsCarryRows: eventsCarryRows ?? this.eventsCarryRows,
     stampFields: stampFields ?? this.stampFields,

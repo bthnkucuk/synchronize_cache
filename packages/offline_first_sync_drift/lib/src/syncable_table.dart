@@ -61,6 +61,23 @@ class SyncableTable<T> {
     return table.columnsByName[SyncFields.id];
   }
 
+  /// Whether an explicit [getUpdatedAt] callback was provided.
+  ///
+  /// Exposed as a `bool` so callers holding `SyncableTable<dynamic>` can check
+  /// without triggering Dart's contravariant function-field cast check.
+  @internal
+  bool get hasCustomUpdatedAt => getUpdatedAt != null;
+
+  /// The `DateTime` column holding this table's `updated_at` timestamp, or
+  /// null when the table does not expose one directly.
+  @internal
+  GeneratedColumn<DateTime>? get updatedAtColumn {
+    final column =
+        table.columnsByName[SyncFields.updatedAtSnake] ??
+        table.columnsByName[SyncFields.updatedAt];
+    return column is GeneratedColumn<DateTime> ? column : null;
+  }
+
   /// Gets Insertable from an entity.
   Insertable<T> getInsertable(T entity) {
     if (toInsertable != null) {
@@ -97,7 +114,13 @@ class SyncableTable<T> {
   /// chooses into the local row: the placeholder row would stay beside the
   /// server's record, and every later upsert of it would be another `POST`.
   /// Make the id on the device (a UUID).
-  String idOf(T entity) {
+  String idOf(T entity) => idOfWithJson(entity, null);
+
+  /// Like [idOf], reusing an already-available [json] map when [getId] is
+  /// omitted so callers that already hold the row JSON avoid a redundant
+  /// [toJson] call.
+  @internal
+  String idOfWithJson(T entity, Map<String, Object?>? json) {
     if (getId case final getId?) {
       final id = getId(entity);
       if (id.isEmpty) {
@@ -109,9 +132,9 @@ class SyncableTable<T> {
       }
       return id;
     }
-    final json = toJson(entity);
+    final source = json ?? toJson(entity);
     for (final key in SyncFields.idFields) {
-      final value = json[key];
+      final value = source[key];
       if (value != null && value.toString().isNotEmpty) {
         return value.toString();
       }

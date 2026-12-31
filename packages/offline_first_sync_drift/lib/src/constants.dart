@@ -17,11 +17,13 @@ abstract final class SyncFields {
   static const updatedAt = 'updatedAt';
   static const createdAt = 'createdAt';
   static const deletedAt = 'deletedAt';
+  static const deletedAtLocal = 'deletedAtLocal';
 
   // Timestamp fields (snake_case)
   static const updatedAtSnake = 'updated_at';
   static const createdAtSnake = 'created_at';
   static const deletedAtSnake = 'deleted_at';
+  static const deletedAtLocalSnake = 'deleted_at_local';
 
   /// All ID fields used for lookup.
   static const idFields = [id, idUpper, uuid];
@@ -31,6 +33,14 @@ abstract final class SyncFields {
 
   /// All deletedAt fields used for lookup.
   static const deletedAtFields = [deletedAt, deletedAtSnake];
+
+  /// All local and server soft-delete timestamp fields.
+  static const softDeleteFields = {
+    deletedAt,
+    deletedAtSnake,
+    deletedAtLocal,
+    deletedAtLocalSnake,
+  };
 }
 
 /// Table column names (snake_case for SQL).

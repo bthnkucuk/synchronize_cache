@@ -163,36 +163,21 @@ void main() {
 
     group('hasOperations', () {
       test('returns true when at least one op pending', () async {
-        when(
-          () => db.takeOutbox(
-            limit: any(named: 'limit'),
-            kinds: any(named: 'kinds'),
-            maxTryCountExclusive: any(named: 'maxTryCountExclusive'),
-          ),
-        ).thenAnswer((_) async => [_upsert('1')]);
+        when(() => db.hasOutboxOperations(kinds: any(named: 'kinds')))
+            .thenAnswer((_) async => true);
 
         final has = await service.hasOperations(kinds: {'items'});
 
         expect(has, isTrue);
-        verify(
-          () => db.takeOutbox(
-            limit: 1,
-            kinds: {'items'},
-            maxTryCountExclusive: null,
-          ),
-        ).called(1);
+        verify(() => db.hasOutboxOperations(kinds: {'items'})).called(1);
       });
 
       test('returns false when outbox empty', () async {
-        when(
-          () => db.takeOutbox(
-            limit: any(named: 'limit'),
-            kinds: any(named: 'kinds'),
-            maxTryCountExclusive: any(named: 'maxTryCountExclusive'),
-          ),
-        ).thenAnswer((_) async => <Op>[]);
+        when(() => db.hasOutboxOperations(kinds: any(named: 'kinds')))
+            .thenAnswer((_) async => false);
 
         expect(await service.hasOperations(), isFalse);
+        verify(() => db.hasOutboxOperations()).called(1);
       });
     });
 

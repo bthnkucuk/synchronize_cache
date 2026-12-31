@@ -74,9 +74,18 @@ class SyncErrorInfo {
         (code != null && (code >= 500 || _notNowStatuses.contains(code)));
   }
 
+  static const _maxCauseDepth = 8;
+
   /// Sorts [error] — a [SyncException], a `TimeoutException`, anything a
   /// transport threw — into a [SyncErrorInfo].
-  static SyncErrorInfo fromError(Object error) {
+  ///
+  /// Unwraps [SyncOperationException] causes (up to [_maxCauseDepth] hops) so
+  /// wrapped environmental/server/parse/database failures keep their true
+  /// classification, and propagates the longest [TransportException.retryAfter]
+  /// along cause chains.
+  static SyncErrorInfo fromError(Object error) => _fromError(error, 0);
+
+  static SyncErrorInfo _fromError(Object error, int depth) {
     if (error is TransportException) {
       final code = error.statusCode;
       if (code == 401 || code == 403) {
@@ -95,18 +104,42 @@ class SyncErrorInfo {
         retryable: isServer || _notNowStatuses.contains(code),
         statusCode: code,
         message: error.message,
-        retryAfter: error.retryAfter,
+        retryAfter: _maxDuration(
+          error.retryAfter,
+          _longestRetryAfter(error.cause, depth + 1),
+        ),
       );
     }
 
     if (error is NetworkException ||
         error is MaxRetriesExceededException ||
         error is TimeoutException) {
+      final retryAfter = error is SyncException
+          ? _longestRetryAfter(error.cause, depth + 1)
+          : null;
       return SyncErrorInfo(
         category: SyncErrorCategory.network,
         retryable: true,
         message: error.toString(),
+        retryAfter: retryAfter,
       );
+    }
+    if (error is SyncOperationException) {
+      final cause = error.cause;
+      if (cause != null && depth < _maxCauseDepth) {
+        final inner = _fromError(cause, depth + 1);
+        final retryAfter = _maxDuration(
+          inner.retryAfter,
+          _longestRetryAfter(cause, depth + 1),
+        );
+        return SyncErrorInfo(
+          category: inner.category,
+          retryable: inner.retryable,
+          statusCode: inner.statusCode,
+          message: inner.message ?? error.toString(),
+          retryAfter: retryAfter,
+        );
+      }
     }
     if (error is ParseException) {
       return SyncErrorInfo(
@@ -135,5 +168,27 @@ class SyncErrorInfo {
       retryable: false,
       message: error.toString(),
     );
+  }
+
+  static Duration? _longestRetryAfter(Object? error, int startDepth) {
+    Duration? longest;
+    var current = error;
+    for (
+      var depth = startDepth;
+      current != null && depth < _maxCauseDepth;
+      depth++
+    ) {
+      if (current is TransportException) {
+        longest = _maxDuration(longest, current.retryAfter);
+      }
+      current = current is SyncException ? current.cause : null;
+    }
+    return longest;
+  }
+
+  static Duration? _maxDuration(Duration? a, Duration? b) {
+    if (a == null) return b;
+    if (b == null) return a;
+    return a >= b ? a : b;
   }
 }

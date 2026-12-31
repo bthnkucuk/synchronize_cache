@@ -1,3 +1,4 @@
+import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/internal/deep_equals.dart';
 
 /// Helper to track changed fields for conflict-aware updates.
@@ -36,17 +37,17 @@ class ChangedFieldsTracker {
 abstract final class ChangedFieldsDiff {
   /// System fields that should not participate in business diff logic.
   static const defaultIgnoredFields = {
-    'id',
-    'ID',
-    'uuid',
-    'updatedAt',
-    'updated_at',
-    'createdAt',
-    'created_at',
-    'deletedAt',
-    'deleted_at',
-    'deletedAtLocal',
-    'deleted_at_local',
+    SyncFields.id,
+    SyncFields.idUpper,
+    SyncFields.uuid,
+    SyncFields.updatedAt,
+    SyncFields.updatedAtSnake,
+    SyncFields.createdAt,
+    SyncFields.createdAtSnake,
+    SyncFields.deletedAt,
+    SyncFields.deletedAtSnake,
+    SyncFields.deletedAtLocal,
+    SyncFields.deletedAtLocalSnake,
   };
 
   /// Returns changed top-level fields between [before] and [after].

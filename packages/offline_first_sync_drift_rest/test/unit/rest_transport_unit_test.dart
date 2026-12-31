@@ -1741,5 +1741,30 @@ void main() {
       // initial + 2 retries = 3
       expect(attempts, 3);
     });
+
+    test('503 labelled charset=ascii with non-ASCII bytes still throws '
+        'TransportException(503) instead of FormatException', () async {
+      final client = MockClient(
+        (req) async => http.Response.bytes(
+          const [0x43, 0x61, 0x66, 0xE9], // "Caf" + 0xE9 (non-ASCII)
+          503,
+          headers: const {'content-type': 'text/html; charset=ascii'},
+        ),
+      );
+      final transport = buildTransport(client, maxRetries: 0);
+
+      await expectLater(
+        transport.pull(
+          kind: 'thing',
+          updatedSince: DateTime.utc(2024),
+          pageSize: 10,
+        ),
+        throwsA(
+          isA<TransportException>()
+              .having((e) => e.statusCode, 'statusCode', 503)
+              .having((e) => e.responseBody, 'responseBody', isNotNull),
+        ),
+      );
+    });
   });
 }

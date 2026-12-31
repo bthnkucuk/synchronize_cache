@@ -9,8 +9,9 @@ import 'package:offline_first_sync_drift_rest/src/rest_transport.dart';
 /// the engine does not live as long as the app.
 ///
 /// [refreshToken], [sendIfMatch], [sendIfNoneMatch], [maxBatchBytes],
-/// [compressRequests] and [compressionThresholdBytes]: see the corresponding
-/// fields on [RestTransport]. [outboxOnlyKinds] and [owner]: see [SyncEngine].
+/// [maxResponseBytes], [compressRequests] and [compressionThresholdBytes]: see
+/// the corresponding fields on [RestTransport]. [outboxOnlyKinds] and [owner]:
+/// see [SyncEngine].
 SyncEngine<DB> createRestSyncEngine<DB extends SyncDatabaseMixin>({
   required DB db,
   required Uri base,
@@ -32,6 +33,7 @@ SyncEngine<DB> createRestSyncEngine<DB extends SyncDatabaseMixin>({
   int? maxBatchBytes,
   String batchPath = 'batch',
   Duration? requestTimeout = const Duration(seconds: 30),
+  int? maxResponseBytes = 32 * 1024 * 1024,
   bool compressRequests = false,
   int compressionThresholdBytes = 1024,
   String? owner,
@@ -52,6 +54,7 @@ SyncEngine<DB> createRestSyncEngine<DB extends SyncDatabaseMixin>({
     maxBatchBytes: maxBatchBytes,
     batchPath: batchPath,
     requestTimeout: requestTimeout,
+    maxResponseBytes: maxResponseBytes,
     compressRequests: compressRequests,
     compressionThresholdBytes: compressionThresholdBytes,
   );

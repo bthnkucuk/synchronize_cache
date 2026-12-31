@@ -60,7 +60,9 @@ final class PushService {
     required this._config,
     required this._events,
   }) : _ownKinds = Set.unmodifiable(ownKinds ?? _tables.keys),
-       _cancellation = null;
+       _cancellation = null,
+       _isEngineConflictService = false,
+       _hasEventListenersCallback = null;
 
   @internal
   PushService.engine({
@@ -73,7 +75,10 @@ final class PushService {
     required this._config,
     required this._events,
     required SyncCancellationToken this._cancellation,
-  }) : _ownKinds = Set.unmodifiable(ownKinds ?? _tables.keys);
+    required bool Function() hasEventListeners,
+  }) : _ownKinds = Set.unmodifiable(ownKinds ?? _tables.keys),
+       _isEngineConflictService = true,
+       _hasEventListenersCallback = hasEventListeners;
 
   final GeneratedDatabase _db;
   final OutboxService _outbox;
@@ -84,6 +89,11 @@ final class PushService {
   final SyncConfig _config;
   final StreamController<SyncEvent> _events;
   final SyncCancellationToken? _cancellation;
+  final bool _isEngineConflictService;
+  final bool Function()? _hasEventListenersCallback;
+
+  bool get _hasEventListeners =>
+      _hasEventListenersCallback?.call() ?? _events.hasListener;
 
   /// Push operations from outbox.
   ///
@@ -148,6 +158,7 @@ final class PushService {
         final answered = <String>{};
         final doneOpIds = <String>{};
         final conflictOps = <Op, PushConflict>{};
+        final parsedConflicts = <Op, ParsedServerRow>{};
         // Canonical rows the server returned, per (kind, entity id): mirrored
         // into the local tables, and carried by the ops still queued behind
         // the pushed one, which hold the row as it was before.
@@ -186,7 +197,7 @@ final class PushService {
               willRetry: environmental || !_config.skipConflictingOps,
               payload: rows ? _payloadOf(op) : null,
               changedFields: rows ? _changedFieldsOf(op) : null,
-              baseUpdatedAt: rows ? _baseOf(op) : null,
+              baseUpdatedAt: rows ? op.baseUpdatedAt : null,
             ),
           );
         }
@@ -239,22 +250,31 @@ final class PushService {
               doneOpIds.add(op.opId);
               counters.pushed++;
               batchSuccessCount++;
-              final rows = _config.eventsCarryRows;
-              opEvents.add(
-                OperationPushedEvent(
-                  opId: op.opId,
-                  kind: op.kind,
-                  entityId: op.id,
-                  operationType: op is UpsertOp ? OpType.upsert : OpType.delete,
-                  payload: rows ? _payloadOf(op) : null,
-                  changedFields: rows ? _changedFieldsOf(op) : null,
-                  baseUpdatedAt: rows ? _baseOf(op) : null,
-                  serverData: rows ? serverData : null,
-                ),
-              );
+              if (_hasEventListeners) {
+                final rows = _config.eventsCarryRows;
+                opEvents.add(
+                  OperationPushedEvent(
+                    opId: op.opId,
+                    kind: op.kind,
+                    entityId: op.id,
+                    operationType: op is UpsertOp
+                        ? OpType.upsert
+                        : OpType.delete,
+                    payload: rows ? _payloadOf(op) : null,
+                    changedFields: rows ? _changedFieldsOf(op) : null,
+                    baseUpdatedAt: rows ? op.baseUpdatedAt : null,
+                    serverData: rows ? serverData : null,
+                  ),
+                );
+              }
 
             case final PushConflict conflict:
-              if (_whyUnusable(op, conflict.serverData) case final why?) {
+              final parsed = parseServerRow(
+                _tables[op.kind],
+                op.id,
+                conflict.serverData,
+              );
+              if (parsed.unusable case final why?) {
                 // Nothing can be settled against it: the op stays queued,
                 // as for a conflict answer without a record.
                 fail(
@@ -269,6 +289,7 @@ final class PushService {
                 counters.conflicts++;
                 batchConflictCount++;
                 conflictOps[op] = conflict;
+                parsedConflicts[op] = parsed;
               }
 
             case PushNotFound():
@@ -417,25 +438,21 @@ final class PushService {
           final settledConflictOpIds = <String>{};
           final resolvedVersions = <(String, String), DateTime>{};
           final resolvedRows = <(String, String), Map<String, Object?>>{};
-          // Parsed server row for an op given up on
-          // (ConflictResolutionResult.givenUp), and any restore/parse error.
+          // Parsed server row for write-back inside the single settlement
+          // transaction (resolved or given-up), plus any restore/parse error.
           Insertable<dynamic>? restoreRow;
           (Object, StackTrace)? unrestored;
 
-          // Written down before the resolver is asked: that may be a dialog
-          // the app is closed over, and the conflict must still be known
-          // when it starts again. Settling it removes the mark.
-          await _outbox.recordConflict(
-            op.opId,
-            serverData: conflict.serverData,
-            serverTimestamp: conflict.serverTimestamp,
-            serverVersion: conflict.serverVersion,
-            at: _config.now(),
-          );
-
           final ConflictResolutionResult result;
           try {
-            result = await _conflictService.resolve(op, conflict, runId: runId);
+            result = _isEngineConflictService
+                ? await _conflictService.resolveFromPush(
+                    op,
+                    conflict,
+                    runId: runId,
+                    preParsed: parsedConflicts[op],
+                  )
+                : await _conflictService.resolve(op, conflict, runId: runId);
           } on Object catch (e) {
             // A failure of this op like any other: counted (unless it says
             // nothing about the op), stuck once the budget is used up, and
@@ -471,10 +488,13 @@ final class PushService {
           if (result.resolved) {
             counters.conflictsResolved++;
             settledConflictOpIds.add(op.opId);
+            restoreRow = result.pendingWriteBack;
             final serverData = result.serverData;
             // The answer to the resolution's push, when it can be taken for
             // the row: the edits queued behind are re-based onto it.
-            if (serverData != null && _whyUnusable(op, serverData) == null) {
+            if (serverData != null &&
+                (result.serverDataValidated ||
+                    _whyUnusable(op, serverData) == null)) {
               resolvedRows[(op.kind, op.id)] = serverData;
               _noteServerVersion(resolvedVersions, op, serverData);
             }
@@ -489,18 +509,12 @@ final class PushService {
             // until they are through, re-based onto the server's row so the
             // dropped edit does not travel with them.
             settledConflictOpIds.add(op.opId);
-            final tableConfig = _tables[op.kind];
-            if (tableConfig != null) {
-              try {
-                restoreRow = tableConfig.serverRow(
-                  tableConfig.fromJson(conflict.serverData),
-                );
-              } on Object catch (e, st) {
-                // What the server sent is not a complete record: the op is
-                // skipped as configured; the local row stays as it is until a
-                // pull brings that record, and queued follow-up ops do not
-                // carry the incomplete fragment.
+            final parsed = parsedConflicts[op];
+            if (_tables[op.kind] != null && parsed != null) {
+              if (parsed.parseError case (final e, final st)) {
                 unrestored = (e, st);
+              } else {
+                restoreRow = parsed.insertable;
               }
             }
             if (unrestored == null) {
@@ -513,6 +527,16 @@ final class PushService {
             ), () => conflict.serverTimestamp);
           } else {
             hadUnresolvedConflicts = true;
+            if (result.resolution is DeferResolution &&
+                !_isEngineConflictService) {
+              await _outbox.recordConflict(
+                op.opId,
+                serverData: conflict.serverData,
+                serverTimestamp: conflict.serverTimestamp,
+                serverVersion: conflict.serverVersion,
+                at: _config.now(),
+              );
+            }
             if (result.resolution is! DeferResolution) {
               // A resolution was made and could not be pushed: nothing
               // waits for a decision, the next sync resolves it again. Not
@@ -534,7 +558,7 @@ final class PushService {
                     willRetry: true,
                     payload: rows ? _payloadOf(op) : null,
                     changedFields: rows ? _changedFieldsOf(op) : null,
-                    baseUpdatedAt: rows ? _baseOf(op) : null,
+                    baseUpdatedAt: rows ? op.baseUpdatedAt : null,
                   ),
                 );
               }
@@ -616,11 +640,6 @@ final class PushService {
     DeleteOp() => null,
   };
 
-  static DateTime? _baseOf(Op op) => switch (op) {
-    UpsertOp(:final baseUpdatedAt) => baseUpdatedAt,
-    DeleteOp(:final baseUpdatedAt) => baseUpdatedAt,
-  };
-
   /// Why [serverData], the record the server answered [op] with, cannot be
   /// taken for [op]'s row ([whyNotTheRow]) — null when it can.
   String? _whyUnusable(Op op, Map<String, Object?> serverData) =>
@@ -683,12 +702,6 @@ final class PushService {
     }
   }
 
-  Future<bool> _delay(Duration duration) {
-    if (_cancellation case final token?) return token.delay(duration);
-    if (duration <= Duration.zero) return Future<bool>.value(true);
-    return Future<void>.delayed(duration).then((_) => true);
-  }
-
   Future<BatchPushResult> _pushBatch(List<Op> ops) {
     if (!_config.retryTransportErrorsInEngine) {
       return _transport.push(ops);
@@ -719,7 +732,7 @@ final class PushService {
             ? _config.backoffMax
             : backoff;
 
-        if (!await _delay(delay)) {
+        if (!await delayWithCancellation(_cancellation, delay)) {
           Error.throwWithStackTrace(e, st);
         }
       }

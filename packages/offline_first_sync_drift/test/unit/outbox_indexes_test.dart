@@ -18,6 +18,7 @@ const _kind = 'test_item';
 const _indexNames = [
   'idx_sync_outbox_kind_entity',
   'idx_sync_outbox_kind_ts',
+  'idx_sync_outbox_try_kind',
   'idx_sync_outbox_ts',
 ];
 
@@ -223,6 +224,7 @@ void main() {
       await migrator.createIndex(idxSyncOutboxKindTs);
       await migrator.createIndex(idxSyncOutboxTs);
       await migrator.createIndex(idxSyncOutboxKindEntity);
+      await migrator.createIndex(idxSyncOutboxTryKind);
       await migrator.createAll();
 
       expect(await _outboxIndexes(db), _indexNames);

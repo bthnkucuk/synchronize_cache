@@ -51,3 +51,14 @@ final class SyncCancellationToken {
     }
   }
 }
+
+/// Sleeps for [duration], returning `false` if [cancellation] cancels first.
+@internal
+Future<bool> delayWithCancellation(
+  SyncCancellationToken? cancellation,
+  Duration duration,
+) {
+  if (cancellation != null) return cancellation.delay(duration);
+  if (duration <= Duration.zero) return Future<bool>.value(true);
+  return Future<void>.delayed(duration).then((_) => true);
+}

@@ -122,7 +122,8 @@ class SyncEntityWriter<T, DB extends SyncDatabaseMixin> {
   final SyncClock _clock;
   final bool _coalesce;
 
-  String _entityId(T entity) => _table.idOf(entity);
+  String _entityId(T entity, {Map<String, Object?>? payload}) =>
+      _table.idOfWithJson(entity, payload);
 
   // `Map<String, dynamic>` already is a `Map<String, Object?>`: no `cast`,
   // which would wrap the map and type-check every read of it.
@@ -183,13 +184,14 @@ class SyncEntityWriter<T, DB extends SyncDatabaseMixin> {
     DateTime? localTimestamp,
   }) async {
     final ts = (localTimestamp ?? _clock()).toUtc();
-    final id = _entityId(entity);
+    final payload = _payload(entity);
+    final id = _entityId(entity, payload: payload);
     final op = UpsertOp.create(
       kind: _table.kind,
       id: id,
       localTimestamp: ts,
       opId: opId ?? _opIdFactory(),
-      payloadJson: _payload(entity),
+      payloadJson: payload,
     );
 
     return writeAndEnqueueOp(
@@ -227,7 +229,7 @@ class SyncEntityWriter<T, DB extends SyncDatabaseMixin> {
     DateTime? localTimestamp,
   }) async {
     final ts = (localTimestamp ?? _clock()).toUtc();
-    final id = _entityId(entity);
+    final id = _entityId(entity, payload: payload);
     final op = UpsertOp.create(
       kind: _table.kind,
       id: id,
