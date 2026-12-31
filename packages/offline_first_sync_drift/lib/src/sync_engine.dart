@@ -1784,8 +1784,12 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     final rows = await _db
         .customSelect(
           'SELECT DISTINCT ${TableColumns.kind} FROM ${TableNames.syncOutbox} '
-          'WHERE ${TableColumns.kind} IN ($placeholders)',
-          variables: [for (final k in sortedBlockers) Variable.withString(k)],
+          'WHERE ${TableColumns.kind} IN ($placeholders) '
+          'AND ${TableColumns.tryCount} < ?',
+          variables: [
+            for (final k in sortedBlockers) Variable.withString(k),
+            Variable.withInt(_config.maxOutboxTryCount),
+          ],
         )
         .get();
     if (rows.isEmpty) return pullKinds;

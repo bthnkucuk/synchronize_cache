@@ -550,5 +550,58 @@ void main() {
         expect(res.pull.errors, 0);
       },
     );
+
+    test('permanently stuck blocker op (tryCount >= maxOutboxTryCount) does not starve snapshot pull', () async {
+      await markFullResyncFresh();
+      transport.pullData['parents'] = [
+        {
+          'id': 'u1',
+          'name': 'ServerAuthoritative',
+          'updated_at': '2026-01-01T00:00:00.000Z',
+        },
+      ];
+
+      final engine = SyncEngine<TestDatabase>(
+        db: db,
+        transport: transport,
+        tables: [_itemsTable(db, 'parents')],
+        outboxOnlyKinds: const {'parent_deltas'},
+        config: const SyncConfig(
+          batchMultiKindSync: true,
+          maxOutboxTryCount: 2,
+          pullBlockedByOutboxKinds: {
+            'parents': {'parent_deltas'},
+          },
+        ),
+      );
+      addTearDown(engine.dispose);
+
+      await db.enqueue(
+        UpsertOp.create(
+          kind: 'parent_deltas',
+          id: 'u1~stuck1',
+          payloadJson: const {'delta': 1},
+        ),
+      );
+      // Active (tryCount == 0 < 2) blocker still defers snapshot pull.
+      final blocked = await engine.syncRun(
+        pushKinds: const {},
+        pullKinds: const {'parents'},
+      );
+      expect(blocked.kindsPulled, isEmpty);
+
+      // Once the blocker op reaches maxOutboxTryCount (parked as stuck),
+      // snapshot pull is unblocked so the client can reconcile from server.
+      await db.customStatement(
+        'UPDATE sync_outbox SET try_count = 2 WHERE kind = ?',
+        ['parent_deltas'],
+      );
+      final unblocked = await engine.syncRun(
+        pushKinds: const {},
+        pullKinds: const {'parents'},
+      );
+      expect(unblocked.kindsPulled, {'parents'});
+      expect(unblocked.pull.pulled, 1);
+    });
   });
 }
