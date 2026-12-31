@@ -187,17 +187,11 @@ final class PushService {
           // queued write of a device that was merely offline for a while.
           final environmental = SyncErrorInfo.fromError(error).isEnvironmental;
           (environmental ? postponed : failed)[op.opId] = error.toString();
-          final rows = _config.eventsCarryRows;
           opEvents.add(
-            OperationFailedEvent(
-              opId: op.opId,
-              kind: op.kind,
-              entityId: op.id,
-              error: error,
+            _failedEvent(
+              op,
+              error,
               willRetry: environmental || !_config.skipConflictingOps,
-              payload: rows ? _payloadOf(op) : null,
-              changedFields: rows ? _changedFieldsOf(op) : null,
-              baseUpdatedAt: rows ? op.baseUpdatedAt : null,
             ),
           );
         }
@@ -467,13 +461,7 @@ final class PushService {
             counters.errors++;
             hadPushErrors = true;
             _events.emit(
-              OperationFailedEvent(
-                opId: op.opId,
-                kind: op.kind,
-                entityId: op.id,
-                error: e,
-                willRetry: true,
-              ),
+              _failedEvent(op, e, willRetry: true, includeRows: false),
             );
             continue;
           }
@@ -548,19 +536,7 @@ final class PushService {
               );
               if (result.error case final error?
                   when SyncErrorInfo.fromError(error).isEnvironmental) {
-                final rows = _config.eventsCarryRows;
-                _events.emit(
-                  OperationFailedEvent(
-                    opId: op.opId,
-                    kind: op.kind,
-                    entityId: op.id,
-                    error: error,
-                    willRetry: true,
-                    payload: rows ? _payloadOf(op) : null,
-                    changedFields: rows ? _changedFieldsOf(op) : null,
-                    baseUpdatedAt: rows ? op.baseUpdatedAt : null,
-                  ),
-                );
+                _events.emit(_failedEvent(op, error, willRetry: true));
               }
             }
           }
@@ -630,6 +606,40 @@ final class PushService {
     return counters.toStats();
   }
 
+  OperationFailedEvent _failedEvent(
+    Op op,
+    Object error, {
+    required bool willRetry,
+    bool includeRows = true,
+  }) {
+    final rows = includeRows && _config.eventsCarryRows;
+    return OperationFailedEvent(
+      opId: op.opId,
+      kind: op.kind,
+      entityId: op.id,
+      error: error,
+      willRetry: willRetry,
+      payload: rows ? _payloadOf(op) : null,
+      changedFields: rows ? _changedFieldsOf(op) : null,
+      baseUpdatedAt: rows ? op.baseUpdatedAt : null,
+    );
+  }
+
+  static (String, SyncException) _writeBackError(
+    String kind,
+    String id,
+    Object error,
+    StackTrace stackTrace,
+  ) => (
+    kind,
+    DatabaseException(
+      'The server took the push of "$kind" $id, and its answer could not be '
+      'stored: $error',
+      error,
+      stackTrace,
+    ),
+  );
+
   static Map<String, Object?>? _payloadOf(Op op) => switch (op) {
     UpsertOp(:final payloadJson) => payloadJson,
     DeleteOp() => null,
@@ -673,30 +683,14 @@ final class PushService {
       );
     } on Object catch (e, st) {
       if (rows.length == 1) {
-        unwritten.add((
-          kind,
-          DatabaseException(
-            'The server took the push of "$kind" ${rows.single.$1}, and its '
-            'answer could not be stored: $e',
-            e,
-            st,
-          ),
-        ));
+        unwritten.add(_writeBackError(kind, rows.single.$1, e, st));
         return;
       }
       for (final (id, row) in rows) {
         try {
           await _db.into(tableConfig.table).insertOnConflictUpdate(row);
         } on Object catch (rowError, rowSt) {
-          unwritten.add((
-            kind,
-            DatabaseException(
-              'The server took the push of "$kind" $id, and its answer could '
-              'not be stored: $rowError',
-              rowError,
-              rowSt,
-            ),
-          ));
+          unwritten.add(_writeBackError(kind, id, rowError, rowSt));
         }
       }
     }

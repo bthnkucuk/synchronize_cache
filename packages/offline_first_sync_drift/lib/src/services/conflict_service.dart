@@ -620,9 +620,14 @@ class ConflictService<DB extends SyncDatabaseMixin> {
     Map<String, Object?>? merged,
     required bool force,
   }) async {
-    final (:done, :newer, :error, :pendingWriteBack, :validated) =
-        await _pushResolution(op, conflict, merged: merged, force: force);
-    if (newer != null) return _Superseded(newer);
+    final outcome = await _pushResolution(
+      op,
+      conflict,
+      merged: merged,
+      force: force,
+    );
+    if (outcome.newer case final newer?) return _Superseded(newer);
+    final done = outcome.done;
     if (done != null) {
       if (_hasEventListeners) {
         _events.emit(
@@ -644,16 +649,17 @@ class ConflictService<DB extends SyncDatabaseMixin> {
         resultData: done != null ? resultData : null,
         serverData: done?.serverData,
         resolution: resolution,
-        error: error,
-        pendingWriteBack: pendingWriteBack,
-        serverDataValidated: validated,
+        error: outcome.error,
+        pendingWriteBack: outcome.pendingWriteBack,
+        serverDataValidated: outcome.validated,
       ),
     );
   }
 
   /// Pushes the resolution of [conflict] — [merged], or what [op] sends —
-  /// and returns the server's success ([done]), or the newer record it
-  /// answered with ([newer]); neither when it did not go through.
+  /// and returns the server's success ([_PushOutcome.done]), or the newer
+  /// record it answered with ([_PushOutcome.newer]); neither when it did not
+  /// go through.
   ///
   /// A write based on the version of the record [conflict] carries
   /// ([_resolutionOp]); forced when [force] says so, when that record
@@ -661,48 +667,16 @@ class ConflictService<DB extends SyncDatabaseMixin> {
   /// very version — it cannot match its own versions as the client sends
   /// them back, and would turn down every conditional write (see
   /// [resolve]).
-  Future<
-    ({
-      PushSuccess? done,
-      PushConflict? newer,
-      Object? error,
-      Insertable<dynamic>? pendingWriteBack,
-      bool validated,
-    })
-  >
-  _pushResolution(
+  Future<_PushOutcome> _pushResolution(
     Op op,
     Conflict conflict, {
     Map<String, Object?>? merged,
     required bool force,
   }) async {
-    Future<
-      ({
-        PushSuccess? done,
-        PushConflict? newer,
-        Object? error,
-        Insertable<dynamic>? pendingWriteBack,
-        bool validated,
-      })
-    >
-    forced() async {
-      final (:done, :error, :pendingWriteBack, :validated) = await _forcePush(
-        op,
-        merged: merged,
-      );
-      return (
-        done: done,
-        newer: null,
-        error: error,
-        pendingWriteBack: pendingWriteBack,
-        validated: validated,
-      );
-    }
-
     final base = force
         ? null
         : ConflictUtils.extractTimestamp(conflict.serverData);
-    if (base == null) return forced();
+    if (base == null) return _forcePush(op, merged: merged);
 
     final write = _resolutionOp(op, base, merged);
     final answer = await _transport.push([write]);
@@ -712,57 +686,41 @@ class ConflictService<DB extends SyncDatabaseMixin> {
     ].firstOrNull;
     switch (result) {
       case final PushSuccess success:
-        // Prefer the row the server returned: it carries the version the
-        // write produced. Merged data still has the version it replaced.
-        final prepared = await _prepareOrWriteServerRow(
-          op,
-          success.serverData ?? merged,
-        );
-        return (
-          done: success,
-          newer: null,
-          error: null,
-          pendingWriteBack: prepared.pendingWriteBack,
-          validated: success.serverData != null && prepared.validated,
-        );
+        return _finishPushSuccess(op, success, merged);
       // A newer record that cannot be this one's: nothing to resolve
       // against, and the resolution did not go through.
       case final PushConflict newer
           when whyNotTheRow(_tables[op.kind], op.id, newer.serverData) != null:
-        return (
-          done: null,
-          newer: null,
-          error: null,
-          pendingWriteBack: null,
-          validated: false,
-        );
+        return _PushOutcome.empty;
       case final PushConflict newer:
         final version = ConflictUtils.extractTimestamp(newer.serverData);
-        if (version != null && version.isAtSameMomentAs(base)) return forced();
-        return (
-          done: null,
-          newer: newer,
-          error: null,
-          pendingWriteBack: null,
-          validated: false,
-        );
+        if (version != null && version.isAtSameMomentAs(base)) {
+          return _forcePush(op, merged: merged);
+        }
+        return _PushOutcome(newer: newer);
       case PushError(:final error):
-        return (
-          done: null,
-          newer: null,
-          error: error,
-          pendingWriteBack: null,
-          validated: false,
-        );
+        return _PushOutcome(error: error);
       case _:
-        return (
-          done: null,
-          newer: null,
-          error: null,
-          pendingWriteBack: null,
-          validated: false,
-        );
+        return _PushOutcome.empty;
     }
+  }
+
+  Future<_PushOutcome> _finishPushSuccess(
+    Op op,
+    PushSuccess success,
+    Map<String, Object?>? merged,
+  ) async {
+    // Prefer the row the server returned: it carries the version the write
+    // produced. Merged data still has the version it replaced.
+    final prepared = await _prepareOrWriteServerRow(
+      op,
+      success.serverData ?? merged,
+    );
+    return _PushOutcome(
+      done: success,
+      pendingWriteBack: prepared.pendingWriteBack,
+      validated: success.serverData != null && prepared.validated,
+    );
   }
 
   /// The write that pushes a resolution of [op] — [merged], or what [op]
@@ -868,27 +826,12 @@ class ConflictService<DB extends SyncDatabaseMixin> {
 
   /// Force-pushes [op] (or [merged] for an upsert); returns the server's
   /// success or failure error.
-  Future<
-    ({
-      PushSuccess? done,
-      Object? error,
-      Insertable<dynamic>? pendingWriteBack,
-      bool validated,
-    })
-  >
-  _forcePush(Op op, {Map<String, Object?>? merged}) async {
+  Future<_PushOutcome> _forcePush(Op op, {Map<String, Object?>? merged}) async {
     final Op pushOp;
     if (merged == null) {
       pushOp = op;
     } else {
-      if (op is! UpsertOp) {
-        return (
-          done: null,
-          error: null,
-          pendingWriteBack: null,
-          validated: false,
-        );
-      }
+      if (op is! UpsertOp) return _PushOutcome.empty;
       pushOp = UpsertOp(
         opId: op.opId,
         kind: op.kind,
@@ -900,29 +843,11 @@ class ConflictService<DB extends SyncDatabaseMixin> {
 
     var retries = 0;
     while (retries < _config.maxConflictRetries) {
-      if (_cancellation?.isCancelled ?? false) {
-        return (
-          done: null,
-          error: null,
-          pendingWriteBack: null,
-          validated: false,
-        );
-      }
+      if (_cancellation?.isCancelled ?? false) return _PushOutcome.empty;
       final result = await _transport.forcePush(pushOp);
 
       if (result is PushSuccess) {
-        // Prefer the row the server returned: it carries the version the
-        // write produced. The merged data still has the version it replaced.
-        final prepared = await _prepareOrWriteServerRow(
-          op,
-          result.serverData ?? merged,
-        );
-        return (
-          done: result,
-          error: null,
-          pendingWriteBack: prepared.pendingWriteBack,
-          validated: result.serverData != null && prepared.validated,
-        );
+        return _finishPushSuccess(op, result, merged);
       }
 
       if (result is PushConflict) {
@@ -932,26 +857,34 @@ class ConflictService<DB extends SyncDatabaseMixin> {
             _cancellation,
             _config.conflictRetryDelay,
           )) {
-            return (
-              done: null,
-              error: null,
-              pendingWriteBack: null,
-              validated: false,
-            );
+            return _PushOutcome.empty;
           }
         }
         continue;
       }
 
-      return (
-        done: null,
-        error: result is PushError ? result.error : null,
-        pendingWriteBack: null,
-        validated: false,
-      );
+      return _PushOutcome(error: result is PushError ? result.error : null);
     }
-    return (done: null, error: null, pendingWriteBack: null, validated: false);
+    return _PushOutcome.empty;
   }
+}
+
+final class _PushOutcome {
+  const _PushOutcome({
+    this.done,
+    this.newer,
+    this.error,
+    this.pendingWriteBack,
+    this.validated = false,
+  });
+
+  static const empty = _PushOutcome();
+
+  final PushSuccess? done;
+  final PushConflict? newer;
+  final Object? error;
+  final Insertable<dynamic>? pendingWriteBack;
+  final bool validated;
 }
 
 /// What became of one round of a resolution ([ConflictService.resolve]).

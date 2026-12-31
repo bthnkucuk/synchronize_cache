@@ -257,71 +257,50 @@ final class HttpRequestRunner {
 
       // Discarded retry/redirect response: skip maxResponseBytes and avoid
       // buffering an unused error body into memory.
+      final Uint8List responseBytes;
       if (willDiscardBody != null &&
           willDiscardBody(response.statusCode, response.headers)) {
         final contentLength = response.contentLength;
         if (contentLength != null && contentLength <= _maxDrainDiscardBytes) {
-          await _drainBounded(
+          await _consumeStream(
             response.stream,
             stalled: stalled,
             abort: abort,
             onChunk: heard,
+            limit: _maxDrainDiscardBytes,
           );
         } else {
           if (!abort.isCompleted) abort.complete();
           unawaited(response.stream.listen(null).cancel());
         }
-        return http.Response.bytes(
-          Uint8List(0),
-          response.statusCode,
-          request: response.request,
-          headers: response.headers,
-          isRedirect: response.isRedirect,
-          persistentConnection: response.persistentConnection,
-          reasonPhrase: response.reasonPhrase,
+        responseBytes = Uint8List(0);
+      } else {
+        final cap = maxResponseBytes;
+        TransportException tooLarge() => TransportException(
+          'The answer to $method ${url.path} is larger than maxResponseBytes '
+          '($cap bytes): it was not read. Raise maxResponseBytes, or ask for '
+          'fewer rows at a time (SyncConfig.pageSize)',
+          statusCode: response.statusCode,
         );
-      }
-
-      final cap = maxResponseBytes;
-      TransportException tooLarge() => TransportException(
-        'The answer to $method ${url.path} is larger than maxResponseBytes '
-        '($cap bytes): it was not read. Raise maxResponseBytes, or ask for '
-        'fewer rows at a time (SyncConfig.pageSize)',
-        statusCode: response.statusCode,
-      );
-      if (cap != null && (response.contentLength ?? 0) > cap) {
-        if (!abort.isCompleted) abort.complete();
-        unawaited(response.stream.listen(null).cancel());
-        throw tooLarge();
-      }
-      final bytes = BytesBuilder(copy: false);
-      final read = Completer<void>();
-      late final StreamSubscription<List<int>> subscription;
-      subscription = response.stream.listen(
-        (part) {
-          bytes.add(part);
-          heard();
-          if (cap != null && bytes.length > cap && !read.isCompleted) {
-            read.completeError(tooLarge());
-            unawaited(subscription.cancel());
-            if (!abort.isCompleted) abort.complete();
-          }
-        },
-        onError: (Object error, StackTrace stackTrace) {
-          if (!read.isCompleted) read.completeError(error, stackTrace);
-        },
-        onDone: () {
-          if (!read.isCompleted) read.complete();
-        },
-        cancelOnError: true,
-      );
-      try {
-        await Future.any([read.future, stalled.future]);
-      } finally {
-        if (!read.isCompleted) unawaited(subscription.cancel());
+        if (cap != null && (response.contentLength ?? 0) > cap) {
+          if (!abort.isCompleted) abort.complete();
+          unawaited(response.stream.listen(null).cancel());
+          throw tooLarge();
+        }
+        final bytes = BytesBuilder(copy: false);
+        await _consumeStream(
+          response.stream,
+          stalled: stalled,
+          abort: abort,
+          onChunk: heard,
+          limit: cap,
+          buffer: bytes,
+          onOverflow: tooLarge,
+        );
+        responseBytes = bytes.takeBytes();
       }
       return http.Response.bytes(
-        bytes.takeBytes(),
+        responseBytes,
         response.statusCode,
         request: response.request,
         headers: response.headers,
@@ -348,24 +327,32 @@ final class HttpRequestRunner {
     }
   }
 
-  /// Drains up to [_maxDrainDiscardBytes] without buffering so `dart:io` can
-  /// reuse the HTTP/1.1 Keep-Alive connection; cancels and aborts if a server
-  /// streams past its declared length.
-  Future<void> _drainBounded(
+  /// Reads [stream] until completion, stall, or [limit] overflow — buffering
+  /// into [buffer] when provided, or draining without buffering to preserve
+  /// HTTP/1.1 Keep-Alive sockets when [buffer] is omitted.
+  Future<void> _consumeStream(
     Stream<List<int>> stream, {
     required Completer<Never> stalled,
     required Completer<void> abort,
     required void Function() onChunk,
+    required int? limit,
+    BytesBuilder? buffer,
+    Object Function()? onOverflow,
   }) async {
     final done = Completer<void>();
-    var drained = 0;
+    var total = 0;
     late final StreamSubscription<List<int>> sub;
     sub = stream.listen(
       (part) {
+        buffer?.add(part);
+        total += part.length;
         onChunk();
-        drained += part.length;
-        if (drained > _maxDrainDiscardBytes && !done.isCompleted) {
-          done.complete();
+        if (limit != null && total > limit && !done.isCompleted) {
+          if (onOverflow != null) {
+            done.completeError(onOverflow());
+          } else {
+            done.complete();
+          }
           unawaited(sub.cancel());
           if (!abort.isCompleted) abort.complete();
         }

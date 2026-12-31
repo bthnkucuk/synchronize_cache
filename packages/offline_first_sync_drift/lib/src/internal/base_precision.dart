@@ -108,11 +108,10 @@ final class const BasePrecisionRecovery(
     if (updatedAtColumn != null) {
       final quotedUpdatedAt = quoteSqlIdentifier(updatedAtColumn.name);
       for (final chunk in ids.slices(maxSqlVariables)) {
-        final placeholders = List.filled(chunk.length, '?').join(', ');
         final rows = await _db
             .customSelect(
               'SELECT $quotedId AS _id, $quotedUpdatedAt AS _ts '
-              'FROM $quotedTable WHERE $quotedId IN ($placeholders)',
+              'FROM $quotedTable WHERE $quotedId IN (${sqlPlaceholders(chunk.length)})',
               variables: [for (final id in chunk) Variable.withString(id)],
               readsFrom: {table},
             )
@@ -129,11 +128,10 @@ final class const BasePrecisionRecovery(
     }
 
     for (final chunk in ids.slices(maxSqlVariables)) {
-      final placeholders = List.filled(chunk.length, '?').join(', ');
       final rows = await _db
           .customSelect(
             'SELECT * FROM $quotedTable '
-            'WHERE $quotedId IN ($placeholders)',
+            'WHERE $quotedId IN (${sqlPlaceholders(chunk.length)})',
             variables: [for (final id in chunk) Variable.withString(id)],
             readsFrom: {table},
           )

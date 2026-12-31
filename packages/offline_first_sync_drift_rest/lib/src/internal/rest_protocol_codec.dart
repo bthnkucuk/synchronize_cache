@@ -54,6 +54,44 @@ Object? decodeJsonBody(http.Response res) {
   return _utf8JsonDecoder.convert(view);
 }
 
+/// Decodes [res] as a JSON object (`Map<String, Object?>`).
+///
+/// Throws [TransportException.parseError] when the body is malformed JSON or
+/// not an object. When [nonJsonRequest] is provided, malformed JSON (e.g. a
+/// captive-portal HTML page on a `2xx` write) is wrapped in a
+/// [NetworkException] instead.
+Map<String, Object?> decodeJsonObject(
+  http.Response res,
+  String expectedObjectMessage, {
+  String? nonJsonRequest,
+}) {
+  final Object? body;
+  try {
+    body = decodeJsonBody(res);
+  } on FormatException catch (e, st) {
+    final parseErr = TransportException.parseError(
+      decodeResponseSnippet(res),
+      e,
+      st,
+    );
+    if (nonJsonRequest != null) {
+      throw NetworkException(
+        'The answer to $nonJsonRequest is not valid JSON',
+        parseErr,
+        st,
+      );
+    }
+    Error.throwWithStackTrace(parseErr, st);
+  }
+  if (body is! Map<String, Object?>) {
+    throw TransportException.parseError(
+      decodeResponseSnippet(res),
+      FormatException(expectedObjectMessage),
+    );
+  }
+  return body;
+}
+
 /// Decodes a bounded diagnostic text snippet from [res] without pinning huge
 /// error bodies in memory; responses up to [maxErrorResponseBodyBytes] are
 /// returned verbatim.

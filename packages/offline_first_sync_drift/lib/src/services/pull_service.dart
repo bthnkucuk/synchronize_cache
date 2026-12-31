@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:collection/collection.dart' show ListExtensions;
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:offline_first_sync_drift/src/config.dart';
@@ -63,6 +64,11 @@ final class PullService<DB extends SyncDatabaseMixin> {
     return PullStats(pulled: pulled, errors: errors);
   }
 
+  static Object? _rawId(Map<String, Object?>? json) =>
+      json?[SyncFields.id] ??
+      json?[SyncFields.idUpper] ??
+      json?[SyncFields.uuid];
+
   /// Reports a pulled row that was skipped: one the app could not read
   /// ([refused] false: `fromJson` or the `Insertable` threw) as a
   /// [ParseException], one the database refused (a constraint, a value too
@@ -77,11 +83,7 @@ final class PullService<DB extends SyncDatabaseMixin> {
     required bool refused,
     int? runId,
   }) {
-    final id = json == null
-        ? null
-        : json[SyncFields.id] ??
-              json[SyncFields.idUpper] ??
-              json[SyncFields.uuid];
+    final id = _rawId(json);
     final what =
         'Skipped a pulled "$kind" row${id == null ? '' : ' (id $id)'} that '
         'could not be ${refused ? 'stored' : 'read'}: $error';
@@ -139,13 +141,11 @@ final class PullService<DB extends SyncDatabaseMixin> {
     final present = <String>{};
     final quotedTable = quoteSqlIdentifier(table.table.actualTableName);
     final quotedId = quoteSqlIdentifier(idColumn.name);
-    for (var from = 0; from < ids.length; from += maxSqlVariables) {
-      final chunk = ids.skip(from).take(maxSqlVariables).toList();
+    for (final chunk in ids.slices(maxSqlVariables)) {
       final rows = await _db
           .customSelect(
             'SELECT $quotedId AS id FROM $quotedTable '
-            'WHERE $quotedId IN '
-            '(${List.filled(chunk.length, '?').join(', ')})',
+            'WHERE $quotedId IN (${sqlPlaceholders(chunk.length)})',
             variables: [for (final id in chunk) Variable.withString(id)],
             readsFrom: {table.table},
           )
@@ -172,10 +172,7 @@ final class PullService<DB extends SyncDatabaseMixin> {
   }) {
     final ts =
         first?[SyncFields.updatedAt] ?? first?[SyncFields.updatedAtSnake];
-    final id =
-        first?[SyncFields.id] ??
-        first?[SyncFields.idUpper] ??
-        first?[SyncFields.uuid];
+    final id = _rawId(first);
     final what = switch ((first, ts, id)) {
       (null, _, _) => 'its first row is not a JSON object',
       (_, null, _) => 'its first row has no updated_at',
@@ -201,10 +198,7 @@ final class PullService<DB extends SyncDatabaseMixin> {
   /// Where a pulled row is in `(updated_at, id)` order, or `null` when it
   /// does not say: either is missing, or the version is not a timestamp.
   (DateTime, String)? _positionOf(Map<String, Object?> json) {
-    final id =
-        json[SyncFields.id] ??
-        json[SyncFields.idUpper] ??
-        json[SyncFields.uuid];
+    final id = _rawId(json);
     if (id == null) return null;
     final ts = ConflictUtils.extractTimestamp(json);
     if (ts == null) return null;
@@ -227,10 +221,7 @@ final class PullService<DB extends SyncDatabaseMixin> {
 
   (DateTime, String) _strictPositionOf(String kind, Map<String, Object?> last) {
     final ts = last[SyncFields.updatedAt] ?? last[SyncFields.updatedAtSnake];
-    final id =
-        last[SyncFields.id] ??
-        last[SyncFields.idUpper] ??
-        last[SyncFields.uuid];
+    final id = _rawId(last);
     if (ts == null) {
       throw ParseException(
         'Transport returned item without updatedAt for kind=$kind',

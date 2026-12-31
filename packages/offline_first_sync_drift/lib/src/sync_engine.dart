@@ -236,6 +236,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
       }
       rethrow;
     }
+    _checkNotDisposed();
   }
 
   /// A database created by an older version of this package has the outbox
@@ -372,11 +373,8 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   /// again.
   Future<void> retryStuckOperations({Set<String>? kinds}) async {
     _checkNotDisposed();
-    if (!_ownerVerified) {
-      if (owner case final owner?) {
-        await _checkOwner(owner, SyncPhase.push);
-        _checkNotDisposed();
-      }
+    if (!_ownerVerified && owner != null) {
+      await _checkOwner(owner!, SyncPhase.push);
     }
     await _stuckOperations.retry(kinds: kinds);
   }
@@ -418,11 +416,8 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   /// does not have keeps its newer operations as they are.
   Future<void> dropStuckOperations({Set<String>? kinds}) async {
     _checkNotDisposed();
-    if (!_ownerVerified) {
-      if (owner case final owner?) {
-        await _checkOwner(owner, SyncPhase.push);
-        _checkNotDisposed();
-      }
+    if (!_ownerVerified && owner != null) {
+      await _checkOwner(owner!, SyncPhase.push);
     }
     await _stuckOperations.drop(kinds: kinds);
   }
@@ -654,16 +649,13 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     required bool includeStuckCount,
   }) async {
     _checkNotDisposed();
-    if (!_ownerVerified) {
-      if (owner case final owner?) {
-        await _checkOwner(
-          owner,
-          pushKinds.isEmpty && pullKinds.isNotEmpty
-              ? SyncPhase.pull
-              : SyncPhase.push,
-        );
-        _checkNotDisposed();
-      }
+    if (!_ownerVerified && owner != null) {
+      await _checkOwner(
+        owner!,
+        pushKinds.isEmpty && pullKinds.isNotEmpty
+            ? SyncPhase.pull
+            : SyncPhase.push,
+      );
     }
     if (!_outboxIndexesEnsured) {
       await _ensureOutboxIndexes();
@@ -724,20 +716,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     if (targetKinds.isEmpty) return SyncRunResult.merge(const []);
 
     final SyncRunResult result;
-    final coordinatePull =
-        _config.batchMultiKindSync || _hasConfiguredPullDependencies(pullKinds);
-    if (!coordinatePull) {
-      final results = await Future.wait([
-        for (final kind in targetKinds)
-          _runForKind(
-            kind,
-            push: pushKinds.contains(kind),
-            pull: pullKinds.contains(kind),
-            trigger: trigger,
-          ),
-      ]);
-      result = SyncRunResult.merge(results);
-    } else if (targetKinds.length == 1) {
+    if (targetKinds.length == 1) {
       final kind = targetKinds.single;
       result = await _runForKind(
         kind,
@@ -745,11 +724,24 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
         pull: pullKinds.contains(kind),
         trigger: trigger,
       );
-    } else {
+    } else if (_config.batchMultiKindSync ||
+        _hasConfiguredPullDependencies(pullKinds)) {
       result = await _runForKinds(
         pushKinds: pushKinds,
         pullKinds: pullKinds,
         trigger: trigger,
+      );
+    } else {
+      result = SyncRunResult.merge(
+        await Future.wait([
+          for (final kind in targetKinds)
+            _runForKind(
+              kind,
+              push: pushKinds.contains(kind),
+              pull: pullKinds.contains(kind),
+              trigger: trigger,
+            ),
+        ]),
       );
     }
     if (!includeStuckCount) return result;
@@ -844,7 +836,11 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   }) {
     final inFlight = _kindRuns[kind];
     if (inFlight == null) {
-      return _startKindRun(kind, push: push, pull: pull, trigger: trigger);
+      return _startKindsRun(
+        pushKinds: push ? {kind} : const {},
+        pullKinds: pull ? {kind} : const {},
+        trigger: trigger,
+      );
     }
     // A run whose push phase already completed will not push new writes
     // enqueued while its pull phase is in flight.
@@ -949,17 +945,6 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     );
   }
 
-  Future<SyncRunResult> _startKindRun(
-    String kind, {
-    required bool push,
-    required bool pull,
-    required SyncTrigger trigger,
-  }) => _startKindsRun(
-    pushKinds: push ? {kind} : const {},
-    pullKinds: pull ? {kind} : const {},
-    trigger: trigger,
-  );
-
   Future<SyncRunResult> _startKindsRun({
     required Set<String> pushKinds,
     required Set<String> pullKinds,
@@ -1032,29 +1017,12 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
           onPushed();
         }
         if (pullKinds.isNotEmpty) {
-          final needFk =
-              pullKinds.length > 1 ||
-              _config.pullBlockedByOutboxKinds.isNotEmpty;
-          final fkParents = needFk
-              ? (await _schemaGraph.load()).parents
-              : const <String, Set<String>>{};
-          final parentsByKind = SyncSchemaGraph.mergeParents(
-            fkParents,
-            _config.pullParentsByKind,
-          );
-          final ordered = pullKinds.length > 1
-              ? SyncSchemaGraph.sortByParents(pullKinds, parentsByKind)
-              : pullKinds.toList(growable: false);
-          final unblocked = await _schemaGraph.unblockedPullKinds(
-            ordered,
-            rules: _config.pullBlockedByOutboxKinds,
-            maxOutboxTryCount: _config.maxOutboxTryCount,
-            parentsByKind: parentsByKind,
-          );
-          if (unblocked.length > 1) {
-            await run.pullEach(unblocked, parentsByKind: parentsByKind);
-          } else if (unblocked.isNotEmpty) {
-            await run.pull(unblocked.toSet());
+          final plan = await _schemaGraph.planPull(pullKinds, config: _config);
+          if (plan.unblocked.isNotEmpty) {
+            await run.pullEach(
+              plan.unblocked,
+              parentsByKind: plan.parentsByKind,
+            );
           }
         }
       },
@@ -1296,11 +1264,8 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   Future<SyncRunResult> resumeConflicts({Set<String>? kinds}) async {
     _checkNotDisposed();
     final own = _ownKinds(kinds, 'kinds');
-    if (!_ownerVerified) {
-      if (owner case final owner?) {
-        await _checkOwner(owner, SyncPhase.push);
-        _checkNotDisposed();
-      }
+    if (!_ownerVerified && owner != null) {
+      await _checkOwner(owner!, SyncPhase.push);
     }
     final pending = {
       for (final conflict in await getUnresolvedConflicts(kinds: own))
@@ -1358,11 +1323,8 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
         'Cannot run fullResync when SyncConfig.pullEnabled is false',
       );
     }
-    if (!_ownerVerified) {
-      if (owner case final owner?) {
-        await _checkOwner(owner, SyncPhase.push);
-        _checkNotDisposed();
-      }
+    if (!_ownerVerified && owner != null) {
+      await _checkOwner(owner!, SyncPhase.push);
     }
     if (!_outboxIndexesEnsured) {
       await _ensureOutboxIndexes();
@@ -1477,10 +1439,6 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
       stackTrace: st,
     ),
     steps: (run) async {
-      if (!_outboxIndexesEnsured) {
-        await _ensureOutboxIndexes();
-      }
-
       // Per-kind runs that are under way — the debounced push after a
       // local write, a sync of one kind — have taken operations from the
       // outbox and not acknowledged them yet. Pushing now would send those
@@ -1508,23 +1466,13 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
 
       if (pullableKinds.isEmpty) return;
 
-      final fk = await _schemaGraph.load();
-      final parentsByKind = SyncSchemaGraph.mergeParents(
-        fk.parents,
-        _config.pullParentsByKind,
-      );
-      final orderedPullKinds = SyncSchemaGraph.sortByParents(
+      final plan = await _schemaGraph.planPull(
         pullableKinds,
-        parentsByKind,
+        config: _config,
+        needIncoming: clearData,
       );
-      final unblockedPullKinds = await _schemaGraph.unblockedPullKinds(
-        orderedPullKinds,
-        rules: _config.pullBlockedByOutboxKinds,
-        maxOutboxTryCount: _config.maxOutboxTryCount,
-        parentsByKind: parentsByKind,
-      );
-      final hadBlockedKinds =
-          unblockedPullKinds.length < orderedPullKinds.length;
+      final unblockedPullKinds = plan.unblocked;
+      final hadBlockedKinds = unblockedPullKinds.length < plan.ordered.length;
 
       // A full resync can be hundreds of requests. Every page it stores
       // moves that kind's cursor, so an interrupted one has not lost
@@ -1543,7 +1491,10 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
           await _cursorService.resetAll(pullableKinds);
 
           if (clearData && unblockedPullKinds.isNotEmpty) {
-            await _schemaGraph.clearSyncedRows(unblockedPullKinds, fk.incoming);
+            await _schemaGraph.clearSyncedRows(
+              unblockedPullKinds,
+              plan.incomingByKind,
+            );
           }
           await _cursorService.setFullResyncInProgress(
             inProgress: true,
@@ -1555,7 +1506,10 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
       // Pull parents before children; defer children whose parent failed so
       // `skipInvalidPulledRows` never skips rows past missing parents.
       if (unblockedPullKinds.isNotEmpty) {
-        await run.pullEach(unblockedPullKinds, parentsByKind: parentsByKind);
+        await run.pullEach(
+          unblockedPullKinds,
+          parentsByKind: plan.parentsByKind,
+        );
       }
 
       // Only mark the full resync complete when no pullable kind was deferred
@@ -1666,19 +1620,6 @@ class _Run {
     if (_hasEventListeners()) _events.emit(const SyncStarted(SyncPhase.push));
     pushStats = await _pushService.pushAll(kinds: kinds, runId: runId);
     pushed = true;
-  }
-
-  Future<void> pull(Set<String> kinds) async {
-    phase = SyncPhase.pull;
-    if (_hasEventListeners()) _events.emit(const SyncStarted(SyncPhase.pull));
-    for (final kind in kinds) {
-      pulling = kind;
-      pullStarted.add(kind);
-      final stats = await _pullService.pullKind(kind, runId: runId);
-      pulled += stats.pulled;
-      pullErrors += stats.errors;
-    }
-    pulling = null;
   }
 
   /// The failures [pullEach] has reported already: the run throws the

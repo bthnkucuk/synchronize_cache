@@ -127,47 +127,31 @@ class SyncErrorInfo {
     if (error is SyncOperationException) {
       final cause = error.cause;
       if (cause != null && depth < _maxCauseDepth) {
-        final inner = _fromError(cause, depth + 1);
-        final retryAfter = _maxDuration(
-          inner.retryAfter,
-          _longestRetryAfter(cause, depth + 1),
-        );
-        return SyncErrorInfo(
-          category: inner.category,
-          retryable: inner.retryable,
-          statusCode: inner.statusCode,
-          message: inner.message ?? error.toString(),
-          retryAfter: retryAfter,
-        );
+        return _fromError(cause, depth + 1);
       }
     }
-    if (error is ParseException) {
-      return SyncErrorInfo(
+    return switch (error) {
+      ParseException(:final message) => SyncErrorInfo(
         category: SyncErrorCategory.parse,
         retryable: false,
-        message: error.message,
-      );
-    }
-    if (error is DatabaseException) {
-      return SyncErrorInfo(
+        message: message,
+      ),
+      DatabaseException(:final message) => SyncErrorInfo(
         category: SyncErrorCategory.database,
         retryable: false,
-        message: error.message,
-      );
-    }
-    if (error is ConflictException) {
-      return SyncErrorInfo(
+        message: message,
+      ),
+      ConflictException(:final message) => SyncErrorInfo(
         category: SyncErrorCategory.conflict,
         retryable: true,
-        message: error.message,
-      );
-    }
-
-    return SyncErrorInfo(
-      category: SyncErrorCategory.unknown,
-      retryable: false,
-      message: error.toString(),
-    );
+        message: message,
+      ),
+      _ => SyncErrorInfo(
+        category: SyncErrorCategory.unknown,
+        retryable: false,
+        message: error.toString(),
+      ),
+    };
   }
 
   static Duration? _longestRetryAfter(Object? error, int startDepth) {

@@ -152,6 +152,11 @@ final class PushRetryScheduler {
       controller.add(next);
     }
 
+    void closeStream() {
+      cancelSubscriptions();
+      if (!controller.isClosed) unawaited(controller.close());
+    }
+
     controller = StreamController<List<OutboxEntry>>(
       onListen: () {
         if (_disposed) {
@@ -164,26 +169,17 @@ final class PushRetryScheduler {
             emit();
           },
           onError: controller.addError,
-          onDone: () {
-            cancelSubscriptions();
-            if (!controller.isClosed) unawaited(controller.close());
-          },
+          onDone: closeStream,
         );
-        retriesSub = _retryChanges.stream.listen(
-          (changedKinds) {
-            final current = latest;
-            if (current == null || current.isEmpty) return;
-            if (kinds != null && !changedKinds.any(kinds.contains)) return;
-            if (!current.any((entry) => changedKinds.contains(entry.kind))) {
-              return;
-            }
-            emit();
-          },
-          onDone: () {
-            cancelSubscriptions();
-            if (!controller.isClosed) unawaited(controller.close());
-          },
-        );
+        retriesSub = _retryChanges.stream.listen((changedKinds) {
+          final current = latest;
+          if (current == null || current.isEmpty) return;
+          if (kinds != null && !changedKinds.any(kinds.contains)) return;
+          if (!current.any((entry) => changedKinds.contains(entry.kind))) {
+            return;
+          }
+          emit();
+        }, onDone: closeStream);
       },
       onPause: () {
         rowsSub?.pause();
@@ -239,12 +235,16 @@ final class PushRetryScheduler {
     }
     _armNextRetryTimer();
 
-    if (_config.batchMultiKindSync && due.length > 1) {
-      final batchKinds = {for (final (kind, _) in due) kind};
+    final groups = _config.batchMultiKindSync && due.length > 1
+        ? [due]
+        : [
+            for (final item in due) [item],
+          ];
+    for (final group in groups) {
       unawaited(
-        _dispatchRetry(batchKinds).whenComplete(() {
+        _dispatchRetry({for (final (kind, _) in group) kind}).whenComplete(() {
           final cleared = <String>{};
-          for (final (kind, retry) in due) {
+          for (final (kind, retry) in group) {
             if (identical(_retries[kind], retry)) {
               _retries.remove(kind);
               cleared.add(kind);
@@ -252,20 +252,6 @@ final class PushRetryScheduler {
           }
           if (cleared.isNotEmpty && !_disposed && !_retryChanges.isClosed) {
             _retryChanges.add(cleared);
-          }
-        }),
-      );
-      return;
-    }
-
-    for (final (kind, retry) in due) {
-      unawaited(
-        _dispatchRetry({kind}).whenComplete(() {
-          if (identical(_retries[kind], retry)) {
-            _retries.remove(kind);
-            if (!_disposed && !_retryChanges.isClosed) {
-              _retryChanges.add({kind});
-            }
           }
         }),
       );

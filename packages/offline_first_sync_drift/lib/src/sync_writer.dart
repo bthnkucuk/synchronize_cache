@@ -182,24 +182,13 @@ class SyncEntityWriter<T, DB extends SyncDatabaseMixin> {
     T entity, {
     String? opId,
     DateTime? localTimestamp,
-  }) async {
-    final ts = (localTimestamp ?? _clock()).toUtc();
-    final payload = _payload(entity);
-    final id = _entityId(entity, payload: payload);
-    final op = UpsertOp.create(
-      kind: _table.kind,
-      id: id,
-      localTimestamp: ts,
-      opId: opId ?? _opIdFactory(),
-      payloadJson: payload,
-    );
-
-    return writeAndEnqueueOp(
-      localWrite: () =>
-          _db.into(_table.table).insert(_table.getInsertable(entity)),
-      op: op,
-    );
-  }
+  }) => _upsertAndEnqueue(
+    entity,
+    localWrite: () =>
+        _db.into(_table.table).insert(_table.getInsertable(entity)),
+    opId: opId,
+    localTimestamp: localTimestamp,
+  );
 
   /// Replace [entity] in local DB and enqueue an upsert operation.
   ///
@@ -211,39 +200,37 @@ class SyncEntityWriter<T, DB extends SyncDatabaseMixin> {
     Set<String>? changedFields,
     String? opId,
     DateTime? localTimestamp,
-  }) => _replaceAndEnqueue(
+  }) => _upsertAndEnqueue(
     entity,
-    payload: _payload(entity),
+    localWrite: () =>
+        _db.update(_table.table).replace(_table.getInsertable(entity)),
     baseUpdatedAt: baseUpdatedAt,
     changedFields: changedFields,
     opId: opId,
     localTimestamp: localTimestamp,
   );
 
-  Future<void> _replaceAndEnqueue(
+  Future<void> _upsertAndEnqueue(
     T entity, {
-    required Map<String, Object?> payload,
-    required DateTime baseUpdatedAt,
+    required Future<void> Function() localWrite,
+    Map<String, Object?>? payload,
+    DateTime? baseUpdatedAt,
     Set<String>? changedFields,
     String? opId,
     DateTime? localTimestamp,
   }) async {
-    final ts = (localTimestamp ?? _clock()).toUtc();
-    final id = _entityId(entity, payload: payload);
-    final op = UpsertOp.create(
-      kind: _table.kind,
-      id: id,
-      localTimestamp: ts,
-      opId: opId ?? _opIdFactory(),
-      payloadJson: payload,
-      baseUpdatedAt: baseUpdatedAt,
-      changedFields: changedFields,
-    );
-
+    final resolvedPayload = payload ?? _payload(entity);
     return writeAndEnqueueOp(
-      localWrite: () =>
-          _db.update(_table.table).replace(_table.getInsertable(entity)),
-      op: op,
+      localWrite: localWrite,
+      op: UpsertOp.create(
+        kind: _table.kind,
+        id: _entityId(entity, payload: resolvedPayload),
+        localTimestamp: (localTimestamp ?? _clock()).toUtc(),
+        opId: opId ?? _opIdFactory(),
+        payloadJson: resolvedPayload,
+        baseUpdatedAt: baseUpdatedAt,
+        changedFields: changedFields,
+      ),
     );
   }
 
@@ -266,8 +253,10 @@ class SyncEntityWriter<T, DB extends SyncDatabaseMixin> {
       ignoredFields: ignoredFields,
     );
 
-    return _replaceAndEnqueue(
+    return _upsertAndEnqueue(
       after,
+      localWrite: () =>
+          _db.update(_table.table).replace(_table.getInsertable(after)),
       payload: payload,
       baseUpdatedAt: baseUpdatedAt,
       changedFields: changedFields,

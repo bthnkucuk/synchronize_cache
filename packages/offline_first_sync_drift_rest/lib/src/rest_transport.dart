@@ -355,6 +355,23 @@ class RestTransport implements TransportAdapter {
         stackTrace,
       );
 
+  PushResult _classifyWriteResponse(
+    http.Response res,
+    String request,
+    PushResult Function(Object? body) onSuccess,
+  ) => classifyWriteStatus(
+    res.statusCode,
+    success: () => switch (decodeSuccessWriteBody(res, request)) {
+      (body: _, error: final error?) => PushError(error),
+      (:final body, error: _) => onSuccess(body),
+    },
+    conflict: () => parseConflictResponse(res),
+    errorBody: () => decodeResponseSnippet(res),
+    retryAfter: HttpRequestRunner.waitAskedBy(res),
+    request: request,
+    location: res.headers['location'],
+  );
+
   /// Pulls entities from the server with pagination.
   ///
   /// Makes a GET request to `/{kind}` with query parameters:
@@ -389,18 +406,10 @@ class RestTransport implements TransportAdapter {
     );
 
     if (res.statusCode >= 200 && res.statusCode < 300) {
-      final Object? body;
-      try {
-        body = decodeJsonBody(res);
-      } on FormatException catch (e, st) {
-        throw TransportException.parseError(decodeResponseSnippet(res), e, st);
-      }
-      if (body is! Map<String, Object?>) {
-        throw TransportException.parseError(
-          decodeResponseSnippet(res),
-          const FormatException('A page is a JSON object with "items"'),
-        );
-      }
+      final body = decodeJsonObject(
+        res,
+        'A page is a JSON object with "items"',
+      );
       final items = switch (body['items']) {
         null => const <Map<String, Object?>>[],
         final List<Object?> items => items.cast<Map<String, Object?>>(),
@@ -457,47 +466,31 @@ class RestTransport implements TransportAdapter {
       return _pushBatch(ops, auth);
     }
 
-    if (pushConcurrency > 1 && ops.length > 1) {
-      final results = List<OpPushResult?>.filled(ops.length, null);
-      PushError? blocked;
-      var nextIndex = 0;
-
-      Future<void> worker() async {
-        while (true) {
-          final index = nextIndex;
-          if (index >= ops.length) return;
-          nextIndex = index + 1;
-          final op = ops[index];
-          final currentBlocked = blocked;
-          if (currentBlocked != null) {
-            results[index] = _notAttempted(op, currentBlocked);
-            continue;
-          }
-          final result = await _pushSingleOp(op, auth);
-          results[index] = OpPushResult(opId: op.opId, result: result);
-          blocked ??= _blockingErrorOf(result);
-        }
-      }
-
-      final workerCount = math.min(pushConcurrency, ops.length);
-      await Future.wait([for (var w = 0; w < workerCount; w++) worker()]);
-      return BatchPushResult(results: [for (final r in results) r!]);
-    }
-
-    // Sequential push
-    final results = <OpPushResult>[];
+    final results = List<OpPushResult?>.filled(ops.length, null);
     PushError? blocked;
-    for (final op in ops) {
-      if (blocked != null) {
-        results.add(_notAttempted(op, blocked));
-        continue;
+    var nextIndex = 0;
+
+    Future<void> worker() async {
+      while (nextIndex < ops.length) {
+        final index = nextIndex++;
+        final op = ops[index];
+        if (blocked case final currentBlocked?) {
+          results[index] = OpPushResult(opId: op.opId, result: currentBlocked);
+          continue;
+        }
+        final result = await _pushSingleOp(op, auth);
+        results[index] = OpPushResult(opId: op.opId, result: result);
+        blocked ??= _blockingErrorOf(result);
       }
-      final result = await _pushSingleOp(op, auth);
-      results.add(OpPushResult(opId: op.opId, result: result));
-      blocked = _blockingErrorOf(result);
     }
 
-    return BatchPushResult(results: results);
+    final workerCount = math.min(math.max(1, pushConcurrency), ops.length);
+    if (workerCount == 1) {
+      await worker();
+    } else {
+      await Future.wait([for (var w = 0; w < workerCount; w++) worker()]);
+    }
+    return BatchPushResult(results: [for (final r in results) r!]);
   }
 
   /// Returns [result] when it indicates remaining ops would fail the same way
@@ -516,9 +509,6 @@ class RestTransport implements TransportAdapter {
     }
     return null;
   }
-
-  OpPushResult _notAttempted(Op op, PushError blocked) =>
-      OpPushResult(opId: op.opId, result: blocked);
 
   Future<BatchPushResult> _pushBatch(List<Op> ops, String auth) async {
     final resultsById = <String, OpPushResult>{};
@@ -548,19 +538,16 @@ class RestTransport implements TransportAdapter {
       ops,
       onEncodeError: resultsById,
     ).iterator;
-    if (pushConcurrency > 1) {
-      Future<void> worker() async {
-        while (firstFailure == null && chunkIterator.moveNext()) {
-          final chunk = chunkIterator.current;
-          await runChunk(chunk);
-        }
-      }
-
-      await Future.wait([for (var w = 0; w < pushConcurrency; w++) worker()]);
-    } else {
+    Future<void> worker() async {
       while (firstFailure == null && chunkIterator.moveNext()) {
         await runChunk(chunkIterator.current);
       }
+    }
+
+    if (pushConcurrency <= 1) {
+      await worker();
+    } else {
+      await Future.wait([for (var w = 0; w < pushConcurrency; w++) worker()]);
     }
 
     if (firstFailure case (final error, final st)) {
@@ -655,24 +642,11 @@ class RestTransport implements TransportAdapter {
     );
 
     if (res.statusCode >= 200 && res.statusCode < 300) {
-      final Object? decoded;
-      try {
-        decoded = decodeJsonBody(res);
-      } on FormatException catch (e, st) {
-        // A 2xx write answer that is not JSON at all (captive portal, proxy
-        // HTML, truncated body) is environmental — matching single-op writes.
-        throw NetworkException(
-          'The answer to POST ${uri.path} is not valid JSON',
-          TransportException.parseError(decodeResponseSnippet(res), e, st),
-          st,
-        );
-      }
-      if (decoded is! Map<String, Object?>) {
-        throw TransportException.parseError(
-          decodeResponseSnippet(res),
-          const FormatException('A batch response must be a JSON object'),
-        );
-      }
+      final decoded = decodeJsonObject(
+        res,
+        'A batch response must be a JSON object',
+        nonJsonRequest: 'POST ${uri.path}',
+      );
       final rawResults = decoded['results'];
       final List<Object?> resultsJson;
       if (rawResults == null) {
@@ -801,21 +775,13 @@ class RestTransport implements TransportAdapter {
       bodyBytes: bodyBytes,
     );
 
-    final request = '$method ${uri.path}';
-    return classifyWriteStatus(
-      res.statusCode,
-      success: () => switch (decodeSuccessWriteBody(res, request)) {
-        (body: _, error: final error?) => PushError(error),
-        (:final body, error: _) => PushSuccess(
-          serverData: extractEntityRecord(body),
-          serverVersion: res.headers['etag'],
-        ),
-      },
-      conflict: () => parseConflictResponse(res),
-      errorBody: () => decodeResponseSnippet(res),
-      retryAfter: HttpRequestRunner.waitAskedBy(res),
-      request: request,
-      location: res.headers['location'],
+    return _classifyWriteResponse(
+      res,
+      '$method ${uri.path}',
+      (body) => PushSuccess(
+        serverData: extractEntityRecord(body),
+        serverVersion: res.headers['etag'],
+      ),
     );
   }
 
@@ -843,18 +809,10 @@ class RestTransport implements TransportAdapter {
     final deleteUri = _entityUrl(op.kind, op.id, queryParams);
     final res = await _runner.withRetry('DELETE', deleteUri, headers: headers);
 
-    final request = 'DELETE ${deleteUri.path}';
-    return classifyWriteStatus(
-      res.statusCode,
-      success: () => switch (decodeSuccessWriteBody(res, request)) {
-        (body: _, error: final error?) => PushError(error),
-        _ => const PushSuccess(),
-      },
-      conflict: () => parseConflictResponse(res),
-      errorBody: () => decodeResponseSnippet(res),
-      retryAfter: HttpRequestRunner.waitAskedBy(res),
-      request: request,
-      location: res.headers['location'],
+    return _classifyWriteResponse(
+      res,
+      'DELETE ${deleteUri.path}',
+      (_) => const PushSuccess(),
     );
   }
 
@@ -882,24 +840,11 @@ class RestTransport implements TransportAdapter {
       final res = await _runner.withRetry('GET', uri, headers: _headers(auth));
 
       if (res.statusCode == 200) {
-        final Object? decoded;
-        try {
-          decoded = decodeJsonBody(res);
-        } on FormatException catch (e, st) {
-          return FetchError(
-            TransportException.parseError(decodeResponseSnippet(res), e, st),
-            st,
-          );
-        }
-        if (decoded is! Map<String, Object?>) {
-          return FetchError(
-            TransportException.parseError(
-              decodeResponseSnippet(res),
-              const FormatException('An entity response must be a JSON object'),
-            ),
-          );
-        }
-        return FetchSuccess(data: decoded, version: res.headers['etag']);
+        final data = decodeJsonObject(
+          res,
+          'An entity response must be a JSON object',
+        );
+        return FetchSuccess(data: data, version: res.headers['etag']);
       }
 
       if (res.statusCode == 404) {

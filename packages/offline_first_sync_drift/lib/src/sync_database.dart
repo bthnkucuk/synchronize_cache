@@ -1,6 +1,6 @@
 import 'dart:convert';
-import 'dart:math' as math;
 
+import 'package:collection/collection.dart' show ListExtensions;
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:offline_first_sync_drift/src/changed_fields.dart';
@@ -122,39 +122,33 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     }
   }
 
+  TableInfo<Table, R> _syncTable<R>(
+    String tableName,
+    String typeName, {
+    String suffix = '',
+  }) => allTables.whereType<TableInfo<Table, R>>().firstWhere(
+    (t) => t.actualTableName == tableName,
+    orElse: () => throw StateError(
+      '$typeName table not found. Make sure to add:\n'
+      "include: {'package:offline_first_sync_drift/src/sync_tables.drift'}\n"
+      'to your @DriftDatabase annotation$suffix.',
+    ),
+  );
+
   /// Get outbox table.
-  TableInfo<Table, SyncOutboxData> get _outbox => _outboxTable ??= allTables
-      .whereType<TableInfo<Table, SyncOutboxData>>()
-      .firstWhere(
-        (t) => t.actualTableName == 'sync_outbox',
-        orElse: () => throw StateError(
-          'SyncOutbox table not found. Make sure to add:\n'
-          "include: {'package:offline_first_sync_drift/src/sync_tables.drift'}\n"
-          'to your @DriftDatabase annotation.',
-        ),
-      );
+  TableInfo<Table, SyncOutboxData> get _outbox =>
+      _outboxTable ??= _syncTable(TableNames.syncOutbox, 'SyncOutbox');
 
   /// Get cursors table.
-  TableInfo<Table, SyncCursorData> get _cursors => _cursorsTable ??= allTables
-      .whereType<TableInfo<Table, SyncCursorData>>()
-      .firstWhere(
-        (t) => t.actualTableName == 'sync_cursors',
-        orElse: () => throw StateError(
-          'SyncCursors table not found. Make sure to add:\n'
-          "include: {'package:offline_first_sync_drift/src/sync_tables.drift'}\n"
-          'to your @DriftDatabase annotation.',
-        ),
-      );
+  TableInfo<Table, SyncCursorData> get _cursors =>
+      _cursorsTable ??= _syncTable(TableNames.syncCursors, 'SyncCursors');
 
   /// Get outbox meta table.
-  TableInfo<Table, SyncOutboxMetaData> get _outboxMeta => _outboxMetaTable ??=
-      allTables.whereType<TableInfo<Table, SyncOutboxMetaData>>().firstWhere(
-        (t) => t.actualTableName == TableNames.syncOutboxMeta,
-        orElse: () => throw StateError(
-          'SyncOutboxMeta table not found. Make sure to add:\n'
-          "include: {'package:offline_first_sync_drift/src/sync_tables.drift'}\n"
-          'to your @DriftDatabase annotation and run migrations.',
-        ),
+  TableInfo<Table, SyncOutboxMetaData> get _outboxMeta =>
+      _outboxMetaTable ??= _syncTable(
+        TableNames.syncOutboxMeta,
+        'SyncOutboxMeta',
+        suffix: ' and run migrations',
       );
 
   /// Creates the outbox indexes on a database that does not have them yet.
@@ -365,18 +359,12 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
       payload = op.payloadJson;
       changed = null;
     } else {
-      final queuedPayloadText = row.readNullable<String>(TableColumns.payload);
-      final queuedPayload = queuedPayloadText == null
-          ? const <String, Object?>{}
-          : jsonDecode(queuedPayloadText) as Map<String, Object?>;
-      final queuedChangedText = row.readNullable<String>(
-        TableColumns.changedFields,
+      final queuedPayload =
+          decodeJsonMap(row.readNullable<String>(TableColumns.payload)) ??
+          const <String, Object?>{};
+      final queuedChanged = decodeStringSet(
+        row.readNullable<String>(TableColumns.changedFields),
       );
-      final queuedChanged = queuedChangedText == null
-          ? null
-          : (jsonDecode(queuedChangedText) as List<Object?>)
-                .cast<String>()
-                .toSet();
 
       payload = {...op.payloadJson};
       // The fields the queued edit changed and this one does not keep the
@@ -454,8 +442,7 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     final ts = (at ?? DateTime.now()).toUtc().millisecondsSinceEpoch;
     const perStatement = maxSqlVariables ~/ 2;
     try {
-      for (var from = 0; from < ids.length; from += perStatement) {
-        final chunk = ids.skip(from).take(perStatement).toList();
+      for (final chunk in ids.slices(perStatement)) {
         await customInsert(
           'INSERT INTO ${TableNames.syncOutboxMeta} '
           '(${TableColumns.opId}, ${TableColumns.lastTriedAt}) '
@@ -525,8 +512,6 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     final variables = <Variable<Object>>[];
 
     if (hasKindsFilter) {
-      final kindList = kinds.toList()..sort();
-      final placeholders = List.filled(kindList.length, '?').join(', ');
       // One kind is found through `(kind, ts)`, already in order. Several
       // are not: SQLite would look each of them up there and then sort every
       // operation of those kinds to hand out the first page — on every page
@@ -534,11 +519,12 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
       // so they are read along `(ts)` in order instead, and the page ends
       // the walk: what a push of every kind did before the engine named its
       // own (a full resync).
-      final column = kindList.length == 1
-          ? TableColumns.kind
-          : '+${TableColumns.kind}';
-      whereParts.add('$column IN ($placeholders)');
-      variables.addAll(kindList.map(Variable.withString));
+      addKindsInClause(
+        whereParts,
+        variables,
+        kinds,
+        suppressIndex: kinds.length > 1,
+      );
     }
 
     if (hasTryFilter) {
@@ -590,14 +576,7 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     if (kinds != null && kinds.isEmpty) return false;
     final whereParts = <String>[];
     final variables = <Variable<Object>>[];
-    if (kinds != null) {
-      final kindList = kinds.toList()..sort();
-      whereParts.add(
-        '${TableColumns.kind} IN '
-        '(${List.filled(kindList.length, '?').join(', ')})',
-      );
-      variables.addAll(kindList.map(Variable.withString));
-    }
+    if (kinds != null) addKindsInClause(whereParts, variables, kinds);
     final whereClause = whereParts.isEmpty
         ? ''
         : 'WHERE ${whereParts.join(' AND ')} ';
@@ -628,15 +607,12 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     final kindCount = kinds?.length ?? 0;
     final maxIdsPerQuery = maxSqlVariables - kindCount;
     if (ids != null && maxIdsPerQuery >= 1 && ids.length > maxIdsPerQuery) {
-      final idList = ids.toList(growable: false);
       final combined = <(OutboxEntry, int)>[];
-      for (var from = 0; from < idList.length; from += maxIdsPerQuery) {
-        final end = math.min(from + maxIdsPerQuery, idList.length);
-        final chunk = idList.sublist(from, end).toSet();
+      for (final chunk in ids.toList(growable: false).slices(maxIdsPerQuery)) {
         combined.addAll(
           await _outboxEntriesWithRowId(
             kinds: kinds,
-            ids: chunk,
+            ids: chunk.toSet(),
             stuckAt: stuckAt,
           ).get(),
         );
@@ -648,7 +624,11 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
       return [for (final (entry, _) in combined) entry];
     }
     return _onlyIds(
-      await _outboxEntries(kinds: kinds, ids: ids, stuckAt: stuckAt).get(),
+      await _outboxEntriesWithRowId(
+        kinds: kinds,
+        ids: ids,
+        stuckAt: stuckAt,
+      ).map((pair) => pair.$1).get(),
       ids,
       maxIdsInSql: maxIdsPerQuery,
     );
@@ -665,9 +645,10 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
       return Stream<List<OutboxEntry>>.value(const <OutboxEntry>[]);
     }
     final maxIdsInSql = maxSqlVariables - (kinds?.length ?? 0);
-    return _outboxEntries(kinds: kinds, ids: ids, stuckAt: stuckAt).watch().map(
-      (entries) => _onlyIds(entries, ids, maxIdsInSql: maxIdsInSql),
-    );
+    return _outboxEntriesWithRowId(kinds: kinds, ids: ids, stuckAt: stuckAt)
+        .map((pair) => pair.$1)
+        .watch()
+        .map((entries) => _onlyIds(entries, ids, maxIdsInSql: maxIdsInSql));
   }
 
   /// [entries] of [ids], for the ids that did not fit into the statement.
@@ -682,16 +663,6 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
             if (ids.contains(entry.entityId)) entry,
         ];
 
-  Selectable<OutboxEntry> _outboxEntries({
-    required Set<String>? kinds,
-    required Set<String>? ids,
-    required int stuckAt,
-  }) => _outboxEntriesWithRowId(
-    kinds: kinds,
-    ids: ids,
-    stuckAt: stuckAt,
-  ).map((pair) => pair.$1);
-
   Selectable<(OutboxEntry, int)> _outboxEntriesWithRowId({
     required Set<String>? kinds,
     required Set<String>? ids,
@@ -702,40 +673,25 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     final where = <String>[];
     final variables = <Variable<Object>>[];
     final maxIdsInSql = maxSqlVariables - (kinds?.length ?? 0);
-    final byRow =
-        ids != null &&
-        ids.isNotEmpty &&
-        maxIdsInSql >= 1 &&
-        ids.length <= maxIdsInSql;
-    var byKind = false;
+    final byRow = ids != null && maxIdsInSql >= 1 && ids.length <= maxIdsInSql;
+    final byKind = kinds != null;
     if (kinds != null) {
-      if (kinds.isEmpty) {
-        where.add('0');
-      } else {
-        final kindList = kinds.toList()..sort();
-        // Multi-kind scans without entity_id filter use `+kind` so SQLite
-        // walks `idx_sync_outbox_ts` in dispatch order with zero TEMP B-TREE.
-        final kindCol = kindList.length > 1 && !byRow
-            ? '+$o.${TableColumns.kind}'
-            : '$o.${TableColumns.kind}';
-        where.add(
-          '$kindCol IN (${List.filled(kindList.length, '?').join(', ')})',
-        );
-        variables.addAll(kindList.map(Variable.withString));
-        byKind = true;
-      }
+      // Multi-kind scans without entity_id filter use `+kind` so SQLite
+      // walks `idx_sync_outbox_ts` in dispatch order with zero TEMP B-TREE.
+      addKindsInClause(
+        where,
+        variables,
+        kinds,
+        column: '$o.${TableColumns.kind}',
+        suppressIndex: kinds.length > 1 && !byRow,
+      );
     }
-    if (ids != null) {
-      if (ids.isEmpty) {
-        where.add('0');
-      } else if (byRow) {
-        // More than maxSqlVariables are handled by chunked queries or _onlyIds.
-        where.add(
-          '$o.${TableColumns.entityId} IN '
-          '(${List.filled(ids.length, '?').join(', ')})',
-        );
-        variables.addAll(ids.map(Variable.withString));
-      }
+    if (byRow) {
+      // More than maxIdsInSql are handled by chunked queries or _onlyIds.
+      where.add(
+        '$o.${TableColumns.entityId} IN (${sqlPlaceholders(ids.length)})',
+      );
+      variables.addAll(ids.map(Variable.withString));
     }
     // The rows of a kind and some ids — `watchOutboxEntry`, every item's
     // badge — are few: they are found through `(kind, entity_id)` and sorted.
@@ -786,11 +742,7 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
           tryCount: tryCount,
           stuck: tryCount >= stuckAt,
           baseUpdatedAt: base == null ? null : decodeTimestamp(base),
-          changedFields: changedText == null
-              ? null
-              : (jsonDecode(changedText) as List<Object?>)
-                    .cast<String>()
-                    .toSet(),
+          changedFields: decodeStringSet(changedText),
           lastError: conflicted ? null : lastError,
           lastTriedAt: triedAt == null
               ? null
@@ -820,12 +772,7 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
       whereParts.add('${TableColumns.tryCount} < ?');
       variables.add(Variable.withInt(maxTryCountExclusive));
     }
-    if (kinds != null) {
-      final kindList = kinds.toList()..sort();
-      final placeholders = List.filled(kindList.length, '?').join(', ');
-      whereParts.add('${TableColumns.kind} IN ($placeholders)');
-      variables.addAll(kindList.map(Variable.withString));
-    }
+    if (kinds != null) addKindsInClause(whereParts, variables, kinds);
 
     final whereClause = whereParts.isEmpty
         ? ''
@@ -845,17 +792,16 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     final whereParts = <String>['${TableColumns.tryCount} >= ?'];
     final variables = <Variable<Object>>[Variable.withInt(minTryCount)];
     if (kinds != null) {
-      final kindList = kinds.toList()..sort();
-      final placeholders = List.filled(kindList.length, '?').join(', ');
       // Unordered stuck mutations (`resetStuckOutbox`/`deleteStuckOutbox`)
       // suppress `kind` index selection so SQLite seeks `idx_sync_outbox_try_kind`
       // on `try_count >= ?`; ordered multi-kind reads suppress `kind` so SQLite
       // walks `idx_sync_outbox_ts` without a TEMP B-TREE.
-      final column = !orderedByTs || kindList.length > 1
-          ? '+${TableColumns.kind}'
-          : TableColumns.kind;
-      whereParts.add('$column IN ($placeholders)');
-      variables.addAll(kindList.map(Variable.withString));
+      addKindsInClause(
+        whereParts,
+        variables,
+        kinds,
+        suppressIndex: !orderedByTs || kinds.length > 1,
+      );
     }
     return (whereParts.join(' AND '), variables);
   }
@@ -995,8 +941,7 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     final entries = errors.entries.toList();
     try {
       await batch((b) {
-        for (var from = 0; from < entries.length; from += perStatement) {
-          final chunk = entries.skip(from).take(perStatement).toList();
+        for (final chunk in entries.slices(perStatement)) {
           b.customStatement(_upsertOutboxMetaSql(chunk.length), [
             for (final MapEntry(key: opId, value: error) in chunk) ...[
               opId,
@@ -1082,7 +1027,22 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     if (kinds != null && kinds.isEmpty) return const [];
     const o = TableNames.syncOutbox;
     const m = TableNames.syncOutboxMeta;
-    final kindList = kinds?.toList()?..sort();
+    final whereParts = <String>[
+      'substr($m.${TableColumns.lastError}, 1, ?) = ?',
+    ];
+    final variables = <Variable<Object>>[
+      Variable.withInt(conflictMarkPrefix.length),
+      Variable.withString(conflictMarkPrefix),
+    ];
+    if (kinds != null) {
+      addKindsInClause(
+        whereParts,
+        variables,
+        kinds,
+        column: '$o.${TableColumns.kind}',
+        suppressIndex: kinds.length > 1,
+      );
+    }
     final List<QueryRow> rows;
     try {
       rows = await customSelect(
@@ -1095,15 +1055,9 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
         '$o.${TableColumns.changedFields} AS ${TableColumns.changedFields}, '
         '$m.${TableColumns.lastError} AS ${TableColumns.lastError} '
         'FROM $o JOIN $m ON $m.${TableColumns.opId} = $o.${TableColumns.opId} '
-        'WHERE substr($m.${TableColumns.lastError}, 1, ?) = ? '
-        '${kindList == null ? '' : 'AND ${kindList.length > 1 ? '+' : ''}$o.${TableColumns.kind} IN '
-                  '(${List.filled(kindList.length, '?').join(', ')}) '}'
+        'WHERE ${whereParts.join(' AND ')} '
         'ORDER BY $o.${TableColumns.ts}, $o.rowid',
-        variables: [
-          Variable.withInt(conflictMarkPrefix.length),
-          Variable.withString(conflictMarkPrefix),
-          ...?kindList?.map(Variable.withString),
-        ],
+        variables: variables,
         readsFrom: {_outbox, _outboxMeta},
       ).get();
     } catch (_) {
@@ -1127,9 +1081,7 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
       kind: row.read<String>(TableColumns.kind),
       entityId: row.read<String>(TableColumns.entityId),
       opId: row.read<String>(TableColumns.opId),
-      localData: isDelete || payloadText == null
-          ? const {}
-          : jsonDecode(payloadText) as Map<String, Object?>,
+      localData: isDelete ? const {} : decodeJsonMap(payloadText) ?? const {},
       serverData: mark.serverData,
       localTimestamp: DateTime.fromMillisecondsSinceEpoch(
         row.read<int>(TableColumns.ts),
@@ -1137,9 +1089,7 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
       ),
       serverTimestamp: mark.serverTimestamp,
       serverVersion: mark.serverVersion,
-      changedFields: isDelete || changedText == null
-          ? null
-          : (jsonDecode(changedText) as List<Object?>).cast<String>().toSet(),
+      changedFields: isDelete ? null : decodeStringSet(changedText),
       operationType: isDelete ? OpType.delete : OpType.upsert,
     );
   }
@@ -1212,18 +1162,12 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
       );
     }
 
-    final payloadStr = row.readNullable<String>(TableColumns.payload);
-    final payload = payloadStr == null
-        ? <String, Object?>{}
-        : (jsonDecode(payloadStr) as Map<String, Object?>);
-    final changedFieldsStr = row.readNullable<String>(
-      TableColumns.changedFields,
+    final payload =
+        decodeJsonMap(row.readNullable<String>(TableColumns.payload)) ??
+        <String, Object?>{};
+    final changedFields = decodeStringSet(
+      row.readNullable<String>(TableColumns.changedFields),
     );
-    Set<String>? changedFields;
-    if (changedFieldsStr != null) {
-      final list = jsonDecode(changedFieldsStr) as List<dynamic>;
-      changedFields = list.cast<String>().toSet();
-    }
 
     return UpsertOp(
       opId: opId,
@@ -1274,16 +1218,13 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
       if (probe.isEmpty) return const {};
     }
     final queued = <String>{};
-    for (var from = 0; from < all.length; from += perStatement) {
-      final chunk = all.skip(from).take(perStatement).toList();
+    for (final chunk in all.slices(perStatement)) {
       final rows = await customSelect(
         'SELECT DISTINCT ${TableColumns.entityId} '
         'FROM ${TableNames.syncOutbox} '
         'WHERE ${TableColumns.kind} = ? '
-        'AND ${TableColumns.entityId} IN '
-        '(${List.filled(chunk.length, '?').join(', ')})'
-        '${except.isEmpty ? '' : ' AND ${TableColumns.opId} NOT IN '
-                  '(${List.filled(except.length, '?').join(', ')})'}',
+        'AND ${TableColumns.entityId} IN (${sqlPlaceholders(chunk.length)})'
+        '${except.isEmpty ? '' : ' AND ${TableColumns.opId} NOT IN (${sqlPlaceholders(except.length)})'}',
         variables: [
           Variable.withString(kind),
           ...chunk.map(Variable.withString),
@@ -1359,18 +1300,14 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     var rebased = 0;
 
     for (final MapEntry(key: kind, value: ids) in idsByKind.entries) {
-      final idList = ids.toList(growable: false);
-      for (var from = 0; from < idList.length; from += perChunk) {
-        final end = math.min(from + perChunk, idList.length);
-        final chunk = idList.sublist(from, end);
+      for (final chunk in ids.toList(growable: false).slices(perChunk)) {
         final rows = await customSelect(
           'SELECT ${TableColumns.opId}, ${TableColumns.entityId}, '
           '${TableColumns.op}, ${TableColumns.payload}, '
           '${TableColumns.changedFields}, ${TableColumns.baseUpdatedAt} '
           'FROM ${TableNames.syncOutbox} '
           'WHERE ${TableColumns.kind} = ? '
-          'AND ${TableColumns.entityId} IN '
-          '(${List.filled(chunk.length, '?').join(', ')})',
+          'AND ${TableColumns.entityId} IN (${sqlPlaceholders(chunk.length)})',
           variables: [
             Variable.withString(kind),
             ...chunk.map(Variable.withString),
@@ -1394,17 +1331,18 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
           String? newPayload;
           if (serverRows[key] case final serverRow?
               when row.read<String>(TableColumns.op) == OpType.upsert) {
-            final payloadText = row.readNullable<String>(TableColumns.payload);
-            final changedText = row.readNullable<String>(
-              TableColumns.changedFields,
+            final changed = decodeStringSet(
+              row.readNullable<String>(TableColumns.changedFields),
             );
-            if (payloadText != null && changedText != null) {
-              final payload = jsonDecode(payloadText) as Map<String, Object?>;
-              final changed = (jsonDecode(changedText) as List<Object?>)
-                  .cast<String>();
-              newPayload = jsonEncode(
-                overlayChangedFields(serverRow, payload, changed),
+            if (changed != null) {
+              final payload = decodeJsonMap(
+                row.readNullable<String>(TableColumns.payload),
               );
+              if (payload != null) {
+                newPayload = jsonEncode(
+                  overlayChangedFields(serverRow, payload, changed),
+                );
+              }
             }
           }
 
@@ -1467,22 +1405,8 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
   }
 
   /// Get cursor for an entity kind.
-  Future<Cursor?> getCursor(String kind) async {
-    final rows = await customSelect(
-      'SELECT ${TableColumns.ts}, ${TableColumns.lastId} '
-      'FROM ${TableNames.syncCursors} WHERE ${TableColumns.kind} = ?',
-      variables: [Variable.withString(kind)],
-      readsFrom: {_cursors},
-    ).get();
-
-    if (rows.isEmpty) return null;
-
-    final row = rows.first;
-    return Cursor(
-      ts: decodeTimestamp(row.read<int>(TableColumns.ts)),
-      lastId: row.read<String>(TableColumns.lastId),
-    );
-  }
+  Future<Cursor?> getCursor(String kind) async =>
+      (await getCursors({kind}))[kind];
 
   /// Get cursors for multiple [kinds] in one query (chunked by
   /// [maxSqlVariables]).
@@ -1490,15 +1414,12 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     if (kinds.isEmpty) return const {};
     final kindList = kinds.toList(growable: false)..sort();
     final result = <String, Cursor>{};
-    for (var from = 0; from < kindList.length; from += maxSqlVariables) {
-      final end = math.min(from + maxSqlVariables, kindList.length);
-      final chunk = kindList.sublist(from, end);
+    for (final chunk in kindList.slices(maxSqlVariables)) {
       final rows = await customSelect(
         'SELECT ${TableColumns.kind}, ${TableColumns.ts}, '
         '${TableColumns.lastId} '
         'FROM ${TableNames.syncCursors} '
-        'WHERE ${TableColumns.kind} IN '
-        '(${List.filled(chunk.length, '?').join(', ')})',
+        'WHERE ${TableColumns.kind} IN (${sqlPlaceholders(chunk.length)})',
         variables: [for (final k in chunk) Variable.withString(k)],
         readsFrom: {_cursors},
       ).get();
@@ -1600,17 +1521,14 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
   /// Without, every kind's — another engine's on this database too.
   Future<int> purgeOutboxOlderThan(DateTime threshold, {Set<String>? kinds}) {
     if (kinds != null && kinds.isEmpty) return Future<int>.value(0);
-    final th = threshold.toUtc().millisecondsSinceEpoch;
-    final kindList = kinds?.toList()?..sort();
-    final where =
-        '${TableColumns.ts} <= ?'
-        '${kindList == null ? '' : ' AND ${TableColumns.kind} IN '
-                  '(${List.filled(kindList.length, '?').join(', ')})'}';
-    final variables = [
-      Variable.withInt(th),
-      ...?kindList?.map(Variable.withString),
+    final whereParts = <String>['${TableColumns.ts} <= ?'];
+    final variables = <Variable<Object>>[
+      Variable.withInt(threshold.toUtc().millisecondsSinceEpoch),
     ];
-    return transaction(() => _deleteOutboxWhere(where, variables));
+    if (kinds != null) addKindsInClause(whereParts, variables, kinds);
+    return transaction(
+      () => _deleteOutboxWhere(whereParts.join(' AND '), variables),
+    );
   }
 
   /// Caps the outbox queue for [kind] to its newest [keepLatest] operations,
@@ -1736,14 +1654,10 @@ mixin SyncDatabaseMixin on GeneratedDatabase {
     );
     if (items.isEmpty) return 0;
     var affected = 0;
-    for (var from = 0; from < items.length; from += maxSqlVariables) {
-      final end = math.min(from + maxSqlVariables, items.length);
-      final placeholders = List.filled(end - from, '?').join(', ');
+    for (final chunk in items.slices(maxSqlVariables)) {
       affected += await customUpdate(
-        '$sqlPrefix IN ($placeholders)',
-        variables: [
-          for (var i = from; i < end; i++) Variable.withString(items[i]),
-        ],
+        '$sqlPrefix IN (${sqlPlaceholders(chunk.length)})',
+        variables: [for (final item in chunk) Variable.withString(item)],
         updates: {table},
         updateKind: kind,
       );

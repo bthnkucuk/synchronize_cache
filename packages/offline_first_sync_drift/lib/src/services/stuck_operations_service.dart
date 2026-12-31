@@ -122,10 +122,7 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
       Variable.withInt(_config.maxOutboxTryCount),
     ];
     if (kinds != null) {
-      final kindList = kinds.toList()..sort();
-      final placeholders = List.filled(kindList.length, '?').join(', ');
-      where.add('${TableColumns.kind} IN ($placeholders)');
-      variables.addAll(kindList.map(Variable.withString));
+      addKindsInClause(where, variables, kinds);
     }
     if (after case (final kind, final id)) {
       // A row value lets the index seek straight to the cursor. It needs
@@ -235,13 +232,9 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
           opId: row.read<String>(TableColumns.opId),
           isDelete: row.read<String>(TableColumns.op) == OpType.delete,
           payload: row.readNullable<String>(TableColumns.payload),
-          changedFields: switch (row.readNullable<String>(
-            TableColumns.changedFields,
-          )) {
-            final text? =>
-              (jsonDecode(text) as List<Object?>).cast<String>().toSet(),
-            null => null,
-          },
+          changedFields: decodeStringSet(
+            row.readNullable<String>(TableColumns.changedFields),
+          ),
           hasBase: row.readNullable<int>(TableColumns.baseUpdatedAt) != null,
         ),
     ];
@@ -329,7 +322,13 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
         try {
           await _deleteLocalRow(tableConfig, id);
         } on Object catch (e, st) {
-          _reportUnremovedRow(kind, id, e, st);
+          _reportRow(
+            kind,
+            'Dropped the stuck operations of "$kind" $id, but its row could '
+            'not be removed although the server does not have it',
+            e,
+            st,
+          );
         }
       }
     });
@@ -375,9 +374,12 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
       final newBase = encodedBase != null && op.hasBase ? encodedBase : null;
       String? newPayload;
       if (!op.isDelete && op.payload != null && op.changedFields != null) {
-        final decoded = jsonDecode(op.payload!) as Map<String, Object?>;
         newPayload = jsonEncode(
-          overlayChangedFields(serverJson, decoded, op.changedFields!),
+          overlayChangedFields(
+            serverJson,
+            decodeJsonMap(op.payload)!,
+            op.changedFields!,
+          ),
         );
       }
       if (newBase != null || newPayload != null) {
@@ -473,21 +475,6 @@ final class StuckOperationsService<DB extends SyncDatabaseMixin> {
     kind,
     'Dropped the stuck operations of "$kind" $id, but its row could not be '
     'restored from the server',
-    error,
-    stackTrace,
-  );
-
-  /// The same the other way round: the server does not have the row, so the
-  /// local one had to go, and it could not.
-  void _reportUnremovedRow(
-    String kind,
-    String id,
-    Object error,
-    StackTrace stackTrace,
-  ) => _reportRow(
-    kind,
-    'Dropped the stuck operations of "$kind" $id, but its row could not be '
-    'removed although the server does not have it',
     error,
     stackTrace,
   );

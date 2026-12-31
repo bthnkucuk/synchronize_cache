@@ -7,103 +7,61 @@ import 'package:offline_first_sync_drift/src/sync_database.dart';
 /// Service for synchronization cursors.
 @immutable
 final class const CursorService(final SyncDatabaseMixin _db) {
-  /// Get cursor for an entity kind.
-  Future<Cursor?> get(String kind) async {
+  Future<T> _guard<T>(Future<T> Function() action) async {
     try {
-      return await _db.getCursor(kind);
+      return await action();
     } catch (e, st) {
       throw DatabaseException.fromError(e, st);
     }
   }
+
+  /// Get cursor for an entity kind.
+  Future<Cursor?> get(String kind) => _guard(() => _db.getCursor(kind));
 
   /// Get cursors for multiple entity kinds in a single query.
-  Future<Map<String, Cursor>> getMany(Set<String> kinds) async {
-    try {
-      return await _db.getCursors(kinds);
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
+  Future<Map<String, Cursor>> getMany(Set<String> kinds) =>
+      _guard(() => _db.getCursors(kinds));
 
   /// Save cursor for an entity kind.
-  Future<void> set(String kind, Cursor cursor) async {
-    try {
-      await _db.setCursor(kind, cursor);
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
+  Future<void> set(String kind, Cursor cursor) =>
+      _guard(() => _db.setCursor(kind, cursor));
 
   /// Reset cursor for an entity kind.
-  Future<void> reset(String kind) async {
-    await set(
-      kind,
-      Cursor(
-        ts: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-        lastId: '',
-      ),
-    );
-  }
+  Future<void> reset(String kind) => set(
+    kind,
+    Cursor(ts: DateTime.fromMillisecondsSinceEpoch(0, isUtc: true), lastId: ''),
+  );
 
   /// Reset all cursors (except service cursors).
-  Future<void> resetAll(Set<String> kinds) async {
-    try {
-      await _db.resetAllCursors(kinds);
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
+  Future<void> resetAll(Set<String> kinds) =>
+      _guard(() => _db.resetAllCursors(kinds));
 
   /// Get timestamp of the last full resync.
-  Future<DateTime?> getLastFullResync() async {
-    try {
-      final cursor = await _db.getCursor(CursorKinds.fullResync);
-      if (cursor == null) return null;
-      return cursor.ts;
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
+  Future<DateTime?> getLastFullResync() =>
+      _guard(() async => (await _db.getCursor(CursorKinds.fullResync))?.ts);
 
   /// Whether a full resync started and did not finish (the app was closed,
   /// the connection dropped, a page failed).
-  Future<bool> isFullResyncInProgress() async {
-    try {
-      return await _db.getCursor(CursorKinds.fullResyncInProgress) != null;
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
+  Future<bool> isFullResyncInProgress() => _guard(
+    () async => await _db.getCursor(CursorKinds.fullResyncInProgress) != null,
+  );
 
   /// Marks a full resync as under way (since [at], now by default), or as
   /// finished.
   Future<void> setFullResyncInProgress({
     required bool inProgress,
     DateTime? at,
-  }) async {
-    try {
-      if (inProgress) {
-        await _db.setCursor(
-          CursorKinds.fullResyncInProgress,
-          Cursor(ts: (at ?? DateTime.now()).toUtc(), lastId: ''),
-        );
-      } else {
-        await _db.resetAllCursors({CursorKinds.fullResyncInProgress});
-      }
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
+  }) => _guard(() {
+    if (inProgress) {
+      return _db.setCursor(
+        CursorKinds.fullResyncInProgress,
+        Cursor(ts: (at ?? DateTime.now()).toUtc(), lastId: ''),
+      );
     }
-  }
+    return _db.resetAllCursors({CursorKinds.fullResyncInProgress});
+  });
 
   /// Save timestamp of the last full resync.
-  Future<void> setLastFullResync(DateTime timestamp) async {
-    try {
-      await _db.setCursor(
-        CursorKinds.fullResync,
-        Cursor(ts: timestamp.toUtc(), lastId: ''),
-      );
-    } catch (e, st) {
-      throw DatabaseException.fromError(e, st);
-    }
-  }
+  Future<void> setLastFullResync(DateTime timestamp) =>
+      set(CursorKinds.fullResync, Cursor(ts: timestamp.toUtc(), lastId: ''));
 }

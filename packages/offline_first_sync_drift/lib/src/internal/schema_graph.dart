@@ -1,5 +1,7 @@
+import 'package:collection/collection.dart' show ListExtensions;
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
+import 'package:offline_first_sync_drift/src/config.dart';
 import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/internal/sql_limits.dart';
 import 'package:offline_first_sync_drift/src/sync_database.dart';
@@ -14,6 +16,16 @@ typedef FkEdge = ({String child, List<(String, String)> cols, bool self});
 typedef ForeignKeyGraph = ({
   Map<String, Set<String>> parents,
   Map<String, List<FkEdge>> incoming,
+});
+
+/// Planned pull execution order after merging SQLite FKs, logical
+/// [SyncConfig.pullParentsByKind], and [SyncConfig.pullBlockedByOutboxKinds].
+@internal
+typedef PullPlan = ({
+  Map<String, Set<String>> parentsByKind,
+  Map<String, List<FkEdge>> incomingByKind,
+  List<String> ordered,
+  List<String> unblocked,
 });
 
 /// Inspects and caches SQLite foreign-key dependencies across registered
@@ -212,12 +224,7 @@ final class SyncSchemaGraph {
     final sortedBlockers = blockers.toList(growable: false)..sort();
     final active = <String>{};
     // Reserve 1 SQL variable for `try_count < ?`.
-    const perChunk = maxSqlVariables - 1;
-    for (var from = 0; from < sortedBlockers.length; from += perChunk) {
-      final end = from + perChunk < sortedBlockers.length
-          ? from + perChunk
-          : sortedBlockers.length;
-      final chunk = sortedBlockers.sublist(from, end);
+    for (final chunk in sortedBlockers.slices(maxSqlVariables - 1)) {
       final valuesSql = List.filled(chunk.length, '(?)').join(', ');
       final rows = await _db
           .customSelect(
@@ -246,6 +253,39 @@ final class SyncSchemaGraph {
         ))
           kind,
     ];
+  }
+
+  /// Plans parent-before-child pull ordering and unblocked kinds for
+  /// [pullKinds], loading the SQLite FK graph only when needed.
+  Future<PullPlan> planPull(
+    Set<String> pullKinds, {
+    required SyncConfig config,
+    bool needIncoming = false,
+  }) async {
+    final needFk =
+        needIncoming ||
+        pullKinds.length > 1 ||
+        config.pullBlockedByOutboxKinds.isNotEmpty;
+    final fk = needFk
+        ? await load()
+        : (
+            parents: const <String, Set<String>>{},
+            incoming: const <String, List<FkEdge>>{},
+          );
+    final parentsByKind = mergeParents(fk.parents, config.pullParentsByKind);
+    final ordered = sortByParents(pullKinds, parentsByKind);
+    final unblocked = await unblockedPullKinds(
+      ordered,
+      rules: config.pullBlockedByOutboxKinds,
+      maxOutboxTryCount: config.maxOutboxTryCount,
+      parentsByKind: parentsByKind,
+    );
+    return (
+      parentsByKind: parentsByKind,
+      incomingByKind: fk.incoming,
+      ordered: ordered,
+      unblocked: unblocked,
+    );
   }
 
   /// Clears synced rows in child-before-parent order, preserving rows with
