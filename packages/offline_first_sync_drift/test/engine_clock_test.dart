@@ -63,7 +63,6 @@ void main() {
           toJson: (item) => item.toJson(),
           toInsertable: (item) => item.toInsertable(),
           getId: (item) => item.id,
-          getUpdatedAt: (item) => item.updatedAt,
         ),
       ],
       config: config ?? SyncConfig(clock: clock.call),
@@ -72,8 +71,9 @@ void main() {
     return engine;
   }
 
-  Future<void> queue(String id) =>
-      db.enqueue(UpsertOp.create(kind: _kind, id: id, payloadJson: {'id': id}));
+  Future<void> queue(String id) => db.outbox.enqueue(
+    UpsertOp.create(kind: _kind, id: id, payloadJson: {'id': id}),
+  );
 
   test('the full resync is due by the engine\'s clock', () async {
     final e = engine();
@@ -134,6 +134,12 @@ void main() {
       'backoffMax', () {
     fakeAsync((async) {
       final fakeDb = TestDatabase();
+      unawaited(
+        fakeDb.outbox.enqueue(
+          UpsertOp.create(kind: _kind, id: 'a', payloadJson: const {'id': 'a'}),
+        ),
+      );
+      async.flushMicrotasks();
       final e = SyncEngine<TestDatabase>(
         db: fakeDb,
         transport: transport,
@@ -145,7 +151,6 @@ void main() {
             toJson: (item) => item.toJson(),
             toInsertable: (item) => item.toInsertable(),
             getId: (item) => item.id,
-            getUpdatedAt: (item) => item.updatedAt,
           ),
         ],
         config: SyncConfig(
@@ -158,12 +163,6 @@ void main() {
       transport
         ..failure = const NetworkException('offline')
         ..elapsed = () => async.elapsed;
-      unawaited(
-        fakeDb.enqueue(
-          UpsertOp.create(kind: _kind, id: 'a', payloadJson: const {'id': 'a'}),
-        ),
-      );
-      async.flushMicrotasks();
       unawaited(e.sync(pullKinds: const {}));
       async.elapse(const Duration(seconds: 30));
 
@@ -201,6 +200,32 @@ void main() {
       final multiTransport = _Transport()
         ..failure = const NetworkException('offline')
         ..elapsed = () => async.elapsed;
+      unawaited(
+        Future.wait<void>([
+          fakeDb.outbox.enqueue(
+            UpsertOp.create(
+              kind: _kind,
+              id: 'i1',
+              payloadJson: const {'id': 'i1', 'name': 'i1'},
+            ),
+          ),
+          fakeDb.outbox.enqueue(
+            UpsertOp.create(
+              kind: 'scoped',
+              id: 's1',
+              payloadJson: const {'id': 's1', 'user_id': 'u1', 'name': 's1'},
+            ),
+          ),
+          fakeDb.outbox.enqueue(
+            UpsertOp.create(
+              kind: 'cards',
+              id: 'c1',
+              payloadJson: const {'id': 'c1', 'title': 'c1'},
+            ),
+          ),
+        ]),
+      );
+      async.flushMicrotasks();
       final e = SyncEngine<TestDatabase>(
         db: fakeDb,
         transport: multiTransport,
@@ -212,7 +237,6 @@ void main() {
             toJson: (item) => item.toJson(),
             toInsertable: (item) => item.toInsertable(),
             getId: (item) => item.id,
-            getUpdatedAt: (item) => item.updatedAt,
           ),
           SyncableTable<ScopedItem>(
             kind: 'scoped',
@@ -221,7 +245,6 @@ void main() {
             toJson: (item) => item.toJson(),
             toInsertable: (item) => item.toInsertable(),
             getId: (item) => item.id,
-            getUpdatedAt: (item) => item.updatedAt,
           ),
           SyncableTable<Card>(
             kind: 'cards',
@@ -230,7 +253,6 @@ void main() {
             toJson: (card) => card.toJson(),
             toInsertable: (card) => card.toInsertable(),
             getId: (card) => card.id,
-            getUpdatedAt: (card) => card.updatedAt,
           ),
         ],
         config: SyncConfig(
@@ -241,31 +263,7 @@ void main() {
         ),
       );
       try {
-        unawaited(
-          Future.wait([
-            fakeDb.enqueue(
-              UpsertOp.create(
-                kind: _kind,
-                id: 'i1',
-                payloadJson: const {'id': 'i1', 'name': 'i1'},
-              ),
-            ),
-            fakeDb.enqueue(
-              UpsertOp.create(
-                kind: 'scoped',
-                id: 's1',
-                payloadJson: const {'id': 's1', 'user_id': 'u1', 'name': 's1'},
-              ),
-            ),
-            fakeDb.enqueue(
-              UpsertOp.create(
-                kind: 'cards',
-                id: 'c1',
-                payloadJson: const {'id': 'c1', 'title': 'c1'},
-              ),
-            ),
-          ]).then((_) => e.sync(pullKinds: const {})),
-        );
+        unawaited(e.sync(pullKinds: const {}));
         async.flushMicrotasks();
 
         expect(async.pendingTimers.length, 1);

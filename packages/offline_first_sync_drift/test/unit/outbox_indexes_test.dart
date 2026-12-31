@@ -173,7 +173,6 @@ SyncEngine<TestDatabase> _engine(TestDatabase db, TransportAdapter transport) =>
           toJson: (e) => e.toJson(),
           toInsertable: (e) => e.toInsertable(),
           getId: (e) => e.id,
-          getUpdatedAt: (e) => e.updatedAt,
         ),
       ],
       // The scheduled full resync pushes every kind of the engine at once;
@@ -262,7 +261,7 @@ void main() {
       addTearDown(db.close);
       final engine = _engine(db, _AcceptingServer());
       addTearDown(engine.dispose);
-      await db.enqueue(_op(1, id: 'a'));
+      await db.outbox.enqueue(_op(1, id: 'a'));
 
       final stats = await engine.sync();
 
@@ -320,9 +319,9 @@ void main() {
     Future<void> seed() async {
       var n = 0;
       for (final id in ['a', 'b', 'a', 'c', 'b', 'a']) {
-        await db.enqueue(_op(++n, id: id));
+        await db.outbox.enqueue(_op(++n, id: id));
       }
-      await db.enqueue(_op(++n, id: 'x', kind: 'other_kind'));
+      await db.outbox.enqueue(_op(++n, id: 'x', kind: 'other_kind'));
       recorder.statements.clear();
     }
 
@@ -362,7 +361,7 @@ void main() {
       await seed();
 
       // A push loop of an app's own; the engine names its kinds.
-      await db.takeOutbox(limit: 10, maxTryCountExclusive: 5);
+      await db.outbox.take(limit: 10, maxTryCountExclusive: 5);
 
       await expectIndexed(
         (s) =>
@@ -376,7 +375,7 @@ void main() {
         'sort', () async {
       await seed();
 
-      await db.takeOutbox(
+      await db.outbox.take(
         limit: 10,
         kinds: {_kind, 'other_kind'},
         maxTryCountExclusive: 5,
@@ -438,7 +437,7 @@ void main() {
       test('of several kinds', () async {
         await seed();
 
-        await db.takeOutbox(
+        await db.outbox.take(
           limit: 10,
           kinds: {_kind, 'other_kind'},
           maxTryCountExclusive: 5,
@@ -451,7 +450,7 @@ void main() {
       test('of every kind', () async {
         await seed();
 
-        await db.takeOutbox(limit: 10, firstPerEntity: true);
+        await db.outbox.take(limit: 10, firstPerEntity: true);
 
         await expectFirstPerEntityPlan();
       });
@@ -460,9 +459,9 @@ void main() {
           'and the limit counts those', () async {
         await seed(); // a, b, a, c, b, a of test_item; x of other_kind
 
-        final firsts = await db.takeOutbox(limit: 10, firstPerEntity: true);
-        final two = await db.takeOutbox(limit: 2, firstPerEntity: true);
-        final ofOneKind = await db.takeOutbox(
+        final firsts = await db.outbox.take(limit: 10, firstPerEntity: true);
+        final two = await db.outbox.take(limit: 2, firstPerEntity: true);
+        final ofOneKind = await db.outbox.take(
           kinds: {_kind},
           firstPerEntity: true,
         );
@@ -482,7 +481,7 @@ void main() {
           "UPDATE sync_outbox SET try_count = 5 WHERE op_id = 'op-1'",
         );
 
-        final firsts = await db.takeOutbox(
+        final firsts = await db.outbox.take(
           kinds: {_kind},
           maxTryCountExclusive: 5,
           firstPerEntity: true,
@@ -504,7 +503,10 @@ void main() {
             s.contains('LIMIT') &&
             s.contains('kind IN'),
       );
-      expect([for (final op in await db.takeOutbox()) op.kind], ['other_kind']);
+      expect(
+        [for (final op in await db.outbox.take()) op.kind],
+        ['other_kind'],
+      );
     });
 
     test('finding and re-basing the ops still queued for a pushed entity '
@@ -529,7 +531,7 @@ void main() {
     test('purging old ops uses (ts)', () async {
       await seed();
 
-      await db.purgeOutboxOlderThan(DateTime.utc(2026, 5, 1, 0, 0, 3));
+      await db.outbox.purgeOlderThan(DateTime.utc(2026, 5, 1, 0, 0, 3));
 
       await expectIndexed((s) => s.startsWith('DELETE FROM sync_outbox'));
     });
@@ -537,7 +539,7 @@ void main() {
     test('purging the old ops of some kinds uses (kind, ts)', () async {
       await seed();
 
-      await db.purgeOutboxOlderThan(
+      await db.outbox.purgeOlderThan(
         DateTime.utc(2026, 5, 1, 0, 0, 3),
         kinds: {_kind, 'other_kind'},
       );
@@ -550,7 +552,7 @@ void main() {
     test('purging excess ops uses (kind, ts) without sorting', () async {
       await seed();
 
-      await db.purgeOutboxExcess(kind: _kind, keepLatest: 2);
+      await db.outbox.purgeExcess(kind: _kind, keepLatest: 2);
 
       await expectIndexed(
         (s) =>
@@ -567,10 +569,10 @@ void main() {
     test('the entries of one row are read through (kind, entity_id)', () async {
       await seed();
 
-      await db.getOutboxEntries(kinds: {_kind}, ids: {'a'});
+      await db.outbox.getEntries(kinds: {_kind}, ids: {'a'});
 
       final (statement, args) = recorder.statements.lastWhere(
-        (s) => s.$1.contains('LEFT JOIN'),
+        (s) => s.$1.contains('rowid AS _row_id FROM sync_outbox'),
       );
       final plan = await _planOf(db, statement, args);
       expect(
@@ -583,15 +585,17 @@ void main() {
     test('the entries of one kind walk (kind, ts), without a sort', () async {
       await seed();
 
-      await db.getOutboxEntries(kinds: {_kind});
+      await db.outbox.getEntries(kinds: {_kind});
 
-      await expectIndexed((s) => s.contains('LEFT JOIN'));
+      await expectIndexed(
+        (s) => s.contains('rowid AS _row_id FROM sync_outbox'),
+      );
     });
 
     test('the entries of one row come in the order they are sent', () async {
       await seed();
 
-      final entries = await db.getOutboxEntries(kinds: {_kind}, ids: {'a'});
+      final entries = await db.outbox.getEntries(kinds: {_kind}, ids: {'a'});
 
       expect([for (final e in entries) e.opId], ['op-1', 'op-3', 'op-6']);
     });
@@ -602,7 +606,7 @@ void main() {
       final stats = await engine.sync();
 
       expect(stats.pushed, 6);
-      final left = await db.takeOutbox();
+      final left = await db.outbox.take();
       expect(left.map((op) => op.kind), ['other_kind']);
     });
   });

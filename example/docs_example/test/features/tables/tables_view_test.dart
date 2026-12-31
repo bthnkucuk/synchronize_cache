@@ -506,7 +506,7 @@ void main() {
     );
     final queued = await TestApp.drive(
       tester,
-      session.db.getOutboxEntries(kinds: const {'labels'}),
+      session.db.outbox.getEntries(kinds: const {'labels'}),
     );
     expect(queued.single.changedFields, {'colour'});
 
@@ -571,7 +571,7 @@ void main() {
     expect(
       await TestApp.drive(
         tester,
-        session.db.getOutboxEntries(kinds: const {'labels'}),
+        session.db.outbox.getEntries(kinds: const {'labels'}),
       ),
       isEmpty,
     );

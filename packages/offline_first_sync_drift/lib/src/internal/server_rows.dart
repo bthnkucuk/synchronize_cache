@@ -113,3 +113,43 @@ Map<String, Object?> overlayChangedFields(
   }
   return merged;
 }
+
+/// Upserts [items] into [table] in one Drift batch, falling back to per-row
+/// upserts on batch failure so a single bad row does not abort the rest.
+///
+/// If [shouldFallback] returns `false` for a batch or per-row error, that error
+/// is rethrown immediately (e.g. `SQLITE_FULL` rolls back the transaction).
+/// Otherwise [onRowError] records each failing item's error.
+@internal
+Future<void> batchUpsertWithFallback<T>(
+  GeneratedDatabase db,
+  TableInfo<Table, dynamic> table,
+  List<T> items, {
+  required Insertable<dynamic> Function(T item) insertableOf,
+  required void Function(T item, Object error, StackTrace stackTrace)
+  onRowError,
+  bool Function(Object error)? shouldFallback,
+}) async {
+  if (items.isEmpty) return;
+  try {
+    await db.batch(
+      (b) => b.insertAllOnConflictUpdate(table, [
+        for (final item in items) insertableOf(item),
+      ]),
+    );
+  } on Object catch (e, st) {
+    if (shouldFallback != null && !shouldFallback(e)) rethrow;
+    if (items.length == 1) {
+      onRowError(items.single, e, st);
+      return;
+    }
+    for (final item in items) {
+      try {
+        await db.into(table).insertOnConflictUpdate(insertableOf(item));
+      } on Object catch (rowError, rowSt) {
+        if (shouldFallback != null && !shouldFallback(rowError)) rethrow;
+        onRowError(item, rowError, rowSt);
+      }
+    }
+  }
+}

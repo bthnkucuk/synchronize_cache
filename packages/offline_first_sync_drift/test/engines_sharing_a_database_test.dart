@@ -85,7 +85,6 @@ SyncableTable<TestItem> _table(TestDatabase db, String kind) =>
       toJson: (item) => item.toJson(),
       toInsertable: (item) => item.toInsertable(),
       getId: (item) => item.id,
-      getUpdatedAt: (item) => item.updatedAt,
     );
 
 UpsertOp _op(String kind, String id, {int n = 0}) => UpsertOp(
@@ -103,13 +102,11 @@ UpsertOp _op(String kind, String id, {int n = 0}) => UpsertOp(
 
 /// Keeps the scheduled full resync out of the way of runs that are not
 /// about it.
-Future<void> _noResyncDue(TestDatabase db) => db.setCursor(
-  CursorKinds.fullResync,
-  Cursor(ts: DateTime.now().toUtc(), lastId: ''),
-);
+Future<void> _noResyncDue(TestDatabase db) =>
+    db.cursors.setLastFullResync(DateTime.now().toUtc());
 
 Future<List<String>> _queuedKinds(TestDatabase db) async => [
-  for (final entry in await db.getOutboxEntries()) entry.kind,
+  for (final entry in await db.outbox.getEntries()) entry.kind,
 ];
 
 void main() {
@@ -145,9 +142,9 @@ void main() {
     setUp(() async {
       session = engine(sessionWire, 'todos');
       readings = engine(readingsWire, 'readings');
-      await db.enqueue(_op('todos', 't1'));
-      await db.enqueue(_op('readings', 'r1'));
-      await db.enqueue(_op('readings', 'r2'));
+      await db.outbox.enqueue(_op('todos', 't1'));
+      await db.outbox.enqueue(_op('readings', 'r1'));
+      await db.outbox.enqueue(_op('readings', 'r2'));
     });
 
     test('a full resync pushes its own queue and leaves the other '
@@ -197,22 +194,17 @@ void main() {
         session.syncRun(pushKinds: const {'todos', 'readings'}),
         throwsA(isA<ArgumentError>()),
       );
-      await expectLater(
-        // ignore: deprecated_member_use_from_same_package
-        session.sync(kinds: const {'readings'}),
-        throwsA(isA<ArgumentError>()),
-      );
       expect(sessionWire.pushed, isEmpty, reason: 'nothing was sent');
       expect(await _queuedKinds(db), ['todos', 'readings', 'readings']);
     });
 
     test('its stuck operations are its own', () async {
-      await db.recordOutboxFailures({
+      await db.outbox.recordFailures({
         'todos-t1-0': 'refused',
         'readings-r1-0': 'refused',
       });
       for (var i = 1; i < const SyncConfig().maxOutboxTryCount; i++) {
-        await db.incrementOutboxTryCount(['todos-t1-0', 'readings-r1-0']);
+        await db.outbox.incrementTryCount(['todos-t1-0', 'readings-r1-0']);
       }
 
       expect(

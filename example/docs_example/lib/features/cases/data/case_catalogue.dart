@@ -746,7 +746,7 @@ const syncCases = <SyncCase>[
         'Wakes are collected for a moment, then one pull runs per kind; '
         'wakes during it cause exactly one more.',
     api:
-        'SocketWakeListener.channel(debounce:), onWakeEvent — once per kind '
+        'SocketWakeListener.channel(debounce:), onWake — once per kind '
         'and burst, with the WakeEvent of its wakes',
     place: CasePlace.here,
     steps:

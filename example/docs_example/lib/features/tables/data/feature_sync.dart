@@ -61,7 +61,6 @@ SyncableTable<Label> labelSyncTable(AppDatabase db) => SyncableTable<Label>(
   toJson: (label) => label.toJson(),
   toInsertable: (label) => label.toInsertable(),
   getId: (label) => label.id,
-  getUpdatedAt: (label) => label.updatedAt,
 );
 
 SyncableTable<Checklist> checklistSyncTable(AppDatabase db) =>
@@ -72,7 +71,6 @@ SyncableTable<Checklist> checklistSyncTable(AppDatabase db) =>
       toJson: (checklist) => checklist.toJson(),
       toInsertable: (checklist) => checklist.toInsertable(),
       getId: (checklist) => checklist.id,
-      getUpdatedAt: (checklist) => checklist.updatedAt,
     );
 
 /// The children's table is keyed on two columns: the engine finds a row by
@@ -86,7 +84,6 @@ SyncableTable<ChecklistItem> checklistItemSyncTable(AppDatabase db) =>
       toJson: (item) => item.toJson(),
       toInsertable: (item) => item.toInsertable(),
       getId: (item) => item.id,
-      getUpdatedAt: (item) => item.updatedAt,
     );
 
 /// The readings are not the session's engine's: `ReadingsSync` sends them,
@@ -100,5 +97,4 @@ SyncableTable<Reading> readingSyncTable(AppDatabase db) =>
       toJson: (reading) => reading.toJson(),
       toInsertable: (reading) => reading.toInsertable(),
       getId: (reading) => reading.id,
-      getUpdatedAt: (reading) => reading.updatedAt,
     );

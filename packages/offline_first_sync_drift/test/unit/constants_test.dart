@@ -127,11 +127,30 @@ void main() {
     test('syncCursors has correct value', () {
       expect(TableNames.syncCursors, equals('sync_cursors'));
     });
+
+    test('syncMeta has correct value', () {
+      expect(TableNames.syncMeta, equals('sync_meta'));
+    });
   });
 
-  group('CursorKinds', () {
-    test('fullResync has correct value', () {
-      expect(CursorKinds.fullResync, equals('__full_resync__'));
+  group('MetaKeys', () {
+    test(
+      'fullResync, fullResyncInProgress, and owner have expected values',
+      () {
+        expect(MetaKeys.fullResync, equals('full_resync_at'));
+        expect(
+          MetaKeys.fullResyncInProgress,
+          equals('full_resync_in_progress'),
+        );
+        expect(MetaKeys.owner, equals('owner'));
+      },
+    );
+  });
+
+  group('SyncFields.systemFields', () {
+    test('includes deletedAtLocal and deletedAtLocalSnake', () {
+      expect(SyncFields.systemFields, contains(SyncFields.deletedAtLocal));
+      expect(SyncFields.systemFields, contains(SyncFields.deletedAtLocalSnake));
     });
   });
 }

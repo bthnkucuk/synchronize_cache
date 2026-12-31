@@ -1,30 +1,37 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
-import 'package:rxdart/rxdart.dart';
 import 'package:search_engine/src/config.dart';
-import 'package:search_engine/src/internal/fts_index.dart';
 import 'package:search_engine/src/internal/fts_query.dart';
 import 'package:search_engine/src/internal/fts_tables.dart';
 import 'package:search_engine/src/internal/query_folding.dart';
-import 'package:search_engine/src/internal/segments.dart';
-import 'package:search_engine/src/internal/sql_statement.dart';
-import 'package:search_engine/src/models/search_document.dart';
+import 'package:search_engine/src/internal/search_schema.dart';
 import 'package:search_engine/src/models/search_query.dart';
 import 'package:search_engine/src/models/search_results.dart';
 import 'package:search_engine/src/models/search_write.dart';
 import 'package:search_engine/src/search_database.dart';
+import 'package:search_engine/src/tables/search_index.dart';
+import 'package:search_engine/src/tables/search_index.drift.dart';
+import 'package:search_engine/src/tables/search_lookup.dart';
+import 'package:search_engine/src/tables/search_lookup.drift.dart';
 import 'package:search_engine/src/transport/search_transport.dart';
 
+const List<String> _ftsColumns = ['title', 'description', 'content'];
+
+typedef _Slot = ({String kind, String scope});
+typedef _Planned = ({SearchWrite write, String table, int generation});
+
 /// The default [SearchTransport]: SQLite FTS5 in the app's own database, one
-/// table per kind and user.
+/// table per kind and user, with dual-generation atomic rebuilds and
+/// rowid-ordered batch writes.
 ///
 /// Diacritics are the tokenizer's business here
 /// (`trigram remove_diacritics 1`), so `sehir` finds `şehir` and the
 /// highlight still reads `şehir`. What the tokenizer does not fold — `ı`,
-/// `ß`, `ø`, `ά` — is handled on the query side; see [SearchFolding].
-@immutable
+/// `ß`, `ø`, `ά` — is handled on the query side; see `SearchFolding`.
 final class DriftFtsSearchTransport implements SearchTransport {
   /// Indexes into, and searches, the FTS5 tables of [db].
   ///
@@ -38,8 +45,10 @@ final class DriftFtsSearchTransport implements SearchTransport {
   DriftFtsSearchTransport(
     SearchDatabaseMixin db, {
     SearchConfig config = const SearchConfig(),
-  }) : _index = FtsIndex(db),
-       _db = db,
+  }) : _db = db,
+       _tables = FtsTables(db),
+       _lookup = db.searchLookupTable,
+       _index = searchIndexTable(db),
        _config = config,
        _folding = QueryFolding(
          foldings: config.foldings,
@@ -47,71 +56,81 @@ final class DriftFtsSearchTransport implements SearchTransport {
        );
 
   final SearchDatabaseMixin _db;
-  final FtsIndex _index;
+  final FtsTables _tables;
+  final TableInfo<SearchLookup, SearchLookupData> _lookup;
+  final TableInfo<SearchIndex, SearchIndexRow> _index;
   final QueryFolding _folding;
   final SearchConfig _config;
 
-  @override
-  Future<Set<String>> prepare(Set<String> kinds, {required String userId}) =>
-      _index.reconcile(kinds, userId: userId);
+  final Map<_Slot, ({int live, int? building})> _generations = {};
 
-  @override
-  Future<void> upsert(SearchDocument document) =>
-      _write(() => _index.write(document, keepContent: false));
+  /// The table name of one generation of [kind] for [scope].
+  @internal
+  static String tableOf(String kind, String scope, int generation) =>
+      'global_search__${kind}__${scopeKey(scope)}__g$generation';
 
-  @override
-  Future<void> upsertText(SearchDocument document) =>
-      _write(() => _index.write(document, keepContent: true));
+  /// The user in a table name: `shared` for `''`, otherwise the UTF-8 bytes
+  /// in hex so arbitrary user ids produce safe SQL identifiers.
+  @internal
+  static String scopeKey(String scope) => scope.isEmpty
+      ? 'shared'
+      : 'u${utf8.encode(scope).map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
 
-  @override
-  Future<void> upsertContent({
-    required String originalId,
-    required String kind,
-    required String userId,
-    required String content,
-    int? ifQueuedSeq,
-  }) => _write(
-    () => _index.writeContent(
-      originalId: originalId,
-      kind: kind,
-      userId: userId,
-      content: content,
-      ifQueuedSeq: ifQueuedSeq,
-    ),
-  );
+  /// Drift update channel name for a single [kind] so watches on one kind
+  /// ignore writes to other kinds.
+  @internal
+  static String channelOf(String kind) => 'search_kind__$kind';
 
-  @override
-  Future<void> delete({
-    required String originalId,
-    required String kind,
-    required String userId,
-  }) => _write(
-    () => _index.remove(originalId: originalId, kind: kind, userId: userId),
-  );
-
-  @override
-  Future<void> writeAll(List<SearchWrite> writes) =>
-      _write(() => _index.writeAll(writes));
-
-  @override
-  Future<void> deleteKind({required String userId, required String kind}) =>
-      _write(() => _index.removeKind(userId: userId, kind: kind));
-
-  @override
-  Future<void> deleteUser({required String userId}) =>
-      _write(() => _index.removeUser(userId: userId));
-
-  @override
-  Future<void> beginRebuild(String kind, {required String userId}) =>
-      _index.beginRebuild(kind, userId: userId);
-
-  @override
-  Future<void> finishRebuild(String kind, {required String userId}) =>
-      _index.finishRebuild(kind, userId: userId);
+  void _announce(String kind) => _db.notifyUpdates({
+    TableUpdate(channelOf(kind)),
+    TableUpdate(_lookup.actualTableName),
+  });
 
   @override
   bool isRebuilding(String kind, {required String userId}) =>
-      _index.isRebuilding(kind, userId: userId);
+      _generations[(kind: kind, scope: userId)]?.building != null;
+
+  @override
+  Future<Set<String>> prepare(
+    Set<String> kinds, {
+    required String userId,
+  }) async {
+    _generations.clear();
+    final stale = <String>{};
+    final expected = <String>{};
+
+    for (final row in await _db.select(_index).get()) {
+      if (!kinds.contains(row.kind)) {
+        await _dropSlot(row.kind, row.userId, [
+          row.liveGeneration,
+          ?row.buildingGeneration,
+        ]);
+        continue;
+      }
+      final slot = (kind: row.kind, scope: row.userId);
+      _generations[slot] = (live: row.liveGeneration, building: null);
+      final live = tableOf(row.kind, row.userId, row.liveGeneration);
+      await _tables.create(live);
+      expected.add(live);
+
+      final mine = row.userId == userId || row.userId.isEmpty;
+      if (row.buildingGeneration case final building?) {
+        // Interrupted rebuild: live table still answers; drop the partial
+        // generation and re-queue for the owning user.
+        await _tables.drop(tableOf(row.kind, row.userId, building));
+        await (_db.update(_index)..where((t) => _isSlot(t, slot))).write(
+          const SearchIndexCompanion(buildingGeneration: Value(null)),
+        );
+        if (mine) stale.add(row.kind);
+      }
+      if (mine && row.storageVersion != searchStorageVersion) {
+        stale.add(row.kind);
+      }
+    }
+
+    await _tables.dropUnexpected(expected);
+    return stale;
+  }
 
   @override
   Future<void> writeBatch(Future<void> Function() writes) async {
@@ -120,10 +139,122 @@ final class DriftFtsSearchTransport implements SearchTransport {
     } catch (_) {
       // Rolled back — and with it any table a first document of a kind and
       // user made the batch create: what the index remembers is read again.
-      await _index.reload();
+      await _reload();
       rethrow;
     }
   }
+
+  @override
+  Future<void> writeAll(List<SearchWrite> writes) =>
+      _write(() => _writeAll(writes));
+
+  @override
+  Future<void> deleteKind({required String userId, required String kind}) =>
+      _write(() => _removeKind(userId: userId, kind: kind));
+
+  @override
+  Future<void> deleteUser({required String userId}) =>
+      _write(() => _removeUser(userId: userId));
+
+  @override
+  Future<void> beginRebuild(String kind, {required String userId}) async {
+    final slot = (kind: kind, scope: userId);
+    final state = _generations[slot];
+    if (state == null || state.building != null) return;
+    final building = state.live + 1;
+    await _tables.create(tableOf(kind, userId, building));
+    await (_db.update(_index)..where((t) => _isSlot(t, slot))).write(
+      SearchIndexCompanion(buildingGeneration: Value(building)),
+    );
+    _generations[slot] = (live: state.live, building: building);
+  }
+
+  @override
+  Future<void> finishRebuild(String kind, {required String userId}) async {
+    _announce(kind);
+    final slot = (kind: kind, scope: userId);
+    final state = _generations[slot];
+    final building = state?.building;
+    if (state == null || building == null) return;
+    await _db.transaction(() async {
+      await _tables.drop(tableOf(kind, userId, state.live));
+      await (_db.delete(_lookup)..where(
+            (t) =>
+                t.kind.equals(kind) &
+                t.userId.equals(userId) &
+                t.generation.isNotValue(building),
+          ))
+          .go();
+      await (_db.update(_index)..where((t) => _isSlot(t, slot))).write(
+        SearchIndexCompanion(
+          liveGeneration: Value(building),
+          buildingGeneration: const Value(null),
+          storageVersion: const Value(searchStorageVersion),
+        ),
+      );
+    });
+    _generations[slot] = (live: building, building: null);
+  }
+
+  @override
+  Future<void> merge(Iterable<String> kinds, {required String userId}) async {
+    final wanted = kinds.toSet();
+    for (final MapEntry(key: slot, value: state) in _generations.entries) {
+      if (!wanted.contains(slot.kind)) continue;
+      if (slot.scope != userId && slot.scope.isNotEmpty) continue;
+      final table = tableOf(
+        slot.kind,
+        slot.scope,
+        state.building ?? state.live,
+      );
+      if (await _tables.segmentsOf(table) > _config.maxSegments) {
+        await _tables.tidy(table);
+      }
+    }
+  }
+
+  @override
+  Stream<void> changes(List<String> kinds) => _db.tableUpdates(
+    TableUpdateQuery.allOf([
+      for (final kind in kinds) TableUpdateQuery.onTableName(channelOf(kind)),
+    ]),
+  );
+
+  @override
+  Future<void> optimize(Iterable<String> kinds) async {
+    final wanted = kinds.toSet();
+    await _tables.optimize([
+      for (final MapEntry(key: slot, value: state) in _generations.entries)
+        if (wanted.contains(slot.kind))
+          tableOf(slot.kind, slot.scope, state.building ?? state.live),
+    ]);
+  }
+
+  @override
+  Future<Set<String>> verify(Iterable<String> kinds, {required String userId}) {
+    final wanted = kinds.toSet();
+    return _tables.verify([
+      for (final MapEntry(key: slot, value: state) in _generations.entries)
+        if (wanted.contains(slot.kind) &&
+            (slot.scope == userId || slot.scope.isEmpty))
+          (kind: slot.kind, table: tableOf(slot.kind, slot.scope, state.live)),
+    ]);
+  }
+
+  @override
+  Future<SearchResults> search(
+    SearchQuery query, {
+    required String userId,
+    required List<String> kinds,
+  }) => executeFtsSearch(
+    db: _db,
+    folding: _folding,
+    config: _config,
+    query: query,
+    userId: userId,
+    kinds: kinds,
+    liveOf: _liveOf,
+  );
 
   /// One write in a transaction of its own, unless a batch already opened
   /// one; and, when the transaction is this write's and fails, the index
@@ -132,216 +263,322 @@ final class DriftFtsSearchTransport implements SearchTransport {
     try {
       await _db.writeSearch(body);
     } catch (_) {
-      if (Zone.current[#searchEngineBatch] != true) await _index.reload();
+      if (Zone.current[#searchEngineBatch] != true) await _reload();
       rethrow;
     }
   }
 
-  @override
-  Future<void> merge(Iterable<String> kinds, {required String userId}) =>
-      _index.merge(kinds, userId: userId, maxSegments: _config.maxSegments);
+  Future<void> _reload() async {
+    _generations.clear();
+    for (final row in await _db.select(_index).get()) {
+      _generations[(kind: row.kind, scope: row.userId)] = (
+        live: row.liveGeneration,
+        building: row.buildingGeneration,
+      );
+    }
+  }
 
-  @override
-  Stream<void> changes(List<String> kinds) => _db.tableUpdates(
-    TableUpdateQuery.allOf([
-      for (final kind in kinds)
-        TableUpdateQuery.onTableName(FtsIndex.channelOf(kind)),
-    ]),
-  );
-
-  @override
-  Future<void> optimize(Iterable<String> kinds) => _index.optimize(kinds);
-
-  @override
-  Future<Set<String>> verify(
-    Iterable<String> kinds, {
+  /// Resolves live generation tables inside the caller's transaction so a
+  /// concurrent rebuild swap cannot drop a table mid-search.
+  Future<List<IndexTable>> _liveOf(
+    String kind, {
     required String userId,
-  }) => _index.verify(kinds, userId: userId);
-
-  @override
-  Future<SearchResults> search(
-    SearchQuery query, {
-    required String userId,
-    required List<String> kinds,
   }) async {
-    final took = Stopwatch()..start();
-    // Nothing long enough to look up: the answer is "too short", and no
-    // statement is worth running for it.
-    if (isTooShort(query.text, _config.minQueryLength)) return _tooShort(query);
-    // The query's words and their spellings, once for every kind.
-    final terms = searchableTerms(_folding, query.text);
-    if (terms.isEmpty) {
-      return SearchResults(query: query, groups: const [], took: took.elapsed);
-    }
-    // What the hits are marked with, folded like the text once per search.
-    final variants = foldedVariants(terms);
-    final groups = <SearchGroup>[];
-    final failedKinds = <String, Object>{};
-    var usedFallback = false;
-    for (final kind in kinds) {
-      // One transaction per kind, and the live generation resolved inside
-      // it: a rebuild's swap is a transaction too, so it is either entirely
-      // before this one or entirely after it. Without that, a search can
-      // resolve a generation and then run its statements against the table
-      // the swap has just dropped — `no such table: global_search__…__g0`,
-      // out of a search the app did nothing wrong to ask for.
-      final ({bool fallback, SearchGroup? group})? found;
-      try {
-        found = await _db.transaction(() async {
-          final branches = await _index.liveOf(kind, userId: userId);
-          if (branches.isEmpty) return null;
-          final plan = FtsQuery(
-            query: query,
-            userId: userId,
-            kind: kind,
-            branches: branches,
-            terms: terms,
-            config: _config,
-          );
-          return (
-            fallback: plan.needsFallback,
-            group: plan.needsFallback
-                ? await _fallbackGroup(plan, variants)
-                : await _group(plan, variants),
-          );
-        });
-      } catch (error) {
-        // One damaged table must not take the answers of every other kind
-        // with it: the kind is left out and named, and the engine repairs
-        // it. Anything else — a database that is gone, a statement that is
-        // wrong — fails the search, as it always did.
-        if (!FtsTables.isDamage(error)) rethrow;
-        failedKinds[kind] = error;
-        continue;
-      }
-      if (found == null) continue;
-      usedFallback |= found.fallback;
-      if (found.group case final group?) groups.add(group);
-    }
-    return SearchResults(
-      query: query,
-      groups: groups,
-      took: took.elapsed,
-      usedFallback: usedFallback,
-      failedKinds: failedKinds,
+    final rows = await (_db.select(
+      _index,
+    )..where((t) => t.kind.equals(kind) & t.userId.isIn({userId, ''}))).get();
+    rows.sort(
+      (a, b) =>
+          (a.userId == userId ? 0 : 1).compareTo(b.userId == userId ? 0 : 1),
     );
+    return [
+      for (final row in rows)
+        (
+          table: tableOf(kind, row.userId, row.liveGeneration),
+          generation: row.liveGeneration,
+          scope: row.userId,
+        ),
+    ];
   }
 
-  @override
-  Stream<SearchResults> watchSearch(
-    SearchQuery query, {
-    required String userId,
-    required List<String> kinds,
-  }) {
-    if (isTooShort(query.text, _config.minQueryLength)) {
-      return Stream.value(_tooShort(query));
-    }
-    // FTS5 tables cannot be watched, so every write says which kind it
-    // changed and a search listens to the kinds it asked about: a hundred
-    // thousand documents of another kind cost a notes search nothing, which
-    // is the whole point of one table per kind. The throttle says how often
-    // a change is worth acting on, and its trailing edge makes sure the
-    // state everything settles in is delivered.
-    final changed = changes(kinds)
-        .throttleTime(_config.watchThrottle, trailing: true, leading: false);
-    return Rx.merge([Stream<void>.value(null), changed])
-        .asyncMap((_) => search(query, userId: userId, kinds: kinds));
-  }
+  /// Writes [writes] as one statement batch in rowid order: existing rowids
+  /// ascending first, then new inserts, so FTS5 flushes one segment per commit.
+  Future<void> _writeAll(List<SearchWrite> writes) async {
+    if (writes.isEmpty) return;
 
-  /// A query nobody typed enough of, answered without reading anything.
-  SearchResults _tooShort(SearchQuery query) => SearchResults(
-    query: query,
-    groups: const [],
-    took: Duration.zero,
-    tooShort: true,
-  );
-
-  /// Two statements: the page, which carries the total, and the text of
-  /// what is on it — marked here, not by FTS5 (see `markVariants`).
-  Future<SearchGroup?> _group(FtsQuery plan, List<String> variants) async {
-    final page = await _rows(plan.page());
-    if (page.isEmpty) return null;
-    // The page's rowids, table by table: rowids of different tables collide,
-    // and every table's text is read with one statement of its own.
-    final rowidsByOwner = <String, List<int>>{};
-    for (final row in page) {
-      rowidsByOwner
-          .putIfAbsent(row.read<String>('owner'), () => [])
-          .add(row.read<int>('fts_rowid'));
+    final targets = <_Slot, ({String table, int generation})?>{};
+    final planned = <_Planned>[];
+    for (final write in writes) {
+      final slot = (kind: write.kind, scope: write.userId);
+      var target = targets[slot];
+      if (target == null &&
+          (write is SearchUpsert || !targets.containsKey(slot))) {
+        final resolved = _targetOf(slot, create: write is SearchUpsert);
+        target = resolved is Future<({String table, int generation})?>
+            ? await resolved
+            : resolved;
+        targets[slot] = target;
+      }
+      if (target == null) continue;
+      planned.add((
+        write: write,
+        table: target.table,
+        generation: target.generation,
+      ));
     }
-    final texts = <(String, int), QueryRow>{};
-    for (final branch in plan.branches) {
-      final rowids = rowidsByOwner[branch.scope];
-      if (rowids == null) continue;
-      for (final row in await _rows(plan.texts(branch, rowids))) {
-        texts[(branch.scope, row.read<int>('fts_rowid'))] = row;
+
+    final ids = await _idsOf(planned);
+    final known = <(int id, int order, _Planned item)>[];
+    final fresh = <_Planned>[];
+    for (final (order, item) in planned.indexed) {
+      final id =
+          ids[(item.write.kind, item.write.userId, item.write.originalId)];
+      if (id == null) {
+        fresh.add(item);
+      } else {
+        known.add((id, order, item));
       }
     }
-    return SearchGroup(
-      kind: plan.kind,
-      total: page.first.read<int>('total'),
-      hits: [
-        for (final row in page)
-          _hitOf(
-            plan.kind,
-            row,
-            text:
-                texts[(row.read<String>('owner'), row.read<int>('fts_rowid'))],
-            variants: variants,
-          ),
-      ],
-    );
+    known.sort((a, b) {
+      final byId = a.$1.compareTo(b.$1);
+      return byId != 0 ? byId : a.$2.compareTo(b.$2);
+    });
+
+    final changed = <String>{};
+    await _db.batch((batch) {
+      for (final (id, _, item) in known) {
+        if (_statements(batch, item, id: id)) changed.add(item.write.kind);
+      }
+      for (final item in fresh) {
+        if (_statements(batch, item, id: null)) changed.add(item.write.kind);
+      }
+    });
+    for (final kind in changed) {
+      _announce(kind);
+    }
   }
 
-  /// The fallback reads the titles and descriptions it matched on along
-  /// with the page; it never looks at the content, so there is no snippet.
-  Future<SearchGroup?> _fallbackGroup(
-    FtsQuery plan,
-    List<String> variants,
+  bool _statements(Batch batch, _Planned item, {required int? id}) {
+    final lookup = _lookup.actualTableName;
+    final table = item.table;
+    switch (item.write) {
+      case SearchUpsert(:final document, :final keepContent):
+        final scope = document.scope;
+        final updatedAtMs = document.updatedAt?.toUtc().millisecondsSinceEpoch;
+        if (id == null) {
+          batch
+            ..customStatement(
+              'INSERT INTO $lookup (original_id, kind, user_id, generation, '
+              'scope, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)',
+              [
+                document.originalId,
+                document.kind,
+                document.userId,
+                item.generation,
+                scope,
+                updatedAtMs,
+              ],
+            )
+            ..customStatement(
+              'INSERT INTO $table (rowid, ${_ftsColumns.join(', ')}) '
+              'VALUES (last_insert_rowid(), ?, ?, ?)',
+              [
+                document.title,
+                document.description,
+                keepContent ? '' : document.content,
+              ],
+            );
+        } else {
+          batch
+            ..customStatement(
+              'UPDATE $lookup SET scope = ?, updated_at_ms = ? WHERE id = ?',
+              [scope, updatedAtMs, id],
+            )
+            ..customStatement(
+              'INSERT OR REPLACE INTO $table (rowid, ${_ftsColumns.join(', ')}) '
+              'VALUES (?, ?, ?, '
+              '${keepContent ? "COALESCE((SELECT content FROM $table WHERE rowid = ?), '')" : '?'})',
+              [
+                id,
+                document.title,
+                document.description,
+                keepContent ? id : document.content,
+              ],
+            );
+        }
+        return true;
+      case SearchContentWrite(:final content, :final ifQueuedSeq):
+        if (id == null) return false;
+        batch.customStatement(
+          'UPDATE $table SET content = ? WHERE rowid = ?'
+          '${ifQueuedSeq == null ? '' : ' AND EXISTS ($_queuedWithSeq)'}',
+          [
+            content,
+            id,
+            if (ifQueuedSeq != null) ...[
+              ifQueuedSeq,
+              item.write.kind,
+              item.write.originalId,
+              item.write.userId,
+            ],
+          ],
+        );
+        return true;
+      case SearchDelete():
+        if (id == null) return false;
+        batch
+          ..customStatement('DELETE FROM $table WHERE rowid = ?', [id])
+          ..customStatement('DELETE FROM $lookup WHERE id = ?', [id]);
+        return true;
+    }
+  }
+
+  Future<Map<(String, String, String), int>> _idsOf(
+    List<_Planned> planned,
   ) async {
-    final page = await _rows(plan.fallbackPage());
-    if (page.isEmpty) return null;
-    return SearchGroup(
-      kind: plan.kind,
-      total: page.first.read<int>('total'),
-      hits: [
-        for (final row in page)
-          _hitOf(plan.kind, row, text: row, variants: variants, content: false),
-      ],
+    final bySlot = <(_Slot, int), Set<String>>{};
+    for (final item in planned) {
+      bySlot
+          .putIfAbsent((
+            (kind: item.write.kind, scope: item.write.userId),
+            item.generation,
+          ), () => {})
+          .add(item.write.originalId);
+    }
+    final ids = <(String, String, String), int>{};
+    for (final MapEntry(key: (slot, generation), value: originalIds)
+        in bySlot.entries) {
+      for (final chunk in originalIds.slices(maxSqlVariables)) {
+        final rows = await _db
+            .customSelect(
+              'SELECT id, original_id FROM ${_lookup.actualTableName} '
+              'WHERE kind = ? AND user_id = ? AND generation = ? '
+              'AND original_id IN (${sqlPlaceholders(chunk.length)})',
+              variables: [
+                Variable.withString(slot.kind),
+                Variable.withString(slot.scope),
+                Variable.withInt(generation),
+                for (final originalId in chunk) Variable.withString(originalId),
+              ],
+            )
+            .get();
+        for (final row in rows) {
+          ids[(slot.kind, slot.scope, row.read<String>('original_id'))] = row
+              .read<int>('id');
+        }
+      }
+    }
+    return ids;
+  }
+
+  Future<void> _removeKind({
+    required String userId,
+    required String kind,
+  }) async {
+    _announce(kind);
+    final state = _generations.remove((kind: kind, scope: userId));
+    await _dropSlot(
+      kind,
+      userId,
+      state == null ? const [] : [state.live, ?state.building],
     );
   }
 
-  /// A hit from a page row and the text it was built from. A row whose text
-  /// is gone — deleted between the two statements — is a hit without marks.
-  SearchHit _hitOf(
-    String kind,
-    QueryRow row, {
-    required QueryRow? text,
-    required List<String> variants,
-    bool content = true,
-  }) => SearchHit(
-    kind: kind,
-    id: row.read<String>('original_id'),
-    userId: row.read<String>('user_id'),
-    scope: row.readNullable<String>('scope'),
-    updatedAt: switch (row.readNullable<int>('updated_at_ms')) {
-      final ms? => DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true),
-      null => null,
-    },
-    title: markVariants(text?.read<String>('title') ?? '', variants),
-    description: markVariants(
-      text?.read<String>('description') ?? '',
-      variants,
-    ),
-    snippet: content
-        ? snippetOf(
-            text?.read<String>('content') ?? '',
-            variants,
-            tokens: _config.snippetTokens,
-          )
-        : const [],
-  );
+  Future<void> _removeUser({required String userId}) async {
+    final rows = await (_db.select(
+      _index,
+    )..where((t) => t.userId.equals(userId))).get();
+    for (final row in rows) {
+      final slot = (kind: row.kind, scope: userId);
+      if (_generations[slot] case final known?) {
+        for (final gen in [known.live, ?known.building]) {
+          if (gen != row.liveGeneration && gen != row.buildingGeneration) {
+            await _tables.drop(tableOf(row.kind, userId, gen));
+          }
+        }
+      }
+      _generations[slot] = (
+        live: row.liveGeneration,
+        building: row.buildingGeneration,
+      );
+    }
+    for (final slot in _generations.keys.toList()) {
+      if (slot.scope == userId) {
+        await _removeKind(userId: userId, kind: slot.kind);
+      }
+    }
+    await (_db.delete(_lookup)..where((t) => t.userId.equals(userId))).go();
+    await (_db.delete(_index)..where((t) => t.userId.equals(userId))).go();
+  }
 
-  Future<List<QueryRow>> _rows(Statement statement) =>
-      _db.customSelect(statement.sql, variables: statement.variables).get();
+  FutureOr<({String table, int generation})?> _targetOf(
+    _Slot slot, {
+    required bool create,
+  }) {
+    if (_generations[slot] case final state?) {
+      final generation = state.building ?? state.live;
+      return (
+        table: tableOf(slot.kind, slot.scope, generation),
+        generation: generation,
+      );
+    }
+    return _loadOrCreateTarget(slot, create: create);
+  }
+
+  Future<({String table, int generation})?> _loadOrCreateTarget(
+    _Slot slot, {
+    required bool create,
+  }) async {
+    final ({int live, int? building}) state;
+    final row = await (_db.select(
+      _index,
+    )..where((t) => _isSlot(t, slot))).getSingleOrNull();
+    if (row != null) {
+      state = (live: row.liveGeneration, building: row.buildingGeneration);
+    } else if (create) {
+      await _tables.create(tableOf(slot.kind, slot.scope, 0));
+      await _db
+          .into(_index)
+          .insert(
+            SearchIndexCompanion.insert(
+              kind: slot.kind,
+              userId: slot.scope,
+              liveGeneration: 0,
+              storageVersion: searchStorageVersion,
+            ),
+          );
+      state = (live: 0, building: null);
+    } else {
+      return null;
+    }
+    _generations[slot] = state;
+    final generation = state.building ?? state.live;
+    return (
+      table: tableOf(slot.kind, slot.scope, generation),
+      generation: generation,
+    );
+  }
+
+  Future<void> _dropSlot(
+    String kind,
+    String userId,
+    List<int> generations,
+  ) async {
+    for (final generation in generations) {
+      await _tables.drop(tableOf(kind, userId, generation));
+    }
+    await (_db.delete(
+      _lookup,
+    )..where((t) => t.kind.equals(kind) & t.userId.equals(userId))).go();
+    await (_db.delete(
+      _index,
+    )..where((t) => _isSlot(t, (kind: kind, scope: userId)))).go();
+  }
+
+  static Expression<bool> _isSlot(SearchIndex t, _Slot slot) =>
+      t.kind.equals(slot.kind) & t.userId.equals(slot.scope);
+
+  static const String _queuedWithSeq =
+      'SELECT 1 FROM search_queue '
+      'WHERE seq = ? AND kind = ? AND entity_id = ? AND user_id = ?';
 }

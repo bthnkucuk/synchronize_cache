@@ -1,3 +1,4 @@
+import 'package:collection/collection.dart';
 import 'package:meta/meta.dart';
 
 /// What a result list is ordered by.
@@ -78,8 +79,8 @@ final class const SearchQuery({
       limit == other.limit &&
       offset == other.offset &&
       scope == other.scope &&
-      _sameSet(scopes, other.scopes) &&
-      _sameSet(kinds, other.kinds);
+      _setEq.equals(scopes, other.scopes) &&
+      _setEq.equals(kinds, other.kinds);
 
   @override
   int get hashCode => Object.hash(
@@ -97,7 +98,5 @@ final class const SearchQuery({
       'SearchQuery("$text", kinds: $kinds, scope: $scope, scopes: $scopes, '
       'sort: $sort, limit: $limit, offset: $offset)';
 
-  static bool _sameSet(Set<String>? a, Set<String>? b) => a == null || b == null
-      ? a == b
-      : a.length == b.length && a.containsAll(b);
+  static const _setEq = SetEquality<String>();
 }

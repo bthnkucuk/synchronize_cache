@@ -5,7 +5,7 @@
 // segment — a first index of 100,000 documents spent a third of its time on
 // that, for deletes that removed nothing.
 import 'package:drift/drift.dart' hide isNotNull, isNull;
-import 'package:search_engine/src/internal/fts_index.dart';
+import 'package:search_engine/search_engine.dart';
 import 'package:test/test.dart';
 
 import '../support/harness.dart';
@@ -36,7 +36,7 @@ void main() {
       config: quiet.copyWith(batchSize: 200),
     );
     await search.start(userId: 'u1');
-    final table = FtsIndex.tableOf('notes', 'u1', 0);
+    final table = DriftFtsSearchTransport.tableOf('notes', 'u1', 0);
     // Merging off, so that what the batch wrote is what is counted.
     await db.batch((b) {
       b.insertAll(db.notes, [

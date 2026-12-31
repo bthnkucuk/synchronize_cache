@@ -70,7 +70,6 @@ void main() {
           // its own Insertable then).
           toInsertable: _DataClassRow.new,
           getId: (item) => item.id,
-          getUpdatedAt: (item) => item.updatedAt,
         ),
       ],
     );

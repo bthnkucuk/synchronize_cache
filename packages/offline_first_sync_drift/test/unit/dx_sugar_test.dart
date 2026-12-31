@@ -1,4 +1,6 @@
-import 'package:drift/drift.dart' show Value;
+import 'dart:async';
+
+import 'package:drift/drift.dart' show Value, Variable;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:test/test.dart';
 
@@ -82,7 +84,6 @@ void main() {
           name: e.name,
         ),
         getId: (e) => e.id,
-        getUpdatedAt: (e) => e.updatedAt,
       );
 
       final fixedNow = DateTime.utc(2024, 1, 1, 0, 0, 0);
@@ -99,7 +100,7 @@ void main() {
       expect(rows, hasLength(1));
       expect(rows.first.id, 'id-1');
 
-      final outbox = await db.takeOutbox();
+      final outbox = await db.outbox.take();
       expect(outbox, hasLength(1));
       final op = outbox.first as UpsertOp;
       expect(op.opId, 'op-fixed');
@@ -125,7 +126,6 @@ void main() {
           name: e.name,
         ),
         getId: (e) => e.id,
-        getUpdatedAt: (e) => e.updatedAt,
       );
 
       final fixedNow = DateTime.utc(2024, 1, 2, 0, 0, 0);
@@ -155,7 +155,7 @@ void main() {
         changedFields: {'name'},
       );
 
-      final outbox = await db.takeOutbox();
+      final outbox = await db.outbox.take();
       expect(outbox, hasLength(1));
       final op = outbox.first as UpsertOp;
       expect(op.changedFields, {'name'});
@@ -178,7 +178,6 @@ void main() {
           name: e.name,
         ),
         getId: (e) => e.id,
-        getUpdatedAt: (e) => e.updatedAt,
       );
 
       final base = DateTime.utc(2024, 1, 1, 0, 0, 0);
@@ -205,7 +204,7 @@ void main() {
             baseUpdatedAt: base,
           );
 
-      final outbox = await db.takeOutbox();
+      final outbox = await db.outbox.take();
       final op = outbox.single as UpsertOp;
       expect(op.changedFields, {'name'});
       expect(op.opId, 'op-diff');
@@ -226,7 +225,6 @@ void main() {
         },
         toInsertable: (e) => e.toInsertable(),
         getId: (e) => e.id,
-        getUpdatedAt: (e) => e.updatedAt,
       );
 
       final base = DateTime.utc(2024);
@@ -243,7 +241,7 @@ void main() {
           );
 
       expect(serialized..sort(), ['A', 'B']);
-      final op = (await db.takeOutbox()).single as UpsertOp;
+      final op = (await db.outbox.take()).single as UpsertOp;
       expect(op.payloadJson['name'], 'B');
       expect(op.changedFields, {'name'});
     });
@@ -259,7 +257,6 @@ void main() {
         toJson: (e) => e.toJson(),
         toInsertable: (e) => e.toInsertable(),
         getId: (e) => e.id,
-        getUpdatedAt: (e) => e.updatedAt,
       );
 
       expect(table.kind, 'test_items');
@@ -276,35 +273,161 @@ void main() {
           toJson: (e) => e.toJson(),
           toInsertable: (e) => e.toInsertable(),
           getId: (e) => e.id,
-          getUpdatedAt: (e) => e.updatedAt,
         ),
         throwsArgumentError,
       );
     });
 
-    test('SyncableTable.updatedAtOf parses int epoch milliseconds when getUpdatedAt is omitted', () {
-      const epochMs = 1700000000000;
+    test(
+      'db.enqueueRawJson and db.purgeOutboxWhere work without raw SQL',
+      () async {
+        final db = TestDatabase();
+        addTearDown(db.close);
+        final committed = <String>[];
+        db.addOutboxCommittedListener(committed.add);
+
+        await db.enqueueRawJson(
+          kind: 'telemetry',
+          id: 't-1',
+          payloadJson: const {'id': 't-1', 'event': 'tap'},
+        );
+        expect(committed, ['telemetry']);
+        expect(await db.outbox.take(kinds: const {'telemetry'}), hasLength(1));
+
+        final deleted = await db.purgeOutboxWhere(
+          'kind = ?',
+          variables: [Variable.withString('telemetry')],
+        );
+        expect(deleted, 1);
+        expect(await db.outbox.take(kinds: const {'telemetry'}), isEmpty);
+        expect(() => db.purgeOutboxWhere('   '), throwsArgumentError);
+      },
+    );
+  });
+
+  group('SyncDatabaseMixin transaction / zone notification safety', () {
+    UpsertOp op(String kind, String id) => UpsertOp.create(
+      kind: kind,
+      id: id,
+      payloadJson: {'id': id, 'name': id},
+    );
+
+    test(
+      'outer writeInTransaction rollback fires zero notifications',
+      () async {
+        final db = TestDatabase();
+        addTearDown(db.close);
+        final committed = <String>[];
+        db.addOutboxCommittedListener(committed.add);
+
+        await expectLater(
+          db.writeInTransaction(() async {
+            await db.outbox.enqueue(op('items', 'i-1'));
+            throw StateError('rollback outer');
+          }),
+          throwsStateError,
+        );
+
+        expect(committed, isEmpty);
+        expect(await db.outbox.take(), isEmpty);
+      },
+    );
+
+    test('inner db.transaction SAVEPOINT rollback caught by outer '
+        'writeInTransaction fires zero notifications for rolled-back ops while '
+        'outer committed ops still notify', () async {
       final db = TestDatabase();
       addTearDown(db.close);
+      final committed = <String>[];
+      db.addOutboxCommittedListener(committed.add);
 
-      final tableConfig = SyncableTable<TestItem>(
-        kind: 'items',
-        table: db.testItems,
+      await db.writeInTransaction(() async {
+        await db.outbox.enqueue(op('outer_kind', 'o-1'));
+        try {
+          await db.transaction(() async {
+            await db.outbox.enqueue(op('rolled_back_kind', 'r-1'));
+            throw StateError('abort savepoint');
+          });
+        } on StateError {
+          // Expected savepoint rollback.
+        }
+        expect(committed, isEmpty);
+      });
+
+      expect(committed, ['outer_kind']);
+      final queued = await db.outbox.take();
+      expect(queued.map((o) => o.kind), ['outer_kind']);
+    });
+
+    test('outer db.transaction rollback wrapping outbox.enqueue and '
+        'writer.insertAndEnqueue fires zero notifications', () async {
+      final db = TestDatabase();
+      addTearDown(db.close);
+      final committed = <String>[];
+      db.addOutboxCommittedListener(committed.add);
+      final table = db.testItems.syncTable(
+        kind: 'test_items',
         fromJson: TestItem.fromJson,
-        toJson: (item) => {
-          'id': item.id,
-          'updated_at': epochMs,
-          'name': item.name,
-        },
-        toInsertable: (item) => item.toInsertable(),
+        toJson: (e) => e.toJson(),
+        toInsertable: (e) => e.toInsertable(),
+        getId: (e) => e.id,
       );
-      final item = TestItem(
-        id: 'item-1',
-        updatedAt: DateTime.utc(2026, 1, 1),
-        name: 'Alpha',
+      final writer = db.syncWriter().forTable(table);
+
+      await expectLater(
+        db.transaction(() async {
+          await db.outbox.enqueue(op('raw_kind', 'r-1'));
+          await writer.insertAndEnqueue(
+            TestItem(id: 't-1', name: 'A', updatedAt: DateTime.utc(2026)),
+          );
+          expect(committed, isEmpty);
+          throw StateError('abort outer db.transaction');
+        }),
+        throwsStateError,
       );
 
-      expect(tableConfig.updatedAtOf(item), parseServerTimestamp(epochMs));
+      expect(committed, isEmpty);
+      expect(await db.outbox.take(), isEmpty);
+      expect(await db.select(db.testItems).get(), isEmpty);
+    });
+
+    test('zone-escaped callback captured inside writeInTransaction still opens '
+        'a real transaction and notifies after outer commit', () async {
+      final db = TestDatabase();
+      addTearDown(db.close);
+      final committed = <String>[];
+      db.addOutboxCommittedListener(committed.add);
+
+      late Future<void> Function() escaped;
+      final deferredTrigger = Completer<void>();
+      late Future<void> deferredFuture;
+      await db.writeInTransaction(() async {
+        await db.outbox.enqueue(op('first_kind', '1'));
+        // Capture the transaction zone before commit, plus a callback
+        // registered inside the transaction zone that fires after commit.
+        final capturedZone = Zone.current;
+        escaped = () => capturedZone.run(
+          () => db.writeInTransaction(() async {
+            await db.outbox.enqueue(op('escaped_kind', '2'));
+          }),
+        );
+        deferredFuture = deferredTrigger.future.then(
+          (_) => db.writeInTransaction(() async {
+            await db.outbox.enqueue(op('deferred_kind', '3'));
+          }),
+        );
+      });
+
+      expect(committed, ['first_kind']);
+      await escaped();
+      deferredTrigger.complete();
+      await deferredFuture;
+      expect(committed, ['first_kind', 'escaped_kind', 'deferred_kind']);
+      expect((await db.outbox.take()).map((o) => o.kind), [
+        'first_kind',
+        'escaped_kind',
+        'deferred_kind',
+      ]);
     });
   });
 }

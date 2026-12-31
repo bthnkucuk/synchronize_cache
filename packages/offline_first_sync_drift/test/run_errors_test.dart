@@ -66,7 +66,6 @@ void main() {
           toJson: (e) => e.toJson(),
           toInsertable: (e) => e.toInsertable(),
           getId: (e) => e.id,
-          getUpdatedAt: (e) => e.updatedAt,
         ),
         SyncableTable<Card>(
           kind: _cardKind,
@@ -75,7 +74,6 @@ void main() {
           toJson: (c) => c.toJson(),
           toInsertable: (c) => c.toInsertable(),
           getId: (c) => c.id,
-          getUpdatedAt: (c) => c.updatedAt,
         ),
       ],
     );

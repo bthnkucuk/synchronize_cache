@@ -15,16 +15,6 @@ void main() {
   });
 
   group('what the constructor refuses, and what it says to do', () {
-    test('a database without SearchDatabaseMixin', () {
-      final unmixed = UnmixedDatabase();
-      addTearDown(unmixed.close);
-
-      expect(
-        () => SearchEngine(db: unmixed, tables: const []),
-        _argumentErrorSaying('with SearchDatabaseMixin'),
-      );
-    });
-
     test('two tables under one kind', () {
       expect(
         () => SearchEngine(

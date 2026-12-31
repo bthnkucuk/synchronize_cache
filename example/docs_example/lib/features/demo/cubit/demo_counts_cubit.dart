@@ -60,11 +60,11 @@ final class DemoCountsCubit extends CubitSignal<DemoCounts> {
         initialState: const DemoCounts(),
         options: const SignalOptions(name: 'DemoCountsCubit'),
       ) {
-    _todos = session.db
-        .watchOutboxCount(kinds: const {'todos'})
+    _todos = session.db.outbox
+        .watchPendingCount(kinds: const {'todos'})
         .listen((count) => _emitCounts(value.copyWith(todosPending: count)));
-    _notes = session.db
-        .watchOutboxCount(kinds: const {'notes'})
+    _notes = session.db.outbox
+        .watchPendingCount(kinds: const {'notes'})
         .listen((count) => _emitCounts(value.copyWith(notesPending: count)));
     _stopConflicts = session.sync.conflicts.state.subscribe(
       (queue) => _emitCounts(value.copyWith(conflicts: queue.count)),

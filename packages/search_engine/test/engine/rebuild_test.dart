@@ -7,7 +7,7 @@ import 'dart:math';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
 import 'package:search_engine/search_engine.dart';
-import 'package:search_engine/src/internal/fts_index.dart';
+import 'package:search_engine/src/internal/fts_tables.dart';
 import 'package:search_engine/src/tables/search_index.drift.dart';
 import 'package:test/test.dart';
 

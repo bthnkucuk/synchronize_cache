@@ -78,24 +78,24 @@ void main() {
   group('watchOutboxCount', () {
     late _Latest<int> pending;
 
-    setUp(() => pending = _Latest(db.watchOutboxCount()));
+    setUp(() => pending = _Latest(db.outbox.watchPendingCount()));
     tearDown(() => pending.cancel());
 
     test('goes down when ops are acknowledged', () async {
-      await db.enqueue(_op('a'));
-      await db.enqueue(_op('b'));
+      await db.outbox.enqueue(_op('a'));
+      await db.outbox.enqueue(_op('b'));
       expect(await pending.settled(), 2);
 
-      await db.ackOutbox(['op-a']);
+      await db.outbox.ack(['op-a']);
 
       expect(await pending.settled(), 1);
     });
 
     test('goes down when old ops are purged', () async {
-      await db.enqueue(_op('a'));
+      await db.outbox.enqueue(_op('a'));
       expect(await pending.settled(), 1);
 
-      await db.purgeOutboxOlderThan(DateTime.utc(2030));
+      await db.outbox.purgeOlderThan(DateTime.utc(2030));
 
       expect(await pending.settled(), 0);
     });
@@ -112,13 +112,12 @@ void main() {
             toJson: (e) => e.toJson(),
             toInsertable: (e) => e.toInsertable(),
             getId: (e) => e.id,
-            getUpdatedAt: (e) => e.updatedAt,
           ),
         ],
       );
       addTearDown(engine.dispose);
-      await db.enqueue(_op('a'));
-      await db.enqueue(_op('b'));
+      await db.outbox.enqueue(_op('a'));
+      await db.outbox.enqueue(_op('b'));
       expect(await pending.settled(), 2);
 
       await engine.sync();
@@ -130,25 +129,25 @@ void main() {
   group('watchStuckOutboxCount', () {
     late _Latest<int> stuck;
 
-    setUp(() => stuck = _Latest(db.watchStuckOutboxCount(minTryCount: 2)));
+    setUp(() => stuck = _Latest(db.outbox.watchStuckCount(minTryCount: 2)));
     tearDown(() => stuck.cancel());
 
     test('follows the try count up and down', () async {
-      await db.enqueue(_op('a'));
+      await db.outbox.enqueue(_op('a'));
       expect(await stuck.settled(), 0);
 
-      await db.incrementOutboxTryCount(['op-a']);
-      await db.incrementOutboxTryCount(['op-a']);
+      await db.outbox.incrementTryCount(['op-a']);
+      await db.outbox.incrementTryCount(['op-a']);
       expect(await stuck.settled(), 1);
 
-      await db.resetOutboxTryCount(['op-a']);
+      await db.outbox.resetTryCount(['op-a']);
       expect(await stuck.settled(), 0);
     });
 
     test('follows recordOutboxFailures', () async {
-      await db.enqueue(_op('a'));
-      await db.recordOutboxFailures({'op-a': 'HTTP error 422'});
-      await db.recordOutboxFailures({'op-a': 'HTTP error 422'});
+      await db.outbox.enqueue(_op('a'));
+      await db.outbox.recordFailures({'op-a': 'HTTP error 422'});
+      await db.outbox.recordFailures({'op-a': 'HTTP error 422'});
 
       expect(await stuck.settled(), 1);
     });
@@ -160,26 +159,29 @@ void main() {
       db.select(db.syncOutbox).watch().map((rows) => rows.length),
     );
     addTearDown(queued.cancel);
-    await db.enqueue(_op('a'));
+    await db.outbox.enqueue(_op('a'));
     expect(await queued.settled(), 1);
 
-    await db.ackOutbox(['op-a']);
+    await db.outbox.ack(['op-a']);
 
     expect(await queued.settled(), 0);
   });
 
-  test('outbox meta watchers see metadata being removed', () async {
-    final meta = _Latest(
-      db.select(db.syncOutboxMeta).watch().map((rows) => rows.length),
+  test('outbox watchers see failure metadata cleared on ack', () async {
+    final errored = _Latest(
+      db
+          .select(db.syncOutbox)
+          .watch()
+          .map((rows) => rows.where((r) => r.lastError != null).length),
     );
-    addTearDown(meta.cancel);
-    await db.enqueue(_op('a'));
-    await db.recordOutboxFailures({'op-a': 'boom'});
-    expect(await meta.settled(), 1);
+    addTearDown(errored.cancel);
+    await db.outbox.enqueue(_op('a'));
+    await db.outbox.recordFailures({'op-a': 'boom'});
+    expect(await errored.settled(), 1);
 
-    await db.deleteOutboxMeta(['op-a']);
+    await db.outbox.ack(['op-a']);
 
-    expect(await meta.settled(), 0);
+    expect(await errored.settled(), 0);
   });
 
   test('cursor watchers see a reset', () async {
@@ -187,10 +189,10 @@ void main() {
       db.select(db.syncCursors).watch().map((rows) => rows.length),
     );
     addTearDown(cursors.cancel);
-    await db.setCursor(_kind, Cursor(ts: DateTime.utc(2026), lastId: 'a'));
+    await db.cursors.set(_kind, Cursor(ts: DateTime.utc(2026), lastId: 'a'));
     expect(await cursors.settled(), 1);
 
-    await db.resetAllCursors({_kind});
+    await db.cursors.resetAll({_kind});
 
     expect(await cursors.settled(), 0);
   });

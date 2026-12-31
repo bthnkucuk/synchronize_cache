@@ -252,7 +252,7 @@ void main() {
     var catchUps = 0;
     final listener = SocketWakeListener<SyncDatabaseMixin>.channel(
       channel: channel,
-      onWakeEvent: (event) async {
+      onWake: (event) async {
         // This device is "S": its own writes need no pull.
         if (!event.onlyFrom('S')) pulled.add('${event.kind}:${event.device}');
       },
@@ -281,7 +281,7 @@ void main() {
       var catchUps = 0;
       final listener = SocketWakeListener<SyncDatabaseMixin>.channel(
         channel: open(),
-        onWake: (kind) async => woken.add(kind),
+        onWake: (event) async => woken.add(event.kind),
         catchUp: () async => catchUps++,
         debounce: const Duration(milliseconds: 20),
         reconnectionDelay: const Duration(milliseconds: 50),
@@ -341,7 +341,7 @@ void _oneConnectPerHandshake() {
       final woken = <String>[];
       final listener = SocketWakeListener<SyncDatabaseMixin>.channel(
         channel: channel,
-        onWake: (kind) async => woken.add(kind),
+        onWake: (event) async => woken.add(event.kind),
         catchUp: () async => catchUps++,
         debounce: const Duration(milliseconds: 20),
         reconnectionDelay: const Duration(milliseconds: 50),

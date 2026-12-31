@@ -32,12 +32,10 @@ typedef PullPlan = ({
 /// tables, handles topological parent ordering, blocker-outbox checks, and
 /// FK-safe child-before-parent table clearing.
 @internal
-final class SyncSchemaGraph {
-  SyncSchemaGraph({required this._db, required this._tables});
-
-  final SyncDatabaseMixin _db;
-  final Map<String, SyncableTable<dynamic>> _tables;
-
+final class SyncSchemaGraph({
+  required final SyncDatabaseMixin _db,
+  required final Map<String, SyncableTable<dynamic>> _tables,
+}) {
   /// Single-flight cached Future preventing concurrent multi-kind syncs from
   /// stampeding `PRAGMA foreign_key_list` K^2 times on startup.
   Future<ForeignKeyGraph>? _graphFuture;
@@ -118,24 +116,13 @@ final class SyncSchemaGraph {
     Map<String, Set<String>> configuredParents,
   ) {
     if (configuredParents.isEmpty) return fkParents;
-    if (fkParents.isEmpty) {
-      return {
-        for (final MapEntry(:key, :value) in configuredParents.entries)
-          if (value.any((p) => p != key))
-            key: {
-              for (final p in value)
-                if (p != key) p,
-            },
-      };
-    }
     final merged = <String, Set<String>>{
       for (final MapEntry(:key, :value) in fkParents.entries)
         key: Set<String>.of(value),
     };
     for (final MapEntry(:key, :value) in configuredParents.entries) {
-      final target = merged.putIfAbsent(key, () => <String>{});
       for (final parent in value) {
-        if (parent != key) target.add(parent);
+        if (parent != key) (merged[key] ??= <String>{}).add(parent);
       }
     }
     return merged;

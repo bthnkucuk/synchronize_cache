@@ -2,6 +2,7 @@ import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:search_engine/search_engine.dart';
 import 'package:search_engine/src/models/search_document.dart';
+import 'package:search_engine/src/models/search_write.dart';
 import 'package:test/test.dart';
 
 import '../support/harness.dart';
@@ -120,16 +121,19 @@ void main() {
 
       // A document of the old version, as an earlier release of the app would
       // have left it behind.
-      await first.transport.upsert(
-        const SearchDocument(
-          originalId: 'n1',
-          userId: 'u1',
-          kind: 'notes',
-          title: 'a stale title',
-          description: '',
-          content: '',
+      await first.transport.writeAll([
+        const SearchUpsert(
+          SearchDocument(
+            originalId: 'n1',
+            userId: 'u1',
+            kind: 'notes',
+            title: 'a stale title',
+            description: '',
+            content: '',
+          ),
+          keepContent: false,
         ),
-      );
+      ]);
       expect(await hits(first, 'stale'), equals(['n1']));
       first.dispose();
 

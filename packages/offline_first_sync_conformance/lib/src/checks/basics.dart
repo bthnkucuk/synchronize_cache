@@ -206,7 +206,8 @@ const basicChecks = <Check>[
     title: 'X-Force-Delete, under a key of its own, deletes',
     contract:
         '`X-Force-Delete` — `true` — skip conflict checks … for a force delete '
-        '`{opId}:force:811c9dc5` (the fingerprint of an empty body).',
+        '`{opId}:force:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` '
+        '(the SHA-256 fingerprint of an empty body).',
     section: 'Delete: Deleting an Entity',
     why:
         'A delete that met a conflict and was resolved for the client is sent '

@@ -11,12 +11,7 @@ void main() {
       expect(config.backoffMin, equals(const Duration(seconds: 1)));
       expect(config.backoffMax, equals(const Duration(minutes: 2)));
       expect(config.backoffMultiplier, equals(2.0));
-      expect(config.maxPushRetries, equals(5));
       expect(config.fullResyncInterval, equals(const Duration(days: 7)));
-      expect(config.pullOnStartup, isFalse);
-      expect(config.pushImmediately, isTrue);
-      expect(config.reconcileInterval, isNull);
-      expect(config.lazyReconcileOnMiss, isFalse);
       expect(config.conflictStrategy, equals(ConflictStrategy.autoPreserve));
       expect(config.conflictResolver, isNull);
       expect(config.mergeFunction, isNull);
@@ -25,9 +20,9 @@ void main() {
         config.conflictRetryDelay,
         equals(const Duration(milliseconds: 500)),
       );
-      expect(config.skipConflictingOps, isFalse);
       expect(config.maxOutboxTryCount, equals(5));
-      expect(config.retryTransportErrorsInEngine, isFalse);
+      expect(config.pullEnabled, isTrue);
+      expect(config.pullParentsByKind, isEmpty);
     });
 
     test('creates with custom values', () {
@@ -44,54 +39,48 @@ void main() {
         backoffMin: const Duration(milliseconds: 500),
         backoffMax: const Duration(minutes: 5),
         backoffMultiplier: 1.5,
-        maxPushRetries: 10,
         fullResyncInterval: const Duration(days: 14),
-        pullOnStartup: true,
-        pushImmediately: false,
-        reconcileInterval: const Duration(hours: 1),
-        lazyReconcileOnMiss: true,
         conflictStrategy: ConflictStrategy.manual,
         conflictResolver: resolver,
         mergeFunction: mergeFunc,
         maxConflictRetries: 5,
         conflictRetryDelay: const Duration(seconds: 1),
-        skipConflictingOps: true,
         maxOutboxTryCount: 7,
-        retryTransportErrorsInEngine: true,
+        pullParentsByKind: const {
+          'child': {'parent'},
+        },
+        pullEnabled: false,
       );
 
       expect(config.pageSize, equals(100));
       expect(config.backoffMin, equals(const Duration(milliseconds: 500)));
       expect(config.backoffMax, equals(const Duration(minutes: 5)));
       expect(config.backoffMultiplier, equals(1.5));
-      expect(config.maxPushRetries, equals(10));
       expect(config.fullResyncInterval, equals(const Duration(days: 14)));
-      expect(config.pullOnStartup, isTrue);
-      expect(config.pushImmediately, isFalse);
-      expect(config.reconcileInterval, equals(const Duration(hours: 1)));
-      expect(config.lazyReconcileOnMiss, isTrue);
       expect(config.conflictStrategy, equals(ConflictStrategy.manual));
       expect(config.conflictResolver, isNotNull);
       expect(config.mergeFunction, isNotNull);
       expect(config.maxConflictRetries, equals(5));
       expect(config.conflictRetryDelay, equals(const Duration(seconds: 1)));
-      expect(config.skipConflictingOps, isTrue);
       expect(config.maxOutboxTryCount, equals(7));
-      expect(config.retryTransportErrorsInEngine, isTrue);
+      expect(config.pullParentsByKind, {
+        'child': {'parent'},
+      });
+      expect(config.pullEnabled, isFalse);
     });
 
     test('copyWith preserves values when null passed', () {
       const original = SyncConfig(
         pageSize: 200,
-        maxPushRetries: 8,
-        pullOnStartup: true,
+        maxOutboxTryCount: 8,
+        pushOnEnqueue: true,
       );
 
       final copied = original.copyWith();
 
       expect(copied.pageSize, equals(200));
-      expect(copied.maxPushRetries, equals(8));
-      expect(copied.pullOnStartup, isTrue);
+      expect(copied.maxOutboxTryCount, equals(8));
+      expect(copied.pushOnEnqueue, isTrue);
       expect(copied.backoffMin, equals(original.backoffMin));
     });
 
@@ -100,12 +89,12 @@ void main() {
 
       final copied = original.copyWith(
         pageSize: 300,
-        maxPushRetries: 15,
+        maxOutboxTryCount: 15,
         conflictStrategy: ConflictStrategy.serverWins,
       );
 
       expect(copied.pageSize, equals(300));
-      expect(copied.maxPushRetries, equals(15));
+      expect(copied.maxOutboxTryCount, equals(15));
       expect(copied.conflictStrategy, equals(ConflictStrategy.serverWins));
       expect(copied.backoffMin, equals(original.backoffMin));
     });
@@ -126,40 +115,32 @@ void main() {
         backoffMin: const Duration(seconds: 2),
         backoffMax: const Duration(minutes: 10),
         backoffMultiplier: 3.0,
-        maxPushRetries: 20,
         fullResyncInterval: const Duration(days: 30),
-        pullOnStartup: true,
-        pushImmediately: false,
-        reconcileInterval: const Duration(minutes: 30),
-        lazyReconcileOnMiss: true,
         conflictStrategy: ConflictStrategy.clientWins,
         conflictResolver: resolver,
         mergeFunction: mergeFunc,
         maxConflictRetries: 10,
         conflictRetryDelay: const Duration(seconds: 2),
-        skipConflictingOps: true,
         maxOutboxTryCount: 9,
-        retryTransportErrorsInEngine: true,
+        pushOnEnqueue: true,
+        batchMultiKindSync: true,
+        pullEnabled: false,
       );
 
       expect(copied.pageSize, equals(1000));
       expect(copied.backoffMin, equals(const Duration(seconds: 2)));
       expect(copied.backoffMax, equals(const Duration(minutes: 10)));
       expect(copied.backoffMultiplier, equals(3.0));
-      expect(copied.maxPushRetries, equals(20));
       expect(copied.fullResyncInterval, equals(const Duration(days: 30)));
-      expect(copied.pullOnStartup, isTrue);
-      expect(copied.pushImmediately, isFalse);
-      expect(copied.reconcileInterval, equals(const Duration(minutes: 30)));
-      expect(copied.lazyReconcileOnMiss, isTrue);
       expect(copied.conflictStrategy, equals(ConflictStrategy.clientWins));
       expect(copied.conflictResolver, equals(resolver));
       expect(copied.mergeFunction, equals(mergeFunc));
       expect(copied.maxConflictRetries, equals(10));
       expect(copied.conflictRetryDelay, equals(const Duration(seconds: 2)));
-      expect(copied.skipConflictingOps, isTrue);
       expect(copied.maxOutboxTryCount, equals(9));
-      expect(copied.retryTransportErrorsInEngine, isTrue);
+      expect(copied.pushOnEnqueue, isTrue);
+      expect(copied.batchMultiKindSync, isTrue);
+      expect(copied.pullEnabled, isFalse);
     });
   });
 

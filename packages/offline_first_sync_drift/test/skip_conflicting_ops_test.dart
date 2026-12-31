@@ -1,16 +1,7 @@
-// `SyncConfig.skipConflictingOps` gives an operation up only when nobody can
-// decide its conflict: the `manual` strategy without a resolver. It used to
-// give up every conflict the run left unresolved — a resolver's
-// `DeferResolution`, a resolution whose write met a network error (an
-// `autoPreserve` merge on a flaky connection), a record that kept changing
-// under every round — acknowledging the operation and writing the 409's
-// record over the row, while the event said the operation stayed queued
-// (decisions review, 2026-10-03, §18).
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:test/test.dart';
 
 import 'fixtures/test_database.dart';
-import 'fixtures/versioned_server.dart';
 
 const _kind = 'test_item';
 final _v1 = DateTime.utc(2026, 10, 3, 9);
@@ -79,7 +70,6 @@ class _Server implements TransportAdapter {
 /// what the row reads, and the reasons of the conflict's
 /// [ConflictUnresolvedEvent]s.
 Future<({int queued, int listed, String row, List<String> unresolved})> _push({
-  required bool skip,
   required ConflictStrategy strategy,
   ConflictResolver? resolver,
   PushResult Function(int round) resolution = _offline,
@@ -97,14 +87,9 @@ Future<({int queued, int listed, String row, List<String> unresolved})> _push({
         toJson: (item) => item.toJson(),
         toInsertable: (item) => item.toInsertable(),
         getId: (item) => item.id,
-        getUpdatedAt: (item) => item.updatedAt,
       ),
     ],
-    config: SyncConfig(
-      conflictStrategy: strategy,
-      conflictResolver: resolver,
-      skipConflictingOps: skip,
-    ),
+    config: SyncConfig(conflictStrategy: strategy, conflictResolver: resolver),
   );
   addTearDown(engine.dispose);
   final unresolved = <String>[];
@@ -118,7 +103,7 @@ Future<({int queued, int listed, String row, List<String> unresolved})> _push({
       .insert(
         TestItem(id: 'a', updatedAt: _v1, name: 'My edit').toInsertable(),
       );
-  await db.enqueue(
+  await db.outbox.enqueue(
     UpsertOp(
       opId: 'op-1',
       kind: _kind,
@@ -138,7 +123,7 @@ Future<({int queued, int listed, String row, List<String> unresolved})> _push({
   await pumpEventQueue();
 
   return (
-    queued: (await db.takeOutbox()).length,
+    queued: (await db.outbox.take()).length,
     listed: (await engine.getUnresolvedConflicts()).length,
     row: (await db.select(db.testItems).getSingle()).name,
     unresolved: unresolved,
@@ -146,62 +131,52 @@ Future<({int queued, int listed, String row, List<String> unresolved})> _push({
 }
 
 void main() {
-  // What the flag no longer gives up: each of these is a decision made, or
-  // one somebody is to make, and the next sync takes it up again.
-  for (final skip in [false, true]) {
-    group('skipConflictingOps: $skip —', () {
-      test('a resolution whose write did not go through stays queued: an '
-          'autoPreserve merge on a network blip', () async {
-        final r = await _push(
-          skip: skip,
-          strategy: ConflictStrategy.autoPreserve,
-        );
+  // Unresolved conflicts stay queued for the next sync or manual decision.
+  group('unresolved conflicts stay queued —', () {
+    test('a resolution whose write did not go through stays queued: an '
+        'autoPreserve merge on a network blip', () async {
+      final r = await _push(strategy: ConflictStrategy.autoPreserve);
 
-        expect(r.queued, 1);
-        expect(r.row, 'My edit');
-        expect(r.unresolved.single, contains('did not go through'));
-      });
-
-      test("a resolver's DeferResolution stays queued", () async {
-        final r = await _push(
-          skip: skip,
-          strategy: ConflictStrategy.manual,
-          resolver: (_) async => const DeferResolution(),
-        );
-
-        expect(r.queued, 1);
-        expect(r.listed, 1);
-        expect(r.row, 'My edit');
-        expect(r.unresolved, ['Resolution deferred']);
-      });
-
-      test('a conflict the record kept changing under for every round stays '
-          'queued: the user keeps theirs, another device writes three '
-          'times', () async {
-        final r = await _push(
-          skip: skip,
-          strategy: ConflictStrategy.manual,
-          resolver: (_) async => const AcceptClient(),
-          resolution: (round) => PushConflict(
-            serverData: _record(
-              _v2.add(Duration(minutes: round)),
-              'Third device #$round',
-            ),
-            serverTimestamp: _v2.add(Duration(minutes: round)),
-          ),
-        );
-
-        expect(r.queued, 1);
-        expect(r.row, 'My edit');
-        expect(r.unresolved.single, contains('3 time(s) in a row'));
-      });
+      expect(r.queued, 1);
+      expect(r.row, 'My edit');
+      expect(r.unresolved.single, contains('did not go through'));
     });
-  }
 
-  group('the manual strategy without a resolver: nobody can decide', () {
-    test('skipConflictingOps: false — it waits, as a deferred conflict '
+    test("a resolver's DeferResolution stays queued", () async {
+      final r = await _push(
+        strategy: ConflictStrategy.manual,
+        resolver: (_) async => const DeferResolution(),
+      );
+
+      expect(r.queued, 1);
+      expect(r.listed, 1);
+      expect(r.row, 'My edit');
+      expect(r.unresolved, ['Resolution deferred']);
+    });
+
+    test('a conflict the record kept changing under for every round stays '
+        'queued: the user keeps theirs, another device writes three '
+        'times', () async {
+      final r = await _push(
+        strategy: ConflictStrategy.manual,
+        resolver: (_) async => const AcceptClient(),
+        resolution: (round) => PushConflict(
+          serverData: _record(
+            _v2.add(Duration(minutes: round)),
+            'Third device #$round',
+          ),
+          serverTimestamp: _v2.add(Duration(minutes: round)),
+        ),
+      );
+
+      expect(r.queued, 1);
+      expect(r.row, 'My edit');
+      expect(r.unresolved.single, contains('3 time(s) in a row'));
+    });
+
+    test('the manual strategy without a resolver waits, as a deferred conflict '
         'does', () async {
-      final r = await _push(skip: false, strategy: ConflictStrategy.manual);
+      final r = await _push(strategy: ConflictStrategy.manual);
 
       expect(r.queued, 1);
       expect(r.listed, 1);
@@ -210,170 +185,6 @@ void main() {
         'No conflict resolver provided for manual strategy',
         'Resolution deferred',
       ]);
-    });
-
-    test('skipConflictingOps: true — it is given up, the row becomes the '
-        "server's version, and the one event says so", () async {
-      final r = await _push(skip: true, strategy: ConflictStrategy.manual);
-
-      expect(r.queued, 0);
-      expect(r.listed, 0);
-      expect(r.row, 'Server');
-      expect(
-        r.unresolved.single,
-        allOf(
-          contains('No conflict resolver'),
-          contains('given up'),
-          isNot(contains('stays queued')),
-          isNot(contains('deferred')),
-        ),
-      );
-    });
-
-    test('skipConflictingOps: true — giving up op1 rebases queued op2 onto '
-        'the server row so op2 succeeds without carrying op1', () async {
-      final db = TestDatabase();
-      addTearDown(db.close);
-      final server = VersionedServer();
-      final table = SyncableTable<Card>(
-        kind: 'card',
-        table: db.cards,
-        fromJson: Card.fromJson,
-        toJson: (c) => c.toJson(),
-        toInsertable: (c) => c.toInsertable(),
-        getId: (c) => c.id,
-        getUpdatedAt: (c) => c.updatedAt,
-      );
-      final engine = SyncEngine<TestDatabase>(
-        db: db,
-        transport: server,
-        tables: [table],
-        config: const SyncConfig(
-          conflictStrategy: ConflictStrategy.manual,
-          skipConflictingOps: true,
-        ),
-      );
-      addTearDown(engine.dispose);
-
-      server.writeAsAnotherDevice('c1', {
-        'title': 'v0 title',
-        'body': 'v0 body',
-      });
-      await engine.sync();
-      final v1 = server.versionOf('c1');
-
-      server.writeAsAnotherDevice('c1', {'title': 'Server v2 title'});
-
-      final writer = SyncWriter<TestDatabase>(
-        db,
-        coalesce: false,
-      ).forTable(table);
-      final t1 = DateTime.utc(2026, 5, 1, 13);
-      await writer.replaceAndEnqueue(
-        Card(id: 'c1', updatedAt: t1, title: 'Given-up title', body: 'v0 body'),
-        baseUpdatedAt: v1,
-        changedFields: const {'title'},
-        localTimestamp: t1,
-      );
-      final t2 = DateTime.utc(2026, 5, 1, 13, 1);
-      await writer.replaceAndEnqueue(
-        Card(
-          id: 'c1',
-          updatedAt: t2,
-          title: 'Given-up title',
-          body: 'Follow-up body',
-        ),
-        baseUpdatedAt: v1,
-        changedFields: const {'body'},
-        localTimestamp: t2,
-      );
-
-      await engine.sync(pushKinds: const {'card'}, pullKinds: const {});
-
-      expect(server.rows['c1']!['title'], 'Server v2 title');
-      expect(server.rows['c1']!['body'], 'Follow-up body');
-    });
-
-    test('skipConflictingOps: true — an incomplete conflict serverData '
-        'fragment does not strip required fields from queued op2', () async {
-      final db = TestDatabase();
-      addTearDown(db.close);
-      final server = VersionedServer();
-      final table = SyncableTable<Card>(
-        kind: 'card',
-        table: db.cards,
-        fromJson: Card.fromJson,
-        toJson: (c) => c.toJson(),
-        toInsertable: (c) => c.toInsertable(),
-        getId: (c) => c.id,
-        getUpdatedAt: (c) => c.updatedAt,
-      );
-      final engine = SyncEngine<TestDatabase>(
-        db: db,
-        transport: server,
-        tables: [table],
-        config: const SyncConfig(
-          conflictStrategy: ConflictStrategy.manual,
-          skipConflictingOps: true,
-        ),
-      );
-      addTearDown(engine.dispose);
-
-      server.writeAsAnotherDevice('c1', {
-        'title': 'v0 title',
-        'body': 'v0 body',
-      });
-      await engine.sync();
-      final v1 = server.versionOf('c1');
-
-      server.writeAsAnotherDevice('c1', {'title': 'Server v2 title'});
-      final v2 = server.versionOf('c1');
-
-      // Conflict answer for op1 returns an incomplete fragment missing `title`
-      // and `body`; op2's subsequent push sees the normal server.
-      var returnedFragment = false;
-      server.answer = (op) {
-        if (!returnedFragment &&
-            op is UpsertOp &&
-            op.changedFields!.contains('title')) {
-          returnedFragment = true;
-          return PushConflict(
-            serverData: {'id': 'c1', 'updated_at': v2.toIso8601String()},
-            serverTimestamp: v2,
-          );
-        }
-        return null;
-      };
-
-      final writer = SyncWriter<TestDatabase>(
-        db,
-        coalesce: false,
-      ).forTable(table);
-      final t1 = DateTime.utc(2026, 5, 1, 13);
-      await writer.replaceAndEnqueue(
-        Card(id: 'c1', updatedAt: t1, title: 'Given-up title', body: 'v0 body'),
-        baseUpdatedAt: v1,
-        changedFields: const {'title'},
-        localTimestamp: t1,
-      );
-      final t2 = DateTime.utc(2026, 5, 1, 13, 1);
-      await writer.replaceAndEnqueue(
-        Card(
-          id: 'c1',
-          updatedAt: t2,
-          title: 'Given-up title',
-          body: 'Follow-up body',
-        ),
-        baseUpdatedAt: v1,
-        changedFields: const {'body'},
-        localTimestamp: t2,
-      );
-
-      await engine.sync(pushKinds: const {'card'}, pullKinds: const {});
-
-      expect(server.rows['c1']!['title'], isNotNull);
-      expect(server.rows['c1']!['body'], 'Follow-up body');
-      expect(await db.takeOutbox(), isEmpty);
     });
   });
 }

@@ -55,7 +55,6 @@ final class SearchDocument {
 
   /// `updated_at` of the indexed row, `null` when it has no such column.
   final DateTime? updatedAt;
-
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||

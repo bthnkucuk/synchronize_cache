@@ -9,7 +9,7 @@ import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
 import 'package:search_engine/search_engine.dart';
 import 'package:search_engine/src/internal/due_query.dart';
-import 'package:search_engine/src/internal/sql_statement.dart';
+import 'package:search_engine/src/internal/search_schema.dart';
 import 'package:search_engine/src/services/search_queue_service.dart';
 import 'package:search_engine/src/tables/search_queue.drift.dart';
 import 'package:test/test.dart';

@@ -35,7 +35,6 @@ void main() {
     toJson: (e) => e.toJson(),
     toInsertable: (e) => e.toInsertable(),
     getId: (e) => e.id,
-    getUpdatedAt: (e) => e.updatedAt,
   );
 
   SyncEngine<TestDatabase> engine({SyncConfig config = const SyncConfig()}) {
@@ -128,7 +127,7 @@ void main() {
         ['created here'],
         ['DELETE'],
       ]);
-      expect(await db.takeOutbox(limit: 10), isEmpty);
+      expect(await db.outbox.take(limit: 10), isEmpty);
       final local = (await row('a'))!;
       expect(
         local.deletedAtLocal,
@@ -183,7 +182,7 @@ void main() {
       final local = (await row('a'))!;
       expect(local.name, 'edited while it was on its way');
       expect(local.updatedAt, server.versionOf('a'));
-      expect(await db.takeOutbox(limit: 10), isEmpty);
+      expect(await db.outbox.take(limit: 10), isEmpty);
     });
 
     test('still re-bases the operation queued behind the one it pushed, and '
@@ -222,7 +221,7 @@ void main() {
       expect((await row('b'))!.name, 'b1');
       // The operation still carries what it was based on: its push meets
       // the other device's version as a conflict.
-      final op = (await db.takeOutbox(limit: 10)).single as UpsertOp;
+      final op = (await db.outbox.take(limit: 10)).single as UpsertOp;
       expect(op.payloadJson['name'], 'mine');
     });
 
@@ -309,7 +308,7 @@ void main() {
 
       await e.sync(pushKinds: {_kind}, pullKinds: const {});
 
-      expect(await db.takeOutbox(limit: 10), isEmpty);
+      expect(await db.outbox.take(limit: 10), isEmpty);
       final local = (await row('a'))!;
       expect(local.name, 'theirs');
       expect(local.updatedAt, server.versionOf('a'));

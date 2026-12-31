@@ -47,19 +47,13 @@ final class HttpRequestRunner {
   final bool compressRequests;
   final int compressionThresholdBytes;
 
-  bool _closed = false;
-  final Set<void Function()> _cancelOnClose = {};
+  final _closed = SyncCancellationToken();
 
-  bool get isClosed => _closed;
+  bool get isClosed => _closed.isCancelled;
 
   void close() {
-    if (_closed) return;
-    _closed = true;
-    final pending = _cancelOnClose.toList();
-    _cancelOnClose.clear();
-    for (final cancel in pending) {
-      cancel();
-    }
+    if (_closed.isCancelled) return;
+    _closed.cancel();
     if (ownsClient) client.close();
   }
 
@@ -71,7 +65,7 @@ final class HttpRequestRunner {
     required Map<String, String> headers,
     Uint8List? bodyBytes,
   }) async {
-    if (_closed) throw _closedError;
+    if (isClosed) throw _closedError;
     // Compress once per logical request so retries and redirects reuse the
     // same wire payload without repeating gzip work.
     var wireBytes = bodyBytes;
@@ -92,8 +86,7 @@ final class HttpRequestRunner {
     var target = url;
     var redirects = 0;
 
-    while (true) {
-      if (_closed) break;
+    while (!isClosed) {
       attemptNumber++;
       authRenewer.applyRenewed(headers);
 
@@ -102,7 +95,7 @@ final class HttpRequestRunner {
             _redirectTarget(method, target, statusCode, resHeaders) != null) {
           return true;
         }
-        if (isRetryable(statusCode) && attemptNumber <= maxRetries) {
+        if (isRetryableHttpStatus(statusCode) && attemptNumber <= maxRetries) {
           final asked = retryAfterHeaders(resHeaders);
           if (asked == null || asked <= backoffMax) return true;
         }
@@ -127,20 +120,20 @@ final class HttpRequestRunner {
         }
         if (res.statusCode == 401 && !renewed) {
           renewed = true;
-          if (await authRenewer.renew(headers, isClosed: () => _closed)) {
+          if (await authRenewer.renew(headers, isClosed: () => isClosed)) {
             attemptNumber--;
             continue;
           }
-          if (_closed) break;
+          if (isClosed) break;
           return res;
         }
-        if (isRetryable(res.statusCode)) {
+        if (isRetryableHttpStatus(res.statusCode)) {
           final asked = retryAfterHeaders(res.headers);
           if (attemptNumber > maxRetries ||
               (asked != null && asked > backoffMax)) {
             return res;
           }
-          if (!await _sleep(
+          if (!await _closed.delay(
             asked == null ? delay : _clamp(asked, backoffMin, backoffMax),
           )) {
             break;
@@ -154,7 +147,7 @@ final class HttpRequestRunner {
         // same answer.
         rethrow;
       } catch (e, st) {
-        if (_closed) break;
+        if (isClosed) break;
         if (attemptNumber > maxRetries) {
           throw NetworkException(
             'Request failed after $attemptNumber attempts',
@@ -162,7 +155,7 @@ final class HttpRequestRunner {
             st,
           );
         }
-        if (!await _sleep(delay)) break;
+        if (!await _closed.delay(delay)) break;
         delay = _nextBackoff(delay);
       }
     }
@@ -181,7 +174,7 @@ final class HttpRequestRunner {
     bool gzipped = false,
     bool Function(int statusCode, Map<String, String> headers)? willDiscardBody,
   }) async {
-    if (_closed) throw _closedError;
+    if (isClosed) throw _closedError;
     final limit = requestTimeout;
     final abort = Completer<void>();
     final stalled = Completer<Never>();
@@ -247,7 +240,7 @@ final class HttpRequestRunner {
 
     Future<http.StreamedResponse>? sent;
     http.StreamedResponse? answered;
-    _cancelOnClose.add(cancelOnClose);
+    final removeCloseListener = _closed.addListener(cancelOnClose);
     try {
       heard();
       sent = client.send(request);
@@ -311,7 +304,7 @@ final class HttpRequestRunner {
     } on Object catch (e) {
       if (sent != null &&
           answered == null &&
-          (e is StalledException || _closed)) {
+          (e is StalledException || isClosed)) {
         unawaited(
           sent.then(
             (late) => late.stream.listen(null).cancel(),
@@ -323,7 +316,7 @@ final class HttpRequestRunner {
     } finally {
       over = true;
       watchdog?.cancel();
-      _cancelOnClose.remove(cancelOnClose);
+      removeCloseListener();
     }
   }
 
@@ -372,31 +365,12 @@ final class HttpRequestRunner {
     }
   }
 
-  Future<bool> _sleep(Duration delay) {
-    if (_closed) return Future<bool>.value(false);
-    if (delay <= Duration.zero) return Future<bool>.value(true);
-    final completer = Completer<bool>();
-    late final Timer timer;
-    void cancel() {
-      timer.cancel();
-      if (!completer.isCompleted) completer.complete(false);
-    }
-
-    _cancelOnClose.add(cancel);
-    timer = Timer(delay, () {
-      _cancelOnClose.remove(cancel);
-      if (!completer.isCompleted) completer.complete(true);
-    });
-    return completer.future;
-  }
-
-  static bool isRetryable(int code) =>
-      code == 429 || (code >= 500 && code < 600);
-
-  /// What a `429` or `5xx` [res] asks to wait ([retryAfterHeaders]); null for
-  /// any other status.
+  /// What a retryable HTTP status (`408`/`425`/`429`/`5xx`) [res] asks to wait
+  /// ([retryAfterHeaders]); null for any other status.
   static Duration? waitAskedBy(http.Response res) =>
-      isRetryable(res.statusCode) ? retryAfterHeaders(res.headers) : null;
+      isRetryableHttpStatus(res.statusCode)
+      ? retryAfterHeaders(res.headers)
+      : null;
 
   /// Parses `Retry-After` in seconds or as an HTTP-date (RFC 9110 §10.2.3),
   /// clamped to `>= Duration.zero`, using [clock] when `Date` is absent.

@@ -1,16 +1,17 @@
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:rxdart/rxdart.dart';
-import 'package:search_engine/src/exceptions.dart';
-import 'package:search_engine/src/internal/engine_drain.dart';
-import 'package:search_engine/src/internal/engine_services.dart';
+import 'package:search_engine/src/config.dart';
 import 'package:search_engine/src/internal/engine_state.dart';
-import 'package:search_engine/src/internal/event_emitter.dart';
 import 'package:search_engine/src/internal/fts_query.dart';
+import 'package:search_engine/src/internal/source_binding.dart';
 import 'package:search_engine/src/models/index_state.dart';
 import 'package:search_engine/src/models/search_query.dart';
 import 'package:search_engine/src/models/search_results.dart';
 import 'package:search_engine/src/search_events.dart';
+import 'package:search_engine/src/services/index_state_service.dart';
+import 'package:search_engine/src/services/scopes_service.dart';
+import 'package:search_engine/src/transport/search_transport.dart';
 
 /// What an engine answers: searches for the signed-in user — once, as a
 /// stream, or as the user types — the rows behind their hits, and how far
@@ -22,56 +23,25 @@ import 'package:search_engine/src/search_events.dart';
 /// with nothing while there is none, and ends with the engine — a list on
 /// a screen that outlives a sign-out never shows the previous account.
 @internal
-final class EngineQueries {
-  const EngineQueries({
-    required this._state,
-    required this._services,
-    required this._drain,
-  });
-
-  final EngineState _state;
-  final SearchServices _services;
+final class const EngineQueries({
+  required final EngineState _state,
+  required final GeneratedDatabase _db,
+  required final SearchTransport _transport,
+  required final SearchConfig _config,
+  required final Map<String, SourceBinding> _bindings,
+  required final DateTime Function() _clock,
+  required final IndexStateService _indexState,
+  required final ScopesService _scopes,
 
   /// Woken when a search finds a kind damaged: the next pass repairs it.
-  final EngineDrain _drain;
-
+  required final void Function() _onDamageFound,
+}) {
   /// `SearchEngine.search`.
   Future<SearchResults> search(SearchQuery query) {
     final userId = _state.requireUser('search()');
-    return _services.transport
+    return _transport
         .search(query, userId: userId, kinds: _kindsFor(query))
-        .then((results) => _noticeDamage(_simulated(results, userId)));
-  }
-
-  /// `SearchEngine.simulateDamage`.
-  void simulateDamage(String kind) {
-    final userId = _state.requireUser('simulateDamage()');
-    _state.simulatedDamage.add((userId, _registered(kind)));
-  }
-
-  /// [results] with the kinds `simulateDamage` made look damaged for
-  /// [userId] left out and named, as a search leaves out and names a kind
-  /// whose table SQLite finds damaged.
-  SearchResults _simulated(SearchResults results, String userId) {
-    if (results.tooShort || _state.simulatedDamage.isEmpty) return results;
-    final damaged = {
-      for (final kind in _kindsFor(results.query))
-        if (_state.simulatedDamage.contains((userId, kind))) kind,
-    };
-    if (damaged.isEmpty) return results;
-    return SearchResults(
-      query: results.query,
-      groups: [
-        for (final group in results.groups)
-          if (!damaged.contains(group.kind)) group,
-      ],
-      took: results.took,
-      usedFallback: results.usedFallback,
-      failedKinds: {
-        ...results.failedKinds,
-        for (final kind in damaged) kind: SimulatedIndexDamage(kind, userId),
-      },
-    );
+        .then(_noticeDamage);
   }
 
   /// `SearchEngine.watch`.
@@ -92,7 +62,7 @@ final class EngineQueries {
         query: query,
         groups: const [],
         took: Duration.zero,
-        tooShort: isTooShort(query.text, _services.config.minQueryLength),
+        tooShort: isTooShort(query.text, _config.minQueryLength),
       ),
     );
   }
@@ -108,11 +78,10 @@ final class EngineQueries {
     required String userId,
     required List<String> kinds,
   }) {
-    final config = _services.config;
-    Future<SearchResults> run() => _services.transport
+    Future<SearchResults> run() => _transport
         .search(query, userId: userId, kinds: kinds)
-        .then((results) => _noticeDamage(_simulated(results, userId)));
-    if (isTooShort(query.text, config.minQueryLength)) {
+        .then(_noticeDamage);
+    if (isTooShort(query.text, _config.minQueryLength)) {
       return Stream.fromFuture(run());
     }
     return Rx.defer(() {
@@ -122,16 +91,18 @@ final class EngineQueries {
       // held back during a pass must not come out of the throttle's trailing
       // edge a moment after the pass is over, as a second answer to what the
       // end of the pass has just answered.
-      final changed = _services.transport
+      final changed = _transport
           .changes(kinds)
           .where((_) {
             if (!_state.isIndexing) return true;
-            final since = _services.clock().difference(lastRun);
-            if (since >= config.watchThrottleWhileIndexing) return true;
+            if (_clock().difference(lastRun) >=
+                _config.watchThrottleWhileIndexing) {
+              return true;
+            }
             heldBack = true;
             return false;
           })
-          .throttleTime(config.watchThrottle, trailing: true, leading: false)
+          .throttleTime(_config.watchThrottle, trailing: true, leading: false)
           .map((_) => _Trigger.change);
       // The end of a pass, whether this watch started before it or during
       // it — but only when a change of these kinds was held back during
@@ -154,13 +125,13 @@ final class EngineQueries {
               case _Trigger.first || _Trigger.change:
                 return true;
               case _Trigger.passEnd:
-                final run = heldBack;
+                final shouldRun = heldBack;
                 heldBack = false;
-                return run;
+                return shouldRun;
             }
           })
           .asyncMap((_) {
-            lastRun = _services.clock();
+            lastRun = _clock();
             heldBack = false;
             return run();
           });
@@ -201,7 +172,7 @@ final class EngineQueries {
           }
           // A query the engine will not run is answered now: waiting out
           // the debounce first would only make the field feel slow.
-          final asked = isTooShort(text, _services.config.minQueryLength)
+          final asked = isTooShort(text, _config.minQueryLength)
               ? Stream.value(query)
               : TimerStream(query, debounce);
           return asked.switchMap(_watching);
@@ -222,7 +193,7 @@ final class EngineQueries {
   /// `SearchEngine.scopesOf`.
   Future<List<String>> scopesOf(String kind) {
     final userId = _state.requireUser('scopesOf()');
-    return _services.scopes.read(_registered(kind), userId: userId);
+    return _scopes.read(_registered(kind), userId: userId);
   }
 
   /// `SearchEngine.watchScopesOf`: for the user the engine is attached to,
@@ -231,7 +202,7 @@ final class EngineQueries {
     _state.checkNotDisposed();
     final registered = _registered(kind);
     return _followingUser(
-      (userId) => _services.scopes.watch(registered, userId: userId),
+      (userId) => _scopes.watch(registered, userId: userId),
       nobody: const [],
     );
   }
@@ -240,19 +211,37 @@ final class EngineQueries {
   /// not index has no scopes, and a list that stays empty because of a typo
   /// is a bug nobody would find.
   String _registered(String kind) {
-    if (_services.bindings.containsKey(kind)) return kind;
+    if (_bindings.containsKey(kind)) return kind;
     throw ArgumentError.value(
       kind,
       'kind',
       'is not a kind this engine indexes; it indexes '
-          '${_services.bindings.keys.join(', ')}',
+          '${_bindings.keys.join(', ')}',
     );
   }
 
-  /// `SearchEngine.rowsOf`.
-  Future<Map<SearchHit, Row>> rowsOf<Row>(Iterable<SearchHit> hits) {
+  /// `SearchEngine.rowsOf`: resolves rows behind [hits] in one query per
+  /// `(kind, userId)` group.
+  Future<Map<SearchHit, Row>> rowsOf<Row>(Iterable<SearchHit> hits) async {
     _state.checkNotDisposed();
-    return _services.rows.rowsOf<Row>(hits);
+    final byOwner = <(String kind, String userId), List<SearchHit>>{};
+    for (final hit in hits) {
+      byOwner.putIfAbsent((hit.kind, hit.userId), () => []).add(hit);
+    }
+    final rows = <SearchHit, Row>{};
+    for (final MapEntry(key: (kind, userId), value: group) in byOwner.entries) {
+      final binding = _bindings[kind];
+      if (binding == null) continue;
+      final byId = await binding.rowsById(
+        _db,
+        ids: [for (final hit in group) hit.id],
+        userId: userId,
+      );
+      for (final hit in group) {
+        if (byId[hit.id] case final Row row) rows[hit] = row;
+      }
+    }
+    return rows;
   }
 
   /// `SearchEngine.rowOf`.
@@ -261,13 +250,13 @@ final class EngineQueries {
 
   /// `SearchEngine.watchIndexState`.
   Stream<IndexState> watchIndexState() => _followingUser(
-    (userId) => _services.indexState.watch(
+    (userId) => _indexState.watch(
       userId: userId,
-      maxTryCount: _services.config.maxTryCount,
+      maxTryCount: _config.maxTryCount,
       sources: _watchedTables,
       engineChanges: _state.stateChanges.stream,
       isIndexing: () => _state.isIndexing,
-      isPaused: () => _state.pause.isPaused,
+      isPaused: () => _state.isPaused,
     ),
     nobody: const IndexState(),
   );
@@ -306,24 +295,22 @@ final class EngineQueries {
         in results.failedKinds.entries) {
       if (!_state.damagedKinds.add(kind)) continue;
       _state.repairsDue.add(kind);
-      _state.events.emit(
-        IndexingErrorEvent(error, StackTrace.current, kind: kind),
-      );
+      _state.emit(IndexingErrorEvent(error, StackTrace.current, kind: kind));
       found = true;
     }
-    if (found && !_state.attachment.isOver) _drain.wakeUps.afterWrite();
+    if (found && !_state.attachment.isOver) _onDamageFound();
     return results;
   }
 
   /// The kinds [query] asks for, in registration order.
   List<String> _kindsFor(SearchQuery query) => [
-    for (final kind in _services.bindings.keys)
+    for (final kind in _bindings.keys)
       if (query.kinds?.contains(kind) ?? true) kind,
   ];
 
   /// The tables a write to which can put something in the queue.
   Set<ResultSetImplementation<Table, Object?>> get _watchedTables => {
-    for (final binding in _services.bindings.values) ...[
+    for (final binding in _bindings.values) ...[
       binding.table,
       for (final dependency in binding.dependencies) dependency.table,
     ],

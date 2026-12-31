@@ -7,6 +7,7 @@ import 'package:search_engine/search_engine.dart';
 import 'package:search_engine/src/internal/fts_query.dart';
 import 'package:search_engine/src/internal/query_folding.dart';
 import 'package:search_engine/src/models/search_document.dart';
+import 'package:search_engine/src/models/search_write.dart';
 import 'package:test/test.dart';
 
 import 'support/cost.dart';
@@ -54,6 +55,36 @@ void main() {
     updatedAt: updatedAt,
   );
 
+  Future<void> upsert(
+    SearchDocument doc, {
+    DriftFtsSearchTransport? target,
+    bool keepContent = false,
+  }) =>
+      (target ?? index).writeAll([SearchUpsert(doc, keepContent: keepContent)]);
+
+  Future<void> upsertContent({
+    required String originalId,
+    required String kind,
+    required String userId,
+    required String content,
+  }) => index.writeAll([
+    SearchContentWrite(
+      originalId: originalId,
+      kind: kind,
+      userId: userId,
+      content: content,
+    ),
+  ]);
+
+  Future<void> delete({
+    required String originalId,
+    required String kind,
+    required String userId,
+    DriftFtsSearchTransport? target,
+  }) => (target ?? index).writeAll([
+    SearchDelete(originalId: originalId, kind: kind, userId: userId),
+  ]);
+
   Future<List<String>> found(
     String query, {
     String userId = 'u',
@@ -84,9 +115,9 @@ void main() {
         reason: 'prepared, not written',
       );
 
-      await index.upsert(document());
-      await index.upsert(document(id: 'a1', kind: 'article'));
-      await index.upsert(document(id: 'theirs', userId: 'other'));
+      await upsert(document());
+      await upsert(document(id: 'a1', kind: 'article'));
+      await upsert(document(id: 'theirs', userId: 'other'));
 
       expect(
         await documentTables(db),
@@ -108,12 +139,14 @@ void main() {
       addTearDown(watched.close);
       final scoped = DriftFtsSearchTransport(watched);
       await scoped.prepare({'notes', 'tags'}, userId: 'u');
-      await scoped.upsert(document(title: 'a note about foxes'));
-      await scoped.upsert(
+      await upsert(document(title: 'a note about foxes'), target: scoped);
+      await upsert(
         document(id: 'theirs', userId: 'other', title: 'their foxes'),
+        target: scoped,
       );
-      await scoped.upsert(
+      await upsert(
         document(id: 't1', kind: 'tags', userId: '', title: 'foxes tag'),
+        target: scoped,
       );
       counter.reset();
 
@@ -141,9 +174,10 @@ void main() {
       addTearDown(watched.close);
       final scoped = DriftFtsSearchTransport(watched);
       await scoped.prepare({'notes', 'article'}, userId: 'u');
-      await scoped.upsert(document(title: 'a note about foxes'));
-      await scoped.upsert(
+      await upsert(document(title: 'a note about foxes'), target: scoped);
+      await upsert(
         document(id: 'a1', kind: 'article', title: 'an article about foxes'),
+        target: scoped,
       );
       counter.reset();
 
@@ -173,8 +207,8 @@ void main() {
     });
 
     test('a search of every kind reads them all', () async {
-      await index.upsert(document(title: 'a note about foxes'));
-      await index.upsert(
+      await upsert(document(title: 'a note about foxes'));
+      await upsert(
         document(id: 'a1', kind: 'article', title: 'an article about foxes'),
       );
 
@@ -192,8 +226,8 @@ void main() {
 
     test('a kind that is no longer registered loses its tables and its '
         'lookup rows', () async {
-      await index.upsert(document(id: 'a1', kind: 'article', title: 'gone'));
-      await index.upsert(document(title: 'kept'));
+      await upsert(document(id: 'a1', kind: 'article', title: 'gone'));
+      await upsert(document(title: 'kept'));
 
       await index.prepare({'notes'}, userId: 'u');
 
@@ -210,30 +244,33 @@ void main() {
 
   group('writing documents', () {
     test('an upsert is findable and replaces what was there', () async {
-      await index.upsert(document(title: 'Original title'));
+      await upsert(document(title: 'Original title'));
       expect(await found('Original'), equals(['r1']));
 
-      await index.upsert(document(title: 'Updated title'));
+      await upsert(document(title: 'Updated title'));
 
       expect(await found('Original'), isEmpty);
       expect(await found('Updated'), equals(['r1']));
     });
 
-    test('upsertText keeps the content the content pass wrote', () async {
-      await index.upsert(
+    test('keepContent preserves the content the content pass wrote', () async {
+      await upsert(
         document(title: 'old title', content: 'the whole transcript'),
       );
 
-      await index.upsertText(document(title: 'new title', content: ''));
+      await upsert(
+        document(title: 'new title', content: ''),
+        keepContent: true,
+      );
 
       expect(await found('new title'), equals(['r1']));
       expect(await found('transcript'), equals(['r1']));
     });
 
-    test('upsertContent replaces only the content', () async {
-      await index.upsertText(document(title: 'a meeting'));
+    test('SearchContentWrite replaces only the content', () async {
+      await upsert(document(title: 'a meeting'), keepContent: true);
 
-      await index.upsertContent(
+      await upsertContent(
         originalId: 'r1',
         kind: 'notes',
         userId: 'u',
@@ -246,7 +283,7 @@ void main() {
 
     test('scope and updated_at are stored beside the document', () async {
       final updatedAt = DateTime.utc(2026, 9, 21, 10, 30);
-      await index.upsert(document(scope: 'project-1', updatedAt: updatedAt));
+      await upsert(document(scope: 'project-1', updatedAt: updatedAt));
 
       final row = await db.select(db.searchLookup).getSingle();
       expect(row.scope, equals('project-1'));
@@ -255,20 +292,20 @@ void main() {
     });
 
     test('delete removes a document, and an unknown one is a no-op', () async {
-      await index.upsert(document());
-      await index.delete(originalId: 'r1', kind: 'notes', userId: 'u');
+      await upsert(document());
+      await delete(originalId: 'r1', kind: 'notes', userId: 'u');
 
       expect(await found('Hello'), isEmpty);
       await expectLater(
-        index.delete(originalId: 'nothing', kind: 'notes', userId: 'u'),
+        delete(originalId: 'nothing', kind: 'notes', userId: 'u'),
         completes,
       );
     });
 
     test('deleteKind and deleteUser take exactly what they say', () async {
-      await index.upsert(document(id: 'mine'));
-      await index.upsert(document(id: 'theirs', userId: 'other'));
-      await index.upsert(document(id: 'a1', kind: 'article'));
+      await upsert(document(id: 'mine'));
+      await upsert(document(id: 'theirs', userId: 'other'));
+      await upsert(document(id: 'a1', kind: 'article'));
 
       await index.deleteKind(userId: 'u', kind: 'notes');
       expect(await found('Hello'), equals(['a1']));
@@ -281,9 +318,8 @@ void main() {
     test(
       'ten concurrent upserts of one key leave exactly one document',
       () async {
-        await Future.wait([
-          for (var i = 0; i < 10; i++)
-            index.upsert(document(title: 'version $i')),
+        await Future.wait<void>([
+          for (var i = 0; i < 10; i++) upsert(document(title: 'version $i')),
         ]);
 
         expect(await found('version'), equals(['r1']));
@@ -294,7 +330,7 @@ void main() {
   group('reading', () {
     setUp(() async {
       for (var i = 0; i < 5; i++) {
-        await index.upsert(document(id: 'r$i', title: 'foxy match $i'));
+        await upsert(document(id: 'r$i', title: 'foxy match $i'));
       }
     });
 
@@ -313,14 +349,14 @@ void main() {
     });
 
     test('documents of another user are not returned', () async {
-      await index.upsert(document(id: 'theirs', userId: 'other'));
+      await upsert(document(id: 'theirs', userId: 'other'));
 
       expect(await found('Hello'), isEmpty);
       expect(await found('Hello', userId: 'other'), equals(['theirs']));
     });
 
     test('documents without a user are shared', () async {
-      await index.upsert(document(id: 'shared', userId: '', title: 'shared'));
+      await upsert(document(id: 'shared', userId: '', title: 'shared'));
 
       for (final user in ['u', 'other']) {
         expect(await found('shared', userId: user), equals(['shared']));
@@ -328,7 +364,7 @@ void main() {
     });
 
     test('quotes, parentheses and asterisks stay literal text', () async {
-      await index.upsert(document(id: 'q1', title: 'say "hello" world'));
+      await upsert(document(id: 'q1', title: 'say "hello" world'));
 
       expect(await found('"hello"'), equals(['q1']));
       await expectLater(found('(parens)'), completion(isEmpty));
@@ -336,7 +372,7 @@ void main() {
     });
 
     test('every word of a query has to be somewhere in the document', () async {
-      await index.upsert(
+      await upsert(
         document(id: 'both', title: 'mountain', description: 'meeting'),
       );
 
@@ -344,29 +380,37 @@ void main() {
       expect(await found('mountain kitchen'), isEmpty);
     });
 
-    test('watchSearch emits a fresh page on every write', () async {
-      final quick = DriftFtsSearchTransport(
-        db,
-        config: const SearchConfig(watchThrottle: Duration(milliseconds: 5)),
-      );
+    test('changes emits on every write for its kind', () async {
+      final quick = DriftFtsSearchTransport(db);
       await quick.prepare({'notes', 'article'}, userId: 'u');
+      var notifications = 0;
       final pages = <int>[];
-      final subscription = quick
-          .watchSearch(
-            const SearchQuery(text: 'watched'),
-            userId: 'u',
-            kinds: const ['notes'],
-          )
-          .listen((page) => pages.add(page.hits.length));
+      Future<void> recordPage() async {
+        final page = await quick.search(
+          const SearchQuery(text: 'watched'),
+          userId: 'u',
+          kinds: const ['notes'],
+        );
+        pages.add(page.hits.length);
+      }
+
+      await recordPage();
+      final subscription = quick.changes(const ['notes']).listen((_) {
+        notifications++;
+        recordPage();
+      });
       addTearDown(subscription.cancel);
-      await _settle();
 
-      await quick.upsert(document(id: 'w1', title: 'watched one'));
-      await _settle();
-      await quick.delete(originalId: 'w1', kind: 'notes', userId: 'u');
-      await _settle();
+      await upsert(
+        document(id: 'w1', title: 'watched one'),
+        target: quick,
+      );
+      await pumpEventQueue();
+      await delete(originalId: 'w1', kind: 'notes', userId: 'u', target: quick);
+      await pumpEventQueue();
 
-      expect(pages, containsAllInOrder(<int>[0, 1, 0]));
+      expect(notifications, equals(2));
+      expect(pages, equals(<int>[0, 1, 0]));
     });
   });
 
@@ -375,8 +419,8 @@ void main() {
     Future<void> riverDocuments(int rows) async {
       // One document creates the table of `u`; the rows are written straight
       // into it, with rowids of their own, so it goes again.
-      await index.upsert(document(id: 'seed', title: 'river'));
-      await index.delete(originalId: 'seed', kind: 'notes', userId: 'u');
+      await upsert(document(id: 'seed', title: 'river'));
+      await delete(originalId: 'seed', kind: 'notes', userId: 'u');
       await db.customStatement(
         'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n '
         'WHERE i < ?) '
@@ -519,12 +563,4 @@ Future<Set<String>> _tableNames(TestDatabase db) async {
       .customSelect("SELECT name FROM sqlite_master WHERE type = 'table'")
       .get();
   return {for (final row in rows) row.read<String>('name')};
-}
-
-/// Long enough for a throttled watch to have emitted.
-Future<void> _settle() async {
-  for (var i = 0; i < 6; i++) {
-    await Future<void>.delayed(const Duration(milliseconds: 5));
-    await pumpEventQueue();
-  }
 }

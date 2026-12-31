@@ -2233,11 +2233,8 @@ handler hides the app; `NetworkSyncHandler(connectivity: …)` takes a
 ### The Search Engine
 
 `await search.indexNow()` makes the index current — it ignores
-`indexDebounce` and drains the queue. `search.simulateDamage(kind)` makes the
-signed-in user's index of a kind behave as damaged — left out of searches and
-named in `SearchResults.failedKinds` until a pass or `verify()` rebuilds it — to
-test what the app shows then. `start()`, `stop()` and `clear()` complete on a
-fake clock. See [Search Engine](./search-engine.md).
+`indexDebounce` and drains the queue. `start()`, `stop()` and `clear()`
+complete on a fake clock. See [Search Engine](./search-engine.md).
 
 ---
 

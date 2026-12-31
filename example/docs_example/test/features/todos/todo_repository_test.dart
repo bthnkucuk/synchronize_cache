@@ -23,7 +23,7 @@ void main() {
 
   /// Takes everything queued so far out of the way.
   Future<void> ackAll() async =>
-      db.ackOutbox([for (final op in await db.takeOutbox()) op.opId]);
+      db.outbox.ack([for (final op in await db.outbox.take()) op.opId]);
 
   group('create', () {
     test('a new todo has a generated id and the defaults', () async {
@@ -59,7 +59,7 @@ void main() {
     test('queues a create the server has never seen', () async {
       await repo.create(title: 'Test Todo');
 
-      final outbox = await db.takeOutbox();
+      final outbox = await db.outbox.take();
       expect(outbox, hasLength(1));
       final op = outbox.single as UpsertOp;
       expect(op.kind, 'todos');
@@ -140,7 +140,7 @@ void main() {
 
       expect(updated.title, 'Updated');
       expect(updated.completed, isTrue);
-      final op = (await db.takeOutbox()).single as UpsertOp;
+      final op = (await db.outbox.take()).single as UpsertOp;
       expect(op.changedFields, {'title', 'completed'});
       expect(op.baseUpdatedAt, todo.updatedAt);
     });
@@ -163,7 +163,7 @@ void main() {
 
       await repo.update(todo, dueDate: Value(DateTime.utc(2026, 10)));
 
-      final op = (await db.takeOutbox()).single as UpsertOp;
+      final op = (await db.outbox.take()).single as UpsertOp;
       expect(op.changedFields, {'due_date'});
     });
 
@@ -173,7 +173,7 @@ void main() {
 
       await repo.update(todo, title: 'Same', description: const Value(null));
 
-      expect(await db.takeOutbox(), isEmpty);
+      expect(await db.outbox.take(), isEmpty);
     });
   });
 
@@ -207,7 +207,7 @@ void main() {
       // Nothing was sent in between: both edits are folded into the create
       // that waits in the outbox — one operation, one request, with both
       // fields (the writer coalesces the edits of a row no push has taken).
-      final ops = (await db.takeOutbox()).cast<UpsertOp>();
+      final ops = (await db.outbox.take()).cast<UpsertOp>();
       expect(ops, hasLength(1));
       expect(ops.single.changedFields, isNull, reason: 'still a creation');
       expect(ops.single.payloadJson['title'], 'T1-title');
@@ -230,11 +230,11 @@ void main() {
       final todo = await repo.create(title: 'Doomed');
       final shown = (await repo.getById(todo.id))!;
       await repo.delete(shown);
-      final queued = (await db.takeOutbox()).length;
+      final queued = (await db.outbox.take()).length;
 
       await expectLater(save(shown, title: 'Too late'), throwsStateError);
 
-      expect(await db.takeOutbox(), hasLength(queued));
+      expect(await db.outbox.take(), hasLength(queued));
       expect((await repo.getById(todo.id))!.deletedAtLocal, isNotNull);
     });
   });
@@ -257,7 +257,7 @@ void main() {
       expect(toggled.completed, isTrue);
       expect(toggled.description, 'About the lease');
       expect(toggled.dueDate!.isAtSameMomentAs(dueDate), isTrue);
-      final op = (await db.takeOutbox()).single as UpsertOp;
+      final op = (await db.outbox.take()).single as UpsertOp;
       expect(op.changedFields, {'completed'});
     });
 
@@ -285,7 +285,7 @@ void main() {
       // search index — only notices a row whose version moved.
       expect(row.updatedAt.isAfter(todo.updatedAt), isTrue);
       expect(await repo.getAll(), isEmpty);
-      final op = (await db.takeOutbox()).single as DeleteOp;
+      final op = (await db.outbox.take()).single as DeleteOp;
       expect(op.baseUpdatedAt, todo.updatedAt);
     });
 
@@ -326,7 +326,7 @@ void main() {
 
         expect((await repo.getById(todo.id))!.title, 'Updated from Server');
         expect((await repo.getById('server-id'))!.title, 'Server Todo');
-        expect(await db.takeOutbox(), isEmpty);
+        expect(await db.outbox.take(), isEmpty);
       },
     );
 

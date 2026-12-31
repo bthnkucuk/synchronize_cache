@@ -28,7 +28,6 @@ void main() {
       toJson: (e) => e.toJson(),
       toInsertable: (e) => e.toInsertable(),
       getId: (e) => e.id,
-      getUpdatedAt: (e) => e.updatedAt,
     );
     final e = SyncEngine<TestDatabase>(
       db: db,

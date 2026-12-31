@@ -44,7 +44,7 @@ void main() {
   }
 
   Future<List<String>> queued() async => [
-    for (final entry in await db.getOutboxEntries(
+    for (final entry in await db.outbox.getEntries(
       kinds: const {FeatureKinds.readings},
     ))
       entry.entityId,
@@ -97,7 +97,7 @@ void main() {
     expect(send.rejected.values, everyElement(contains('400')));
     expect(backend.records['readings/${written[3].id}'], isNull);
     expect(backend.records['readings/${written[4].id}'], isNotNull);
-    final left = await db.getOutboxEntries(
+    final left = await db.outbox.getEntries(
       kinds: const {FeatureKinds.readings},
     );
     expect({for (final entry in left) entry.entityId}, refused);

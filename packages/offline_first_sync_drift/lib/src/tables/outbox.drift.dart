@@ -18,6 +18,9 @@ typedef $$SyncOutboxTableCreateCompanionBuilder =
       i0.Value<int> tryCount,
       i0.Value<int?> baseUpdatedAt,
       i0.Value<String?> changedFields,
+      i0.Value<int?> lastTriedAt,
+      i0.Value<String?> lastError,
+      i0.Value<String?> conflictJson,
       i0.Value<int> rowid,
     });
 typedef $$SyncOutboxTableUpdateCompanionBuilder =
@@ -31,6 +34,9 @@ typedef $$SyncOutboxTableUpdateCompanionBuilder =
       i0.Value<int> tryCount,
       i0.Value<int?> baseUpdatedAt,
       i0.Value<String?> changedFields,
+      i0.Value<int?> lastTriedAt,
+      i0.Value<String?> lastError,
+      i0.Value<String?> conflictJson,
       i0.Value<int> rowid,
     });
 
@@ -85,6 +91,21 @@ class $$SyncOutboxTableFilterComposer
 
   i0.ColumnFilters<String> get changedFields => $composableBuilder(
     column: $table.changedFields,
+    builder: (column) => i0.ColumnFilters(column),
+  );
+
+  i0.ColumnFilters<int> get lastTriedAt => $composableBuilder(
+    column: $table.lastTriedAt,
+    builder: (column) => i0.ColumnFilters(column),
+  );
+
+  i0.ColumnFilters<String> get lastError => $composableBuilder(
+    column: $table.lastError,
+    builder: (column) => i0.ColumnFilters(column),
+  );
+
+  i0.ColumnFilters<String> get conflictJson => $composableBuilder(
+    column: $table.conflictJson,
     builder: (column) => i0.ColumnFilters(column),
   );
 }
@@ -142,6 +163,21 @@ class $$SyncOutboxTableOrderingComposer
     column: $table.changedFields,
     builder: (column) => i0.ColumnOrderings(column),
   );
+
+  i0.ColumnOrderings<int> get lastTriedAt => $composableBuilder(
+    column: $table.lastTriedAt,
+    builder: (column) => i0.ColumnOrderings(column),
+  );
+
+  i0.ColumnOrderings<String> get lastError => $composableBuilder(
+    column: $table.lastError,
+    builder: (column) => i0.ColumnOrderings(column),
+  );
+
+  i0.ColumnOrderings<String> get conflictJson => $composableBuilder(
+    column: $table.conflictJson,
+    builder: (column) => i0.ColumnOrderings(column),
+  );
 }
 
 class $$SyncOutboxTableAnnotationComposer
@@ -181,6 +217,19 @@ class $$SyncOutboxTableAnnotationComposer
 
   i0.GeneratedColumn<String> get changedFields => $composableBuilder(
     column: $table.changedFields,
+    builder: (column) => column,
+  );
+
+  i0.GeneratedColumn<int> get lastTriedAt => $composableBuilder(
+    column: $table.lastTriedAt,
+    builder: (column) => column,
+  );
+
+  i0.GeneratedColumn<String> get lastError =>
+      $composableBuilder(column: $table.lastError, builder: (column) => column);
+
+  i0.GeneratedColumn<String> get conflictJson => $composableBuilder(
+    column: $table.conflictJson,
     builder: (column) => column,
   );
 }
@@ -231,6 +280,9 @@ class $$SyncOutboxTableTableManager
                 i0.Value<int> tryCount = const i0.Value.absent(),
                 i0.Value<int?> baseUpdatedAt = const i0.Value.absent(),
                 i0.Value<String?> changedFields = const i0.Value.absent(),
+                i0.Value<int?> lastTriedAt = const i0.Value.absent(),
+                i0.Value<String?> lastError = const i0.Value.absent(),
+                i0.Value<String?> conflictJson = const i0.Value.absent(),
                 i0.Value<int> rowid = const i0.Value.absent(),
               }) => i2.SyncOutboxCompanion(
                 opId: opId,
@@ -242,6 +294,9 @@ class $$SyncOutboxTableTableManager
                 tryCount: tryCount,
                 baseUpdatedAt: baseUpdatedAt,
                 changedFields: changedFields,
+                lastTriedAt: lastTriedAt,
+                lastError: lastError,
+                conflictJson: conflictJson,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -255,6 +310,9 @@ class $$SyncOutboxTableTableManager
                 i0.Value<int> tryCount = const i0.Value.absent(),
                 i0.Value<int?> baseUpdatedAt = const i0.Value.absent(),
                 i0.Value<String?> changedFields = const i0.Value.absent(),
+                i0.Value<int?> lastTriedAt = const i0.Value.absent(),
+                i0.Value<String?> lastError = const i0.Value.absent(),
+                i0.Value<String?> conflictJson = const i0.Value.absent(),
                 i0.Value<int> rowid = const i0.Value.absent(),
               }) => i2.SyncOutboxCompanion.insert(
                 opId: opId,
@@ -266,6 +324,9 @@ class $$SyncOutboxTableTableManager
                 tryCount: tryCount,
                 baseUpdatedAt: baseUpdatedAt,
                 changedFields: changedFields,
+                lastTriedAt: lastTriedAt,
+                lastError: lastError,
+                conflictJson: conflictJson,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
@@ -412,6 +473,39 @@ class $SyncOutboxTable extends i3.SyncOutbox
         type: i0.DriftSqlType.string,
         requiredDuringInsert: false,
       );
+  static const i0.VerificationMeta _lastTriedAtMeta = const i0.VerificationMeta(
+    'lastTriedAt',
+  );
+  @override
+  late final i0.GeneratedColumn<int> lastTriedAt = i0.GeneratedColumn<int>(
+    'last_tried_at',
+    aliasedName,
+    true,
+    type: i0.DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const i0.VerificationMeta _lastErrorMeta = const i0.VerificationMeta(
+    'lastError',
+  );
+  @override
+  late final i0.GeneratedColumn<String> lastError = i0.GeneratedColumn<String>(
+    'last_error',
+    aliasedName,
+    true,
+    type: i0.DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const i0.VerificationMeta _conflictJsonMeta =
+      const i0.VerificationMeta('conflictJson');
+  @override
+  late final i0.GeneratedColumn<String> conflictJson =
+      i0.GeneratedColumn<String>(
+        'conflict_json',
+        aliasedName,
+        true,
+        type: i0.DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
   @override
   List<i0.GeneratedColumn> get $columns => [
     opId,
@@ -423,6 +517,9 @@ class $SyncOutboxTable extends i3.SyncOutbox
     tryCount,
     baseUpdatedAt,
     changedFields,
+    lastTriedAt,
+    lastError,
+    conflictJson,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -500,6 +597,30 @@ class $SyncOutboxTable extends i3.SyncOutbox
         ),
       );
     }
+    if (data.containsKey('last_tried_at')) {
+      context.handle(
+        _lastTriedAtMeta,
+        lastTriedAt.isAcceptableOrUnknown(
+          data['last_tried_at']!,
+          _lastTriedAtMeta,
+        ),
+      );
+    }
+    if (data.containsKey('last_error')) {
+      context.handle(
+        _lastErrorMeta,
+        lastError.isAcceptableOrUnknown(data['last_error']!, _lastErrorMeta),
+      );
+    }
+    if (data.containsKey('conflict_json')) {
+      context.handle(
+        _conflictJsonMeta,
+        conflictJson.isAcceptableOrUnknown(
+          data['conflict_json']!,
+          _conflictJsonMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -545,6 +666,18 @@ class $SyncOutboxTable extends i3.SyncOutbox
         i0.DriftSqlType.string,
         data['${effectivePrefix}changed_fields'],
       ),
+      lastTriedAt: attachedDatabase.typeMapping.read(
+        i0.DriftSqlType.int,
+        data['${effectivePrefix}last_tried_at'],
+      ),
+      lastError: attachedDatabase.typeMapping.read(
+        i0.DriftSqlType.string,
+        data['${effectivePrefix}last_error'],
+      ),
+      conflictJson: attachedDatabase.typeMapping.read(
+        i0.DriftSqlType.string,
+        data['${effectivePrefix}conflict_json'],
+      ),
     );
   }
 
@@ -564,6 +697,9 @@ class SyncOutboxCompanion extends i0.UpdateCompanion<i1.SyncOutboxData> {
   final i0.Value<int> tryCount;
   final i0.Value<int?> baseUpdatedAt;
   final i0.Value<String?> changedFields;
+  final i0.Value<int?> lastTriedAt;
+  final i0.Value<String?> lastError;
+  final i0.Value<String?> conflictJson;
   final i0.Value<int> rowid;
   const SyncOutboxCompanion({
     this.opId = const i0.Value.absent(),
@@ -575,6 +711,9 @@ class SyncOutboxCompanion extends i0.UpdateCompanion<i1.SyncOutboxData> {
     this.tryCount = const i0.Value.absent(),
     this.baseUpdatedAt = const i0.Value.absent(),
     this.changedFields = const i0.Value.absent(),
+    this.lastTriedAt = const i0.Value.absent(),
+    this.lastError = const i0.Value.absent(),
+    this.conflictJson = const i0.Value.absent(),
     this.rowid = const i0.Value.absent(),
   });
   SyncOutboxCompanion.insert({
@@ -587,6 +726,9 @@ class SyncOutboxCompanion extends i0.UpdateCompanion<i1.SyncOutboxData> {
     this.tryCount = const i0.Value.absent(),
     this.baseUpdatedAt = const i0.Value.absent(),
     this.changedFields = const i0.Value.absent(),
+    this.lastTriedAt = const i0.Value.absent(),
+    this.lastError = const i0.Value.absent(),
+    this.conflictJson = const i0.Value.absent(),
     this.rowid = const i0.Value.absent(),
   }) : opId = i0.Value(opId),
        kind = i0.Value(kind),
@@ -603,6 +745,9 @@ class SyncOutboxCompanion extends i0.UpdateCompanion<i1.SyncOutboxData> {
     i0.Expression<int>? tryCount,
     i0.Expression<int>? baseUpdatedAt,
     i0.Expression<String>? changedFields,
+    i0.Expression<int>? lastTriedAt,
+    i0.Expression<String>? lastError,
+    i0.Expression<String>? conflictJson,
     i0.Expression<int>? rowid,
   }) {
     return i0.RawValuesInsertable({
@@ -615,6 +760,9 @@ class SyncOutboxCompanion extends i0.UpdateCompanion<i1.SyncOutboxData> {
       if (tryCount != null) 'try_count': tryCount,
       if (baseUpdatedAt != null) 'base_updated_at': baseUpdatedAt,
       if (changedFields != null) 'changed_fields': changedFields,
+      if (lastTriedAt != null) 'last_tried_at': lastTriedAt,
+      if (lastError != null) 'last_error': lastError,
+      if (conflictJson != null) 'conflict_json': conflictJson,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -629,6 +777,9 @@ class SyncOutboxCompanion extends i0.UpdateCompanion<i1.SyncOutboxData> {
     i0.Value<int>? tryCount,
     i0.Value<int?>? baseUpdatedAt,
     i0.Value<String?>? changedFields,
+    i0.Value<int?>? lastTriedAt,
+    i0.Value<String?>? lastError,
+    i0.Value<String?>? conflictJson,
     i0.Value<int>? rowid,
   }) {
     return i2.SyncOutboxCompanion(
@@ -641,6 +792,9 @@ class SyncOutboxCompanion extends i0.UpdateCompanion<i1.SyncOutboxData> {
       tryCount: tryCount ?? this.tryCount,
       baseUpdatedAt: baseUpdatedAt ?? this.baseUpdatedAt,
       changedFields: changedFields ?? this.changedFields,
+      lastTriedAt: lastTriedAt ?? this.lastTriedAt,
+      lastError: lastError ?? this.lastError,
+      conflictJson: conflictJson ?? this.conflictJson,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -675,6 +829,15 @@ class SyncOutboxCompanion extends i0.UpdateCompanion<i1.SyncOutboxData> {
     if (changedFields.present) {
       map['changed_fields'] = i0.Variable<String>(changedFields.value);
     }
+    if (lastTriedAt.present) {
+      map['last_tried_at'] = i0.Variable<int>(lastTriedAt.value);
+    }
+    if (lastError.present) {
+      map['last_error'] = i0.Variable<String>(lastError.value);
+    }
+    if (conflictJson.present) {
+      map['conflict_json'] = i0.Variable<String>(conflictJson.value);
+    }
     if (rowid.present) {
       map['rowid'] = i0.Variable<int>(rowid.value);
     }
@@ -693,6 +856,9 @@ class SyncOutboxCompanion extends i0.UpdateCompanion<i1.SyncOutboxData> {
           ..write('tryCount: $tryCount, ')
           ..write('baseUpdatedAt: $baseUpdatedAt, ')
           ..write('changedFields: $changedFields, ')
+          ..write('lastTriedAt: $lastTriedAt, ')
+          ..write('lastError: $lastError, ')
+          ..write('conflictJson: $conflictJson, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();

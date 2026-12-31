@@ -140,7 +140,6 @@ void main() {
       toJson: (item) => item.toJson(),
       toInsertable: (item) => item.toInsertable(),
       getId: (item) => item.id,
-      getUpdatedAt: (item) => item.updatedAt,
     );
     cardTable = SyncableTable<Card>(
       kind: _cardKind,
@@ -149,7 +148,6 @@ void main() {
       toJson: (card) => card.toJson(),
       toInsertable: (card) => card.toInsertable(),
       getId: (card) => card.id,
-      getUpdatedAt: (card) => card.updatedAt,
     );
     final syncWriter = SyncWriter<TestDatabase>(
       db,
@@ -229,11 +227,11 @@ void main() {
     final firstOpId = 'op-${opIds + 1}';
 
     await editCard('c', title: 'title 1');
-    final queuedFirst = (await db.takeOutbox()).single;
+    final queuedFirst = (await db.outbox.take()).single;
     await editCard('c', body: 'body 1');
     await editCard('c', title: 'title 2');
 
-    final op = (await db.takeOutbox()).single as UpsertOp;
+    final op = (await db.outbox.take()).single as UpsertOp;
     expect(op.opId, firstOpId);
     expect(op.payloadJson['title'], 'title 2');
     expect(op.payloadJson['body'], 'body 1');
@@ -260,7 +258,7 @@ void main() {
     );
     await edit('a', 'renamed');
 
-    final op = (await db.takeOutbox()).single as UpsertOp;
+    final op = (await db.outbox.take()).single as UpsertOp;
     expect(op.isNewRecord, isTrue, reason: 'still a creation');
     expect(op.payloadJson['name'], 'renamed');
 
@@ -295,7 +293,7 @@ void main() {
       localTimestamp: t1,
     );
 
-    final op = (await db.takeOutbox()).single as UpsertOp;
+    final op = (await db.outbox.take()).single as UpsertOp;
     expect(op.payloadJson['title'], 'Cancelled draft');
     expect(op.payloadJson['deleted_at'], t1.toIso8601String());
     expect(op.payloadJson['updated_at'], t1.toIso8601String());
@@ -318,7 +316,7 @@ void main() {
     // The push has "first" in hand: nothing may change it any more.
     await edit('a', 'second');
     await edit('a', 'third');
-    final queued = await db.takeOutbox();
+    final queued = await db.outbox.take();
     expect(queued.map(_nameOf), ['first', 'third']);
 
     server.gate!.complete();
@@ -327,7 +325,7 @@ void main() {
     expect(server.received.map(_nameOf), ['first', 'third']);
     expect(server.conflicts, 0, reason: 're-based onto the first push');
     expect(server.rows['a']!['name'], 'third');
-    expect(await db.takeOutbox(), isEmpty);
+    expect(await db.outbox.take(), isEmpty);
   });
 
   test('an edit folded in after the push of an earlier one keeps the queued '
@@ -374,7 +372,7 @@ void main() {
     );
 
     await editCard('c', body: 'body 2');
-    final queued = (await db.takeOutbox()).where((op) => op.id == 'c');
+    final queued = (await db.outbox.take()).where((op) => op.id == 'c');
     expect(queued, hasLength(1), reason: 'folded into the queued title edit');
 
     server.failingIds.clear();
@@ -396,10 +394,7 @@ void main() {
       ),
     );
     await e.sync(pullKinds: const {});
-    await db.setCursor(
-      CursorKinds.fullResync,
-      Cursor(ts: DateTime.now().toUtc(), lastId: ''),
-    );
+    await db.cursors.setLastFullResync(DateTime.now().toUtc());
     await editCard('c', title: 'my title');
 
     // Another device changes the body. The pull used to store the server's
@@ -415,7 +410,7 @@ void main() {
     expect((await localCard('c')).title, 'my title', reason: 'not pulled over');
 
     await editCard('c', body: 'my body');
-    final op = (await db.takeOutbox()).single as UpsertOp;
+    final op = (await db.outbox.take()).single as UpsertOp;
     expect(op.payloadJson['title'], 'my title');
     expect(op.payloadJson['body'], 'my body');
     expect(op.changedFields, {'title', 'body'});
@@ -435,7 +430,7 @@ void main() {
     await edit('a', 'toggled');
     await edit('a', 'created');
 
-    final op = (await db.takeOutbox()).single as UpsertOp;
+    final op = (await db.outbox.take()).single as UpsertOp;
     expect(op.payloadJson['name'], 'created');
 
     final stats = await e.sync(pullKinds: const {});
@@ -473,7 +468,7 @@ void main() {
     await edit('b', 'b-1');
     await edit('a', 'a-2');
 
-    final ops = await db.takeOutbox();
+    final ops = await db.outbox.take();
     expect(ops.map((op) => (op.id, _nameOf(op))), [('a', 'a-2'), ('b', 'b-1')]);
   });
 
@@ -493,7 +488,7 @@ void main() {
     );
     await edit('a', 'again, edited');
 
-    final ops = await db.takeOutbox();
+    final ops = await db.outbox.take();
     expect(
       [
         for (final op in ops)
@@ -517,7 +512,7 @@ void main() {
     await e.sync(pullKinds: const {});
     await edit('a', 'two');
 
-    final ops = await db.takeOutbox();
+    final ops = await db.outbox.take();
     expect(ops.map(_nameOf), ['one', 'two']);
 
     server.failWith = null;
@@ -534,12 +529,12 @@ void main() {
     await writer.insertAndEnqueue(
       TestItem(id: 'a', name: 'created', updatedAt: DateTime.now().toUtc()),
     );
-    final taken = (await db.takeOutbox()).single;
-    await db.markOutboxTaken([taken.opId]);
+    final taken = (await db.outbox.take()).single;
+    await db.outbox.markTaken([taken.opId]);
 
     await edit('a', 'renamed');
 
-    expect((await db.takeOutbox()).map(_nameOf), ['created', 'renamed']);
+    expect((await db.outbox.take()).map(_nameOf), ['created', 'renamed']);
   });
 
   test('enqueueCoalescing names the operation that holds the change', () async {
@@ -558,13 +553,13 @@ void main() {
       changedFields: const {'name'},
     );
 
-    expect(await db.enqueueCoalescing(first), 'first');
-    expect(await db.enqueueCoalescing(second), 'first');
-    expect((await db.takeOutbox()).map(_nameOf), ['two']);
+    expect(await db.outbox.enqueueCoalescing(first), 'first');
+    expect(await db.outbox.enqueueCoalescing(second), 'first');
+    expect((await db.outbox.take()).map(_nameOf), ['two']);
   });
 
   test('marking an operation as taken keeps its last error', () async {
-    await db.enqueueCoalescing(
+    await db.outbox.enqueueCoalescing(
       UpsertOp.create(
         kind: _kind,
         id: 'a',
@@ -572,17 +567,17 @@ void main() {
         payloadJson: const {'id': 'a', 'name': 'one'},
       ),
     );
-    await db.recordOutboxFailures({'first': 'boom'}, countAttempts: false);
-    await db.markOutboxTaken(['first'], at: DateTime.utc(2026, 5, 3));
+    await db.outbox.recordFailures({'first': 'boom'}, countAttempts: false);
+    await db.outbox.markTaken(['first'], at: DateTime.utc(2026, 5, 3));
 
-    final meta = await db.select(db.syncOutboxMeta).getSingle();
-    expect(meta.lastError, 'boom');
-    expect(meta.lastTriedAt, DateTime.utc(2026, 5, 3).millisecondsSinceEpoch);
+    final row = await db.select(db.syncOutbox).getSingle();
+    expect(row.lastError, 'boom');
+    expect(row.lastTriedAt, DateTime.utc(2026, 5, 3).millisecondsSinceEpoch);
   });
 
-  test('purging operations removes their metadata too', () async {
+  test('purging operations removes their inline metadata too', () async {
     for (final (opId, id) in [('old', 'a'), ('new', 'b')]) {
-      await db.enqueueCoalescing(
+      await db.outbox.enqueueCoalescing(
         UpsertOp.create(
           kind: _kind,
           id: id,
@@ -595,29 +590,10 @@ void main() {
       );
     }
 
-    await db.purgeOutboxOlderThan(DateTime.utc(2026, 5, 2));
+    await db.outbox.purgeOlderThan(DateTime.utc(2026, 5, 2));
 
-    final meta = await db.select(db.syncOutboxMeta).get();
-    expect(meta.map((m) => m.opId), ['new']);
-  });
-
-  test('without the metadata table nothing is folded, and nothing '
-      'fails', () async {
-    await db.customStatement('DROP TABLE sync_outbox_meta');
-    for (final (opId, name) in [('first', 'one'), ('second', 'two')]) {
-      await db.enqueueCoalescing(
-        UpsertOp.create(
-          kind: _kind,
-          id: 'a',
-          opId: opId,
-          payloadJson: {'id': 'a', 'name': name},
-          changedFields: const {'name'},
-        ),
-      );
-    }
-    await db.markOutboxTaken(['first']);
-
-    expect((await db.takeOutbox()).map(_nameOf), ['one', 'two']);
+    final rows = await db.select(db.syncOutbox).get();
+    expect(rows.map((r) => r.opId), ['new']);
   });
 
   test('a plain enqueue queues every operation as it always did', () async {
@@ -634,10 +610,10 @@ void main() {
       payloadJson: const {'id': 'a', 'name': 'two'},
     );
 
-    await db.enqueue(first);
-    await db.enqueue(second);
+    await db.outbox.enqueue(first);
+    await db.outbox.enqueue(second);
 
-    expect((await db.takeOutbox()).map((op) => op.opId), ['first', 'second']);
+    expect((await db.outbox.take()).map((op) => op.opId), ['first', 'second']);
   });
 
   test('a writer made with coalesce: false queues every edit', () async {
@@ -654,7 +630,7 @@ void main() {
       );
     }
 
-    expect((await db.takeOutbox()).map(_nameOf), ['one', 'two', 'three']);
+    expect((await db.outbox.take()).map(_nameOf), ['one', 'two', 'three']);
   });
 
   test('pushOnEnqueue: a burst of edits of one row is one request after the '

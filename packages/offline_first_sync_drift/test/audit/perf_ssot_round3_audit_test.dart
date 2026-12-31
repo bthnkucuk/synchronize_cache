@@ -263,7 +263,7 @@ void main() {
         addTearDown(engine.dispose);
 
         // Seed 1 stuck op and several non-stuck ops of the same kind.
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'op-stuck',
             kind: _itemKind,
@@ -274,10 +274,10 @@ void main() {
           ),
         );
         for (var i = 0; i < 3; i++) {
-          await db.incrementOutboxTryCount(['op-stuck']);
+          await db.outbox.incrementTryCount(['op-stuck']);
         }
         for (var i = 0; i < 20; i++) {
-          await db.enqueue(
+          await db.outbox.enqueue(
             UpsertOp(
               opId: 'op-live-$i',
               kind: _itemKind,
@@ -343,7 +343,7 @@ void main() {
           );
 
       // Older stuck op with a base version.
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-stuck',
           kind: _itemKind,
@@ -358,11 +358,11 @@ void main() {
         ),
       );
       for (var i = 0; i < 3; i++) {
-        await db.incrementOutboxTryCount(['op-stuck']);
+        await db.outbox.incrementTryCount(['op-stuck']);
       }
 
       // Newer non-stuck edit queued behind the stuck op with changedFields.
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-newer',
           kind: _itemKind,
@@ -527,7 +527,7 @@ void main() {
         );
         StreamSubscription<SyncEvent>? sub;
         try {
-          await db.enqueue(
+          await db.outbox.enqueue(
             UpsertOp(
               opId: 'op-1',
               kind: _itemKind,
@@ -688,7 +688,7 @@ void main() {
       final db = TestDatabase(NativeDatabase.memory());
       addTearDown(db.close);
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: _itemKind,
@@ -734,7 +734,7 @@ void main() {
       addTearDown(engine.dispose);
 
       final result = await engine.syncRun(pullKinds: const {});
-      final entries = await db.getOutboxEntries(kinds: const {_itemKind});
+      final entries = await db.outbox.getEntries(kinds: const {_itemKind});
       final watched = await engine.watchOutboxEntry(_itemKind, 'item-1').first;
 
       // Because PushService calls SyncErrorInfo.fromError(error).isEnvironmental

@@ -367,45 +367,52 @@ void main() {
     });
   });
 
-  test('createRestSyncEngine wires new options', () async {
-    final reqs = <http.Request>[];
-    final db = TestDatabase();
-    addTearDown(db.close);
+  test(
+    'RestTransport + SyncEngine wire batch, byte budget & gzip options',
+    () async {
+      final reqs = <http.Request>[];
+      final db = TestDatabase();
+      addTearDown(db.close);
 
-    final engine = createRestSyncEngine<TestDatabase>(
-      db: db,
-      base: _base,
-      token: () async => 'Bearer telemetry',
-      outboxOnlyKinds: const {'telemetry'},
-      config: const SyncConfig(pullEnabled: false),
-      client: MockClient((r) async {
-        reqs.add(r);
-        return _batchOk(r);
-      }),
-      enableBatch: true,
-      maxBatchBytes: 400,
-      compressRequests: true,
-      compressionThresholdBytes: 64,
-      maxRetries: 0,
-    );
-    addTearDown(engine.dispose);
+      final transport = RestTransport(
+        base: _base,
+        token: () async => 'Bearer telemetry',
+        client: MockClient((r) async {
+          reqs.add(r);
+          return _batchOk(r);
+        }),
+        enableBatch: true,
+        maxBatchBytes: 400,
+        compressRequests: true,
+        compressionThresholdBytes: 64,
+        maxRetries: 0,
+      );
+      addTearDown(transport.close);
+      final engine = SyncEngine<TestDatabase>(
+        db: db,
+        transport: transport,
+        outboxOnlyKinds: const {'telemetry'},
+        config: const SyncConfig(pullEnabled: false),
+      );
+      addTearDown(engine.dispose);
 
-    for (var i = 0; i < 4; i++) {
-      await db.enqueue(
-        _op('t-$i', {'id': 't-$i', 'e': 'clear_' * 15}, 'telemetry'),
-      );
-    }
-    final stats = await engine.sync();
-    expect((stats.pushed, stats.pulled, stats.errors), (4, 0, 0));
-    expect(await db.takeOutbox(), isEmpty);
-    expect(await db.getCursor(CursorKinds.fullResync), isNull);
-    expect(reqs.length, greaterThan(1));
-    for (final r in reqs) {
-      expect(
-        (r.method, r.url.path, r.headers['Content-Encoding']),
-        ('POST', '/batch', 'gzip'),
-      );
-      expect(utf8.encode(_decodeBody(r)).length, lessThanOrEqualTo(400));
-    }
-  });
+      for (var i = 0; i < 4; i++) {
+        await db.outbox.enqueue(
+          _op('t-$i', {'id': 't-$i', 'e': 'clear_' * 15}, 'telemetry'),
+        );
+      }
+      final stats = await engine.sync();
+      expect((stats.pushed, stats.pulled, stats.errors), (4, 0, 0));
+      expect(await db.outbox.take(), isEmpty);
+      expect(await db.cursors.getLastFullResync(), isNull);
+      expect(reqs.length, greaterThan(1));
+      for (final r in reqs) {
+        expect(
+          (r.method, r.url.path, r.headers['Content-Encoding']),
+          ('POST', '/batch', 'gzip'),
+        );
+        expect(utf8.encode(_decodeBody(r)).length, lessThanOrEqualTo(400));
+      }
+    },
+  );
 }

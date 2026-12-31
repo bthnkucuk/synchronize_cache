@@ -1,126 +1,122 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:offline_first_sync_drift/src/config.dart';
 import 'package:offline_first_sync_drift/src/conflict_resolution.dart';
 import 'package:offline_first_sync_drift/src/constants.dart';
-import 'package:offline_first_sync_drift/src/fingerprint.dart';
 import 'package:offline_first_sync_drift/src/internal/cancellation.dart';
 import 'package:offline_first_sync_drift/src/internal/event_emitter.dart';
 import 'package:offline_first_sync_drift/src/internal/server_rows.dart';
 import 'package:offline_first_sync_drift/src/op.dart';
 import 'package:offline_first_sync_drift/src/server_timestamp.dart';
 import 'package:offline_first_sync_drift/src/services/outbox_service.dart';
-import 'package:offline_first_sync_drift/src/sync_database.dart';
 import 'package:offline_first_sync_drift/src/sync_events.dart';
 import 'package:offline_first_sync_drift/src/syncable_table.dart';
 import 'package:offline_first_sync_drift/src/transport_adapter.dart';
 
 /// Result of conflict resolution.
-final class ConflictResolutionResult {
-  const ConflictResolutionResult({
-    required this.resolved,
-    this.resultData,
-    this.serverData,
-    this.resolution,
-    this.alreadyOnServer = false,
-    this.givenUp = false,
-    this.error,
-    this.pendingWriteBack,
-    this.serverDataValidated = false,
-  });
-
-  /// Whether the conflict settled itself because the server had what the
-  /// operation would send already — see
-  /// [ConflictResolvedEvent.alreadyOnServer].
-  final bool alreadyOnServer;
-
+sealed class const ConflictResolutionResult() {
   /// Whether the conflict was resolved.
-  final bool resolved;
-
-  /// Whether the operation is given up, unresolved: nobody can decide its
-  /// conflict — the `manual` strategy without a resolver — and
-  /// [SyncConfig.skipConflictingOps] is on. The push removes it from the
-  /// outbox and writes the record the conflict reported into its row. Any
-  /// other unresolved conflict keeps its operation queued, the flag on or
-  /// off.
-  final bool givenUp;
+  bool get resolved;
 
   /// The resolution that was applied — the strategy's, or the resolver's
   /// answer. With [resolved] false it tells a decision that is still
   /// pending ([DeferResolution]) from one that was made and could not be
-  /// pushed. Null when none was made: a result made by hand, or one
-  /// [givenUp].
-  final ConflictResolution? resolution;
+  /// pushed. Null when none was made.
+  ConflictResolution? get resolution;
 
   /// Data after resolution.
-  final Map<String, Object?>? resultData;
+  Map<String, Object?>? get resultData => null;
 
   /// The entity as the server holds it after the resolution, when known: the
   /// server's row for `AcceptServer`, the row returned by the force push
   /// otherwise. Its `updated_at` is the version later ops must be based on.
-  final Map<String, Object?>? serverData;
+  Map<String, Object?>? get serverData => null;
+
+  /// Whether the conflict settled itself because the server had what the
+  /// operation would send already — see
+  /// [ConflictResolvedEvent.alreadyOnServer].
+  bool get alreadyOnServer => false;
 
   /// The transport error that kept the resolution push from going through,
   /// when it failed with a [PushError].
-  final Object? error;
-
-  /// Deferred local-table write-back insertable to apply inside the push
-  /// settlement transaction (engine path only; null when already written or
-  /// nothing to write back).
-  @internal
-  final Insertable<dynamic>? pendingWriteBack;
-
-  /// Whether [serverData] has already passed `parseServerRow` usability checks
-  /// so `PushService` does not re-parse it with `fromJson`.
-  @internal
-  final bool serverDataValidated;
+  Object? get error => null;
 }
 
-/// Service for sync conflict resolution.
+/// The conflict was resolved; `PushService` owns outbox acknowledgement,
+/// local-table write-back ([writeBackRow]), and queued-op rebasing.
+final class const ConflictResolved({
+  @override required final ConflictResolution resolution,
+  @override final Map<String, Object?>? resultData,
+  @override final Map<String, Object?>? serverData,
+  @override final bool alreadyOnServer = false,
+
+  /// Local-table write-back insertable to apply inside `PushService`'s
+  /// settlement transaction (null when there is nothing to write back).
+  @internal final Insertable<dynamic>? writeBackRow,
+
+  /// Parse or conversion error for a discarded conflict whose server row could
+  /// not be restored locally.
+  @internal final (Object, StackTrace)? writeBackError,
+}) extends ConflictResolutionResult {
+  @override
+  bool get resolved => true;
+}
+
+/// The conflict was not resolved (deferred, push failed, superseded past
+/// `maxConflictRetries`, or rejected because the server record was unusable).
+final class const ConflictUnresolved({
+  @override final ConflictResolution? resolution,
+  @override final Object? error,
+
+  /// Non-null when the server's conflict record could not be taken for the op.
+  @internal final String? rejectedReason,
+}) extends ConflictResolutionResult {
+  @override
+  bool get resolved => false;
+}
+
+/// Pure single-path service for sync conflict negotiation.
+///
+/// Decides and pushes conflict resolutions against [TransportAdapter] without
+/// writing to local entity tables directly; `PushService` owns all outbox and
+/// entity-table settlement transactions.
+///
+/// Pass `outbox` so manual conflicts are persisted onto `sync_outbox` right
+/// before a resolver dialog is invoked (surviving process death while waiting
+/// for user input). When `outbox` is omitted, `PushService` still persists
+/// deferred conflicts once [resolve] returns.
 @immutable
-class ConflictService<DB extends SyncDatabaseMixin> {
-  const ConflictService({
-    required this._db,
-    required this._transport,
-    required this._tables,
-    required this._config,
-    required this._tableConflictConfigs,
-    required this._events,
-  }) : _cancellation = null,
-       _outbox = null,
-       _deferWriteBack = false,
-       _hasEventListenersCallback = null;
-
+class const ConflictService({
+  required final TransportAdapter _transport,
+  required final Map<String, SyncableTable<dynamic>> _tables,
+  required final SyncConfig _config,
+  required final Map<String, TableConflictConfig> _tableConflictConfigs,
+  required final StreamController<SyncEvent> _events,
+  final SyncCancellationToken? _cancellation,
+  final OutboxService? _outbox,
+}) {
+  /// Whether this service persists unresolved conflict marks onto `sync_outbox`
+  /// before asking a manual resolver.
   @internal
-  const ConflictService.engine({
-    required this._db,
-    required this._transport,
-    required this._tables,
-    required this._config,
-    required this._tableConflictConfigs,
-    required this._events,
-    required SyncCancellationToken this._cancellation,
-    required OutboxService this._outbox,
-    required bool Function() hasEventListeners,
-  }) : _deferWriteBack = true,
-       _hasEventListenersCallback = hasEventListeners;
+  bool get persistsConflictMarks => _outbox != null;
 
-  final DB _db;
-  final TransportAdapter _transport;
-  final Map<String, SyncableTable<dynamic>> _tables;
-  final SyncConfig _config;
-  final Map<String, TableConflictConfig> _tableConflictConfigs;
-  final StreamController<SyncEvent> _events;
-  final SyncCancellationToken? _cancellation;
-  final OutboxService? _outbox;
-  final bool _deferWriteBack;
-  final bool Function()? _hasEventListenersCallback;
+  /// Why a resolution that had to be pushed did not happen. The operation
+  /// stays queued and the conflict is tried again at the next sync; without
+  /// this event the app heard nothing of it, and the run's counters said
+  /// only that there had been a conflict. The push also records it as the
+  /// operation's `last_error` — after a resolution the record kept changing
+  /// under ([resolve]) as well.
+  @internal
+  static const forceFailed =
+      'The push of the resolution did not go through; the operation stays '
+      'queued and the conflict is resolved again at the next sync.';
 
-  bool get _hasEventListeners =>
-      _hasEventListenersCallback?.call() ?? _events.hasListener;
+  bool get _hasEventListeners => _events.hasListener;
 
   /// Resolve conflict for an operation.
   ///
@@ -144,27 +140,26 @@ class ConflictService<DB extends SyncDatabaseMixin> {
   /// the client sends them back (`docs/backend-transport.md`, "Comparing
   /// Versions") would turn down every conditional write.
   ///
-  /// A `manual` conflict without a resolver has nobody to decide it: it
-  /// waits like a deferred one, or, with [SyncConfig.skipConflictingOps], its
-  /// operation is given up ([ConflictResolutionResult.givenUp]).
-  ///
-  /// [runId] is the run the conflict was met in, for the events that report
-  /// a failure on the way ([SyncErrorEvent.runId]).
+  /// A `manual` conflict without a resolver has nobody to decide it and waits
+  /// like a deferred one.
   Future<ConflictResolutionResult> resolve(
     Op op,
-    PushConflict serverConflict, {
-    int? runId,
-  }) => resolveFromPush(op, serverConflict, runId: runId);
+    PushConflict serverConflict,
+  ) => _resolve(op, serverConflict);
 
-  /// Internal entry point used by [PushService.engine] to pass the already
-  /// validated/parsed [preParsed] row of [serverConflict.serverData] so
-  /// `fromJson` runs once instead of three times.
+  /// Internal entry point for `PushService` to pass an already-parsed
+  /// first-round [ParsedServerRow] without calling `table.fromJson` twice.
   @internal
-  Future<ConflictResolutionResult> resolveFromPush(
+  Future<ConflictResolutionResult> resolveParsed(
+    Op op,
+    PushConflict serverConflict,
+    ParsedServerRow parsed,
+  ) => _resolve(op, serverConflict, firstRoundParsed: parsed);
+
+  Future<ConflictResolutionResult> _resolve(
     Op op,
     PushConflict serverConflict, {
-    int? runId,
-    ParsedServerRow? preParsed,
+    ParsedServerRow? firstRoundParsed,
   }) async {
     final tableConfig = _tableConflictConfigs[op.kind];
     final strategy = tableConfig?.strategy ?? _config.conflictStrategy;
@@ -172,25 +167,31 @@ class ConflictService<DB extends SyncDatabaseMixin> {
 
     var reported = serverConflict;
     for (var round = 1; ; round++) {
-      final conflict = _conflictOf(op, reported);
-      final parsedInitial =
-          identical(reported.serverData, serverConflict.serverData)
-          ? preParsed
-          : null;
+      final parsed = round == 1 && firstRoundParsed != null
+          ? firstRoundParsed
+          : parseServerRow(_tables[op.kind], op.id, reported.serverData);
+      if (parsed.unusable case final why?) {
+        return ConflictUnresolved(rejectedReason: why);
+      }
 
+      final conflict = _conflictOf(op, reported);
       if (_hasEventListeners) {
         _events.emit(
           ConflictDetectedEvent(conflict: conflict, strategy: strategy),
         );
       }
-
       // Nothing to decide when the server has what this operation would
       // send: two devices made the same edit (QA N22 — two windows set a todo
       // "done: no", and the dialog asked with nothing changed anywhere), or
       // deleted the same row. Whatever the strategy, the outcome is the
       // server's row.
       if (_alreadyOnServer(op, conflict)) {
-        return _settleAlreadyOnServer(op, conflict, preParsed: parsedInitial);
+        return _settleServerRecord(
+          conflict,
+          const AcceptServer(),
+          parsed,
+          alreadyOnServer: true,
+        );
       }
 
       // A delete carries no local data, so there is nothing to merge: the
@@ -201,7 +202,9 @@ class ConflictService<DB extends SyncDatabaseMixin> {
       // reported unresolved, never counted as an attempt, and retried by
       // every sync forever — under `autoPreserve`, the default.
       final FutureOr<ConflictResolution?> rawResolution =
-          op is DeleteOp && _merges(strategy)
+          op is DeleteOp &&
+              (strategy == ConflictStrategy.merge ||
+                  strategy == ConflictStrategy.autoPreserve)
           ? const AcceptServer()
           : _determineResolution(op, conflict, strategy, tableConfig);
       final resolution = rawResolution is Future<ConflictResolution?>
@@ -214,8 +217,7 @@ class ConflictService<DB extends SyncDatabaseMixin> {
         conflict,
         resolution,
         strategy: strategy,
-        runId: runId,
-        preParsed: parsedInitial,
+        parsed: parsed,
       )) {
         case _Settled(:final result):
           return result;
@@ -226,14 +228,15 @@ class ConflictService<DB extends SyncDatabaseMixin> {
             _events.emit(
               ConflictUnresolvedEvent(
                 conflict: _conflictOf(op, newer),
-                reason: _changedMeanwhile(rounds),
+                reason:
+                    'The record changed on the server again while the conflict '
+                    'was being resolved, $rounds time(s) in a row; the '
+                    'operation stays queued and the conflict is resolved again '
+                    'at the next sync, against the record the server holds then.',
               ),
             );
           }
-          return ConflictResolutionResult(
-            resolved: false,
-            resolution: resolution,
-          );
+          return ConflictUnresolved(resolution: resolution);
       }
     }
   }
@@ -251,17 +254,6 @@ class ConflictService<DB extends SyncDatabaseMixin> {
     changedFields: op is UpsertOp ? op.changedFields : null,
     operationType: op is DeleteOp ? OpType.delete : OpType.upsert,
   );
-
-  /// The fields of a row that are the sync's own rather than the record's:
-  /// which row it is and which version — [SyncConfig.stampFields] adds the
-  /// app's own stamps (the device that wrote it, say).
-  static const _versionFields = {
-    ...SyncFields.idFields,
-    SyncFields.updatedAt,
-    SyncFields.updatedAtSnake,
-    SyncFields.createdAt,
-    SyncFields.createdAtSnake,
-  };
 
   /// Whether the server has what [op] would send already: a delete of a row
   /// that is a tombstone there, or an upsert of a row that is not, every
@@ -282,7 +274,7 @@ class ConflictService<DB extends SyncDatabaseMixin> {
     final local = conflict.localData;
     final server = conflict.serverData;
     for (final field in conflict.changedFields ?? local.keys) {
-      if (_versionFields.contains(field) ||
+      if (SyncFields.versionFields.contains(field) ||
           _config.stampFields.contains(field)) {
         continue;
       }
@@ -293,44 +285,37 @@ class ConflictService<DB extends SyncDatabaseMixin> {
     return true;
   }
 
-  /// Settles a conflict [_alreadyOnServer] found nothing to decide in: the
-  /// row becomes the server's — unless newer operations of it are queued,
-  /// which carry the server's row from now on (the push re-bases them) —
-  /// and nothing is sent.
-  Future<ConflictResolutionResult> _settleAlreadyOnServer(
-    Op op,
-    Conflict conflict, {
-    ParsedServerRow? preParsed,
-  }) async {
-    final (:pendingWriteBack, :validated) = await _prepareOrWriteServerRow(
-      op,
-      conflict.serverData,
-      preParsed: preParsed,
-    );
+  /// Settles a conflict with the server's record (either `AcceptServer` or
+  /// [_alreadyOnServer]): the row becomes the server's — unless newer
+  /// operations of it are queued, which carry the server's row from now on
+  /// (`PushService` re-bases them) — and nothing is sent.
+  ConflictResolved _settleServerRecord(
+    Conflict conflict,
+    ConflictResolution resolution,
+    ParsedServerRow parsed, {
+    bool alreadyOnServer = false,
+  }) {
+    if (parsed.parseError case (final error, final stackTrace)) {
+      Error.throwWithStackTrace(error, stackTrace);
+    }
     if (_hasEventListeners) {
       _events.emit(
         ConflictResolvedEvent(
           conflict: conflict,
-          resolution: const AcceptServer(),
+          resolution: resolution,
           resultData: conflict.serverData,
-          alreadyOnServer: true,
+          alreadyOnServer: alreadyOnServer,
         ),
       );
     }
-    return ConflictResolutionResult(
-      resolved: true,
+    return ConflictResolved(
+      resolution: resolution,
       resultData: conflict.serverData,
       serverData: conflict.serverData,
-      resolution: const AcceptServer(),
-      alreadyOnServer: true,
-      pendingWriteBack: pendingWriteBack,
-      serverDataValidated: validated,
+      alreadyOnServer: alreadyOnServer,
+      writeBackRow: parsed.insertable,
     );
   }
-
-  bool _merges(ConflictStrategy strategy) =>
-      strategy == ConflictStrategy.merge ||
-      strategy == ConflictStrategy.autoPreserve;
 
   Future<void> _persistConflictMark(Op op, Conflict conflict) async {
     if (_outbox case final outbox?) {
@@ -351,54 +336,27 @@ class ConflictService<DB extends SyncDatabaseMixin> {
     Conflict conflict,
     ConflictStrategy strategy,
     TableConflictConfig? tableConfig,
-  ) {
-    switch (strategy) {
-      case ConflictStrategy.serverWins:
-        return const AcceptServer();
+  ) => switch (strategy) {
+    ConflictStrategy.serverWins => const AcceptServer(),
+    ConflictStrategy.clientWins => const AcceptClient(),
+    ConflictStrategy.lastWriteWins => _lastWriteWins(
+      conflict,
+      tableConfig?.timestampField,
+    ),
+    ConflictStrategy.merge => AcceptMerged(
+      (tableConfig?.mergeFunction ??
+          _config.mergeFunction ??
+          ConflictUtils.defaultMerge)(conflict.localData, conflict.serverData),
+    ),
+    ConflictStrategy.manual => switch (tableConfig?.resolver ??
+        _config.conflictResolver) {
+      final resolver? => _resolveManual(op, conflict, resolver),
+      null => null,
+    },
+    ConflictStrategy.autoPreserve => _autoPreserve(conflict),
+  };
 
-      case ConflictStrategy.clientWins:
-        return const AcceptClient();
-
-      case ConflictStrategy.lastWriteWins:
-        final (local, server) = _lastWriteTimes(
-          conflict,
-          tableConfig?.timestampField,
-        );
-        if (local.isAfter(server)) return const AcceptClient();
-        return const AcceptServer();
-
-      case ConflictStrategy.merge:
-        final mergeFunc =
-            tableConfig?.mergeFunction ??
-            _config.mergeFunction ??
-            ConflictUtils.defaultMerge;
-        final merged = mergeFunc(conflict.localData, conflict.serverData);
-        return AcceptMerged(merged);
-
-      case ConflictStrategy.manual:
-        final resolver = tableConfig?.resolver ?? _config.conflictResolver;
-        if (resolver == null) return null;
-        return _resolveManually(op, conflict, resolver);
-
-      case ConflictStrategy.autoPreserve:
-        final mergeResult = ConflictUtils.preservingMerge(
-          conflict.localData,
-          conflict.serverData,
-          changedFields: conflict.changedFields,
-        );
-
-        // Announced with the others, by `_applyResolution`.
-        return AcceptMerged(
-          mergeResult.data,
-          mergeInfo: MergeInfo(
-            localFields: mergeResult.localFields,
-            serverFields: mergeResult.serverFields,
-          ),
-        );
-    }
-  }
-
-  Future<ConflictResolution> _resolveManually(
+  Future<ConflictResolution> _resolveManual(
     Op op,
     Conflict conflict,
     ConflictResolver resolver,
@@ -409,21 +367,43 @@ class ConflictService<DB extends SyncDatabaseMixin> {
     return resolver(conflict);
   }
 
+  static AcceptMerged _autoPreserve(Conflict conflict) {
+    final merged = ConflictUtils.preservingMerge(
+      conflict.localData,
+      conflict.serverData,
+      changedFields: conflict.changedFields,
+    );
+    // Announced with the others, by `_applyResolution`.
+    return AcceptMerged(
+      merged.data,
+      mergeInfo: MergeInfo(
+        localFields: merged.localFields,
+        serverFields: merged.serverFields,
+      ),
+    );
+  }
+
+  /// The two times that decide lastWriteWins: the values of [field] in the
+  /// two records when it names one both carry readably, else the time the
+  /// operation was queued and the server's version.
+  ConflictResolution _lastWriteWins(Conflict conflict, String? field) {
+    var local = conflict.localTimestamp;
+    var server = conflict.serverTimestamp;
+    if (field != null) {
+      final l = tryParseServerTimestamp(conflict.localData[field]);
+      final s = tryParseServerTimestamp(conflict.serverData[field]);
+      if (l != null && s != null) {
+        local = l;
+        server = s;
+      }
+    }
+    return local.isAfter(server) ? const AcceptClient() : const AcceptServer();
+  }
+
   /// A conflict nobody can decide — the `manual` strategy without a resolver,
   /// neither the table's nor [SyncConfig.conflictResolver]. It waits for a
-  /// decision as a deferred one does, and the next sync meets it again; with
-  /// [SyncConfig.skipConflictingOps] its operation is given up instead
-  /// ([ConflictResolutionResult.givenUp]), and the one event says so — not
-  /// "deferred", which a given-up operation is not.
+  /// decision as a deferred one does, and the next sync meets it again.
   Future<ConflictResolutionResult> _undecided(Op op, Conflict conflict) async {
-    if (_config.skipConflictingOps) {
-      if (_hasEventListeners) {
-        _events.emit(
-          ConflictUnresolvedEvent(conflict: conflict, reason: givenUp),
-        );
-      }
-      return const ConflictResolutionResult(resolved: false, givenUp: true);
-    }
     await _persistConflictMark(op, conflict);
     if (_hasEventListeners) {
       _events
@@ -440,61 +420,22 @@ class ConflictService<DB extends SyncDatabaseMixin> {
           ),
         );
     }
-    return const ConflictResolutionResult(
-      resolved: false,
-      resolution: DeferResolution(),
-    );
+    return const ConflictUnresolved(resolution: DeferResolution());
   }
 
-  /// The two times that decide lastWriteWins: the values of [field] in the
-  /// two records when it names one both carry readably, else the time the
-  /// operation was queued and the server's version.
-  (DateTime, DateTime) _lastWriteTimes(Conflict conflict, String? field) {
-    if (field != null) {
-      final local = tryParseServerTimestamp(conflict.localData[field]);
-      final server = tryParseServerTimestamp(conflict.serverData[field]);
-      if (local != null && server != null) return (local, server);
-    }
-    return (conflict.localTimestamp, conflict.serverTimestamp);
-  }
-
-  /// One round of [resolution]: settled — resolved, or given up on until the
-  /// next sync — or superseded by a newer record the server answered its
-  /// push with ([_pushResolution]).
+  /// One round of [resolution]: settled — resolved, or left unresolved until
+  /// the next sync — or superseded by a newer record the server answered its
+  /// push with ([_pushAndSettle]).
   Future<_Round> _applyResolution(
     Op op,
     Conflict conflict,
     ConflictResolution resolution, {
     required ConflictStrategy strategy,
-    int? runId,
-    ParsedServerRow? preParsed,
+    required ParsedServerRow parsed,
   }) async {
     switch (resolution) {
       case AcceptServer():
-        final (:pendingWriteBack, :validated) = await _prepareOrWriteServerRow(
-          op,
-          conflict.serverData,
-          preParsed: preParsed,
-        );
-        if (_hasEventListeners) {
-          _events.emit(
-            ConflictResolvedEvent(
-              conflict: conflict,
-              resolution: resolution,
-              resultData: conflict.serverData,
-            ),
-          );
-        }
-        return _Settled(
-          ConflictResolutionResult(
-            resolved: true,
-            resultData: conflict.serverData,
-            serverData: conflict.serverData,
-            resolution: resolution,
-            pendingWriteBack: pendingWriteBack,
-            serverDataValidated: validated,
-          ),
-        );
+        return _Settled(_settleServerRecord(conflict, resolution, parsed));
 
       case AcceptClient():
         return _pushAndSettle(
@@ -510,13 +451,8 @@ class ConflictService<DB extends SyncDatabaseMixin> {
           // What a manual resolver may answer for a delete: there is no
           // merged delete to push, keeping the server's version is the
           // closest thing that loses nothing.
-          return _applyResolution(
-            op,
-            conflict,
-            const AcceptServer(),
-            strategy: strategy,
-            runId: runId,
-            preParsed: preParsed,
+          return _Settled(
+            _settleServerRecord(conflict, const AcceptServer(), parsed),
           );
         }
         // Every merge is announced when external listeners are attached,
@@ -557,9 +493,7 @@ class ConflictService<DB extends SyncDatabaseMixin> {
             ),
           );
         }
-        return _Settled(
-          ConflictResolutionResult(resolved: false, resolution: resolution),
-        );
+        return _Settled(ConflictUnresolved(resolution: resolution));
 
       case DiscardOperation():
         // The operation is dropped, and with it its effect on the row: the
@@ -567,51 +501,35 @@ class ConflictService<DB extends SyncDatabaseMixin> {
         // to be left as it was — the dropped edit in a row that looked
         // synced — trusting a later pull to bring the server's version; a
         // pull leaves a row with operations queued alone, so one that ran
-        // while this one waited would not bring it again.
-        (Object, StackTrace)? unrestored;
-        Insertable<dynamic>? pendingWriteBack;
-        var validated = false;
-        try {
-          final prepared = await _prepareOrWriteServerRow(
-            op,
-            conflict.serverData,
-            preParsed: preParsed,
-          );
-          pendingWriteBack = prepared.pendingWriteBack;
-          validated = prepared.validated;
-        } on Object catch (e, st) {
-          // Not a record this app can read: the operation is dropped as
-          // asked all the same, and the app is told.
-          unrestored = (e, st);
-        }
-        if (unrestored case (final error, final stackTrace)) {
-          _events.emit(
-            SyncErrorEvent.of(
-              SyncPhase.push,
-              error,
-              stackTrace: stackTrace,
-              runId: runId,
-              kind: op.kind,
-            ),
-          );
-        }
+        // while this one waited would not bring it again. When the server
+        // record cannot be read (`parsed.parseError`), the operation is still
+        // dropped and `PushService` reports the error.
         if (_hasEventListeners) {
           _events.emit(
             ConflictResolvedEvent(conflict: conflict, resolution: resolution),
           );
         }
         return _Settled(
-          ConflictResolutionResult(
-            resolved: true,
-            serverData: unrestored == null ? conflict.serverData : null,
+          ConflictResolved(
             resolution: resolution,
-            pendingWriteBack: pendingWriteBack,
-            serverDataValidated: validated,
+            serverData: parsed.parseError == null ? conflict.serverData : null,
+            writeBackRow: parsed.insertable,
+            writeBackError: parsed.parseError,
           ),
         );
     }
   }
 
+  /// Pushes the resolution of [conflict] — [merged], or what [op] sends —
+  /// and settles it or returns [_Superseded] when the server answered with a
+  /// newer record.
+  ///
+  /// A write based on the version of the record [conflict] carries
+  /// ([_resolutionOp]); forced when [force] says so, when that record
+  /// carries no version, or when the server turns the write down with that
+  /// very version — it cannot match its own versions as the client sends
+  /// them back, and would turn down every conditional write (see
+  /// [resolve]).
   Future<_Round> _pushAndSettle(
     Op op,
     Conflict conflict,
@@ -620,107 +538,169 @@ class ConflictService<DB extends SyncDatabaseMixin> {
     Map<String, Object?>? merged,
     required bool force,
   }) async {
-    final outcome = await _pushResolution(
-      op,
-      conflict,
-      merged: merged,
-      force: force,
-    );
-    if (outcome.newer case final newer?) return _Superseded(newer);
-    final done = outcome.done;
-    if (done != null) {
-      if (_hasEventListeners) {
-        _events.emit(
-          ConflictResolvedEvent(
-            conflict: conflict,
-            resolution: resolution,
-            resultData: resultData,
-          ),
-        );
-      }
-    } else if (_hasEventListeners) {
-      _events.emit(
-        ConflictUnresolvedEvent(conflict: conflict, reason: forceFailed),
-      );
-    }
-    return _Settled(
-      ConflictResolutionResult(
-        resolved: done != null,
-        resultData: done != null ? resultData : null,
-        serverData: done?.serverData,
-        resolution: resolution,
-        error: outcome.error,
-        pendingWriteBack: outcome.pendingWriteBack,
-        serverDataValidated: outcome.validated,
-      ),
-    );
-  }
-
-  /// Pushes the resolution of [conflict] — [merged], or what [op] sends —
-  /// and returns the server's success ([_PushOutcome.done]), or the newer
-  /// record it answered with ([_PushOutcome.newer]); neither when it did not
-  /// go through.
-  ///
-  /// A write based on the version of the record [conflict] carries
-  /// ([_resolutionOp]); forced when [force] says so, when that record
-  /// carries no version, or when the server turns the write down with that
-  /// very version — it cannot match its own versions as the client sends
-  /// them back, and would turn down every conditional write (see
-  /// [resolve]).
-  Future<_PushOutcome> _pushResolution(
-    Op op,
-    Conflict conflict, {
-    Map<String, Object?>? merged,
-    required bool force,
-  }) async {
     final base = force
         ? null
         : ConflictUtils.extractTimestamp(conflict.serverData);
-    if (base == null) return _forcePush(op, merged: merged);
-
+    if (base == null) {
+      return _forcePush(
+        op,
+        conflict,
+        resolution,
+        resultData: resultData,
+        merged: merged,
+      );
+    }
     final write = _resolutionOp(op, base, merged);
     final answer = await _transport.push([write]);
     final result = [
       for (final item in answer.results)
         if (item.opId == write.opId) item.result,
     ].firstOrNull;
-    switch (result) {
-      case final PushSuccess success:
-        return _finishPushSuccess(op, success, merged);
+    return switch (result) {
+      final PushSuccess success => _settledPush(
+        op,
+        conflict,
+        resolution,
+        success,
+        resultData: resultData,
+        merged: merged,
+      ),
       // A newer record that cannot be this one's: nothing to resolve
       // against, and the resolution did not go through.
-      case final PushConflict newer
-          when whyNotTheRow(_tables[op.kind], op.id, newer.serverData) != null:
-        return _PushOutcome.empty;
-      case final PushConflict newer:
-        final version = ConflictUtils.extractTimestamp(newer.serverData);
-        if (version != null && version.isAtSameMomentAs(base)) {
-          return _forcePush(op, merged: merged);
-        }
-        return _PushOutcome(newer: newer);
-      case PushError(:final error):
-        return _PushOutcome(error: error);
-      case _:
-        return _PushOutcome.empty;
-    }
+      final PushConflict newer
+          when whyNotTheRow(_tables[op.kind], op.id, newer.serverData) !=
+              null =>
+        _unresolvedPush(conflict, resolution),
+      final PushConflict newer =>
+        ConflictUtils.extractTimestamp(newer.serverData)
+                    ?.isAtSameMomentAs(base) ??
+                false
+            ? await _forcePush(
+                op,
+                conflict,
+                resolution,
+                resultData: resultData,
+                merged: merged,
+              )
+            : _Superseded(newer),
+      PushError(:final error) => _unresolvedPush(
+        conflict,
+        resolution,
+        error: error,
+      ),
+      _ => _unresolvedPush(conflict, resolution),
+    };
   }
 
-  Future<_PushOutcome> _finishPushSuccess(
+  _Settled _settledPush(
     Op op,
-    PushSuccess success,
+    Conflict conflict,
+    ConflictResolution resolution,
+    PushSuccess success, {
+    required Map<String, Object?> resultData,
     Map<String, Object?>? merged,
-  ) async {
+  }) {
     // Prefer the row the server returned: it carries the version the write
     // produced. Merged data still has the version it replaced.
-    final prepared = await _prepareOrWriteServerRow(
-      op,
-      success.serverData ?? merged,
+    final row = success.serverData ?? merged;
+    Insertable<dynamic>? writeBackRow;
+    Map<String, Object?>? canonicalServerData;
+    if (row != null) {
+      final parsed = parseServerRow(_tables[op.kind], op.id, row);
+      if (parsed.unusable == null) {
+        if (parsed.parseError case (final error, final stackTrace)) {
+          Error.throwWithStackTrace(error, stackTrace);
+        }
+        canonicalServerData = success.serverData;
+        writeBackRow = parsed.insertable;
+      }
+    }
+    if (_hasEventListeners) {
+      _events.emit(
+        ConflictResolvedEvent(
+          conflict: conflict,
+          resolution: resolution,
+          resultData: resultData,
+        ),
+      );
+    }
+    return _Settled(
+      ConflictResolved(
+        resolution: resolution,
+        resultData: resultData,
+        serverData: canonicalServerData,
+        writeBackRow: writeBackRow,
+      ),
     );
-    return _PushOutcome(
-      done: success,
-      pendingWriteBack: prepared.pendingWriteBack,
-      validated: success.serverData != null && prepared.validated,
-    );
+  }
+
+  _Settled _unresolvedPush(
+    Conflict conflict,
+    ConflictResolution resolution, {
+    Object? error,
+  }) {
+    if (_hasEventListeners) {
+      _events.emit(
+        ConflictUnresolvedEvent(conflict: conflict, reason: forceFailed),
+      );
+    }
+    return _Settled(ConflictUnresolved(resolution: resolution, error: error));
+  }
+
+  /// Force-pushes [op] (or [merged] for an upsert) across up to
+  /// [SyncConfig.maxConflictRetries] attempts.
+  Future<_Settled> _forcePush(
+    Op op,
+    Conflict conflict,
+    ConflictResolution resolution, {
+    required Map<String, Object?> resultData,
+    Map<String, Object?>? merged,
+  }) async {
+    final Op pushOp;
+    if (merged == null) {
+      pushOp = op;
+    } else {
+      if (op is! UpsertOp) return _unresolvedPush(conflict, resolution);
+      pushOp = UpsertOp(
+        opId: op.opId,
+        kind: op.kind,
+        id: op.id,
+        localTimestamp: _config.now().toUtc(),
+        payloadJson: merged,
+      );
+    }
+
+    for (var retries = 0; retries < _config.maxConflictRetries;) {
+      if (_cancellation?.isCancelled ?? false) break;
+      final result = await _transport.forcePush(pushOp);
+      if (result is PushSuccess) {
+        return _settledPush(
+          op,
+          conflict,
+          resolution,
+          result,
+          resultData: resultData,
+          merged: merged,
+        );
+      }
+      if (result is PushConflict) {
+        retries++;
+        if (retries < _config.maxConflictRetries &&
+            !await delayWithCancellation(
+              _cancellation,
+              _config.conflictRetryDelay,
+            )) {
+          break;
+        }
+        continue;
+      }
+      return _unresolvedPush(
+        conflict,
+        resolution,
+        error: result is PushError ? result.error : null,
+      );
+    }
+    return _unresolvedPush(conflict, resolution);
   }
 
   /// The write that pushes a resolution of [op] — [merged], or what [op]
@@ -734,9 +714,14 @@ class ConflictService<DB extends SyncDatabaseMixin> {
   /// request to the server, and another resolution is another one.
   Op _resolutionOp(Op op, DateTime base, Map<String, Object?>? merged) {
     final payload = merged ?? (op is UpsertOp ? op.payloadJson : null);
-    final opId =
-        '${op.opId}:resolve:'
-        '${fnv1a32JsonHex([base.toUtc().toIso8601String(), payload])}';
+    final value = [base.toUtc().toIso8601String(), payload];
+    String text;
+    try {
+      text = jsonEncode(value, toEncodable: (object) => '$object');
+    } on Object {
+      text = '$value';
+    }
+    final opId = '${op.opId}:resolve:${sha256.convert(utf8.encode(text))}';
     return switch (op) {
       UpsertOp() => UpsertOp(
         opId: opId,
@@ -758,139 +743,12 @@ class ConflictService<DB extends SyncDatabaseMixin> {
       ),
     };
   }
-
-  /// Why a conflict was left unresolved after [rounds] rounds.
-  static String _changedMeanwhile(int rounds) =>
-      'The record changed on the server again while the conflict was being '
-      'resolved, $rounds time(s) in a row; the operation stays queued and the '
-      'conflict is resolved again at the next sync, against the record the '
-      'server holds then.';
-
-  /// Why a resolution that had to be pushed did not happen. The operation
-  /// stays queued and the conflict is tried again at the next sync; without
-  /// this event the app heard nothing of it, and the run's counters said
-  /// only that there had been a conflict. The push also records it as the
-  /// operation's `last_error` — after a resolution the record kept changing
-  /// under ([resolve]) as well.
-  @internal
-  static const forceFailed =
-      'The push of the resolution did not go through; the operation stays '
-      'queued and the conflict is resolved again at the next sync.';
-
-  /// Why the operation of a conflict nobody can decide is given up
-  /// ([_undecided]).
-  @internal
-  static const givenUp =
-      'No conflict resolver provided for manual strategy, and '
-      'skipConflictingOps is on: the operation is given up — it leaves the '
-      "outbox unsent, and the row takes the server's version unless newer "
-      'edits of it are queued.';
-
-  /// Validates/parses [row] for [op] (reusing [preParsed] when available),
-  /// either deferring the local-table write back to `PushService`'s single
-  /// settlement transaction ([_deferWriteBack]) or writing immediately for
-  /// standalone `ConflictService` callers.
-  Future<({Insertable<dynamic>? pendingWriteBack, bool validated})>
-  _prepareOrWriteServerRow(
-    Op op,
-    Map<String, Object?>? row, {
-    ParsedServerRow? preParsed,
-  }) async {
-    final tableConfig = _tables[op.kind];
-    if (row == null || tableConfig == null) {
-      return (pendingWriteBack: null, validated: false);
-    }
-    final parsed = preParsed ?? parseServerRow(tableConfig, op.id, row);
-    if (parsed.unusable != null) {
-      return (pendingWriteBack: null, validated: false);
-    }
-    if (parsed.parseError case (final error, final stackTrace)) {
-      Error.throwWithStackTrace(error, stackTrace);
-    }
-
-    final insertable = parsed.insertable!;
-    if (_deferWriteBack) {
-      return (pendingWriteBack: insertable, validated: true);
-    }
-    await _db.transaction(() async {
-      final waiting = await _db.queuedEntityIds(
-        op.kind,
-        [op.id],
-        exceptOpIds: [op.opId],
-      );
-      if (waiting.isNotEmpty) return;
-      await _db.into(tableConfig.table).insertOnConflictUpdate(insertable);
-    });
-    return (pendingWriteBack: null, validated: true);
-  }
-
-  /// Force-pushes [op] (or [merged] for an upsert); returns the server's
-  /// success or failure error.
-  Future<_PushOutcome> _forcePush(Op op, {Map<String, Object?>? merged}) async {
-    final Op pushOp;
-    if (merged == null) {
-      pushOp = op;
-    } else {
-      if (op is! UpsertOp) return _PushOutcome.empty;
-      pushOp = UpsertOp(
-        opId: op.opId,
-        kind: op.kind,
-        id: op.id,
-        localTimestamp: _config.now().toUtc(),
-        payloadJson: merged,
-      );
-    }
-
-    var retries = 0;
-    while (retries < _config.maxConflictRetries) {
-      if (_cancellation?.isCancelled ?? false) return _PushOutcome.empty;
-      final result = await _transport.forcePush(pushOp);
-
-      if (result is PushSuccess) {
-        return _finishPushSuccess(op, result, merged);
-      }
-
-      if (result is PushConflict) {
-        retries++;
-        if (retries < _config.maxConflictRetries) {
-          if (!await delayWithCancellation(
-            _cancellation,
-            _config.conflictRetryDelay,
-          )) {
-            return _PushOutcome.empty;
-          }
-        }
-        continue;
-      }
-
-      return _PushOutcome(error: result is PushError ? result.error : null);
-    }
-    return _PushOutcome.empty;
-  }
-}
-
-final class _PushOutcome {
-  const _PushOutcome({
-    this.done,
-    this.newer,
-    this.error,
-    this.pendingWriteBack,
-    this.validated = false,
-  });
-
-  static const empty = _PushOutcome();
-
-  final PushSuccess? done;
-  final PushConflict? newer;
-  final Object? error;
-  final Insertable<dynamic>? pendingWriteBack;
-  final bool validated;
 }
 
 /// What became of one round of a resolution ([ConflictService.resolve]).
 sealed class const _Round();
 
-/// Resolved, or given up on until the next sync: [result].
+/// Resolved, or left unresolved until the next sync: [result].
 final class const _Settled(final ConflictResolutionResult result)
     extends _Round;
 

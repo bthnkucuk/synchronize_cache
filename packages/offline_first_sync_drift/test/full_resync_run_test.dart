@@ -26,7 +26,6 @@ void main() {
           toJson: (item) => item.toJson(),
           toInsertable: (item) => item.toInsertable(),
           getId: (item) => item.id,
-          getUpdatedAt: (item) => item.updatedAt,
         ),
       ],
     );
@@ -39,7 +38,7 @@ void main() {
 
   test('returns what the run did, and the first thing that went '
       'wrong', () async {
-    await db.enqueue(
+    await db.outbox.enqueue(
       UpsertOp.create(
         kind: _kind,
         id: 'queued',

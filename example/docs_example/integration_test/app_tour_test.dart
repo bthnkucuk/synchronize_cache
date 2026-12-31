@@ -140,7 +140,9 @@ void main() {
     final sent = await _eventually(
       tester,
       () async =>
-          await session.db.watchOutboxCount(kinds: session.sync.kinds).first ==
+          await session.db.outbox
+              .watchPendingCount(kinds: session.sync.kinds)
+              .first ==
           0,
     );
     final other = await OtherDevice.of(user);

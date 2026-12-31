@@ -4,7 +4,6 @@ import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:rxdart/rxdart.dart';
 import 'package:search_engine/src/internal/search_schema.dart';
-import 'package:search_engine/src/internal/sql_statement.dart';
 import 'package:search_engine/src/models/index_state.dart';
 import 'package:search_engine/src/tables/search_index.dart';
 import 'package:search_engine/src/tables/search_lookup.dart';
@@ -19,12 +18,10 @@ import 'package:search_engine/src/tables/search_queue.dart';
 /// read at most once per `SearchConfig.watchThrottle`, always once more
 /// after the last write, and in one pass over the queue when they are.
 @internal
-final class IndexStateService {
-  IndexStateService(this._db, {required this._throttle});
-
-  final GeneratedDatabase _db;
-  final Duration _throttle;
-
+final class const IndexStateService(
+  final GeneratedDatabase _db, {
+  required final Duration _throttle,
+}) {
   /// The state of [userId], now and whenever it changes.
   ///
   /// Two things change it. Writes to the queue, to the index or to one of
@@ -88,23 +85,23 @@ final class IndexStateService {
     final SearchLookup l = lookup.asDslTable;
     final SearchIndex i = index.asDslTable;
     final SearchQueue q = queue.asDslTable;
-    final tries = _name(q.tryCount);
+    final tries = quoteColumn(q.tryCount);
     final documents =
         'SELECT COUNT(*) FROM ${quoteIdentifier(lookup.actualTableName)} l '
         'JOIN ${quoteIdentifier(index.actualTableName)} i '
-        'ON i.${_name(i.kind)} = l.${_name(l.kind)} '
-        'AND i.${_name(i.userId)} = l.${_name(l.userId)} '
-        'AND i.${_name(i.liveGeneration)} = l.${_name(l.generation)} '
-        'WHERE (l.${_name(l.userId)} = ? OR l.${_name(l.userId)} = ?)';
+        'ON i.${quoteColumn(i.kind)} = l.${quoteColumn(l.kind)} '
+        'AND i.${quoteColumn(i.userId)} = l.${quoteColumn(l.userId)} '
+        'AND i.${quoteColumn(i.liveGeneration)} = l.${quoteColumn(l.generation)} '
+        'WHERE (l.${quoteColumn(l.userId)} = ? OR l.${quoteColumn(l.userId)} = ?)';
     return (
       sql:
           'SELECT ($documents) AS documents, '
           'COUNT(*) FILTER (WHERE $tries < ?) AS queued, '
           'COUNT(*) FILTER (WHERE $tries >= ?) AS stuck, '
           'COUNT(*) FILTER (WHERE $tries < ? '
-          'AND ${_name(q.contentPending)} = 1) AS content_pending '
+          'AND ${quoteColumn(q.contentPending)} = 1) AS content_pending '
           'FROM ${quoteIdentifier(queue.actualTableName)} '
-          'WHERE (${_name(q.userId)} = ? OR ${_name(q.userId)} = ?)',
+          'WHERE (${quoteColumn(q.userId)} = ? OR ${quoteColumn(q.userId)} = ?)',
       variables: [
         Variable.withString(userId),
         Variable.withString(''),
@@ -114,6 +111,4 @@ final class IndexStateService {
       ],
     );
   }
-
-  static String _name(Column<Object> column) => quoteIdentifier(column.name);
 }

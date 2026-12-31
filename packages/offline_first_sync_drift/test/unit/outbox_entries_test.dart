@@ -1,6 +1,6 @@
 // The outbox as an app shows it, one entry per queued operation: what it
 // is, how far it got — read with the package's own timestamp codec, so that
-// an app no longer reads `sync_outbox` and `sync_outbox_meta` itself.
+// an app no longer reads `sync_outbox` itself.
 import 'dart:async';
 
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
@@ -22,7 +22,6 @@ void main() {
     toJson: (item) => item.toJson(),
     toInsertable: (item) => item.toInsertable(),
     getId: (item) => item.id,
-    getUpdatedAt: (item) => item.updatedAt,
   );
 
   setUp(() {
@@ -43,7 +42,7 @@ void main() {
   final base = DateTime.utc(2026, 5, 1, 12, 0, 0, 0, 123);
 
   test('an entry says what the operation is and how far it got', () async {
-    await db.enqueue(
+    await db.outbox.enqueue(
       UpsertOp.create(
         kind: _kind,
         id: 'a',
@@ -54,7 +53,7 @@ void main() {
         localTimestamp: DateTime.utc(2026, 5, 1, 13),
       ),
     );
-    await db.enqueue(
+    await db.outbox.enqueue(
       UpsertOp.create(
         kind: _kind,
         id: 'b',
@@ -63,7 +62,7 @@ void main() {
         localTimestamp: DateTime.utc(2026, 5, 1, 13, 1),
       ),
     );
-    await db.enqueue(
+    await db.outbox.enqueue(
       DeleteOp.create(
         kind: _kind,
         id: 'c',
@@ -72,14 +71,14 @@ void main() {
         localTimestamp: DateTime.utc(2026, 5, 1, 13, 2),
       ),
     );
-    await db.recordOutboxFailures(
+    await db.outbox.recordFailures(
       {'edit': 'HTTP 500'},
       triedAt: DateTime.utc(2026, 5, 1, 14),
       countAttempts: false,
     );
-    await db.recordOutboxFailures({'delete': 'HTTP 422'});
-    await db.recordOutboxFailures({'delete': 'HTTP 422'});
-    await db.recordOutboxFailures({'delete': 'HTTP 422'});
+    await db.outbox.recordFailures({'delete': 'HTTP 422'});
+    await db.outbox.recordFailures({'delete': 'HTTP 422'});
+    await db.outbox.recordFailures({'delete': 'HTTP 422'});
 
     final entries = await engine.getOutboxEntries();
 
@@ -133,7 +132,7 @@ void main() {
 
   test('narrowed to kinds and to ids', () async {
     for (final (kind, id) in [(_kind, 'a'), (_kind, 'b'), (_otherKind, 'a')]) {
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp.create(
           kind: kind,
           id: id,
@@ -164,7 +163,7 @@ void main() {
     addTearDown(sub.cancel);
     await pumpEventQueue();
 
-    await db.enqueue(
+    await db.outbox.enqueue(
       UpsertOp.create(
         kind: _kind,
         id: 'a',
@@ -172,7 +171,7 @@ void main() {
         payloadJson: const {'id': 'a'},
       ),
     );
-    await db.enqueue(
+    await db.outbox.enqueue(
       UpsertOp.create(
         kind: _kind,
         id: 'b',
@@ -181,10 +180,10 @@ void main() {
       ),
     );
     await pumpEventQueue();
-    await db.recordOutboxFailures({'first': 'boom'});
+    await db.outbox.recordFailures({'first': 'boom'});
     await pumpEventQueue();
     final failed = seen.length;
-    await db.ackOutbox(['first']);
+    await db.outbox.ack(['first']);
     await pumpEventQueue();
 
     expect(seen.first, isEmpty);
@@ -195,7 +194,7 @@ void main() {
   });
 
   test('watching every entry sees a failure being recorded', () async {
-    await db.enqueue(
+    await db.outbox.enqueue(
       UpsertOp.create(
         kind: _kind,
         id: 'a',
@@ -213,7 +212,7 @@ void main() {
     await pumpEventQueue();
     expect(latest.single.lastError, isNull);
 
-    await db.recordOutboxFailures({'first': 'boom'});
+    await db.outbox.recordFailures({'first': 'boom'});
     await pumpEventQueue();
 
     expect(latest.single.lastError, 'boom');

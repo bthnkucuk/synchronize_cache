@@ -1,5 +1,3 @@
-import 'package:meta/meta.dart';
-
 /// Parses a timestamp received from a server into UTC.
 ///
 /// Accepts a [DateTime]; an [int], read as **milliseconds since the epoch**
@@ -50,7 +48,6 @@ DateTime parseServerTimestamp(Object value) {
 
 /// Parses [value] with [parseServerTimestamp], returning `null` when [value]
 /// is `null` or cannot be parsed as a timestamp.
-@internal
 DateTime? tryParseServerTimestamp(Object? value) {
   if (value == null) return null;
   try {

@@ -76,7 +76,6 @@ SyncableTable<TestItem> _itemsTable(TestDatabase db, String kind) =>
       toJson: (item) => item.toJson(),
       toInsertable: (item) => item.toInsertable(),
       getId: (item) => item.id,
-      getUpdatedAt: (item) => item.updatedAt,
     );
 
 SyncableTable<Card> _cardsTable(TestDatabase db, String kind) =>
@@ -87,7 +86,6 @@ SyncableTable<Card> _cardsTable(TestDatabase db, String kind) =>
       toJson: (item) => item.toJson(),
       toInsertable: (item) => item.toInsertable(),
       getId: (item) => item.id,
-      getUpdatedAt: (item) => item.updatedAt,
     );
 
 SyncableTable<ScopedItem> _scopedTable(TestDatabase db, String kind) =>
@@ -98,7 +96,6 @@ SyncableTable<ScopedItem> _scopedTable(TestDatabase db, String kind) =>
       toJson: (item) => item.toJson(),
       toInsertable: (item) => item.toInsertable(),
       getId: (item) => item.id,
-      getUpdatedAt: (item) => item.updatedAt,
     );
 
 Future<void> _recreateScopedWithParentFk(TestDatabase db) async {
@@ -128,10 +125,7 @@ void main() {
   tearDown(() => db.close());
 
   Future<void> markFullResyncFresh([TestDatabase? target]) =>
-      (target ?? db).setCursor(
-        CursorKinds.fullResync,
-        Cursor(ts: DateTime.now().toUtc(), lastId: ''),
-      );
+      (target ?? db).cursors.setLastFullResync(DateTime.now().toUtc());
 
   group('batchMultiKindSync', () {
     test(
@@ -166,42 +160,39 @@ void main() {
           // Rapid writes across 3 kinds 100ms apart: debounce keeps resetting,
           // so maxWait (350ms) fires one coalesced batch containing all 3.
           unawaited(() async {
-            await fakeDb.enqueue(
+            await fakeDb.outbox.enqueue(
               UpsertOp.create(
                 kind: 'wallets',
                 id: 'w1',
                 payloadJson: const {'id': 'w1', 'name': 'w'},
               ),
             );
-            fakeDb.notifyOutboxCommitted('wallets');
           }());
           async
             ..flushMicrotasks()
             ..elapse(const Duration(milliseconds: 150));
 
           unawaited(() async {
-            await fakeDb.enqueue(
+            await fakeDb.outbox.enqueue(
               UpsertOp.create(
                 kind: 'wallet_deltas',
                 id: 'w1~op1',
                 payloadJson: const {'delta': 10},
               ),
             );
-            fakeDb.notifyOutboxCommitted('wallet_deltas');
           }());
           async
             ..flushMicrotasks()
             ..elapse(const Duration(milliseconds: 150));
 
           unawaited(() async {
-            await fakeDb.enqueue(
+            await fakeDb.outbox.enqueue(
               UpsertOp.create(
                 kind: 'card',
                 id: 'c1',
                 payloadJson: const {'id': 'c1', 'title': 't'},
               ),
             );
-            fakeDb.notifyOutboxCommitted('card');
           }());
           async.flushMicrotasks();
 
@@ -246,14 +237,14 @@ void main() {
         );
         addTearDown(engine.dispose);
 
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp.create(
             kind: 'wallet_deltas',
             id: 'u1~gold~op1',
             payloadJson: const {'amount': 50},
           ),
         );
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp.create(
             kind: 'card',
             id: 'c1',
@@ -281,7 +272,7 @@ void main() {
         await markFullResyncFresh();
         // Give wallets an existing non-zero cursor to prove fullResync resets
         // it to epoch 0 while preserving optimistic local rows until unblocked.
-        await db.setCursor(
+        await db.cursors.set(
           'wallets',
           Cursor(ts: DateTime.utc(2026, 1, 1, 12), lastId: 'u1~gold'),
         );
@@ -324,7 +315,7 @@ void main() {
         );
         addTearDown(engine.dispose);
 
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp.create(
             kind: 'wallet_deltas',
             id: 'u1~gold~op1',
@@ -351,7 +342,7 @@ void main() {
           (await db.select(db.testItems).getSingle()).name,
           'optimistic-150',
         );
-        expect(await db.getCursor(CursorKinds.fullResyncInProgress), isNotNull);
+        expect(await db.cursors.isFullResyncInProgress(), isTrue);
 
         // 3. Once wallet_deltas unblocks, the next sync resumes full resync:
         // wallets pulls from epoch 0, card pulls incrementally from its saved
@@ -370,7 +361,7 @@ void main() {
         );
         expect(cardPull.$2, DateTime.utc(2026, 1, 2));
         expect((await db.select(db.testItems).getSingle()).name, 'server-150');
-        expect(await db.getCursor(CursorKinds.fullResyncInProgress), isNull);
+        expect(await db.cursors.isFullResyncInProgress(), isFalse);
       },
     );
 
@@ -378,7 +369,7 @@ void main() {
       'cold sync(pushKinds: {}) runs initial pull without pushing local outbox, '
       'and a concurrent sync() joining it still pushes its queued ops',
       () async {
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp.create(
             kind: 'wallets',
             id: 'local-1',
@@ -419,7 +410,7 @@ void main() {
           {'wallets'},
         ]);
         expect(joinRes.push.pushed, 1);
-        expect(await db.takeOutbox(), isEmpty);
+        expect(await db.outbox.take(), isEmpty);
       },
     );
 
@@ -431,7 +422,7 @@ void main() {
         transport
           ..pushStarted = Completer<void>()
           ..pushGate = Completer<void>();
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp.create(
             kind: 'wallets',
             id: 'w1',
@@ -465,7 +456,7 @@ void main() {
           ..pulls.clear()
           ..pushStarted = Completer<void>()
           ..pushGate = Completer<void>();
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp.create(
             kind: 'wallets',
             id: 'w2',
@@ -529,7 +520,7 @@ void main() {
 
         // Single-kind child pull while parent_deltas is queued must be skipped
         // so children never violate FK constraints against a blocked parent.
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp.create(
             kind: 'parent_deltas',
             id: 'u1~op1',
@@ -576,7 +567,7 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp.create(
           kind: 'parent_deltas',
           id: 'u1~stuck1',

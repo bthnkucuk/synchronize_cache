@@ -5,31 +5,21 @@ import 'package:collection/collection.dart' show ListEquality;
 import 'package:meta/meta.dart';
 import 'package:offline_first_sync_drift/src/config.dart';
 import 'package:offline_first_sync_drift/src/outbox_entry.dart';
-import 'package:offline_first_sync_drift/src/sync_database.dart';
+import 'package:offline_first_sync_drift/src/services/outbox_service.dart';
 
 /// A retry scheduled for one kind: attempt number and target time.
-final class _Retry {
-  _Retry({required this.attempts, required this.at});
-
-  final int attempts;
-  final DateTime at;
+final class _Retry({required final int attempts, required final DateTime at}) {
   bool dispatched = false;
 }
 
 /// Manages push backoff retries, the shared next-deadline timer, and
 /// retry-time overlays on [OutboxEntry] streams for `SyncEngine`.
 @internal
-final class PushRetryScheduler {
-  PushRetryScheduler({
-    required this._db,
-    required this._config,
-    required this._dispatchRetry,
-  });
-
-  final SyncDatabaseMixin _db;
-  final SyncConfig _config;
-  final Future<void> Function(Set<String> kinds) _dispatchRetry;
-
+final class PushRetryScheduler({
+  required final OutboxService _outbox,
+  required final SyncConfig _config,
+  required final Future<void> Function(Set<String> kinds) _dispatchRetry,
+}) {
   /// The longest a server's `Retry-After` holds an automatic retry back
   /// (web timers use 32-bit milliseconds ~24.8 days).
   static const _longestServerWait = Duration(days: 1);
@@ -117,7 +107,7 @@ final class PushRetryScheduler {
       return Stream<List<OutboxEntry>>.value(const <OutboxEntry>[]);
     }
 
-    final rows = _db.watchOutboxEntries(
+    final rows = _outbox.watchEntries(
       kinds: kinds,
       ids: ids,
       stuckAt: _config.maxOutboxTryCount,

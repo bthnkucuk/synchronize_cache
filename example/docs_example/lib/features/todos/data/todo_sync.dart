@@ -11,5 +11,4 @@ SyncableTable<Todo> todoSyncTable(AppDatabase db) => SyncableTable<Todo>(
   toJson: (todo) => todo.toJson(),
   toInsertable: (todo) => todo.toInsertable(),
   getId: (todo) => todo.id,
-  getUpdatedAt: (todo) => todo.updatedAt,
 );

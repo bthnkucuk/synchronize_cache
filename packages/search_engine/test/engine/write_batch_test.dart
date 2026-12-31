@@ -6,7 +6,6 @@ import 'dart:io';
 import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:search_engine/search_engine.dart';
-import 'package:search_engine/src/internal/fts_index.dart';
 import 'package:test/test.dart';
 
 import '../support/harness.dart';
@@ -355,6 +354,6 @@ void main() {
       columns.map((row) => row.read<String>('name')),
       equals(['title', 'description', 'content']),
     );
-    expect(FtsIndex.tableOf('notes', 'u1', 0), equals(_table));
+    expect(DriftFtsSearchTransport.tableOf('notes', 'u1', 0), equals(_table));
   });
 }

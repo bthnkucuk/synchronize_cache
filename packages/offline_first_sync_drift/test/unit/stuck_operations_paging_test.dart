@@ -188,7 +188,6 @@ void main() {
             toJson: (e) => e.toJson(),
             toInsertable: (e) => e.toInsertable(),
             getId: (e) => e.id,
-            getUpdatedAt: (e) => e.updatedAt,
           ),
       ],
     );
@@ -282,7 +281,7 @@ void main() {
               tryCount: const Value(2),
             ),
           );
-      await db.recordOutboxFailures({
+      await db.outbox.recordFailures({
         'op-e-000-0': 'rejected',
       }, countAttempts: false);
 
@@ -290,7 +289,9 @@ void main() {
 
       expect(await tryCounts(), {'op-e-000-0': 0, 'op-e-001-0': 0, 'live': 2});
       expect(
-        (await db.select(db.syncOutboxMeta).getSingle()).lastError,
+        (await db.outbox.getEntries())
+            .singleWhere((e) => e.opId == 'op-e-000-0')
+            .lastError,
         'rejected',
       );
     });
@@ -311,7 +312,7 @@ void main() {
   group('resetStuckOutbox', () {
     test('refuses a threshold that would reset every operation', () async {
       await expectLater(
-        () => db.resetStuckOutbox(minTryCount: 0),
+        () => db.outbox.resetStuck(minTryCount: 0),
         throwsArgumentError,
       );
     });
@@ -319,12 +320,12 @@ void main() {
     test('returns how many it reset; an empty kinds set resets none', () async {
       await _seedStuck(db, count: 10);
 
-      expect(await db.resetStuckOutbox(minTryCount: _budget, kinds: {}), 0);
+      expect(await db.outbox.resetStuck(minTryCount: _budget, kinds: {}), 0);
       expect(
-        await db.resetStuckOutbox(minTryCount: _budget, kinds: {'kind_a'}),
+        await db.outbox.resetStuck(minTryCount: _budget, kinds: {'kind_a'}),
         4,
       );
-      expect(await db.resetStuckOutbox(minTryCount: _budget), 6);
+      expect(await db.outbox.resetStuck(minTryCount: _budget), 6);
     });
   });
 

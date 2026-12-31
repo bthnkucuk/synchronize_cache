@@ -476,88 +476,105 @@ void main() {
     );
   });
 
-  group('SC-12: RestTransport God Object, FNV-1a duplication & factory drift', () {
-    test('SC-12a: rest_transport.dart stays within 950 non-comment code '
-        'lines and does not duplicate core FNV-1a hashing', () {
-      final restRoot = _restPackageRoot();
-      final coreRoot = _corePackageRoot();
-      final restFile = File('$restRoot/lib/src/rest_transport.dart');
+  group(
+    'SC-12: RestTransport God Object, FNV-1a duplication & factory drift',
+    () {
+      test(
+        'SC-12a: rest_transport.dart stays within 950 non-comment code '
+        'lines and neither core nor REST carries hand-rolled FNV-1a hashing',
+        () {
+          final restRoot = _restPackageRoot();
+          final coreRoot = _corePackageRoot();
+          final restFile = File('$restRoot/lib/src/rest_transport.dart');
 
-      final codeLines = _countCodeLines(restFile);
-      final restHasFnv = _libDartFiles(restRoot)
-          .any((f) => f.readAsStringSync().contains('0x811c9dc5'));
-      final coreHasFnv = _libDartFiles(coreRoot)
-          .any((f) => f.readAsStringSync().contains('0x811c9dc5'));
-      final duplicatedFnv = restHasFnv && coreHasFnv;
+          final codeLines = _countCodeLines(restFile);
+          final restHasFnv = _libDartFiles(restRoot)
+              .any((f) => f.readAsStringSync().contains('0x811c9dc5'));
+          final coreHasFnv = _libDartFiles(coreRoot)
+              .any((f) => f.readAsStringSync().contains('0x811c9dc5'));
 
-      expect(
-        codeLines,
-        lessThanOrEqualTo(950),
-        reason:
-            'rest_transport.dart is a $codeLines-code-line God Object '
-            '(target <= 950) tangling HTTP streaming/watchdog, '
-            'retry/redirect/gzip, 401 token renewal, URL resolution, '
-            'batch chunking, and response parsing '
-            '(duplicatedFnv=$duplicatedFnv).',
-      );
-      expect(
-        duplicatedFnv,
-        isFalse,
-        reason:
-            'FNV-1a 32-bit _fingerprint (0x811c9dc5) is copy-pasted across '
-            'both offline_first_sync_drift and offline_first_sync_drift_rest.',
-      );
-    });
-
-    test('SC-12b: createRestSyncEngine exposes RestTransport.maxResponseBytes '
-        'and enforces the byte limit at runtime', () async {
-      final db = TestDatabase();
-      addTearDown(db.close);
-      final client = MockClient(
-        (_) async => http.Response(
-          '{"items":[{"id":"1","name":"too large for 16 bytes"}]}',
-          200,
-          headers: const {'content-type': 'application/json; charset=utf-8'},
-        ),
-      );
-      addTearDown(client.close);
-
-      // Invoked via Function.apply so this proof compiles before the
-      // named parameter exists and verifies real runtime enforcement once
-      // createRestSyncEngine forwards `maxResponseBytes`.
-      final engine = Function.apply(
-        createRestSyncEngine<TestDatabase>,
-        const [],
-        {
-          #db: db,
-          #base: _baseUri,
-          #token: () async => 'Bearer ok',
-          #tables: [
-            SyncableTable<TestEntity>(
-              kind: 'test_entity',
-              table: db.testEntities,
-              fromJson: TestEntity.fromJson,
-              toJson: (item) => item.toJson(),
-              toInsertable: (item) => item.toInsertable(),
-            ),
-          ],
-          #client: client,
-          #maxRetries: 0,
-          #maxResponseBytes: 16,
+          expect(
+            codeLines,
+            lessThanOrEqualTo(950),
+            reason:
+                'rest_transport.dart is a $codeLines-code-line God Object '
+                '(target <= 950) tangling HTTP streaming/watchdog, '
+                'retry/redirect/gzip, 401 token renewal, URL resolution, '
+                'batch chunking, and response parsing '
+                '(restHasFnv=$restHasFnv, coreHasFnv=$coreHasFnv).',
+          );
+          expect(
+            restHasFnv || coreHasFnv,
+            isFalse,
+            reason:
+                'Hand-rolled FNV-1a (0x811c9dc5) should be replaced with '
+                'package:crypto sha256 (restHasFnv=$restHasFnv, '
+                'coreHasFnv=$coreHasFnv).',
+          );
         },
-      ) as SyncEngine<TestDatabase>;
-      addTearDown(engine.dispose);
-
-      await expectLater(
-        engine.sync(pushKinds: const {}),
-        throwsA(
-          isA<TransportException>().having(
-            (e) => e.message,
-            'message',
-            contains('maxResponseBytes'),
-          ),
-        ),
       );
-    });
-  });
+
+      test(
+        'SC-12b: leaking createRestSyncEngine wrapper is deleted and '
+        'RestTransport enforces maxResponseBytes directly in SyncEngine',
+        () async {
+          final restRoot = _restPackageRoot();
+          expect(
+            File('$restRoot/lib/src/rest_sync_engine.dart').existsSync(),
+            isFalse,
+            reason:
+                'createRestSyncEngine was a leaking 24-param factory wrapper; '
+                'callers compose RestTransport + SyncEngine directly.',
+          );
+
+          final db = TestDatabase();
+          addTearDown(db.close);
+          final client = MockClient(
+            (_) async => http.Response(
+              '{"items":[{"id":"1","name":"too large for 16 bytes"}]}',
+              200,
+              headers: const {
+                'content-type': 'application/json; charset=utf-8',
+              },
+            ),
+          );
+          addTearDown(client.close);
+
+          final transport = RestTransport(
+            base: _baseUri,
+            token: () async => 'Bearer ok',
+            client: client,
+            maxRetries: 0,
+            maxResponseBytes: 16,
+          );
+          addTearDown(transport.close);
+          final engine = SyncEngine(
+            db: db,
+            transport: transport,
+            tables: [
+              SyncableTable<TestEntity>(
+                kind: 'test_entity',
+                table: db.testEntities,
+                fromJson: TestEntity.fromJson,
+                toJson: (item) => item.toJson(),
+                toInsertable: (item) => item.toInsertable(),
+              ),
+            ],
+          );
+          addTearDown(engine.dispose);
+
+          await expectLater(
+            engine.sync(pushKinds: const {}),
+            throwsA(
+              isA<TransportException>().having(
+                (e) => e.message,
+                'message',
+                contains('maxResponseBytes'),
+              ),
+            ),
+          );
+        },
+      );
+    },
+  );
 }

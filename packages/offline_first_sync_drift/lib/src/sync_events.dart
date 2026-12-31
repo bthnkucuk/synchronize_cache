@@ -459,16 +459,14 @@ class OperationFailedEvent implements SyncEvent {
   /// conflict's resolution threw.
   final Object error;
 
-  /// `true` for a failure that is not the operation's own
-  /// ([SyncErrorInfo.isEnvironmental] — no connection, a server that is
-  /// down, expired credentials) and, unless `SyncConfig.skipConflictingOps`
-  /// is on, for any other; also for a conflict whose resolution threw.
+  /// `true` for any failure that stays queued for retry — both environmental
+  /// failures ([SyncErrorInfo.isEnvironmental] — no connection, a server that
+  /// is down, expired credentials) and per-operation failures (including a
+  /// conflict whose resolution threw).
   ///
-  /// The operation stays queued either way: `skipConflictingOps` gives up
-  /// on a conflict nobody can decide, not on failed operations. A failure of
-  /// its own counts against its retry budget, and once
-  /// `SyncConfig.maxOutboxTryCount` is used up the operation is stuck and
-  /// no longer sent.
+  /// The operation stays queued either way. A failure of its own counts
+  /// against its retry budget, and once `SyncConfig.maxOutboxTryCount` is used
+  /// up the operation is stuck and no longer sent.
   final bool willRetry;
 
   /// [error] sorted for an app ([SyncErrorInfo.fromError]).

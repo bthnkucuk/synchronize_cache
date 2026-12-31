@@ -7,7 +7,7 @@ import 'package:search_engine/search_engine.dart';
 import 'package:search_engine/src/internal/fts_query.dart';
 import 'package:search_engine/src/internal/query_folding.dart';
 import 'package:search_engine/src/internal/segments.dart';
-import 'package:search_engine/src/internal/sql_statement.dart';
+import 'package:search_engine/src/internal/search_schema.dart';
 import 'package:test/test.dart';
 
 import '../support/cost.dart';

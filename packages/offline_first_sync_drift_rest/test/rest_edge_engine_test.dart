@@ -100,11 +100,11 @@ void main() {
     );
     final db = _database();
     final engine = _engineFor(db, transport);
-    await db.enqueue(_localEdit());
-    final queued = await db.getOutboxEntries();
+    await db.outbox.enqueue(_localEdit());
+    final queued = await db.outbox.getEntries();
 
     final stats = await engine.sync();
-    final outbox = await db.getOutboxEntries();
+    final outbox = await db.outbox.getEntries();
 
     final evidence =
         'every write answered 200 text/html (${page.length} bytes), every '
@@ -139,7 +139,7 @@ void main() {
       const config = SyncConfig();
       final db = _database();
       final engine = _engineFor(db, transport, config: config);
-      await db.enqueue(_localEdit());
+      await db.outbox.enqueue(_localEdit());
 
       // One sync more than the op's budget: the last one shows what a parked
       // op gets.
@@ -149,7 +149,7 @@ void main() {
       for (var sync = 1; sync <= config.maxOutboxTryCount + 1; sync++) {
         final before = server.requests.length;
         final stats = await engine.sync();
-        outbox = await db.getOutboxEntries(stuckAt: config.maxOutboxTryCount);
+        outbox = await db.outbox.getEntries(stuckAt: config.maxOutboxTryCount);
         stuck = await engine.getStuckOperations();
         final sent = server.requests.sublist(before);
         rounds.add(

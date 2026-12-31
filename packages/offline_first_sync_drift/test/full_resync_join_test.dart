@@ -84,7 +84,6 @@ void main() {
     toJson: (e) => e.toJson(),
     toInsertable: (e) => e.toInsertable(),
     getId: (e) => e.id,
-    getUpdatedAt: (e) => e.updatedAt,
   );
 
   SyncEngine<TestDatabase> engine() {
@@ -101,7 +100,6 @@ void main() {
           toJson: (c) => c.toJson(),
           toInsertable: (c) => c.toInsertable(),
           getId: (c) => c.id,
-          getUpdatedAt: (c) => c.updatedAt,
         ),
       ],
     );
@@ -202,6 +200,6 @@ void main() {
 
     expect(stats.pushed, 1);
     expect(server.items.rows.keys, contains('queued'));
-    expect(await db.takeOutbox(limit: 10), isEmpty);
+    expect(await db.outbox.take(limit: 10), isEmpty);
   });
 }

@@ -93,7 +93,7 @@ void main() {
       (await phone.todos.getById(todo.id))!.updatedAt.isAtSameMomentAs(version),
       isTrue,
     );
-    expect(await phone.db.takeOutbox(), isEmpty);
+    expect(await phone.db.outbox.take(), isEmpty);
     await chip(phone, 'todos', todo.id, becomes: ItemSyncStatus.synced);
 
     final received = await laptop.sync.service.getChanges();
@@ -171,7 +171,7 @@ void main() {
     await run;
 
     expect(conflicts.value.hasConflicts, isFalse);
-    expect(await phone.db.takeOutbox(), isEmpty);
+    expect(await phone.db.outbox.take(), isEmpty);
     final merged = backend.records['todos/${created.id}']!;
     expect(merged['title'], 'Call Ann about the lease');
     expect(merged['description'], 'Before Friday');
@@ -211,7 +211,7 @@ void main() {
     await run;
 
     // Still queued: nobody decided for her.
-    expect(await phone.db.takeOutbox(), hasLength(1));
+    expect(await phone.db.outbox.take(), hasLength(1));
     expect(backend.records['todos/${created.id}']!['title'], 'Call Ann back');
   });
 
@@ -309,7 +309,7 @@ void main() {
 
       expect(backend.records['todos/${created.id}']!['deleted_at'], isNotNull);
       expect(await phone.todos.getAll(), isEmpty);
-      expect(await phone.db.takeOutbox(), isEmpty);
+      expect(await phone.db.outbox.take(), isEmpty);
     });
 
     test('a note comes back by itself with the edit, and the log says it had '

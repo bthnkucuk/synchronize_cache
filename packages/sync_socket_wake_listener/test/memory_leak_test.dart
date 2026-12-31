@@ -120,7 +120,7 @@ SocketWakeListener<SyncDatabaseMixin> _createListener(
   Stream<bool>? authStateChanges,
   Duration debounce = Duration.zero,
   Duration retryDelay = const Duration(milliseconds: 20),
-  Future<void> Function(WakeEvent)? onWakeEvent,
+  Future<void> Function(WakeEvent)? onWake,
   Future<void> Function()? catchUp,
   Future<void> Function(String)? onRefused,
 }) => SocketWakeListener<SyncDatabaseMixin>.channel(
@@ -131,7 +131,7 @@ SocketWakeListener<SyncDatabaseMixin> _createListener(
   reconnectionDelay: retryDelay,
   reconnectionDelayMax: retryDelay * 4,
   randomizationFactor: 0,
-  onWakeEvent: onWakeEvent,
+  onWake: onWake,
   catchUp: catchUp,
   onRefused: onRefused,
   onError: (_, _, [_]) {},
@@ -259,7 +259,7 @@ Future<WeakReference<Object>> _exerciseListener(
     channel,
     engine: engine,
     authStateChanges: authController.stream,
-    onWakeEvent: autoStopOnDisposedEngine
+    onWake: autoStopOnDisposedEngine
         ? null
         : (_) async {
             if (!wakeStarted.isCompleted) wakeStarted.complete();
@@ -333,16 +333,16 @@ Future<void> _runRestartableListenerCycle(FakeWakeChannel channel) async {
     await pumpEventQueue();
     expect(listener.status.value.state, WakeLinkState.connected);
 
-    await listener.dispose();
+    await listener.stop();
     expect(listener.status.value.state, WakeLinkState.off);
 
-    // Restartable contract: start() after dispose() reconnects cleanly.
+    // Restartable contract: start() after stop() reconnects cleanly.
     await listener.start();
     channel.accept();
     await pumpEventQueue();
     expect(listener.status.value.state, WakeLinkState.connected);
 
-    await listener.dispose();
+    await listener.stop();
     expect(listener.status.value.state, WakeLinkState.off);
     expect(states, contains(WakeLinkState.connected));
   } finally {
@@ -371,8 +371,8 @@ Future<WeakReference<Object>> _exerciseDefaultSocketIoListener(
     debounce: Duration.zero,
     reconnectionDelay: const Duration(milliseconds: 50),
     reconnectionDelayMax: const Duration(milliseconds: 100),
-    onWake: (kind) async {
-      if (!woken.isCompleted) woken.complete(kind);
+    onWake: (event) async {
+      if (!woken.isCompleted) woken.complete(event.kind);
     },
     onError: (_, _, [_]) {},
   );
@@ -605,7 +605,7 @@ void main() {
           authStateChanges: authController.stream,
           debounce: debounce,
           retryDelay: const Duration(seconds: 2),
-          onWakeEvent: (_) async {
+          onWake: (_) async {
             wakes++;
             await wakeGate.future;
           },

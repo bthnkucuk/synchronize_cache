@@ -26,6 +26,7 @@ void main() {
     controller = StreamController<List<ConnectivityResult>>.broadcast();
     connectivity = _MockConnectivity();
     engine = _MockEngine();
+    when(() => engine.isDisposed).thenReturn(false);
     when(() => connectivity.onConnectivityChanged)
         .thenAnswer((_) => controller.stream);
     // Online when asked at start, unless a test says otherwise.
@@ -238,6 +239,24 @@ void main() {
 
       expect(uncaught, isEmpty);
       expect(reported, [isA<StateError>()]);
+    },
+  );
+
+  test(
+    'detaches without syncing when the engine has already been disposed',
+    () async {
+      when(() => engine.isDisposed).thenReturn(true);
+      final handler = makeHandler();
+      addTearDown(handler.dispose);
+      await handler.start();
+
+      await emit(const [ConnectivityResult.none]);
+      await emit(const [ConnectivityResult.wifi]);
+      await emit(const [ConnectivityResult.none]);
+      await emit(const [ConnectivityResult.wifi]);
+
+      verifyNever(() => engine.sync(trigger: any(named: 'trigger')));
+      expect(controller.hasListener, isFalse);
     },
   );
 }

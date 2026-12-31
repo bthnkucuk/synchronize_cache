@@ -32,16 +32,17 @@ final class EnqueuePushScheduler {
   /// Starts a push of one or more kinds; fire-and-forget.
   final void Function(Set<String> kinds) _push;
 
+  static const _coalescedKey = '';
+
   final Map<String, Timer> _timers = {};
 
   /// The deadline of each kind's burst ([SyncConfig.enqueuePushMaxWait]),
   /// set by its first write.
   final Map<String, Timer> _deadlines = {};
 
-  /// Shared burst state used when [SyncConfig.batchMultiKindSync] is true.
+  /// Accumulated kinds for the shared burst when
+  /// [SyncConfig.batchMultiKindSync] is true (keyed by [_coalescedKey]).
   final Set<String> _pendingKinds = {};
-  Timer? _coalescedTimer;
-  Timer? _coalescedDeadline;
   bool _disposed = false;
 
   /// Whether a write schedules a push: [SyncConfig.pushOnEnqueue] until the
@@ -80,61 +81,38 @@ final class EnqueuePushScheduler {
     // the zone the engine was built in instead: outside any transaction,
     // and — in a widget test — the test's own, so its fake clock still
     // drives the debounce.
+    final key = _config.batchMultiKindSync ? _coalescedKey : kind;
+    if (_config.batchMultiKindSync) _pendingKinds.add(kind);
     final maxWait = _config.enqueuePushMaxWait;
-    if (_config.batchMultiKindSync) {
-      _pendingKinds.add(kind);
-      if (maxWait != null && maxWait <= _config.enqueuePushDebounce) {
-        _coalescedDeadline ??= _zone.createTimer(maxWait, _fireCoalesced);
-        return;
-      }
-      _coalescedTimer?.cancel();
-      _coalescedTimer = _zone.createTimer(
-        _config.enqueuePushDebounce,
-        _fireCoalesced,
-      );
-      if (maxWait != null && _coalescedDeadline == null) {
-        _coalescedDeadline = _zone.createTimer(maxWait, _fireCoalesced);
-      }
-      return;
-    }
     if (maxWait != null && maxWait <= _config.enqueuePushDebounce) {
       // The burst deadline always fires at or before any debounce timer, so
       // allocating and cancelling a debounce timer on every write is pure waste.
-      _deadlines[kind] ??= _zone.createTimer(maxWait, () => _fire(kind));
+      _deadlines[key] ??= _zone.createTimer(maxWait, () => _fire(key));
       return;
     }
-    _timers[kind]?.cancel();
-    _timers[kind] = _zone.createTimer(
+    _timers[key]?.cancel();
+    _timers[key] = _zone.createTimer(
       _config.enqueuePushDebounce,
-      () => _fire(kind),
+      () => _fire(key),
     );
     // Writes that keep coming less than a debounce apart used to hold the
     // push back for as long as they came (edge-cases round, SP6): the first
     // of them waited the whole burst and a debounce more. The deadline is
     // set once per burst and the writes after it do not move it.
-    if (maxWait != null && !_deadlines.containsKey(kind)) {
-      _deadlines[kind] = _zone.createTimer(maxWait, () => _fire(kind));
+    if (maxWait != null && !_deadlines.containsKey(key)) {
+      _deadlines[key] = _zone.createTimer(maxWait, () => _fire(key));
     }
   }
 
-  /// The debounce of [kind] ran out, or its burst's deadline came: one push,
+  /// The debounce of [key] ran out, or its burst's deadline came: one push,
   /// and the next write starts a burst of its own.
-  void _fire(String kind) {
-    _timers.remove(kind)?.cancel();
-    _deadlines.remove(kind)?.cancel();
-    if (_disposed) return;
-    _push({kind});
-  }
-
-  /// The shared debounce or deadline ran out: push every accumulated kind in
-  /// one coordinated batch.
-  void _fireCoalesced() {
-    _coalescedTimer?.cancel();
-    _coalescedTimer = null;
-    _coalescedDeadline?.cancel();
-    _coalescedDeadline = null;
-    final batch = Set<String>.of(_pendingKinds);
-    _pendingKinds.clear();
+  void _fire(String key) {
+    _timers.remove(key)?.cancel();
+    _deadlines.remove(key)?.cancel();
+    final batch = key == _coalescedKey
+        ? Set<String>.of(_pendingKinds)
+        : <String>{key};
+    if (key == _coalescedKey) _pendingKinds.clear();
     if (_disposed || batch.isEmpty) return;
     _push(batch);
   }
@@ -154,10 +132,6 @@ final class EnqueuePushScheduler {
     }
     _timers.clear();
     _deadlines.clear();
-    _coalescedTimer?.cancel();
-    _coalescedTimer = null;
-    _coalescedDeadline?.cancel();
-    _coalescedDeadline = null;
     _pendingKinds.clear();
   }
 }

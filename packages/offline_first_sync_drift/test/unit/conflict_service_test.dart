@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:drift/drift.dart' show Insertable;
 import 'package:mocktail/mocktail.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:test/test.dart' hide isNull, isNotNull;
@@ -83,7 +84,6 @@ void main() {
       toJson: (e) => e.toJson(),
       toInsertable: (e) => e.toInsertable(),
       getId: (e) => e.id,
-      getUpdatedAt: (e) => e.updatedAt,
     );
     tables = {'test_item': testItemTable};
   });
@@ -109,11 +109,10 @@ void main() {
     return sent;
   }
 
-  ConflictService<TestDatabase> buildService({
+  ConflictService buildService({
     SyncConfig? config,
     Map<String, TableConflictConfig>? tableConfigs,
-  }) => ConflictService<TestDatabase>(
-    db: db,
+  }) => ConflictService(
     transport: transport,
     tables: tables,
     config: config ?? const SyncConfig(),
@@ -134,10 +133,16 @@ void main() {
 
       final result = await service.resolve(op, conflict);
 
-      expect(result.resolved, isTrue);
-      expect(result.resultData, equals(conflict.serverData));
-
-      // Local row reflects server data.
+      expect(result, isA<ConflictResolved>());
+      final resolved = result as ConflictResolved;
+      expect(resolved.resultData, equals(conflict.serverData));
+      // ConflictService returns the parsed server row for PushService to write.
+      expect(resolved.writeBackRow != null, isTrue);
+      await db
+          .into(db.testItems)
+          .insertOnConflictUpdate(
+            resolved.writeBackRow! as Insertable<TestItem>,
+          );
       final rows = await db.select(db.testItems).get();
       expect(rows, hasLength(1));
       expect(rows.first.name, 'Server');
@@ -411,7 +416,14 @@ void main() {
 
       final result = await service.resolve(_upsert(), _conflict());
 
-      expect(result.resolved, isTrue);
+      expect(result, isA<ConflictResolved>());
+      final resolved = result as ConflictResolved;
+      expect(resolved.writeBackRow != null, isTrue);
+      await db
+          .into(db.testItems)
+          .insertOnConflictUpdate(
+            resolved.writeBackRow! as Insertable<TestItem>,
+          );
       final rows = await db.select(db.testItems).get();
       expect(rows.first.name, 'Server');
     });
@@ -438,15 +450,54 @@ void main() {
       verifyNever(() => transport.forcePush(any()));
       // The dropped operation's effect goes with it: the row becomes the
       // server's version, which later operations of the row are based on.
+      final resolved = result as ConflictResolved;
+      expect(resolved.writeBackRow != null, isTrue);
+      await db
+          .into(db.testItems)
+          .insertOnConflictUpdate(
+            resolved.writeBackRow! as Insertable<TestItem>,
+          );
       final rows = await db.select(db.testItems).get();
       expect(rows.single.name, 'Server');
-      expect(result.serverData, _conflict().serverData);
+      expect(resolved.serverData, _conflict().serverData);
     });
 
     test(
-      'DiscardOperation leaves a row with a later operation queued alone',
+      'DiscardOperation leaves a row with a later operation queued alone and '
+      'rebases the later op onto the server row',
       () async {
-        await db.enqueue(
+        final serverTs = DateTime.utc(2024, 6, 1, 12, 30);
+        final serverRow = {
+          'id': 'item-1',
+          'updated_at': serverTs.toIso8601String(),
+          'name': 'Server',
+        };
+        // Local row already reflects the user's later queued edit.
+        await db
+            .into(db.testItems)
+            .insert(
+              TestItem(
+                id: 'item-1',
+                updatedAt: DateTime.utc(2024, 6, 1, 13),
+                name: 'Later',
+              ).toInsertable(),
+            );
+        await db.outbox.enqueue(
+          UpsertOp(
+            opId: 'op-1',
+            kind: 'test_item',
+            id: 'item-1',
+            localTimestamp: DateTime.utc(2024, 6, 1, 12),
+            payloadJson: const {
+              'id': 'item-1',
+              'updated_at': '2024-06-01T12:00:00.000Z',
+              'name': 'Earlier',
+            },
+            baseUpdatedAt: DateTime.utc(2024, 6, 1),
+            changedFields: const {'name'},
+          ),
+        );
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'op-later',
             kind: 'test_item',
@@ -458,19 +509,66 @@ void main() {
               'name': 'Later',
             },
             baseUpdatedAt: DateTime.utc(2024, 6, 1),
-          ),
-        );
-        final service = buildService(
-          config: SyncConfig(
-            conflictStrategy: ConflictStrategy.manual,
-            conflictResolver: (c) async => const DiscardOperation(),
+            changedFields: const {'name'},
           ),
         );
 
-        final result = await service.resolve(_upsert(), _conflict());
+        var pushCall = 0;
+        when(() => transport.push(any())).thenAnswer((invocation) async {
+          final ops = invocation.positionalArguments.first as List<Op>;
+          pushCall++;
+          if (pushCall == 1) {
+            return BatchPushResult(
+              results: [
+                OpPushResult(
+                  opId: ops.single.opId,
+                  result: PushConflict(
+                    serverData: serverRow,
+                    serverTimestamp: serverTs,
+                  ),
+                ),
+              ],
+            );
+          }
+          // Keep op-later queued after checking it arrives rebased.
+          return BatchPushResult(
+            results: [
+              OpPushResult(
+                opId: ops.single.opId,
+                result: const PushError(NetworkException('stop after op-1')),
+              ),
+            ],
+          );
+        });
 
-        expect(result.resolved, isTrue);
-        expect(await db.select(db.testItems).get(), isEmpty);
+        final config = SyncConfig(
+          conflictStrategy: ConflictStrategy.manual,
+          conflictResolver: (c) async => const DiscardOperation(),
+        );
+        final conflictService = buildService(config: config);
+        final pushService = PushService(
+          db: db,
+          outbox: db.outbox,
+          transport: transport,
+          conflictService: conflictService,
+          tables: tables,
+          ownKinds: const {'test_item'},
+          config: config,
+          events: events,
+        );
+
+        final stats = await pushService.pushAll();
+        expect(stats.conflictsResolved, 1);
+
+        // Local row kept the later edit rather than being overwritten with 'Server'.
+        final rows = await db.select(db.testItems).get();
+        expect(rows.single.name, 'Later');
+
+        // And the later op was rebased onto the server's version.
+        final remaining = (await db.outbox.take()).single as UpsertOp;
+        expect(remaining.opId, 'op-later');
+        expect(remaining.baseUpdatedAt, serverTs);
+        expect(remaining.payloadJson['name'], 'Later');
       },
     );
 
@@ -487,48 +585,22 @@ void main() {
       expect(result.resolved, isFalse);
     });
 
-    // skipConflictingOps gives up only a conflict nobody can decide
-    // (decisions review, 2026-10-03, §18).
-    test('no resolver and skipConflictingOps: given up, with one event that '
-        'says so', () async {
-      final captured = <SyncEvent>[];
-      final sub = events.stream.listen(captured.add);
-      final service = buildService(
-        config: const SyncConfig(
-          conflictStrategy: ConflictStrategy.manual,
-          skipConflictingOps: true,
-        ),
-      );
+    test(
+      "a resolver's DeferResolution stays unresolved and deferred",
+      () async {
+        final service = buildService(
+          config: SyncConfig(
+            conflictStrategy: ConflictStrategy.manual,
+            conflictResolver: (c) async => const DeferResolution(),
+          ),
+        );
 
-      final result = await service.resolve(_upsert(), _conflict());
-      await Future<void>.delayed(Duration.zero);
-      await sub.cancel();
+        final result = await service.resolve(_upsert(), _conflict());
 
-      expect(result.resolved, isFalse);
-      expect(result.givenUp, isTrue);
-      expect(result.resolution, equals(null));
-      expect(
-        captured.whereType<ConflictUnresolvedEvent>().single.reason,
-        ConflictService.givenUp,
-      );
-    });
-
-    test("a resolver's DeferResolution is not given up, skipConflictingOps "
-        'or not', () async {
-      final service = buildService(
-        config: SyncConfig(
-          conflictStrategy: ConflictStrategy.manual,
-          conflictResolver: (c) async => const DeferResolution(),
-          skipConflictingOps: true,
-        ),
-      );
-
-      final result = await service.resolve(_upsert(), _conflict());
-
-      expect(result.resolved, isFalse);
-      expect(result.givenUp, isFalse);
-      expect(result.resolution, isA<DeferResolution>());
-    });
+        expect(result.resolved, isFalse);
+        expect(result.resolution, isA<DeferResolution>());
+      },
+    );
   });
 
   group('strategy: autoPreserve', () {
@@ -574,7 +646,7 @@ void main() {
   // `ConflictResolvedEvent.resultData`).
   group('DataMergedEvent', () {
     Future<List<DataMergedEvent>> mergesOf(
-      ConflictService<TestDatabase> service,
+      ConflictService service,
       Op op,
     ) async {
       final captured = <SyncEvent>[];
@@ -685,7 +757,7 @@ void main() {
   // version. Declared and documented "reserved" for a long time, it was
   // never read.
   group('lastWriteWins by a field of the record', () {
-    ConflictService<TestDatabase> lww(String? field) => buildService(
+    ConflictService lww(String? field) => buildService(
       tableConfigs: {
         'test_item': TableConflictConfig(
           strategy: ConflictStrategy.lastWriteWins,
@@ -758,15 +830,13 @@ void main() {
 
     tearDown(() => sub.cancel());
 
-    ConflictService<TestDatabase> serviceOn(SyncConfig config) =>
-        ConflictService<TestDatabase>(
-          db: db,
-          transport: server,
-          tables: tables,
-          config: config,
-          tableConflictConfigs: const {},
-          events: events,
-        );
+    ConflictService serviceOn(SyncConfig config) => ConflictService(
+      transport: server,
+      tables: tables,
+      config: config,
+      tableConflictConfigs: const {},
+      events: events,
+    );
 
     /// What the push of an edit of item-1 met: the record another device
     /// wrote since the edit's base.
@@ -913,6 +983,13 @@ void main() {
         expect(result.resolution, isA<AcceptServer>());
         expect(server.forced, isEmpty);
         expect(server.rows['item-1']!['name'], 'Written last');
+        final resolved = result as ConflictResolved;
+        expect(resolved.writeBackRow != null, isTrue);
+        await db
+            .into(db.testItems)
+            .insertOnConflictUpdate(
+              resolved.writeBackRow! as Insertable<TestItem>,
+            );
         final rows = await db.select(db.testItems).get();
         expect(rows.single.name, 'Written last');
       },

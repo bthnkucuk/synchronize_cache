@@ -37,15 +37,15 @@ void main() {
     final precise = DateTime.utc(2026, 4, 1, 10, 0, 0, 123, 456);
 
     test('an upsert keeps the microseconds of its base version', () async {
-      await db.enqueue(upsert('op-1', 'a', base: precise));
+      await db.outbox.enqueue(upsert('op-1', 'a', base: precise));
 
-      final op = (await db.takeOutbox()).single as UpsertOp;
+      final op = (await db.outbox.take()).single as UpsertOp;
       expect(op.baseUpdatedAt, precise);
       expect(op.baseUpdatedAt!.isUtc, isTrue);
     });
 
     test('a delete keeps the microseconds of its base version', () async {
-      await db.enqueue(
+      await db.outbox.enqueue(
         DeleteOp(
           opId: 'op-1',
           kind: 'test_item',
@@ -55,13 +55,13 @@ void main() {
         ),
       );
 
-      expect(baseOf((await db.takeOutbox()).single), precise);
+      expect(baseOf((await db.outbox.take()).single), precise);
     });
 
     test('a non-UTC base is stored as the same instant', () async {
-      await db.enqueue(upsert('op-1', 'a', base: precise.toLocal()));
+      await db.outbox.enqueue(upsert('op-1', 'a', base: precise.toLocal()));
 
-      final stored = baseOf((await db.takeOutbox()).single)!;
+      final stored = baseOf((await db.outbox.take()).single)!;
       expect(stored.isAtSameMomentAs(precise), isTrue);
     });
 
@@ -74,37 +74,35 @@ void main() {
         [legacy.millisecondsSinceEpoch, legacy.millisecondsSinceEpoch],
       );
 
-      expect(baseOf((await db.takeOutbox()).single), legacy);
+      expect(baseOf((await db.outbox.take()).single), legacy);
     });
 
     test('a null base stays null', () async {
-      await db.enqueue(upsert('op-1', 'a'));
+      await db.outbox.enqueue(upsert('op-1', 'a'));
 
-      expect(baseOf((await db.takeOutbox()).single), isNull);
+      expect(baseOf((await db.outbox.take()).single), isNull);
     });
   });
 
-  group('rebaseOutboxOps', () {
+  group('OutboxService.rebaseAll', () {
     final oldVersion = DateTime.utc(2026, 4, 1, 10);
     final newVersion = DateTime.utc(2026, 4, 1, 10, 0, 5, 678, 901);
 
     test('re-bases every queued op of that entity, and only those', () async {
-      await db.enqueue(upsert('a-1', 'a', base: oldVersion));
-      await db.enqueue(upsert('a-2', 'a', base: oldVersion));
-      await db.enqueue(upsert('b-1', 'b', base: oldVersion));
-      await db.enqueue(
+      await db.outbox.enqueue(upsert('a-1', 'a', base: oldVersion));
+      await db.outbox.enqueue(upsert('a-2', 'a', base: oldVersion));
+      await db.outbox.enqueue(upsert('b-1', 'b', base: oldVersion));
+      await db.outbox.enqueue(
         upsert('other-kind', 'a', base: oldVersion, kind: 'other_kind'),
       );
 
-      final changed = await db.rebaseOutboxOps(
-        kind: 'test_item',
-        entityId: 'a',
-        serverVersion: newVersion,
-      );
+      final changed = await db.outbox.rebaseAll({
+        ('test_item', 'a'): newVersion,
+      });
 
       expect(changed, 2);
       final bases = {
-        for (final op in await db.takeOutbox()) op.opId: baseOf(op),
+        for (final op in await db.outbox.take()) op.opId: baseOf(op),
       };
       expect(bases, {
         'a-1': newVersion,
@@ -116,17 +114,13 @@ void main() {
 
     test('never invents a base for an op that has none', () async {
       // A null base means "create, fail if it exists" to the server.
-      await db.enqueue(upsert('create', 'a'));
-      await db.enqueue(upsert('edit', 'a', base: oldVersion));
+      await db.outbox.enqueue(upsert('create', 'a'));
+      await db.outbox.enqueue(upsert('edit', 'a', base: oldVersion));
 
-      await db.rebaseOutboxOps(
-        kind: 'test_item',
-        entityId: 'a',
-        serverVersion: newVersion,
-      );
+      await db.outbox.rebaseAll({('test_item', 'a'): newVersion});
 
       final bases = {
-        for (final op in await db.takeOutbox()) op.opId: baseOf(op),
+        for (final op in await db.outbox.take()) op.opId: baseOf(op),
       };
       expect(bases, {'create': null, 'edit': newVersion});
     });
@@ -144,20 +138,20 @@ void main() {
     final ownWrite = DateTime.utc(2026, 4, 1, 10);
 
     test('is the base of the one queued before it, not the app\'s', () async {
-      await db.enqueue(upsert('first', 'a', base: server));
-      await db.enqueue(upsert('second', 'a', base: ownWrite));
+      await db.outbox.enqueue(upsert('first', 'a', base: server));
+      await db.outbox.enqueue(upsert('second', 'a', base: ownWrite));
 
       final bases = {
-        for (final op in await db.takeOutbox()) op.opId: baseOf(op),
+        for (final op in await db.outbox.take()) op.opId: baseOf(op),
       };
       expect(bases, {'first': server, 'second': server});
     });
 
     test('also for a delete, and also through enqueueCoalescing', () async {
-      await db.enqueue(upsert('taken', 'a', base: server));
-      await db.markOutboxTaken(['taken']);
-      await db.enqueueCoalescing(upsert('edit', 'a', base: ownWrite));
-      await db.enqueue(
+      await db.outbox.enqueue(upsert('taken', 'a', base: server));
+      await db.outbox.markTaken(['taken']);
+      await db.outbox.enqueueCoalescing(upsert('edit', 'a', base: ownWrite));
+      await db.outbox.enqueue(
         DeleteOp(
           opId: 'delete',
           kind: 'test_item',
@@ -168,26 +162,26 @@ void main() {
       );
 
       final bases = {
-        for (final op in await db.takeOutbox()) op.opId: baseOf(op),
+        for (final op in await db.outbox.take()) op.opId: baseOf(op),
       };
       expect(bases, {'taken': server, 'edit': server, 'delete': server});
     });
 
     test('behind a creation, which has none, is the app\'s: the push of the '
         'creation re-bases it', () async {
-      await db.enqueue(upsert('create', 'a'));
-      await db.enqueue(upsert('edit', 'a', base: ownWrite));
+      await db.outbox.enqueue(upsert('create', 'a'));
+      await db.outbox.enqueue(upsert('edit', 'a', base: ownWrite));
 
       final bases = {
-        for (final op in await db.takeOutbox()) op.opId: baseOf(op),
+        for (final op in await db.outbox.take()) op.opId: baseOf(op),
       };
       expect(bases, {'create': null, 'edit': ownWrite});
     });
 
     test('is none when the app gave none: a delete without a base stays '
         'unconditional', () async {
-      await db.enqueue(upsert('edit', 'a', base: server));
-      await db.enqueue(
+      await db.outbox.enqueue(upsert('edit', 'a', base: server));
+      await db.outbox.enqueue(
         DeleteOp(
           opId: 'delete',
           kind: 'test_item',
@@ -196,29 +190,29 @@ void main() {
         ),
       );
 
-      expect(baseOf((await db.takeOutbox()).last), isNull);
+      expect(baseOf((await db.outbox.take()).last), isNull);
     });
 
     test('is the app\'s for the first operation of a row, and for a row of '
         'another kind or id', () async {
-      await db.enqueue(upsert('a', 'a', base: server));
-      await db.enqueue(upsert('b', 'b', base: ownWrite));
-      await db.enqueue(
+      await db.outbox.enqueue(upsert('a', 'a', base: server));
+      await db.outbox.enqueue(upsert('b', 'b', base: ownWrite));
+      await db.outbox.enqueue(
         upsert('other', 'a', base: ownWrite, kind: 'other_kind'),
       );
 
       final bases = {
-        for (final op in await db.takeOutbox()) op.opId: baseOf(op),
+        for (final op in await db.outbox.take()) op.opId: baseOf(op),
       };
       expect(bases, {'a': server, 'b': ownWrite, 'other': ownWrite});
     });
 
     test('an operation queued again under its own id keeps the base it is '
         'given', () async {
-      await db.enqueue(upsert('first', 'a', base: server));
-      await db.enqueue(upsert('first', 'a', base: ownWrite));
+      await db.outbox.enqueue(upsert('first', 'a', base: server));
+      await db.outbox.enqueue(upsert('first', 'a', base: ownWrite));
 
-      expect(baseOf((await db.takeOutbox()).single), ownWrite);
+      expect(baseOf((await db.outbox.take()).single), ownWrite);
     });
   });
 
@@ -230,10 +224,10 @@ void main() {
         // in the same millisecond could be pushed newest-first.
         final at = DateTime.utc(2026, 4, 1, 10);
         for (final opId in ['op-c', 'op-a', 'op-d', 'op-b']) {
-          await db.enqueue(upsert(opId, 'a', at: at));
+          await db.outbox.enqueue(upsert(opId, 'a', at: at));
         }
 
-        final order = (await db.takeOutbox()).map((op) => op.opId).toList();
+        final order = (await db.outbox.take()).map((op) => op.opId).toList();
         expect(order, ['op-c', 'op-a', 'op-d', 'op-b']);
       },
     );

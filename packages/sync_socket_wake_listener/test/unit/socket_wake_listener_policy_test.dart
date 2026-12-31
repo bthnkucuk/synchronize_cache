@@ -75,7 +75,7 @@ void main() {
 
   SocketWakeListener<SyncDatabaseMixin> listener({
     Stream<bool>? authStateChanges,
-    Future<void> Function(String kind)? onWake,
+    Future<void> Function(WakeEvent event)? onWake,
     Future<void> Function()? catchUp,
     Future<void> Function(String reason)? onRefused,
     bool engineDefaults = false,
@@ -83,7 +83,9 @@ void main() {
     channel: channel,
     engine: engine,
     authStateChanges: authStateChanges,
-    onWake: engineDefaults ? null : onWake ?? (kind) async => woken.add(kind),
+    onWake: engineDefaults
+        ? null
+        : onWake ?? (event) async => woken.add(event.kind),
     catchUp: engineDefaults ? null : catchUp ?? () async => catchUps++,
     onRefused: onRefused,
     reconnectionDelay: const Duration(seconds: 1),
@@ -231,7 +233,7 @@ void main() {
     });
 
     test(
-      'dispose() disconnects the channel before notifying status off, so '
+      'stop() disconnects the channel before notifying status off, so '
       'restarting inside a status listener keeps the new connection open',
       () {
         fakeAsync((async) {
@@ -249,7 +251,7 @@ void main() {
           connect(async, activeListener);
           expect(channel.open, isTrue);
 
-          unawaited(activeListener.dispose());
+          unawaited(activeListener.stop());
           async.flushMicrotasks();
 
           expect(channelWasOpenOnOff, isFalse);
@@ -322,10 +324,10 @@ void main() {
         var running = 0;
         var mostAtOnce = 0;
         final l = listener(
-          onWake: (kind) async {
+          onWake: (event) async {
             running++;
             mostAtOnce = running > mostAtOnce ? running : mostAtOnce;
-            woken.add(kind);
+            woken.add(event.kind);
             if (woken.length == 1) await gate.future;
             running--;
           },
@@ -432,8 +434,8 @@ void main() {
     test('a failing onWake is reported, and the next wake still runs', () {
       fakeAsync((async) {
         final l = listener(
-          onWake: (kind) async {
-            woken.add(kind);
+          onWake: (event) async {
+            woken.add(event.kind);
             if (woken.length == 1) throw StateError('pull failed');
           },
         );
@@ -859,6 +861,7 @@ void main() {
         expect(channel.connects, 0);
         expect(l.status.value, WakeLinkStatus.off);
         verifyNever(() => engine.sync(trigger: any(named: 'trigger')));
+        unawaited(l.dispose());
       });
     });
 
@@ -881,6 +884,7 @@ void main() {
             trigger: any(named: 'trigger'),
           ),
         );
+        unawaited(l.dispose());
       });
     });
 
@@ -936,13 +940,13 @@ void main() {
 
   // QA round 3, item 7: the example backend's `changed` frame names the
   // device that wrote the change; an app skips its own writes by it.
-  group('onWakeEvent', () {
+  group('onWake WakeEvent payload', () {
     SocketWakeListener<SyncDatabaseMixin> eventListener(
       List<WakeEvent> events,
     ) => SocketWakeListener<SyncDatabaseMixin>.channel(
       channel: channel,
       engine: engine,
-      onWakeEvent: (event) async => events.add(event),
+      onWake: (event) async => events.add(event),
       catchUp: () async => catchUps++,
       reconnectionDelay: const Duration(seconds: 1),
       reconnectionDelayMax: const Duration(seconds: 8),
@@ -1044,25 +1048,19 @@ void main() {
       });
     });
 
-    test('onWake and onWakeEvent are one or the other', () {
-      expect(
-        () => SocketWakeListener<SyncDatabaseMixin>.channel(
-          channel: channel,
-          engine: engine,
-          onWake: (_) async {},
-          onWakeEvent: (_) async {},
-        ),
-        throwsArgumentError,
-      );
-      expect(
-        () => SocketWakeListener<SyncDatabaseMixin>.channel(
-          channel: channel,
-          onWakeEvent: (_) async {},
-          catchUp: () async {},
-        ),
-        returnsNormally,
-        reason: 'without an engine, onWakeEvent stands for onWake',
-      );
+    test('WakeEvent equality compares kind and ordered messages', () {
+      const first = WakeEvent('todos', [
+        WakeMessage('todos', id: '1', device: 'A'),
+      ]);
+      const same = WakeEvent('todos', [
+        WakeMessage('todos', id: '1', device: 'A'),
+      ]);
+      const different = WakeEvent('todos', [
+        WakeMessage('todos', id: '2', device: 'A'),
+      ]);
+      expect(first, equals(same));
+      expect(first.hashCode, equals(same.hashCode));
+      expect(first, isNot(equals(different)));
     });
   });
 

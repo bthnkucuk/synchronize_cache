@@ -1,6 +1,5 @@
-// createRestSyncEngine hands the transport settings on to the RestTransport
-// it creates. `requestTimeout` was left out: an app that used the helper
-// could neither shorten nor turn off the 30 s bound of a request.
+// RestTransport + SyncEngine integration checks for requestTimeout and
+// database owner enforcement.
 import 'dart:async';
 
 import 'package:http/http.dart' as http;
@@ -12,13 +11,21 @@ import 'package:test/test.dart';
 import 'e2e/helpers/test_database.dart';
 
 void main() {
-  test('createRestSyncEngine passes requestTimeout on', () async {
+  test('RestTransport requestTimeout bounds SyncEngine sync calls', () async {
     final db = TestDatabase();
     addTearDown(db.close);
-    final engine = createRestSyncEngine(
-      db: db,
+    final transport = RestTransport(
       base: Uri.parse('https://api.example.com'),
       token: () async => 'Bearer test-token',
+      // Takes every request and never answers it.
+      client: MockClient((_) => Completer<http.Response>().future),
+      maxRetries: 0,
+      requestTimeout: const Duration(milliseconds: 40),
+    );
+    addTearDown(transport.close);
+    final engine = SyncEngine(
+      db: db,
+      transport: transport,
       tables: [
         SyncableTable<TestEntity>(
           kind: 'test_entity',
@@ -28,10 +35,6 @@ void main() {
           toInsertable: (item) => item.toInsertable(),
         ),
       ],
-      // Takes every request and never answers it.
-      client: MockClient((_) => Completer<http.Response>().future),
-      maxRetries: 0,
-      requestTimeout: const Duration(milliseconds: 40),
     );
     addTearDown(engine.dispose);
 
@@ -42,16 +45,24 @@ void main() {
     );
   });
 
-  test('createRestSyncEngine names the owner it is given, and the engine '
-      'refuses a database another user claimed', () async {
+  test('SyncEngine with RestTransport names the owner it is given, and refuses '
+      'a database another user claimed', () async {
     final db = TestDatabase();
     addTearDown(db.close);
     var requests = 0;
     SyncEngine<TestDatabase> engineFor(String owner) {
-      final engine = createRestSyncEngine(
-        db: db,
+      final transport = RestTransport(
         base: Uri.parse('https://api.example.com'),
         token: () async => 'Bearer $owner',
+        client: MockClient((_) async {
+          requests++;
+          return http.Response('{"items": []}', 200);
+        }),
+      );
+      addTearDown(transport.close);
+      final engine = SyncEngine(
+        db: db,
+        transport: transport,
         tables: [
           SyncableTable<TestEntity>(
             kind: 'test_entity',
@@ -61,10 +72,6 @@ void main() {
             toInsertable: (item) => item.toInsertable(),
           ),
         ],
-        client: MockClient((_) async {
-          requests++;
-          return http.Response('{"items": []}', 200);
-        }),
         owner: owner,
       );
       addTearDown(engine.dispose);

@@ -195,7 +195,7 @@ final class SyncWireReads {
 
   /// The queued operation [opId] of [kind]/[id].
   Future<OutboxEntry?> entry(String kind, String id, String opId) async {
-    final entries = await _db.getOutboxEntries(
+    final entries = await _db.outbox.getEntries(
       kinds: {kind},
       ids: {id},
       stuckAt: stuckAt,
@@ -214,7 +214,7 @@ final class SyncWireReads {
 
   /// Which of [ids] of [kind] have a change queued.
   Future<Set<String>> queued(String kind, Set<String> ids) async => {
-    for (final entry in await _db.getOutboxEntries(kinds: {kind}, ids: ids))
+    for (final entry in await _db.outbox.getEntries(kinds: {kind}, ids: ids))
       entry.entityId,
   };
 }

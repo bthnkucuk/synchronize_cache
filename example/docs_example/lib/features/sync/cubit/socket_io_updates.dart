@@ -69,7 +69,7 @@ final class SocketIoUpdates {
     );
     _listener = SocketWakeListener<AppDatabase>.channel(
       channel: _channel,
-      onWakeEvent: _pull,
+      onWake: _pull,
       catchUp: _catchUp,
       debounce: debounce,
       reconnectionDelay: reconnectionDelay,
@@ -159,7 +159,7 @@ final class SocketIoUpdates {
   void dropConnection() {
     if (!_enabled || _closed) return;
     unawaited(() async {
-      await _listener.dispose();
+      await _listener.stop();
       if (_enabled && !_closed) await _listener.start();
     }());
   }
@@ -260,7 +260,7 @@ final class SocketIoUpdates {
   Future<void> _stop() async {
     _listener.status.removeListener(_linkChanged);
     _lastState = null;
-    await _listener.dispose();
+    await _listener.stop();
   }
 
   /// Stops following the feed, for good.
@@ -269,6 +269,7 @@ final class SocketIoUpdates {
     _closed = true;
     _enabled = false;
     await _stop();
+    await _listener.dispose();
     // Released once the listener let go of it.
     unawaited(_channel.dispose());
   }

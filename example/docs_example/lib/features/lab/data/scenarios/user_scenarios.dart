@@ -288,7 +288,7 @@ Future<ScenarioOutcome> _queuedChangeWaitsForItsUser(UserLab lab) async {
     session.sync.network.online = false;
     final todo = await session.todos.create(title: 'Written offline by bob');
     await session.sync.service.sendNow();
-    final queuedOffline = (await session.db.takeOutbox()).length;
+    final queuedOffline = (await session.db.outbox.take()).length;
     // The switch is the device's, and alice's sync has to be able to send
     // for its sending nothing of bob's to mean anything.
     session.sync.network.online = true;
@@ -302,7 +302,7 @@ Future<ScenarioOutcome> _queuedChangeWaitsForItsUser(UserLab lab) async {
     final beforeBob = (await lab.getAs(bob, path)).statusCode;
 
     session = await lab.switchTo(bob);
-    final stillQueued = (await session.db.takeOutbox()).length;
+    final stillQueued = (await session.db.outbox.take()).length;
     final bobStats = await session.sync.service.sync();
     final asBob = (await lab.getAs(bob, path)).statusCode;
     final asAliceAfter = (await lab.getAs(alice, path)).statusCode;
@@ -406,7 +406,7 @@ Future<ScenarioOutcome> _expiredTokenIsRecoverable(UserLab lab) async {
         .map((r) => '${r.method} ${r.status}')
         .toList();
     final renewed = session.credentials.token != expired;
-    final left = (await session.db.takeOutbox())
+    final left = (await session.db.outbox.take())
         .where((op) => op.id == todo.id)
         .length;
 
@@ -558,7 +558,7 @@ const _afterglow = Duration(seconds: 1);
 /// What [db] holds that was never sent, in words: `1 new todo, 1 edited
 /// todo` — what a dialog that forgets its user has to name.
 Future<({int total, String words})> _unsent(AppDatabase db) async {
-  final entries = await db.getOutboxEntries();
+  final entries = await db.outbox.getEntries();
   final counts = <String, int>{};
   for (final entry in entries) {
     final what = switch (entry) {
@@ -587,7 +587,7 @@ Future<({int todos, int queued})> _leftOf(UserLab lab, String userId) async {
   try {
     return (
       todos: (await db.select(db.todos).get()).length,
-      queued: (await db.getOutboxEntries()).length,
+      queued: (await db.outbox.getEntries()).length,
     );
   } finally {
     await db.close();
@@ -697,7 +697,7 @@ Future<ScenarioOutcome> _signOutDuringASlowPush(UserLab lab) async {
     ];
 
     session = await lab.switchTo(alice);
-    final queued = (await session.db.getOutboxEntries()).length;
+    final queued = (await session.db.outbox.getEntries()).length;
     final tokenBack = session.credentials.token ?? '';
     final before = lab.client.responses.length;
     final stats = await session.sync.service.sync();

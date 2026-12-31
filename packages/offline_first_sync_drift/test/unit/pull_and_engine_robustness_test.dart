@@ -170,7 +170,6 @@ void main() {
           toJson: (e) => e.toJson(),
           toInsertable: toInsertable ?? (e) => e.toInsertable(),
           getId: (e) => e.id,
-          getUpdatedAt: (e) => e.updatedAt,
         ),
       ],
       config: config,
@@ -199,7 +198,7 @@ void main() {
       await pumpEventQueue();
 
       expect(await localIds(), ['a', 'c']);
-      expect((await db.getCursor(_kind))!.lastId, 'c');
+      expect((await db.cursors.get(_kind))!.lastId, 'c');
       expect(
         errors.single.error,
         isA<ParseException>().having(
@@ -229,7 +228,7 @@ void main() {
         await e.sync();
 
         expect(await localIds(), ['a', 'c']);
-        expect((await db.getCursor(_kind))!.lastId, 'c');
+        expect((await db.cursors.get(_kind))!.lastId, 'c');
       },
     );
 
@@ -259,7 +258,7 @@ void main() {
         await pumpEventQueue();
 
         expect(await localIds(), ['a', 'c']);
-        expect((await db.getCursor(_kind))!.lastId, 'c');
+        expect((await db.cursors.get(_kind))!.lastId, 'c');
         expect(errors.single.error, isA<ParseException>());
       },
     );
@@ -275,7 +274,7 @@ void main() {
       await e.sync();
 
       expect(await localIds(), ['a']);
-      expect((await db.getCursor(_kind))!.lastId, 'a');
+      expect((await db.cursors.get(_kind))!.lastId, 'a');
 
       // Later syncs are not stuck on it either, and new rows still arrive.
       await e.sync();
@@ -299,7 +298,7 @@ void main() {
       await e.sync();
 
       expect(await localIds(), ['a']);
-      expect((await db.getCursor(_kind))!.lastId, 'a');
+      expect((await db.cursors.get(_kind))!.lastId, 'a');
     });
 
     test('a full page of such rows does not make the pull spin', () async {
@@ -321,7 +320,7 @@ void main() {
       final e = engine(config: const SyncConfig(skipInvalidPulledRows: false));
 
       await expectLater(e.sync(), throwsA(isA<SyncException>()));
-      expect(await db.getCursor(_kind), isNull);
+      expect(await db.cursors.get(_kind), isNull);
     });
   });
 
@@ -365,7 +364,7 @@ void main() {
 
       server.failingPulls.add(server.pulledSince.length + 2);
       await expectLater(e.fullResync(), throwsA(isA<SyncException>()));
-      expect(await db.getCursor(CursorKinds.fullResyncInProgress), isNotNull);
+      expect(await db.cursors.isFullResyncInProgress(), isTrue);
 
       await e.sync();
 
@@ -373,7 +372,7 @@ void main() {
       // Left behind, it would turn the next scheduled full resync into an
       // ordinary incremental pull: that one would "continue" a resync that
       // was finished long ago instead of starting from zero.
-      expect(await db.getCursor(CursorKinds.fullResyncInProgress), isNull);
+      expect(await db.cursors.isFullResyncInProgress(), isFalse);
     });
 
     test('fullResync(clearData: true) is a clean slate on purpose', () async {
@@ -421,7 +420,7 @@ void main() {
               updatedAt: DateTime.utc(2026, 5, 3),
             ),
           );
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'edit-a',
           kind: _kind,
@@ -448,7 +447,7 @@ void main() {
 
       await e.dropStuckOperations();
 
-      expect(await db.takeOutbox(limit: 10), isEmpty);
+      expect(await db.outbox.take(limit: 10), isEmpty);
       expect((await db.select(db.testItems).getSingle()).name, 'server');
     });
 
@@ -491,7 +490,7 @@ void main() {
       await e.dropStuckOperations();
       await pumpEventQueue();
 
-      expect(await db.takeOutbox(limit: 10), isEmpty);
+      expect(await db.outbox.take(limit: 10), isEmpty);
       expect(
         (await db.select(db.testItems).getSingle()).name,
         'the edit the user gave up on',
@@ -517,7 +516,7 @@ void main() {
       await e.dropStuckOperations();
       await pumpEventQueue();
 
-      expect(await db.takeOutbox(limit: 10), isEmpty);
+      expect(await db.outbox.take(limit: 10), isEmpty);
       expect(await localIds(), ['a']);
       expect(
         errors.single.error,
@@ -541,7 +540,7 @@ void main() {
               updatedAt: DateTime.utc(2026, 5, 3),
             ),
           );
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'edit-z',
           kind: _kind,
@@ -585,7 +584,7 @@ void main() {
                     updatedAt: DateTime.utc(2026, 5, 5),
                   ),
                 );
-            await db.enqueue(
+            await db.outbox.enqueue(
               UpsertOp(
                 opId: 'edit-a-3',
                 kind: _kind,
@@ -599,7 +598,7 @@ void main() {
 
         await e.dropStuckOperations();
 
-        expect((await db.takeOutbox(limit: 10)).map((op) => op.opId), [
+        expect((await db.outbox.take(limit: 10)).map((op) => op.opId), [
           'edit-a-3',
         ]);
         expect(
@@ -611,7 +610,7 @@ void main() {
 
     test('leaves the row to a newer edit that is still queued', () async {
       final e = await stuckEdit();
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'edit-a-2',
           kind: _kind,
@@ -628,7 +627,7 @@ void main() {
       // the dropped one on the server's row (SE-1). This server has no such
       // row, so the newer edit stays as it is and meets that when it is sent.
       expect(server.fetched, ['a']);
-      expect((await db.takeOutbox(limit: 10)).map((op) => op.opId), [
+      expect((await db.outbox.take(limit: 10)).map((op) => op.opId), [
         'edit-a-2',
       ]);
       expect(
@@ -640,7 +639,7 @@ void main() {
     test('keeps it when the server cannot be asked, also with a newer edit '
         'queued', () async {
       final e = await stuckEdit();
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'edit-a-2',
           kind: _kind,
@@ -655,7 +654,7 @@ void main() {
 
       await e.dropStuckOperations();
 
-      expect((await db.takeOutbox(limit: 10)).map((op) => op.opId), [
+      expect((await db.outbox.take(limit: 10)).map((op) => op.opId), [
         'edit-a',
         'edit-a-2',
       ]);
@@ -677,7 +676,6 @@ void main() {
               toJson: (e) => e.toJson(),
               toInsertable: (e) => e.toInsertable(),
               getId: (e) => e.id,
-              getUpdatedAt: (e) => e.updatedAt,
             ),
             SyncableTable<SlugItem>(
               kind: _slugKind,
@@ -686,7 +684,6 @@ void main() {
               toJson: (e) => e.toJson(),
               toInsertable: (e) => e.toInsertable(),
               getId: (e) => e.slug,
-              getUpdatedAt: (e) => e.updatedAt,
             ),
           ],
           config: config,
@@ -701,7 +698,7 @@ void main() {
         SyncEngine<TestDatabase> e,
         String kind,
       ) async {
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'create-a',
             kind: kind,
@@ -763,7 +760,7 @@ void main() {
           await e.dropStuckOperations();
 
           expect(await db.select(db.scopedItems).get(), isEmpty);
-          expect(await db.takeOutbox(limit: 10), isEmpty);
+          expect(await db.outbox.take(limit: 10), isEmpty);
         },
       );
 
@@ -773,7 +770,7 @@ void main() {
 
         await e.dropStuckOperations();
 
-        expect(await db.takeOutbox(limit: 10), isEmpty);
+        expect(await db.outbox.take(limit: 10), isEmpty);
         expect((await db.select(db.scopedItems).getSingle()).name, 'server');
       });
 
@@ -791,7 +788,7 @@ void main() {
         await e.dropStuckOperations();
         await pumpEventQueue();
 
-        expect(await db.takeOutbox(limit: 10), isEmpty);
+        expect(await db.outbox.take(limit: 10), isEmpty);
         expect(
           (await db.select(db.slugItems).getSingle()).name,
           _discardedCreation,
@@ -807,50 +804,6 @@ void main() {
       });
     });
   });
-
-  test(
-    'skipConflictingOps: the row becomes what the server reported',
-    () async {
-      // The one conflict the flag gives up: nobody can decide it (`manual`
-      // without a resolver). A resolver's deferral stays queued
-      // (skip_conflicting_ops_test.dart).
-      final e = engine(
-        config: const SyncConfig(
-          skipConflictingOps: true,
-          conflictStrategy: ConflictStrategy.manual,
-        ),
-      );
-      await e.sync();
-      await db
-          .into(db.testItems)
-          .insert(
-            TestItemsCompanion.insert(
-              id: 'a',
-              name: 'local edit',
-              updatedAt: DateTime.utc(2026, 5, 3),
-            ),
-          );
-      await db.enqueue(
-        UpsertOp(
-          opId: 'edit-a',
-          kind: _kind,
-          id: 'a',
-          localTimestamp: DateTime.utc(2026, 5, 3),
-          payloadJson: const {'id': 'a', 'name': 'local edit'},
-          baseUpdatedAt: DateTime.utc(2026, 5, 1),
-        ),
-      );
-      server.answer = (_) => PushConflict(
-        serverData: _row('a', 9, name: 'theirs'),
-        serverTimestamp: DateTime.utc(2026, 5, 1, 12, 0, 9),
-      );
-
-      await e.sync(pullKinds: const {});
-
-      expect(await db.takeOutbox(limit: 10), isEmpty);
-      expect((await db.select(db.testItems).getSingle()).name, 'theirs');
-    },
-  );
 
   group('a conflict that cannot be resolved', () {
     /// Two synced rows, both edited locally; the server reports a conflict
@@ -872,7 +825,7 @@ void main() {
                 updatedAt: DateTime.utc(2026, 5, 3),
               ),
             );
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'edit-$id',
             kind: _kind,
@@ -908,7 +861,9 @@ void main() {
       // `a` was resolved — its row is the server's and its op is gone. It
       // used to stay queued: the exception for `b` skipped the
       // acknowledgement of everything resolved before it.
-      expect((await db.takeOutbox(limit: 10)).map((op) => op.opId), ['edit-b']);
+      expect((await db.outbox.take(limit: 10)).map((op) => op.opId), [
+        'edit-b',
+      ]);
       final rows = {
         for (final item in await db.select(db.testItems).get())
           item.id: item.name,
@@ -964,7 +919,7 @@ void main() {
         'same operations a second time', () async {
       final e =
           engine(); // a new database: the first pulling sync is a full one
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'create-n',
           kind: _kind,
@@ -996,14 +951,14 @@ void main() {
       expect(server.pushes, [
         ['create-n'],
       ]);
-      expect(await db.takeOutbox(limit: 10), isEmpty);
+      expect(await db.outbox.take(limit: 10), isEmpty);
     });
   });
 
   group('what the engine reports', () {
     test('a failure while pushing is not reported as a pull error', () async {
       final e = engine();
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'create-n',
           kind: _kind,
@@ -1044,6 +999,36 @@ void main() {
 
       expect(errors.map((ev) => ev.phase).toSet(), {SyncPhase.pull});
     });
+
+    test('drains all queued OperationFailedEvents and SyncCompleted before '
+        'await engine.sync() returns', () async {
+      final e = engine();
+      for (var i = 1; i <= 6; i++) {
+        await db.outbox.enqueue(
+          UpsertOp(
+            opId: 'fail-$i',
+            kind: _kind,
+            id: 'item-$i',
+            localTimestamp: DateTime.utc(2026, 5, 3, 0, 0, i),
+            payloadJson: {'id': 'item-$i', 'name': 'Item $i'},
+          ),
+        );
+      }
+      server.answer = (_) => PushError(TransportException.httpError(422));
+
+      final seen = <SyncEvent>[];
+      final sub = e.events.listen(seen.add);
+      addTearDown(sub.cancel);
+
+      final stats = await e.sync(pullKinds: const {});
+      // No extra Future.delayed / pumpEventQueue: every event from this run
+      // must already be delivered when sync() completes.
+      expect(stats.errors, 6);
+      expect(seen.whereType<OperationFailedEvent>(), hasLength(6));
+      expect(seen.whereType<PushBatchProcessedEvent>(), hasLength(1));
+      expect(seen.whereType<SyncCompleted>(), hasLength(1));
+      expect(seen.last, isA<SyncCompleted>());
+    });
   });
 
   group('startAuto()', () {
@@ -1078,7 +1063,7 @@ void main() {
       server.rows = [_row('a', 1)];
       final e = engine();
       await e.sync();
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'create-n',
           kind: _kind,
@@ -1096,7 +1081,7 @@ void main() {
 
       final stats = await running;
       expect(stats.pushed, 1);
-      expect(await db.takeOutbox(limit: 10), isEmpty);
+      expect(await db.outbox.take(limit: 10), isEmpty);
     });
 
     test('makes a later sync() fail with a message that says why', () async {

@@ -1,7 +1,6 @@
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:offline_first_sync_drift/src/constants.dart';
-import 'package:offline_first_sync_drift/src/server_timestamp.dart';
 
 /// Configuration for a syncable table.
 /// Registered in SyncEngine for automatic synchronization.
@@ -13,7 +12,6 @@ class SyncableTable<T> {
     required this.toJson,
     this.toInsertable,
     this.getId,
-    this.getUpdatedAt,
   });
 
   /// Entity kind on the server (for example, `daily_feeling`).
@@ -37,9 +35,6 @@ class SyncableTable<T> {
   /// Gets an entity ID. By default searches common ID field names.
   final String Function(T entity)? getId;
 
-  /// Gets an entity updatedAt. By default searches common timestamp fields.
-  final DateTime Function(T entity)? getUpdatedAt;
-
   /// The column of [table] whose value is the entity id this library keys
   /// operations on — what [idOf] returns — or null when the table offers
   /// none.
@@ -59,23 +54,6 @@ class SyncableTable<T> {
     final pk = table.$primaryKey;
     if (pk.length == 1) return pk.first;
     return table.columnsByName[SyncFields.id];
-  }
-
-  /// Whether an explicit [getUpdatedAt] callback was provided.
-  ///
-  /// Exposed as a `bool` so callers holding `SyncableTable<dynamic>` can check
-  /// without triggering Dart's contravariant function-field cast check.
-  @internal
-  bool get hasCustomUpdatedAt => getUpdatedAt != null;
-
-  /// The `DateTime` column holding this table's `updated_at` timestamp, or
-  /// null when the table does not expose one directly.
-  @internal
-  GeneratedColumn<DateTime>? get updatedAtColumn {
-    final column =
-        table.columnsByName[SyncFields.updatedAtSnake] ??
-        table.columnsByName[SyncFields.updatedAt];
-    return column is GeneratedColumn<DateTime> ? column : null;
   }
 
   /// Gets Insertable from an entity.
@@ -144,24 +122,6 @@ class SyncableTable<T> {
       'Provide getId: (e) => e.id (recommended).',
     );
   }
-
-  /// Gets entity updatedAt.
-  ///
-  /// Prefer providing [getUpdatedAt] for best performance and correctness.
-  /// Fallback: derives timestamp from [toJson] using [SyncFields.updatedAtFields].
-  DateTime updatedAtOf(T entity) {
-    if (getUpdatedAt != null) return getUpdatedAt!(entity);
-    final json = toJson(entity);
-    for (final key in SyncFields.updatedAtFields) {
-      if (tryParseServerTimestamp(json[key]) case final parsed?) {
-        return parsed;
-      }
-    }
-    throw StateError(
-      'Cannot determine entity updatedAt for kind "$kind". '
-      'Provide getUpdatedAt: (e) => e.updatedAt (recommended).',
-    );
-  }
 }
 
 /// An [Insertable] that gives every column of [_row], nulls included,
@@ -177,15 +137,14 @@ extension SyncTableRegistrationExtension<T> on TableInfo<Table, T> {
   /// Create [SyncableTable] from a Drift table reference.
   ///
   /// Defaults [kind] to `actualTableName` when omitted.
-  /// Requires explicit [getId] and [getUpdatedAt] to avoid runtime reflection
-  /// fallbacks and fail fast during setup.
+  /// Requires explicit [getId] to avoid runtime reflection fallbacks and fail
+  /// fast during setup.
   SyncableTable<T> syncTable({
     String? kind,
     required T Function(Map<String, dynamic> json) fromJson,
     required Map<String, dynamic> Function(T entity) toJson,
     Insertable<T> Function(T entity)? toInsertable,
     required String Function(T entity) getId,
-    required DateTime Function(T entity) getUpdatedAt,
   }) {
     final resolvedKind = (kind ?? actualTableName).trim();
     if (resolvedKind.isEmpty) {
@@ -199,7 +158,6 @@ extension SyncTableRegistrationExtension<T> on TableInfo<Table, T> {
       toJson: toJson,
       toInsertable: toInsertable,
       getId: getId,
-      getUpdatedAt: getUpdatedAt,
     );
   }
 }

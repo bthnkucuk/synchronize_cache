@@ -92,6 +92,22 @@ Map<String, Object?> decodeJsonObject(
   return body;
 }
 
+/// Decodes a nullable list field [field] from JSON object [body], throwing
+/// [TransportException.parseError] when present and not a JSON list.
+List<Object?> decodeJsonListField(
+  http.Response res,
+  Map<String, Object?> body,
+  String field,
+  String errorMessage,
+) => switch (body[field]) {
+  null => const [],
+  final List<Object?> list => list,
+  _ => throw TransportException.parseError(
+    decodeResponseSnippet(res),
+    FormatException(errorMessage),
+  ),
+};
+
 /// Decodes a bounded diagnostic text snippet from [res] without pinning huge
 /// error bodies in memory; responses up to [maxErrorResponseBodyBytes] are
 /// returned verbatim.
@@ -332,15 +348,8 @@ Map<String, Object?>? _conflictRecord(Map<String, Object?> body) {
 DateTime? _conflictTimestamp(
   Map<String, Object?> body,
   Map<String, Object?> serverData,
-) {
-  final raw =
-      body['serverTimestamp'] ??
+) => tryParseServerTimestamp(
+  body['serverTimestamp'] ??
       serverData[SyncFields.updatedAt] ??
-      serverData[SyncFields.updatedAtSnake];
-  if (raw == null) return null;
-  try {
-    return parseServerTimestamp(raw);
-  } on FormatException {
-    return null;
-  }
-}
+      serverData[SyncFields.updatedAtSnake],
+);

@@ -19,11 +19,12 @@ environment:
 
 dependencies:
   clock: ^1.1.2
+  crypto: ^3.0.7
   offline_first_sync_drift: ^0.3.0
-  drift: ^2.36.0
   http: ^1.7.0
 
 dev_dependencies:
+  drift: ^2.36.0
   test: ^1.31.1
   drift_dev: ^2.36.0
   build_runner: ^2.17.2

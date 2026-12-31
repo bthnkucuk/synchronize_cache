@@ -117,7 +117,6 @@ void main() {
     toJson: (item) => item.toJson(),
     toInsertable: (item) => item.toInsertable(),
     getId: (item) => item.id,
-    getUpdatedAt: (item) => item.updatedAt,
   );
 
   SyncEngine<TestDatabase> engine({SyncConfig? config}) {
@@ -222,7 +221,7 @@ void main() {
       final after = await names();
       expect(after['b'], 'B as it was');
       expect(after['a'], 'mine');
-      expect(await db.takeOutbox(), hasLength(1), reason: 'not settled');
+      expect(await db.outbox.take(), hasLength(1), reason: 'not settled');
     });
   });
 
@@ -369,7 +368,6 @@ void main() {
         toJson: (item) => item.toJson(),
         toInsertable: _DocumentRow.new,
         getId: (item) => item.id,
-        getUpdatedAt: (item) => item.updatedAt,
       );
       server.page = (_) => PullPage(
         items: [
@@ -437,7 +435,7 @@ void main() {
 
       await expectLater(e.sync(pullKinds: const {}), completes);
       await expectLater(e.sync(pullKinds: const {}), completes);
-      expect(await db.takeOutbox(), isEmpty);
+      expect(await db.outbox.take(), isEmpty);
     });
   });
 }

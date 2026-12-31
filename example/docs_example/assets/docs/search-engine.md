@@ -272,17 +272,9 @@ one damaged table stopped everybody — QA N1: a Search lab scenario emptied
 the shadow tables of *every* user's notes index with a `LIKE`, and every
 scenario after it failed with `fts5: corruption found reading blob 10`.) The
 damaged table waits for its user: their first search names the kind, and the
-pass it wakes builds it again. `verify()` checks the signed-in user's tables
-(FTS5's `integrity-check`) and rebuilds what fails it; `rebuild({kinds})`
-builds a kind again beside a damaged table without asking.
-
-`simulateDamage(kind)` makes the signed-in user's index of a kind **behave**
-as damaged — left out of searches and named in `failedKinds` (with a
-`SimulatedIndexDamage`), reported once, found damaged by the next pass or by
-`verify()` and built again, which ends it — without touching a table. It is
-there for labs and tests that show what an app does with a damaged kind:
-damage made for real by deleting a shadow table's rows is easy to aim at the
-wrong table.
+pass it wakes builds it again. `verify()` checks the signed-in user's tables (FTS5's `integrity-check`) and
+rebuilds what fails it; `rebuild({kinds})` builds a kind again beside a damaged
+table without asking.
 
 **Wiping a database that holds the index.** The documents live in FTS5 tables
 (`global_search__<kind>__<owner>__g<n>`, where `<owner>` is `shared` for the

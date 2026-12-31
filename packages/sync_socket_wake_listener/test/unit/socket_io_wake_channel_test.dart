@@ -275,7 +275,7 @@ void main() {
         authProvider: authProvider,
         authStateChanges: auth.stream,
         engine: engine,
-        onWake: (kind) async => woken.add(kind),
+        onWake: (event) async => woken.add(event.kind),
         reconnectionDelay: const Duration(milliseconds: 50),
         reconnectionDelayMax: const Duration(milliseconds: 200),
         debounce: const Duration(milliseconds: 20),

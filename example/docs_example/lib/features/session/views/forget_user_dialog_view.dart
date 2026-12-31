@@ -115,7 +115,7 @@ class _ForgetUserDialogViewState extends State<ForgetUserDialogView> {
     // database.
     final session = DeviceScope.of(context).session.value.session;
     if (session == null || session.userId != widget.route.userId) return;
-    _unsent = session.db.watchOutboxEntries().map(UnsentChanges.of);
+    _unsent = session.db.outbox.watchEntries().map(UnsentChanges.of);
   }
 
   @override

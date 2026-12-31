@@ -28,7 +28,6 @@ void main() {
       toJson: (item) => item.toJson(),
       toInsertable: (item) => item.toInsertable(),
       getId: (item) => item.id,
-      getUpdatedAt: (item) => item.updatedAt,
     );
   });
 
@@ -52,7 +51,6 @@ void main() {
     toJson: (item) => item.toJson(),
     toInsertable: (item) => item.toInsertable(),
     getId: (item) => item.id,
-    getUpdatedAt: (item) => item.updatedAt,
   );
 
   SyncableTable<Card> cardTable() => SyncableTable<Card>(
@@ -62,7 +60,6 @@ void main() {
     toJson: (card) => card.toJson(),
     toInsertable: (card) => card.toInsertable(),
     getId: (card) => card.id,
-    getUpdatedAt: (card) => card.updatedAt,
   );
 
   Map<String, Object?> serverRow(
@@ -209,7 +206,7 @@ void main() {
     }
 
     Future<void> markStuck(String kind, String id) async {
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'stuck-$id',
           kind: kind,
@@ -340,7 +337,7 @@ void main() {
           throwsA(isA<SyncException>()),
         );
         expect(byKind.pulledKinds, [_kind]);
-        expect(await db.getCursor(_scopedKind), isNull);
+        expect(await db.cursors.get(_scopedKind), isNull);
 
         byKind.failingKinds.clear();
         byKind.pulledKinds.clear();

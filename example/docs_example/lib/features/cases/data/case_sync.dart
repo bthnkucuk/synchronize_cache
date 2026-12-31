@@ -46,7 +46,6 @@ SyncableTable<Tag> tagSyncTable(AppDatabase db) => SyncableTable<Tag>(
   toJson: (tag) => tag.toJson(),
   toInsertable: (tag) => tag.toInsertable(),
   getId: (tag) => tag.id,
-  getUpdatedAt: (tag) => tag.updatedAt,
 );
 
 SyncableTable<Preference> preferenceSyncTable(AppDatabase db) =>
@@ -57,7 +56,6 @@ SyncableTable<Preference> preferenceSyncTable(AppDatabase db) =>
       toJson: (preference) => preference.toJson(),
       toInsertable: (preference) => preference.toInsertable(),
       getId: (preference) => preference.id,
-      getUpdatedAt: (preference) => preference.updatedAt,
     );
 
 SyncableTable<ReadingProgress> progressSyncTable(AppDatabase db) =>
@@ -68,7 +66,6 @@ SyncableTable<ReadingProgress> progressSyncTable(AppDatabase db) =>
       toJson: (progress) => progress.toJson(),
       toInsertable: (progress) => progress.toInsertable(),
       getId: (progress) => progress.id,
-      getUpdatedAt: (progress) => progress.updatedAt,
     );
 
 SyncableTable<Counter> counterSyncTable(AppDatabase db) =>
@@ -79,7 +76,6 @@ SyncableTable<Counter> counterSyncTable(AppDatabase db) =>
       toJson: (counter) => counter.toJson(),
       toInsertable: (counter) => counter.toInsertable(),
       getId: (counter) => counter.id,
-      getUpdatedAt: (counter) => counter.updatedAt,
     );
 
 /// How each case's kind settles a conflict — the point of the cases, one

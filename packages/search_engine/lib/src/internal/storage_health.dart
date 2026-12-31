@@ -1,6 +1,9 @@
+import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:search_engine/src/internal/search_schema.dart';
+
+const _setEq = SetEquality<String>();
 
 /// Whether the search tables of [db] are what this version of the package
 /// declares. See [searchStorageMismatches] for what is compared, and
@@ -34,7 +37,7 @@ Future<List<String>> searchStorageMismatches(GeneratedDatabase db) async {
 
     final found = {for (final row in columns) row.read<String>('name')};
     final declared = {for (final column in table.$columns) column.name};
-    if (!_same(found, declared)) {
+    if (!_setEq.equals(found, declared)) {
       problems.add(
         '$name has the columns ${_list(found)} '
         'instead of ${_list(declared)}',
@@ -46,7 +49,7 @@ Future<List<String>> searchStorageMismatches(GeneratedDatabase db) async {
         if (row.read<int>('pk') > 0) row.read<String>('name'),
     };
     final declaredKey = {for (final column in table.$primaryKey) column.name};
-    if (!_same(key, declaredKey)) {
+    if (!_setEq.equals(key, declaredKey)) {
       problems.add(
         '$name is keyed by ${_list(key)} '
         'instead of ${_list(declaredKey)}',
@@ -69,8 +72,5 @@ Future<List<String>> searchStorageMismatches(GeneratedDatabase db) async {
 
   return problems;
 }
-
-bool _same(Set<String> a, Set<String> b) =>
-    a.length == b.length && a.containsAll(b);
 
 String _list(Set<String> names) => (names.toList()..sort()).join(', ');

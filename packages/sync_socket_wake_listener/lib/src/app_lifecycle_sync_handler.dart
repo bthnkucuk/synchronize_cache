@@ -52,7 +52,6 @@ final class AppLifecycleSyncHandler<DB extends SyncDatabaseMixin>
   final void Function()? _onResume;
   final void Function()? _onPause;
   final WakeErrorHandler? _onError;
-
   bool _started = false;
   bool _visible = true;
 

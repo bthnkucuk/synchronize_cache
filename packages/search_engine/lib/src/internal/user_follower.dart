@@ -12,20 +12,14 @@ import 'package:synchronized/synchronized.dart';
 /// microtask therefore start the engine once, for the second user, instead of
 /// backfilling everything the first user owns on the way past.
 @internal
-final class UserFollower {
-  UserFollower({
-    required this.start,
-    required this.stop,
-    required this.onError,
-  });
-
-  final Future<void> Function(String userId) start;
-  final Future<void> Function() stop;
+final class UserFollower({
+  required final Future<void> Function(String userId) start,
+  required final Future<void> Function() stop,
 
   /// A sign-in the engine could not follow through — reported, never thrown
   /// into a zone nobody is watching.
-  final void Function(Object error, StackTrace stackTrace) onError;
-
+  required final void Function(Object error, StackTrace stackTrace) onError,
+}) {
   final Lock _lock = Lock();
   Object? _wanted = _nothingYet;
   Object? _applied = _nothingYet;

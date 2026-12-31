@@ -69,7 +69,6 @@ void main() {
             toJson: (item) => item.toJson(),
             toInsertable: (item) => item.toInsertable(),
             getId: (item) => item.id,
-            getUpdatedAt: (item) => item.updatedAt,
           ),
         ],
         config: SyncConfig(
@@ -81,7 +80,7 @@ void main() {
         ),
       );
       addTearDown(engine.dispose);
-      await db.enqueue(op);
+      await db.outbox.enqueue(op);
       await engine.sync(pullKinds: const {});
       return seen!;
     }
@@ -234,7 +233,6 @@ void main() {
             toJson: (item) => item.toJson(),
             toInsertable: (item) => item.toInsertable(),
             getId: (item) => item.id,
-            getUpdatedAt: (item) => item.updatedAt,
           ),
         ],
       );
@@ -248,7 +246,7 @@ void main() {
         }
       });
       addTearDown(sub.cancel);
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp.create(
           kind: _kind,
           id: 'a',

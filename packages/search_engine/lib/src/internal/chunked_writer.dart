@@ -23,19 +23,14 @@ import 'package:synchronized/synchronized.dart';
 /// that error. [add] never throws, so a caller running under
 /// `forEachLimited` keeps its promise not to.
 @internal
-final class ChunkedWriter<T> {
-  ChunkedWriter({
-    required int size,
-    required int maxBytes,
-    required this._sizeOf,
-    required this._write,
-  }) : _size = math.max(size, 1),
-       _maxBytes = math.max(maxBytes, 1);
-
-  final int _size;
-  final int _maxBytes;
-  final int Function(T item) _sizeOf;
-  final Future<void> Function(List<T> chunk) _write;
+final class ChunkedWriter<T>({
+  required int size,
+  required int maxBytes,
+  required final int Function(T item) _sizeOf,
+  required final Future<void> Function(List<T> chunk) _write,
+}) {
+  final int _size = math.max(size, 1);
+  final int _maxBytes = math.max(maxBytes, 1);
 
   // A deque, because chunks leave from the front: a list would move every
   // item behind a chunk, for every chunk, while callbacks keep adding more.

@@ -174,7 +174,6 @@ SyncableTable<TestItem> _testItemTable(TestDatabase db) =>
       toJson: (item) => item.toJson(),
       toInsertable: (item) => item.toInsertable(),
       getId: (item) => item.id,
-      getUpdatedAt: (item) => item.updatedAt,
     );
 
 SyncableTable<Card> _cardTable(TestDatabase db) => SyncableTable<Card>(
@@ -184,7 +183,6 @@ SyncableTable<Card> _cardTable(TestDatabase db) => SyncableTable<Card>(
   toJson: (card) => card.toJson(),
   toInsertable: (card) => card.toInsertable(),
   getId: (card) => card.id,
-  getUpdatedAt: (card) => card.updatedAt,
 );
 
 /// Creates a `SyncEngine`, attaches an active `watchOutboxEntry` consumer via
@@ -216,7 +214,7 @@ void main() {
           await db.ensureSyncIndexes();
 
           recorder.reset();
-          await db.enqueueCoalescing(
+          await db.outbox.enqueueCoalescing(
             UpsertOp(
               opId: 'op-1',
               kind: _itemKind,
@@ -227,7 +225,7 @@ void main() {
           );
 
           final (sql, args) = recorder.selects.singleWhere(
-            (entry) => entry.$1.contains('never_taken'),
+            (entry) => entry.$1.contains('last_tried_at FROM sync_outbox'),
           );
           final plan = await _explainPlan(db, sql, args);
 
@@ -251,7 +249,7 @@ void main() {
           await db.ensureSyncIndexes();
 
           recorder.reset();
-          await db.enqueue(
+          await db.outbox.enqueue(
             UpsertOp(
               opId: 'op-edit-1',
               kind: _itemKind,
@@ -310,7 +308,7 @@ void main() {
       await pumpEventQueue();
 
       recorder.reset();
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'after-dispose',
           kind: _itemKind,
@@ -322,7 +320,9 @@ void main() {
       await pumpEventQueue();
 
       final zombieLeftJoinSelects = recorder.selects
-          .where((entry) => entry.$1.contains('LEFT JOIN sync_outbox_meta'))
+          .where(
+            (entry) => entry.$1.contains('rowid AS _row_id FROM sync_outbox'),
+          )
           .length;
 
       expect(
@@ -367,7 +367,7 @@ void main() {
       await db.ensureSyncIndexes();
 
       recorder.reset();
-      await db.countStuckOutbox(minTryCount: 5);
+      await db.outbox.countStuck(minTryCount: 5);
 
       final (sql, args) = recorder.selects.single;
       final plan = await _explainPlan(db, sql, args);
@@ -388,17 +388,17 @@ void main() {
       const multiKinds = {_itemKind, _cardKind, _scopedKind};
 
       recorder.reset();
-      await db.getOutboxEntries(kinds: multiKinds);
+      await db.outbox.getEntries(kinds: multiKinds);
       final (entriesSql, entriesArgs) = recorder.selects.single;
       final entriesPlan = await _explainPlan(db, entriesSql, entriesArgs);
 
       recorder.reset();
-      await db.getStuckOutbox(minTryCount: 5, kinds: multiKinds);
+      await db.outbox.getStuck(minTryCount: 5, kinds: multiKinds);
       final (stuckSql, stuckArgs) = recorder.selects.single;
       final stuckPlan = await _explainPlan(db, stuckSql, stuckArgs);
 
       recorder.reset();
-      await db.getUnresolvedConflicts(kinds: multiKinds);
+      await db.outbox.getUnresolvedConflicts(kinds: multiKinds);
       final (conflictsSql, conflictsArgs) = recorder.selects.single;
       final conflictsPlan = await _explainPlan(db, conflictsSql, conflictsArgs);
 
@@ -427,10 +427,7 @@ void main() {
       () async {
         final (db, recorder) = _openRecordedDb();
         await db.ensureSyncIndexes();
-        await db.setCursor(
-          CursorKinds.fullResync,
-          Cursor(ts: _baseTime, lastId: ''),
-        );
+        await db.cursors.setLastFullResync(_baseTime);
 
         final engine = SyncEngine<TestDatabase>(
           db: db,
@@ -512,10 +509,7 @@ void main() {
           'not execute an empty Drift runBatched([]) round-trip', () async {
         final (db, recorder) = _openRecordedDb();
         await db.ensureSyncIndexes();
-        await db.setCursor(
-          CursorKinds.fullResync,
-          Cursor(ts: _baseTime, lastId: ''),
-        );
+        await db.cursors.setLastFullResync(_baseTime);
 
         final transport = _ScriptedTransport(
           onPull: (kind, updatedSince, pageSize) => PullPage(
@@ -568,10 +562,7 @@ void main() {
         const pageSize = 100;
         final (db, recorder) = _openRecordedDb();
         await db.ensureSyncIndexes();
-        await db.setCursor(
-          CursorKinds.fullResync,
-          Cursor(ts: _baseTime, lastId: ''),
-        );
+        await db.cursors.setLastFullResync(_baseTime);
 
         var pageNumber = 0;
         final transport = _ScriptedTransport(

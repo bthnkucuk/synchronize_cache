@@ -1,12 +1,12 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:search_engine/src/config.dart';
 import 'package:search_engine/src/exceptions.dart';
-import 'package:search_engine/src/internal/attachment.dart';
 import 'package:search_engine/src/internal/chunked_writer.dart';
-import 'package:search_engine/src/internal/concurrency.dart';
+import 'package:search_engine/src/internal/engine_state.dart';
 import 'package:search_engine/src/internal/failure_reporter.dart';
 import 'package:search_engine/src/internal/source_binding.dart';
 import 'package:search_engine/src/models/index_stats.dart';
@@ -15,6 +15,42 @@ import 'package:search_engine/src/search_events.dart';
 import 'package:search_engine/src/services/search_queue_service.dart';
 import 'package:search_engine/src/tables/search_queue.drift.dart';
 import 'package:search_engine/src/transport/search_transport.dart';
+
+/// Applies [items] in one [SearchTransport.writeBatch] via a single
+/// [SearchTransport.writeAll] call and [ackAll], falling back on failure to
+/// writing and acknowledging one item at a time inside a fresh batch so one
+/// bad write fails only its own row while the rest commit.
+@internal
+Future<void> writeBatchWithFallback<T>({
+  required SearchTransport transport,
+  required List<T> items,
+  required SearchWrite Function(T item) buildWrite,
+  required Future<void> Function() ackAll,
+  required Future<void> Function(T item) ackOne,
+  required void Function(T item, Object error) onItemError,
+  void Function()? onFallback,
+}) async {
+  final writes = [for (final item in items) buildWrite(item)];
+  try {
+    await transport.writeBatch(() async {
+      await transport.writeAll(writes);
+      await ackAll();
+    });
+  } catch (_) {
+    onFallback?.call();
+    await transport.writeBatch(() async {
+      for (var i = 0; i < items.length; i++) {
+        final item = items[i];
+        try {
+          await transport.writeAll([writes[i]]);
+          await ackOne(item);
+        } catch (error) {
+          onItemError(item, error);
+        }
+      }
+    });
+  }
+}
 
 /// A document whose text is written and whose `content` callback still has to
 /// run: the queue row that asked for it, its binding, and the row it was
@@ -36,19 +72,12 @@ typedef _Resolved = ({SearchQueueRow row, String content});
 /// rows — or of a file on a server — is still on its way. A callback that
 /// fails never withholds the document it belongs to.
 @internal
-final class ContentService {
-  ContentService({
-    required this._queue,
-    required this._transport,
-    required this._config,
-    required this._clock,
-  });
-
-  final SearchQueueService _queue;
-  final SearchTransport _transport;
-  final SearchConfig _config;
-  final DateTime Function() _clock;
-
+final class ContentService({
+  required final SearchQueueService _queue,
+  required final SearchTransport _transport,
+  required final SearchConfig _config,
+  required final DateTime Function() _clock,
+}) {
   /// Resolves the content of [pending] and writes what came back.
   ///
   /// The documents are already searchable by their title, so nothing here
@@ -88,7 +117,7 @@ final class ContentService {
       write: (chunk) => _write(chunk, failed),
     );
     final activeAborts = <void Function()>{};
-    final callbacks = forEachLimited(
+    final callbacks = _forEachLimited(
       pending,
       limit: _config.contentConcurrency,
       task: (item) async {
@@ -194,40 +223,20 @@ final class ContentService {
   Future<void> _write(
     List<_Resolved> chunk,
     List<({SearchQueueRow row, Object error})> failed,
-  ) async {
-    try {
-      await _transport.writeBatch(() async {
-        await _transport.writeAll([
-          for (final entry in chunk)
-            SearchContentWrite(
-              originalId: entry.row.entityId,
-              kind: entry.row.kind,
-              userId: entry.row.userId,
-              content: entry.content,
-              ifQueuedSeq: entry.row.seq,
-            ),
-        ]);
-        await _queue.ackAll([for (final entry in chunk) entry.row]);
-      });
-    } catch (_) {
-      await _transport.writeBatch(() async {
-        for (final entry in chunk) {
-          try {
-            await _transport.upsertContent(
-              originalId: entry.row.entityId,
-              kind: entry.row.kind,
-              userId: entry.row.userId,
-              content: entry.content,
-              ifQueuedSeq: entry.row.seq,
-            );
-            await _queue.ack(entry.row);
-          } catch (error) {
-            failed.add((row: entry.row, error: error));
-          }
-        }
-      });
-    }
-  }
+  ) => writeBatchWithFallback<_Resolved>(
+    transport: _transport,
+    items: chunk,
+    buildWrite: (entry) => SearchContentWrite(
+      originalId: entry.row.entityId,
+      kind: entry.row.kind,
+      userId: entry.row.userId,
+      content: entry.content,
+      ifQueuedSeq: entry.row.seq,
+    ),
+    ackAll: () => _queue.ackAll([for (final entry in chunk) entry.row]),
+    ackOne: (entry) => _queue.ackAll([entry.row]),
+    onItemError: (entry, error) => failed.add((row: entry.row, error: error)),
+  );
 
   /// Awaits [future] bounded by [_config.contentTimeout] and registers an
   /// abort hook in [activeAborts] so ending the attachment cancels the timer
@@ -284,6 +293,24 @@ final class ContentService {
       error is TimeoutException ||
       error is SearchRetryLater ||
       (_config.isTransient?.call(error) ?? false);
+
+  static Future<void> _forEachLimited<T>(
+    List<T> items, {
+    required int limit,
+    required Future<void> Function(T item) task,
+  }) async {
+    var next = 0;
+    Future<void> worker() async {
+      while (next < items.length) {
+        await task(items[next++]);
+      }
+    }
+
+    await Future.wait([
+      for (var i = 0; i < math.min(math.max(limit, 1), items.length); i++)
+        worker(),
+    ]);
+  }
 }
 
 /// [content], cut to [maxLength] UTF-16 code units — what `String.length`

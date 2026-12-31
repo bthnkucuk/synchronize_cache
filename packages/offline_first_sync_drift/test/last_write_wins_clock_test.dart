@@ -32,7 +32,6 @@ void main() {
     toJson: (e) => e.toJson(),
     toInsertable: (e) => e.toInsertable(),
     getId: (e) => e.id,
-    getUpdatedAt: (e) => e.updatedAt,
   );
 
   /// An engine deciding `test_item` conflicts by lastWriteWins, reading

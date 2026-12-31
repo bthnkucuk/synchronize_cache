@@ -48,7 +48,7 @@ void main() {
         channel: channel,
         debounce: debounce,
         catchUp: () async {},
-        onWakeEvent: (event) async {
+        onWake: (event) async {
           running++;
           mostAtOnce = max(mostAtOnce, running);
           final start = async.elapsed;

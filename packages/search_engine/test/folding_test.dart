@@ -7,6 +7,7 @@ import 'package:search_engine/search_engine.dart';
 import 'package:search_engine/src/internal/fts_query.dart';
 import 'package:search_engine/src/internal/query_folding.dart';
 import 'package:search_engine/src/models/search_document.dart';
+import 'package:search_engine/src/models/search_write.dart';
 import 'package:test/test.dart';
 
 import 'support/harness.dart';
@@ -190,18 +191,20 @@ void main() {
     }) async {
       final index = DriftFtsSearchTransport(db, config: config);
       await index.prepare({'notes'}, userId: 'u1');
-      for (final MapEntry(key: id, value: title) in titles.entries) {
-        await index.upsert(
-          SearchDocument(
-            originalId: id,
-            userId: 'u1',
-            kind: 'notes',
-            title: title,
-            description: '',
-            content: '',
+      await index.writeAll([
+        for (final MapEntry(key: id, value: title) in titles.entries)
+          SearchUpsert(
+            SearchDocument(
+              originalId: id,
+              userId: 'u1',
+              kind: 'notes',
+              title: title,
+              description: '',
+              content: '',
+            ),
+            keepContent: false,
           ),
-        );
-      }
+      ]);
       return index;
     }
 

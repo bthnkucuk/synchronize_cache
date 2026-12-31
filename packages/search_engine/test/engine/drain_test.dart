@@ -5,6 +5,7 @@ import 'package:drift/native.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:search_engine/search_engine.dart';
 import 'package:search_engine/src/models/search_document.dart';
+import 'package:search_engine/src/models/search_write.dart';
 import 'package:test/test.dart';
 
 import '../support/harness.dart';
@@ -221,16 +222,19 @@ void main() {
     await search.indexNow();
 
     // What the content pass will do in the next stage.
-    await search.transport.upsert(
-      const SearchDocument(
-        originalId: 'n1',
-        userId: 'u1',
-        kind: 'notes',
-        title: 'meeting',
-        description: '',
-        content: 'the full transcript of the meeting',
+    await search.transport.writeAll([
+      const SearchUpsert(
+        SearchDocument(
+          originalId: 'n1',
+          userId: 'u1',
+          kind: 'notes',
+          title: 'meeting',
+          description: '',
+          content: 'the full transcript of the meeting',
+        ),
+        keepContent: false,
       ),
-    );
+    ]);
 
     await putNote(db, id: 'n1', title: 'meeting (renamed)');
     await search.indexNow();

@@ -2,6 +2,7 @@ import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
 import 'package:search_engine/search_engine.dart';
 import 'package:search_engine/src/models/search_document.dart';
+import 'package:search_engine/src/models/search_write.dart';
 import 'package:test/test.dart';
 
 import '../support/harness.dart';
@@ -310,11 +311,9 @@ void main() {
     });
 
     test('brings back a document that was removed by hand', () async {
-      await search.transport.delete(
-        originalId: 'n1',
-        kind: 'notes',
-        userId: 'u1',
-      );
+      await search.transport.writeAll(const [
+        SearchDelete(originalId: 'n1', kind: 'notes', userId: 'u1'),
+      ]);
       expect(await hits(search, 'note about'), isEmpty);
 
       final stats = await search.rebuild(kinds: const {'notes'});
@@ -324,16 +323,19 @@ void main() {
     });
 
     test('removes what is in the index without a row behind it', () async {
-      await search.transport.upsert(
-        const SearchDocument(
-          originalId: 'ghost',
-          userId: 'u1',
-          kind: 'notes',
-          title: 'a ghost about foxes',
-          description: '',
-          content: '',
+      await search.transport.writeAll(const [
+        SearchUpsert(
+          SearchDocument(
+            originalId: 'ghost',
+            userId: 'u1',
+            kind: 'notes',
+            title: 'a ghost about foxes',
+            description: '',
+            content: '',
+          ),
+          keepContent: false,
         ),
-      );
+      ]);
       expect(await hits(search, 'ghost'), equals(['ghost']));
 
       await search.rebuild(kinds: const {'notes'});
@@ -343,7 +345,9 @@ void main() {
     });
 
     test('leaves the kinds it was not asked about alone', () async {
-      await search.transport.delete(originalId: 't1', kind: 'tags', userId: '');
+      await search.transport.writeAll(const [
+        SearchDelete(originalId: 't1', kind: 'tags', userId: ''),
+      ]);
 
       await search.rebuild(kinds: const {'notes'});
 

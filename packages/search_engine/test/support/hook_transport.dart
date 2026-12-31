@@ -45,47 +45,21 @@ final class HookTransport implements SearchTransport {
   final Future<void> Function(String kind, String userId)? afterBeginRebuild;
 
   @override
-  Future<void> upsertText(SearchDocument document) async {
-    await onUpsertText?.call(document);
-    await _inner.upsertText(document);
-    await afterUpsertText?.call(document);
-  }
-
-  @override
-  Future<void> upsertContent({
-    required String originalId,
-    required String kind,
-    required String userId,
-    required String content,
-    int? ifQueuedSeq,
-  }) async {
-    await onUpsertContent?.call(originalId);
-    await _inner.upsertContent(
-      originalId: originalId,
-      kind: kind,
-      userId: userId,
-      content: content,
-      ifQueuedSeq: ifQueuedSeq,
-    );
-  }
-
-  @override
   Future<Set<String>> prepare(Set<String> kinds, {required String userId}) =>
       _inner.prepare(kinds, userId: userId);
-
-  @override
-  Future<void> upsert(SearchDocument document) => _inner.upsert(document);
 
   @override
   Future<void> writeBatch(Future<void> Function() writes) =>
       _inner.writeBatch(writes);
 
   /// The batch as the inner transport writes it — unless a hook is on one
-  /// of the writes, in which case they go one at a time through the methods
-  /// the hooks are on, which is what lets a hook fail one write of a pass.
+  /// of the writes, in which case they go one at a time through the hooks,
+  /// which is what lets a hook fail one write of a pass.
   @override
   Future<void> writeAll(List<SearchWrite> writes) async {
-    await onWriteAll?.call(writes);
+    if (writes.length > 1) {
+      await onWriteAll?.call(writes);
+    }
     if (onUpsertText == null &&
         afterUpsertText == null &&
         onUpsertContent == null) {
@@ -93,32 +67,20 @@ final class HookTransport implements SearchTransport {
     }
     for (final write in writes) {
       switch (write) {
-        case SearchUpsert(:final document, :final keepContent):
-          await (keepContent ? upsertText(document) : upsert(document));
-        case SearchContentWrite(:final content, :final ifQueuedSeq):
-          await upsertContent(
-            originalId: write.originalId,
-            kind: write.kind,
-            userId: write.userId,
-            content: content,
-            ifQueuedSeq: ifQueuedSeq,
-          );
+        case SearchUpsert(:final document, :final keepContent) when keepContent:
+          await onUpsertText?.call(document);
+          await _inner.writeAll([write]);
+          await afterUpsertText?.call(document);
+        case SearchUpsert():
+          await _inner.writeAll([write]);
+        case SearchContentWrite():
+          await onUpsertContent?.call(write.originalId);
+          await _inner.writeAll([write]);
         case SearchDelete():
-          await delete(
-            originalId: write.originalId,
-            kind: write.kind,
-            userId: write.userId,
-          );
+          await _inner.writeAll([write]);
       }
     }
   }
-
-  @override
-  Future<void> delete({
-    required String originalId,
-    required String kind,
-    required String userId,
-  }) => _inner.delete(originalId: originalId, kind: kind, userId: userId);
 
   @override
   Future<void> deleteKind({required String userId, required String kind}) =>
@@ -166,17 +128,5 @@ final class HookTransport implements SearchTransport {
   }) async {
     await onSearch?.call(query);
     return _inner.search(query, userId: userId, kinds: kinds);
-  }
-
-  @override
-  Stream<SearchResults> watchSearch(
-    SearchQuery query, {
-    required String userId,
-    required List<String> kinds,
-  }) async* {
-    // The delay belongs before the inner stream is subscribed to: that is
-    // what a query which is slow to answer looks like from the outside.
-    await onSearch?.call(query);
-    yield* _inner.watchSearch(query, userId: userId, kinds: kinds);
   }
 }

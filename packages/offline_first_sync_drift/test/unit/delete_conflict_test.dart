@@ -86,7 +86,6 @@ void main() {
           toJson: (e) => e.toJson(),
           toInsertable: (e) => e.toInsertable(),
           getId: (e) => e.id,
-          getUpdatedAt: (e) => e.updatedAt,
         ),
       ],
       config: config,
@@ -107,7 +106,7 @@ void main() {
             deletedAtLocal: Value(DateTime.utc(2026, 5, 3)),
           ),
         );
-    await db.enqueue(
+    await db.outbox.enqueue(
       DeleteOp(
         opId: 'del-a',
         kind: _kind,
@@ -141,7 +140,7 @@ void main() {
       expect(first.conflictsResolved, 1);
       expect(server.deleteAttempts, 1, reason: 'later syncs have nothing left');
       expect(server.forcedDeletes, 0, reason: 'the edit must not be deleted');
-      expect(await db.takeOutbox(), isEmpty);
+      expect(await db.outbox.take(), isEmpty);
 
       // The row is back, as the other device left it.
       final row = await db.select(db.testItems).getSingle();
@@ -159,7 +158,7 @@ void main() {
       const SyncConfig(conflictStrategy: ConflictStrategy.clientWins),
     ).sync();
     expect(server.forcedDeletes, 1);
-    expect(await db.takeOutbox(), isEmpty);
+    expect(await db.outbox.take(), isEmpty);
   });
 
   test('a manual resolver that answers AcceptMerged for a delete keeps the '
@@ -177,7 +176,7 @@ void main() {
 
     expect(stats.conflictsResolved, 1);
     expect(server.forcedDeletes, 0);
-    expect(await db.takeOutbox(), isEmpty);
+    expect(await db.outbox.take(), isEmpty);
     expect(
       (await db.select(db.testItems).getSingle()).name,
       'edited on another device',

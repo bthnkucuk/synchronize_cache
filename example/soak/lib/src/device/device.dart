@@ -940,7 +940,7 @@ final class SoakDevice {
       });
       rows += 20000;
     }
-    await db.setCursor(
+    await db.cursors.set(
       'todos',
       Cursor(ts: version, lastId: 'ballast-${rows.toString().padLeft(9, '0')}'),
     );

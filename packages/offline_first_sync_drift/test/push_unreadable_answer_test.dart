@@ -49,7 +49,6 @@ void main() {
     toJson: (item) => item.toJson(),
     toInsertable: (item) => item.toInsertable(),
     getId: (item) => item.id,
-    getUpdatedAt: (item) => item.updatedAt,
   );
 
   Future<SyncEngine<TestDatabase>> engine() async {
@@ -94,7 +93,7 @@ void main() {
 
     expect(stats.pushed, 2);
     expect(stats.errors, 1);
-    expect(await db.takeOutbox(), isEmpty, reason: 'the server has both');
+    expect(await db.outbox.take(), isEmpty, reason: 'the server has both');
     final rows = {
       for (final row in await db.select(db.testItems).get()) row.id: row.name,
     };
@@ -121,7 +120,7 @@ void main() {
       'updated_at': '2026-06-01T10:00:00.000Z',
     };
     // Queued while the first is on its way: it waits for the next pass.
-    await db.enqueue(
+    await db.outbox.enqueue(
       UpsertOp(
         opId: 'second',
         kind: 'test_item',

@@ -127,7 +127,7 @@ final class FeatureRepository {
       _staleLabelEdits(_now().subtract(olderThan));
 
   Future<List<StaleEdit>> _staleLabelEdits(DateTime cut) async {
-    final entries = await _db.getOutboxEntries(
+    final entries = await _db.outbox.getEntries(
       kinds: const {FeatureKinds.labels},
     );
     final names = {
@@ -158,7 +158,7 @@ final class FeatureRepository {
   Future<int> purgeLabelEdits({Duration olderThan = staleAfter}) async {
     final cut = _now().subtract(olderThan);
     final stale = await _staleLabelEdits(cut);
-    final gone = await _db.purgeOutboxOlderThan(
+    final gone = await _db.outbox.purgeOlderThan(
       cut,
       kinds: const {FeatureKinds.labels},
     );
@@ -460,7 +460,7 @@ final class FeatureRepository {
     await _db.transaction(() async {
       for (final reading in readings) {
         await _db.into(_db.readings).insert(reading.toInsertable());
-        await _db.enqueue(
+        await _db.outbox.enqueue(
           UpsertOp.create(
             kind: table.kind,
             id: reading.id,

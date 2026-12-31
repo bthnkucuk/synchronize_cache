@@ -177,14 +177,14 @@ Future<ScenarioOutcome> _createEditDeleteOffline(ScenarioContext ctx) async {
               .write(TodosCompanion(deletedAtLocal: Value(DateTime.now()))),
       id: todo.id,
     );
-    final queued = await ctx.db.takeOutbox();
+    final queued = await ctx.db.outbox.take();
 
     await engine.sync();
     final sent = [
       for (final request in client.requests)
         if (request.url.path.endsWith('/todos/${todo.id}')) request.method,
     ];
-    final left = (await ctx.db.takeOutbox()).length;
+    final left = (await ctx.db.outbox.take()).length;
     final server = await _serverRecord(ctx, 'todos', todo.id);
 
     final firstPayload = queued.isEmpty || queued.first is! UpsertOp
@@ -393,7 +393,7 @@ Future<ScenarioOutcome> _burstIsOneRequest(ScenarioContext ctx) async {
       current = next;
     }
     // The debounce, then the request.
-    await _eventually(() async => (await ctx.db.takeOutbox()).isEmpty);
+    await _eventually(() async => (await ctx.db.outbox.take()).isEmpty);
 
     final puts = client.requests
         .skip(mark)
@@ -642,7 +642,7 @@ Future<ScenarioOutcome> _twoEnginesOneDatabase(ScenarioContext ctx) async {
         ),
     ];
     final keys = {for (final put in puts) put.headers['X-Idempotency-Key']};
-    final left = (await ctx.db.takeOutbox()).length;
+    final left = (await ctx.db.outbox.take()).length;
     final stuck = (await first.getStuckOperations()).length;
     final server = await _serverRecord(ctx, 'todos', todo.id);
 
@@ -804,7 +804,7 @@ Future<ScenarioOutcome> _outboxOrderSurvivesAClockStep(
       baseUpdatedAt: todo.updatedAt,
       changedFields: {'title'},
     );
-    final queued = await ctx.db.takeOutbox();
+    final queued = await ctx.db.outbox.take();
 
     await engine.sync(pushKinds: const {'todos'}, pullKinds: const {});
     final server = await _serverRecord(ctx, 'todos', todo.id);
@@ -902,7 +902,7 @@ Future<ScenarioOutcome> _deleteMeetsAnEdit(ScenarioContext ctx) async {
     );
 
     final first = await engine.sync();
-    final left = (await ctx.db.takeOutbox()).length;
+    final left = (await ctx.db.outbox.take()).length;
     final second = await engine.sync();
     final server = await _serverRecord(ctx, 'todos', todo.id);
     final local = await _localTodo(ctx, todo.id);

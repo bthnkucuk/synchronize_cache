@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:offline_first_sync_drift_rest/src/internal/auth_token_renewer.dart';
@@ -333,7 +334,7 @@ class RestTransport implements TransportAdapter {
     Op op, {
     required bool force,
     List<int> bodyBytes = const [],
-  }) => force ? '${op.opId}:force:${fnv1a32Hex(bodyBytes)}' : op.opId;
+  }) => force ? '${op.opId}:force:${sha256.convert(bodyBytes)}' : op.opId;
 
   String? _ifMatch(DateTime? base, {required bool force}) =>
       !sendIfMatch || force || base == null
@@ -354,6 +355,11 @@ class RestTransport implements TransportAdapter {
         ),
         stackTrace,
       );
+
+  Future<void> _runPool(int concurrency, Future<void> Function() worker) =>
+      concurrency <= 1
+      ? worker()
+      : Future.wait([for (var w = 0; w < concurrency; w++) worker()]);
 
   PushResult _classifyWriteResponse(
     http.Response res,
@@ -410,14 +416,12 @@ class RestTransport implements TransportAdapter {
         res,
         'A page is a JSON object with "items"',
       );
-      final items = switch (body['items']) {
-        null => const <Map<String, Object?>>[],
-        final List<Object?> items => items.cast<Map<String, Object?>>(),
-        _ => throw TransportException.parseError(
-          decodeResponseSnippet(res),
-          const FormatException('The page\'s "items" is not a list'),
-        ),
-      };
+      final items = decodeJsonListField(
+        res,
+        body,
+        'items',
+        'The page\'s "items" is not a list',
+      ).cast<Map<String, Object?>>();
       if (subMicrosecondVersion(body['items'])
           case (final id, final version)?) {
         throw TransportException.parseError(
@@ -484,12 +488,7 @@ class RestTransport implements TransportAdapter {
       }
     }
 
-    final workerCount = math.min(math.max(1, pushConcurrency), ops.length);
-    if (workerCount == 1) {
-      await worker();
-    } else {
-      await Future.wait([for (var w = 0; w < workerCount; w++) worker()]);
-    }
+    await _runPool(math.min(math.max(1, pushConcurrency), ops.length), worker);
     return BatchPushResult(results: [for (final r in results) r!]);
   }
 
@@ -544,11 +543,7 @@ class RestTransport implements TransportAdapter {
       }
     }
 
-    if (pushConcurrency <= 1) {
-      await worker();
-    } else {
-      await Future.wait([for (var w = 0; w < pushConcurrency; w++) worker()]);
-    }
+    await _runPool(pushConcurrency, worker);
 
     if (firstFailure case (final error, final st)) {
       if (!anyChunkSucceeded) {
@@ -647,18 +642,12 @@ class RestTransport implements TransportAdapter {
         'A batch response must be a JSON object',
         nonJsonRequest: 'POST ${uri.path}',
       );
-      final rawResults = decoded['results'];
-      final List<Object?> resultsJson;
-      if (rawResults == null) {
-        resultsJson = const [];
-      } else if (rawResults is List<Object?>) {
-        resultsJson = rawResults;
-      } else {
-        throw TransportException.parseError(
-          decodeResponseSnippet(res),
-          const FormatException('The batch response "results" is not a list'),
-        );
-      }
+      final resultsJson = decodeJsonListField(
+        res,
+        decoded,
+        'results',
+        'The batch response "results" is not a list',
+      );
 
       final resultsMap = <String, OpPushResult>{};
       for (final rawItem in resultsJson) {
@@ -716,17 +705,35 @@ class RestTransport implements TransportAdapter {
     bool force = false,
   }) async {
     try {
-      if (op is UpsertOp) {
-        return await _pushUpsert(op, auth, force: force);
-      } else if (op is DeleteOp) {
-        return await _pushDelete(op, auth, force: force);
-      }
-      return PushError(ArgumentError('Unknown operation type: $op'));
+      return switch (op) {
+        final UpsertOp upsert => await _pushUpsert(upsert, auth, force: force),
+        final DeleteOp delete => await _pushDelete(delete, auth, force: force),
+      };
     } on SyncException catch (e, st) {
       return PushError(e, st);
     } catch (e, st) {
       return PushError(NetworkException.fromError(e, st), st);
     }
+  }
+
+  Map<String, String> _writeHeaders(
+    Op op,
+    String auth, {
+    required bool force,
+    required String forceHeader,
+    List<int> bodyBytes = const [],
+  }) {
+    final headers = _headers(
+      auth,
+      version: _ifMatch(op.baseUpdatedAt, force: force),
+    );
+    headers['X-Idempotency-Key'] = _idempotencyKey(
+      op,
+      force: force,
+      bodyBytes: bodyBytes,
+    );
+    if (force) headers[forceHeader] = 'true';
+    return headers;
   }
 
   Future<PushResult> _pushUpsert(
@@ -753,18 +760,17 @@ class RestTransport implements TransportAdapter {
       return _encodeError(op, e, st);
     }
 
-    final headers = _headers(
-      auth,
-      version: _ifMatch(op.baseUpdatedAt, force: force),
-    );
-    headers['X-Idempotency-Key'] = _idempotencyKey(
+    final headers = _writeHeaders(
       op,
+      auth,
       force: force,
+      forceHeader: 'X-Force-Update',
       bodyBytes: bodyBytes,
     );
-    if (force) {
-      headers['X-Force-Update'] = 'true';
-    } else if (sendIfNoneMatch && op.baseUpdatedAt == null && id.isNotEmpty) {
+    if (!force &&
+        sendIfNoneMatch &&
+        op.baseUpdatedAt == null &&
+        id.isNotEmpty) {
       headers['If-None-Match'] = '*';
     }
 
@@ -790,22 +796,15 @@ class RestTransport implements TransportAdapter {
     String auth, {
     bool force = false,
   }) async {
-    final headers = _headers(
+    final headers = _writeHeaders(
+      op,
       auth,
-      version: _ifMatch(op.baseUpdatedAt, force: force),
+      force: force,
+      forceHeader: 'X-Force-Delete',
     );
-    headers['X-Idempotency-Key'] = _idempotencyKey(op, force: force);
-    if (force) {
-      headers['X-Force-Delete'] = 'true';
-    }
-
-    Map<String, String>? queryParams;
-    if (op.baseUpdatedAt != null && !force) {
-      queryParams = {
-        '_baseUpdatedAt': op.baseUpdatedAt!.toUtc().toIso8601String(),
-      };
-    }
-
+    final queryParams = op.baseUpdatedAt != null && !force
+        ? {'_baseUpdatedAt': op.baseUpdatedAt!.toUtc().toIso8601String()}
+        : null;
     final deleteUri = _entityUrl(op.kind, op.id, queryParams);
     final res = await _runner.withRetry('DELETE', deleteUri, headers: headers);
 

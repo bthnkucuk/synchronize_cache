@@ -82,7 +82,6 @@ void main() {
           toJson: (e) => e.toJson(),
           toInsertable: (e) => e.toInsertable(),
           getId: (e) => e.id,
-          getUpdatedAt: (e) => e.updatedAt,
         ),
       ],
       config: config,
@@ -132,7 +131,7 @@ void main() {
       test(
         '$name — never parks the op, which is sent once things work again',
         () async {
-          await db.enqueue(_op('op-1'));
+          await db.outbox.enqueue(_op('op-1'));
           server.answer = (_) => PushError(error);
 
           await failingSyncs();
@@ -144,14 +143,14 @@ void main() {
           final stats = await engine.sync();
 
           expect(stats.pushed, 1);
-          expect(await db.takeOutbox(), isEmpty);
+          expect(await db.outbox.take(), isEmpty);
         },
       );
     }
 
     test('is still reported: counted in the stats, announced as an event '
         'that will be retried, and remembered as the last error', () async {
-      await db.enqueue(_op('op-1'));
+      await db.outbox.enqueue(_op('op-1'));
       server.answer = (_) => PushError(TransportException.httpError(401));
       final events = <OperationFailedEvent>[];
       final sub = engine.events
@@ -166,16 +165,16 @@ void main() {
       expect(stats.errors, 1);
       expect(events.single.willRetry, isTrue);
       expect(events.single.errorInfo.category, SyncErrorCategory.auth);
-      final meta = await db.select(db.syncOutboxMeta).getSingle();
-      expect(meta.opId, 'op-1');
-      expect(meta.lastError, contains('401'));
-      expect(meta.lastTriedAt, isNotNull);
+      final entry = (await db.outbox.getEntries()).single;
+      expect(entry.opId, 'op-1');
+      expect(entry.lastError, contains('401'));
+      expect(entry.lastTriedAt, isNotNull);
     });
 
     test('ends the push: the rest of the queue is not thrown at it', () async {
       // Three pages of one op each; the first push already says "offline".
       for (final opId in ['op-1', 'op-2', 'op-3']) {
-        await db.enqueue(_op(opId));
+        await db.outbox.enqueue(_op(opId));
       }
       var pushCalls = 0;
       server.answer = (_) {
@@ -193,7 +192,6 @@ void main() {
             toJson: (e) => e.toJson(),
             toInsertable: (e) => e.toInsertable(),
             getId: (e) => e.id,
-            getUpdatedAt: (e) => e.updatedAt,
           ),
         ],
         config: const SyncConfig(pageSize: 1),
@@ -219,7 +217,7 @@ void main() {
 
     for (final MapEntry(key: name, value: error) in failures.entries) {
       test('$name — uses up the budget and parks the op', () async {
-        await db.enqueue(_op('poison'));
+        await db.outbox.enqueue(_op('poison'));
         server.answer = (_) => PushError(error);
 
         await failingSyncs();
@@ -237,8 +235,8 @@ void main() {
     }
 
     test('does not hold up the ops queued behind it', () async {
-      await db.enqueue(_op('poison'));
-      await db.enqueue(_op('healthy'));
+      await db.outbox.enqueue(_op('poison'));
+      await db.outbox.enqueue(_op('healthy'));
       server.answer = (op) => op.opId == 'poison'
           ? PushError(TransportException.httpError(422))
           : const PushSuccess();
@@ -251,8 +249,8 @@ void main() {
   });
 
   test('in one batch only the op that is to blame is counted', () async {
-    await db.enqueue(_op('rejected'));
-    await db.enqueue(_op('unlucky'));
+    await db.outbox.enqueue(_op('rejected'));
+    await db.outbox.enqueue(_op('unlucky'));
     server.answer = (op) => PushError(
       op.opId == 'rejected'
           ? TransportException.httpError(422)
@@ -263,8 +261,14 @@ void main() {
 
     expect(await tryCountOf('rejected'), 1);
     expect(await tryCountOf('unlucky'), 0);
-    final meta = await db.select(db.syncOutboxMeta).get();
-    expect(meta.map((m) => m.opId).toSet(), {'rejected', 'unlucky'});
+    final entries = await db.outbox.getEntries();
+    expect(
+      {
+        for (final entry in entries)
+          if (entry.lastError != null) entry.opId,
+      },
+      {'rejected', 'unlucky'},
+    );
   });
 
   group('SyncErrorInfo.isEnvironmental', () {
@@ -306,19 +310,19 @@ void main() {
 
   group('recordOutboxFailures(countAttempts: false)', () {
     test('stores the error without counting an attempt', () async {
-      await db.enqueue(_op('op-1'));
+      await db.outbox.enqueue(_op('op-1'));
 
-      await db.recordOutboxFailures({'op-1': 'offline'}, countAttempts: false);
+      await db.outbox.recordFailures({'op-1': 'offline'}, countAttempts: false);
 
       expect(await tryCountOf('op-1'), 0);
-      final meta = await db.select(db.syncOutboxMeta).getSingle();
-      expect(meta.lastError, 'offline');
+      final entry = (await db.outbox.getEntries()).single;
+      expect(entry.lastError, 'offline');
     });
 
     test('counts by default', () async {
-      await db.enqueue(_op('op-1'));
+      await db.outbox.enqueue(_op('op-1'));
 
-      await db.recordOutboxFailures({'op-1': 'HTTP error 422'});
+      await db.outbox.recordFailures({'op-1': 'HTTP error 422'});
 
       expect(await tryCountOf('op-1'), 1);
     });

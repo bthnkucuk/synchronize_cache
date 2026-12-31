@@ -1,8 +1,8 @@
 // offline_first_sync_drift_rest in one file that runs as it is:
 // `dart run example/example.dart`.
 //
-// `createRestSyncEngine` builds the `RestTransport` and the `SyncEngine` in
-// one call. The backend here is a `MockClient` from `package:http/testing.dart`
+// `RestTransport` and `SyncEngine` compose cleanly directly. The backend here
+// is a `MockClient` from `package:http/testing.dart`
 // that keeps the REST contract of this package's README — pages of changes,
 // `PUT` with `_baseUpdatedAt`, `409` with the current row, the retry with
 // `X-Force-Update`, tombstones — and prints every request it answers. An app
@@ -112,18 +112,16 @@ Future<void> main() async {
     toJson: (feeling) => feeling.toJson(),
     toInsertable: (feeling) => feeling.toInsertable(),
     getId: (feeling) => feeling.id,
-    getUpdatedAt: (feeling) => feeling.updatedAt,
   );
 
-  // One call for the transport and the engine. Every request carries the
+  // Compose RestTransport and SyncEngine directly. Every request carries the
   // token; a failed one is retried with backoff (`maxRetries`).
-  final engine = createRestSyncEngine(
-    db: db,
+  final transport = RestTransport(
     base: Uri.parse('https://api.example.com'),
     token: () async => 'Bearer example-token',
-    tables: [feelings],
     client: client,
   );
+  final engine = SyncEngine(db: db, transport: transport, tables: [feelings]);
   final writer = db.syncWriter().forTable(feelings);
   Future<DailyFeeling> stored(String id) => (db.select(
     db.dailyFeelings,

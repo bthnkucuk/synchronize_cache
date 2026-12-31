@@ -11,19 +11,17 @@ import 'package:meta/meta.dart';
 /// more often than the debounce — a queue the engine cannot empty must not
 /// keep a device busy.
 @internal
-final class WakeUps {
-  WakeUps({required this.debounce, required this.onWake, this.shouldWake});
-
+final class WakeUps({
   /// How long a write is given to be followed by more writes.
-  final Duration debounce;
+  required final Duration debounce,
 
   /// Run one pass, on whatever schedule brought us here.
-  final void Function() onWake;
+  required final void Function() onWake,
 
   /// When provided, gates arming timers so paused, stopped, or disposed
   /// engines never allocate wake-up timers.
-  final bool Function()? shouldWake;
-
+  final bool Function()? shouldWake,
+}) {
   // Cancelled by [detach] and [cancel]; this is as long as it must live.
   // ignore: cancel_subscriptions
   StreamSubscription<Set<TableUpdate>>? _sources;

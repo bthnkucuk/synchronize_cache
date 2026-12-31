@@ -82,7 +82,6 @@ void main() {
           toJson: (item) => item.toJson(),
           toInsertable: (item) => item.toInsertable(),
           getId: (item) => item.id,
-          getUpdatedAt: (item) => item.updatedAt,
         ),
       ],
       config: SyncConfig(
@@ -106,7 +105,6 @@ void main() {
           toJson: (item) => item.toJson(),
           toInsertable: (item) => item.toInsertable(),
           getId: (item) => item.id,
-          getUpdatedAt: (item) => item.updatedAt,
         ),
       )
       .insertAndEnqueue(
@@ -131,7 +129,7 @@ void main() {
     transport.failures.add(_offline);
 
     await write('a');
-    await until(() async => (await db.takeOutbox()).isEmpty);
+    await until(() async => (await db.outbox.take()).isEmpty);
 
     expect(transport.pushedAt, hasLength(2));
     expect(await e.getOutboxEntries(), isEmpty);
@@ -142,7 +140,7 @@ void main() {
     transport.failures.addAll([_offline, _offline, _offline, _offline]);
 
     await write('a');
-    await until(() async => (await db.takeOutbox()).isEmpty);
+    await until(() async => (await db.outbox.take()).isEmpty);
 
     final gaps = [
       for (var i = 1; i < transport.pushedAt.length; i++)
@@ -192,7 +190,7 @@ void main() {
     transport.failures.add(_offline);
 
     await write('a');
-    await until(() async => (await db.takeOutbox()).isEmpty);
+    await until(() async => (await db.outbox.take()).isEmpty);
 
     expect(triggers, [SyncTrigger.enqueue, SyncTrigger.retry]);
   });
@@ -207,7 +205,7 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 200));
 
     expect(transport.pushedAt, hasLength(1));
-    expect(await db.takeOutbox(), hasLength(1));
+    expect(await db.outbox.take(), hasLength(1));
   });
 
   test('without pushOnEnqueue a failed sync waits for the next one', () async {
@@ -277,7 +275,7 @@ void main() {
           ),
         );
         final entry = (await e.getOutboxEntries()).single;
-        await until(() async => (await db.takeOutbox()).isEmpty);
+        await until(() async => (await db.outbox.take()).isEmpty);
 
         expect(transport.pushedAt, hasLength(2));
         final waited = transport.pushedAt[1].difference(transport.pushedAt[0]);
@@ -302,7 +300,7 @@ void main() {
       transport.failures.add(refused(const Duration(milliseconds: 1)));
 
       await write('a');
-      await until(() async => (await db.takeOutbox()).isEmpty);
+      await until(() async => (await db.outbox.take()).isEmpty);
 
       final waited = transport.pushedAt[1].difference(transport.pushedAt[0]);
       expect(waited, greaterThanOrEqualTo(const Duration(milliseconds: 60)));
@@ -319,7 +317,6 @@ void main() {
       toJson: (c) => c.toJson(),
       toInsertable: (c) => c.toInsertable(),
       getId: (c) => c.id,
-      getUpdatedAt: (c) => c.updatedAt,
     );
     final conflictEngine = SyncEngine<TestDatabase>(
       db: db,

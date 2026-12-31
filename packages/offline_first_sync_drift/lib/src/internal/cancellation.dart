@@ -1,20 +1,28 @@
 import 'dart:async';
 
-import 'package:meta/meta.dart';
-
-/// Cooperative cancellation signal owned by `SyncEngine` and cancelled on
-/// `dispose()`.
+/// Cooperative cancellation signal owned by `SyncEngine` or transport runners
+/// and cancelled on disposal/close.
 ///
-/// Active retry backoff sleeps register a cancel callback while waiting and
-/// remove it when their timer fires, so long-lived engines retain zero
-/// callbacks across retry cycles.
-@internal
+/// Active backoff sleeps and listeners register a cancel callback while waiting
+/// and remove it once done, so long-lived instances retain zero callbacks
+/// across cycles.
 final class SyncCancellationToken {
   bool _cancelled = false;
   final Set<void Function()> _cancelCallbacks = {};
 
   /// Whether [cancel] has been called.
   bool get isCancelled => _cancelled;
+
+  /// Registers [callback] to run when [cancel] is invoked (or immediately if
+  /// already cancelled). Returns a disposer that removes [callback].
+  void Function() addListener(void Function() callback) {
+    if (_cancelled) {
+      callback();
+      return () {};
+    }
+    _cancelCallbacks.add(callback);
+    return () => _cancelCallbacks.remove(callback);
+  }
 
   /// Waits for [duration] and resolves to `true`, or resolves to `false` when
   /// already cancelled or if [cancel] is called before [duration] elapses.
@@ -40,7 +48,8 @@ final class SyncCancellationToken {
     return completer.future;
   }
 
-  /// Cancels every active [delay] timer and marks this token as cancelled.
+  /// Cancels every active [delay] timer / listener and marks this token as
+  /// cancelled.
   void cancel() {
     if (_cancelled) return;
     _cancelled = true;
@@ -53,7 +62,6 @@ final class SyncCancellationToken {
 }
 
 /// Sleeps for [duration], returning `false` if [cancellation] cancels first.
-@internal
 Future<bool> delayWithCancellation(
   SyncCancellationToken? cancellation,
   Duration duration,

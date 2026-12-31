@@ -55,15 +55,11 @@ SyncableTable<TestItem> _table(TestDatabase db, String kind) =>
       toJson: (item) => item.toJson(),
       toInsertable: (item) => item.toInsertable(),
       getId: (item) => item.id,
-      getUpdatedAt: (item) => item.updatedAt,
     );
 
 /// Bypass the full-resync gate so push-only sync runs predictably.
 Future<void> _seedFullResyncCursor(TestDatabase db) async {
-  await db.setCursor(
-    CursorKinds.fullResync,
-    Cursor(ts: DateTime.now().toUtc(), lastId: ''),
-  );
+  await db.cursors.setLastFullResync(DateTime.now().toUtc());
 }
 
 void main() {

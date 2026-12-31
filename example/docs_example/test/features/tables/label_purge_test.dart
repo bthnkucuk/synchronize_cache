@@ -45,7 +45,7 @@ void main() {
     final gone = await now.purgeLabelEdits();
 
     expect(gone, 1);
-    final left = await db.getOutboxEntries();
+    final left = await db.outbox.getEntries();
     expect(
       {for (final entry in left) '${entry.kind}/${entry.entityId}'},
       {'${FeatureKinds.labels}/${fresh.id}', 'todos/${todo.id}'},

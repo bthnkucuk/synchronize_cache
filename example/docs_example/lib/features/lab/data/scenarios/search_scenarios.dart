@@ -124,13 +124,12 @@ List<Scenario> searchScenariosWith({UserLabOpener openLab = openUserLab}) => [
     id: 'SR-1',
     title: 'A kind that cannot be searched is named, and the others answer',
     expectation:
-        'With the notes\' index of this run\'s user made to look damaged by '
-        'the engine\'s own seam (simulateDamage — no index table touched, '
-        'nobody else\'s concerned), a search still answers from the todos '
-        'and names the notes in failedKinds (the search tab\'s status line '
-        'says they were left out), the engine reports the damage once, and '
-        'the next pass builds the notes again. Every other user\'s index in '
-        'the scratch database is left as it was.',
+        'With this run\'s user\'s notes index table damaged (only that user\'s '
+        'table, nobody else\'s concerned), a search still answers from the '
+        'todos and names the notes in failedKinds (the search tab\'s status '
+        'line says they were left out), the engine reports the damage once, '
+        'and the next pass builds the notes again. Every other user\'s index '
+        'in the scratch database is left as it was.',
     run: _failedKindIsNamed,
   ),
   Scenario(
@@ -1059,14 +1058,10 @@ String _ms(Duration duration) =>
 // ---------------------------------------------------------------------------
 
 Future<ScenarioOutcome> _failedKindIsNamed(ScenarioContext ctx) async {
-  // The engine's own seam for damage (`simulateDamage`, package round C):
-  // the notes' index of this run's user behaves as a table SQLite found
-  // damaged — left out and named, reported, built again by the next pass —
-  // and no table is touched, nobody else's concerned. SR-1 used to empty
-  // FTS5's shadow tables with SQL: `LIKE 'global_search__notes__%_data'`,
-  // every scenario user's notes index in the scratch database, repaired for
-  // its own user only, and every scenario after it crashed on another run's
-  // table (QA round 3, N1).
+  // Damage ONLY this run's user's notes FTS5 shadow table (`…_data`), never
+  // touching any other user's index table in the scratch database: the notes
+  // are left out and named in `failedKinds`, reported once, and rebuilt into
+  // a fresh generation by the next pass.
   final search = _engine(ctx, config: _quiet);
   final seen = _EventLog(search);
   try {
@@ -1078,6 +1073,13 @@ Future<ScenarioOutcome> _failedKindIsNamed(ScenarioContext ctx) async {
     const query = SearchQuery(text: 'lantern');
     final before = await search.search(query);
     final tables = await _indexTables(ctx);
+    final ownHex = [
+      for (final byte in utf8.encode(ctx.user))
+        byte.toRadixString(16).padLeft(2, '0'),
+    ].join();
+    final notesTable = tables.singleWhere(
+      (name) => name.startsWith('global_search__notes__u${ownHex}__g'),
+    );
     // What the engine said so far — the first pass built every kind — is
     // not what the damage causes.
     await Future<void>.delayed(Duration.zero);
@@ -1086,7 +1088,7 @@ Future<ScenarioOutcome> _failedKindIsNamed(ScenarioContext ctx) async {
       rebuilt: seen.rebuiltKinds.length,
     );
 
-    search.simulateDamage('notes');
+    await ctx.db.customStatement('DELETE FROM ${notesTable}_data');
     final during = await search.search(query);
     final line = searchStatusLine(
       AppSearchState(
@@ -1094,7 +1096,6 @@ Future<ScenarioOutcome> _failedKindIsNamed(ScenarioContext ctx) async {
         results: PagedResults(first: during),
       ),
     );
-    final whileDamaged = await _indexTables(ctx);
     final repair = await search.indexNow();
     final after = await search.search(query);
     final untouched = await _indexTablesOfOthers(ctx);
@@ -1105,32 +1106,26 @@ Future<ScenarioOutcome> _failedKindIsNamed(ScenarioContext ctx) async {
       for (final kinds in seen.rebuiltKinds.skip(earlier.rebuilt)) ...kinds,
     };
     final error = during.failedKinds['notes'];
-    final sameTables =
-        tables.length == whileDamaged.length &&
-        tables.containsAll(whileDamaged);
 
     final evidence =
-        'Before: ${before.total} hits (${before.totalsByKind}). The notes '
-        'made to look damaged (simulateDamage): failedKinds '
+        'Before: ${before.total} hits (${before.totalsByKind}). This user\'s '
+        'notes table ($notesTable) damaged: failedKinds '
         '${during.failedKinds.keys.toList()} '
         '(${_failureInWords(error)}), ${during.total} hit(s) from '
         '${during.totalsByKind.keys.toList()}; the search tab says “$line”; '
-        'reported once: ${reported.toList()}; '
-        '${sameTables ? 'no index table touched (${tables.length} before, '
-                  '${whileDamaged.length} while damaged)' : 'the index tables changed: $tables → $whileDamaged'}. '
+        'reported once: ${reported.toList()}. '
         'The next pass (${repair.indexed} indexed) built again: '
         '${rebuilt.toList()}: failedKinds ${after.failedKinds.keys.toList()}, '
         '${after.total} hits. Index tables of other users: '
         '${bystanders.length} before, ${untouched.length} after, '
         '${bystanders.difference(untouched).isEmpty ? 'none of them touched' : 'changed'}.';
     return before.total == 2 &&
-            error is SimulatedIndexDamage &&
+            error != null &&
             during.failedKinds.keys.toList().join() == 'notes' &&
             during.hits.map((hit) => hit.id).toList().join() == todo &&
             line.contains('Notes left out') &&
             reported.length == 1 &&
             reported.single == 'notes' &&
-            sameTables &&
             rebuilt.contains('notes') &&
             after.failedKinds.isEmpty &&
             after.hits.map((hit) => hit.id).toSet().containsAll({todo, note}) &&
@@ -1569,8 +1564,5 @@ Future<String> _putTodo(ScenarioContext ctx, {required String title}) async {
 
 /// A kind's failure in words: its type's name is minified in the release
 /// build — SR-1's evidence read "(minified:a3o)" (QA round 4, N28).
-String _failureInWords(Object? error) => switch (error) {
-  null => 'nothing',
-  SimulatedIndexDamage() => 'simulated damage',
-  _ => 'another failure',
-};
+String _failureInWords(Object? error) =>
+    error == null ? 'nothing' : 'damaged index';

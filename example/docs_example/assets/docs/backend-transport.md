@@ -215,7 +215,7 @@ DELETE /{kind}/{id}
 | Header | Description |
 |--------|-------------|
 | `Authorization` | Authorization token |
-| `X-Idempotency-Key` | The operation's `opId`; for a force delete `{opId}:force:811c9dc5` (the fingerprint of an empty body) — see [Idempotency](#idempotency) |
+| `X-Idempotency-Key` | The operation's `opId`; for a force delete `{opId}:force:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` (the SHA-256 fingerprint of an empty body) — see [Idempotency](#idempotency) |
 | `X-Force-Delete` | `true` — skip conflict checks |
 
 **Query Parameters:**

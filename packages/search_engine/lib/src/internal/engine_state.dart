@@ -1,14 +1,38 @@
 import 'dart:async';
 
 import 'package:meta/meta.dart';
-import 'package:search_engine/src/internal/attachment.dart';
-import 'package:search_engine/src/internal/pause_switch.dart';
 import 'package:search_engine/src/search_events.dart';
-import 'package:synchronized/synchronized.dart';
+
+/// An engine's attachment to one user, as the pass that works for them sees
+/// it: over the moment the engine leaves that user — a sign-out, a switch to
+/// another user, a dispose.
+@internal
+final class Attachment {
+  /// The attachment to a user the engine has just attached to.
+  Attachment();
+
+  /// One that is over already: the engine is attached to nobody.
+  Attachment.over() {
+    end();
+  }
+
+  final Completer<void> _over = Completer<void>();
+
+  /// Whether the engine has left the user.
+  bool get isOver => _over.isCompleted;
+
+  /// Completes when the engine leaves the user.
+  Future<void> get whenOver => _over.future;
+
+  /// Leaves the user. Once is enough; again is nothing.
+  void end() {
+    if (!_over.isCompleted) _over.complete();
+  }
+}
 
 /// What the parts of a `SearchEngine` share and change: who it works for,
-/// whether it is still alive, what a pass is doing, and the locks that keep
-/// them from running into each other.
+/// whether it is still alive, what a pass is doing, and the streams that tell
+/// watchers when engine state changes.
 ///
 /// One object, handed to every part, so that "which user" and "was it
 /// disposed" have exactly one answer however the work is divided — the parts
@@ -32,22 +56,6 @@ final class EngineState {
   /// SQLite agrees that they are damaged.
   final Set<String> repairsDue = {};
 
-  /// The indexes `simulateDamage` made look damaged, by user and kind: left
-  /// out of their user's searches, and damaged to the check of the pass
-  /// that repairs them — which ends it.
-  final Set<(String userId, String kind)> simulatedDamage = {};
-
-  /// Which of [kinds] are made to look damaged for [userId]; they are not
-  /// any more once this has told.
-  Set<String> takeSimulatedDamage(String userId, Iterable<String> kinds) {
-    final taken = {
-      for (final kind in kinds)
-        if (simulatedDamage.contains((userId, kind))) kind,
-    };
-    simulatedDamage.removeAll([for (final kind in taken) (userId, kind)]);
-    return taken;
-  }
-
   /// Set once by `dispose`; every entry point checks it.
   bool isDisposed = false;
 
@@ -55,29 +63,25 @@ final class EngineState {
   /// streams that show it are told through [stateChanges].
   bool isIndexing = false;
 
-  /// The last rebuild this engine started, `null` when it has started none.
-  RebuildStarted? lastRebuild;
+  int _pauseDepth = 0;
 
-  /// What the last storage preparation found and the next backfill has to
-  /// act on: kinds whose documents are of an older shape, and whether the
-  /// package's own tables had to be built again. Kept until a backfill acts
-  /// on it, so a `clear` that prepares the storage does not swallow what the
-  /// next `start` has to know.
-  final Set<String> staleKinds = {};
+  /// Whether indexing is currently paused (counted so nested pauses behave).
+  bool get isPaused => _pauseDepth > 0;
 
-  /// Whether the package's own tables had to be built again; kept like
-  /// [staleKinds].
-  bool storageRebuilt = false;
+  /// Increments the pause depth, notifying watchers on the `0 -> 1` edge.
+  void pause() {
+    if (_pauseDepth++ == 0) stateChanged();
+  }
 
-  /// Serializes `start`, `stop` and `clear`: two sign-ins that overlap end
-  /// with the user of the last one attached, not with half of each.
-  final Lock lifecycleLock = Lock();
-
-  /// One indexing pass at a time, whoever asked for it.
-  final Lock drainLock = Lock();
-
-  /// Counted pauses; flipping it is a state change the streams are told of.
-  late final PauseSwitch pause = PauseSwitch(onChanged: stateChanged);
+  /// Decrements the pause depth; returns `true` when the outermost pause
+  /// lifts and notifies watchers.
+  bool resume() {
+    if (_pauseDepth == 0) return false;
+    _pauseDepth--;
+    if (_pauseDepth > 0) return false;
+    stateChanged();
+    return true;
+  }
 
   /// What the engine is doing, for `SearchEngine.events`.
   final StreamController<SearchEvent> events =
@@ -96,6 +100,11 @@ final class EngineState {
   /// [userChanges] (like `results()`) end without pinning per-call `Future`
   /// listeners on [userChanges.done].
   final StreamController<void> disposed = StreamController<void>.broadcast();
+
+  /// Emits [event] on [events] unless the controller is already closed.
+  void emit(SearchEvent event) {
+    if (!events.isClosed) events.add(event);
+  }
 
   /// Tells the streams that show engine state to read it again.
   void stateChanged() {

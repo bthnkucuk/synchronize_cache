@@ -159,7 +159,7 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
     );
     _listener = SocketWakeListener<SyncDatabaseMixin>.channel(
       channel: _channel,
-      onWakeEvent: (event) => _oneAtATime(event.kind, () => _pull(event)),
+      onWake: (event) => _oneAtATime(event.kind, () => _pull(event)),
       catchUp: _catchUp,
       debounce: debounce,
       reconnectionDelay: const Duration(seconds: 1),
@@ -282,7 +282,7 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
     _listener.status.removeListener(_linkChanged);
     _holding?.cancel();
     _holding = null;
-    await _listener.dispose();
+    await _listener.stop();
     unawaited(_frames?.cancel());
     _frames = null;
   }
@@ -479,6 +479,7 @@ final class LiveUpdates extends CubitSignal<LiveUpdatesStatus> {
   Future<void> close() async {
     if (isClosed) return;
     await _stop();
+    await _listener.dispose();
     // Released once the listener let go of it; nothing waits for its
     // streams to wind down.
     unawaited(_channel.dispose());

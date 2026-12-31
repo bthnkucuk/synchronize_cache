@@ -3,7 +3,7 @@
 // for its distinct scopes. The assertions compare plans and side-by-side
 // timings, never a number of milliseconds.
 import 'package:drift/drift.dart' hide isNull, isNotNull;
-import 'package:search_engine/src/internal/sql_statement.dart';
+import 'package:search_engine/src/internal/search_schema.dart';
 import 'package:search_engine/src/services/scopes_service.dart';
 import 'package:test/test.dart';
 

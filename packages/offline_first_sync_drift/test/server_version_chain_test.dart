@@ -16,9 +16,6 @@ import 'fixtures/test_database.dart';
 
 const _kind = 'test_item';
 
-/// A kind whose table is keyed on `(user_id, id)`.
-const _scopedKind = 'scoped_item';
-
 /// A kind with two fields of its own.
 const _cardKind = 'card';
 
@@ -141,8 +138,6 @@ void main() {
   late _ExactMatchServer server;
   late SyncableTable<TestItem> table;
   late SyncEntityWriter<TestItem, TestDatabase> writer;
-  late SyncableTable<ScopedItem> scopedTable;
-  late SyncEntityWriter<ScopedItem, TestDatabase> scopedWriter;
   late SyncableTable<Card> cardTable;
   late SyncEntityWriter<Card, TestDatabase> cardWriter;
 
@@ -156,22 +151,8 @@ void main() {
       toJson: (item) => item.toJson(),
       toInsertable: (item) => item.toInsertable(),
       getId: (item) => item.id,
-      getUpdatedAt: (item) => item.updatedAt,
     );
     writer = SyncWriter<TestDatabase>(db, coalesce: false).forTable(table);
-    scopedTable = SyncableTable<ScopedItem>(
-      kind: _scopedKind,
-      table: db.scopedItems,
-      fromJson: ScopedItem.fromJson,
-      toJson: (item) => item.toJson(),
-      toInsertable: (item) => item.toInsertable(),
-      getId: (item) => item.id,
-      getUpdatedAt: (item) => item.updatedAt,
-    );
-    scopedWriter = SyncWriter<TestDatabase>(
-      db,
-      coalesce: false,
-    ).forTable(scopedTable);
     cardTable = SyncableTable<Card>(
       kind: _cardKind,
       table: db.cards,
@@ -179,7 +160,6 @@ void main() {
       toJson: (card) => card.toJson(),
       toInsertable: (card) => card.toInsertable(),
       getId: (card) => card.id,
-      getUpdatedAt: (card) => card.updatedAt,
     );
     cardWriter = SyncWriter<TestDatabase>(
       db,
@@ -200,24 +180,8 @@ void main() {
     return engine;
   }
 
-  /// An engine for the table keyed on `(user_id, id)` only: the tests that
-  /// hand out [_ExactMatchServer.nextPull] must keep it for their own kind.
-  SyncEngine<TestDatabase> scopedEngine() {
-    final engine = SyncEngine<TestDatabase>(
-      db: db,
-      transport: server,
-      tables: [scopedTable],
-    );
-    addTearDown(engine.dispose);
-    return engine;
-  }
-
   Future<TestItem> local(String id) async => (await (db.select(
     db.testItems,
-  )..where((t) => t.id.equals(id))).get()).single;
-
-  Future<ScopedItem> localScoped(String id) async => (await (db.select(
-    db.scopedItems,
   )..where((t) => t.id.equals(id))).get()).single;
 
   /// Creates an item and syncs it, so the local row carries the server version.
@@ -320,7 +284,7 @@ void main() {
       expect(stats.pushed, 3);
       expect(server.rows['a']!['name'], 'third');
       expect((await local('a')).updatedAt, server.versionOf('a'));
-      expect(await db.takeOutbox(), isEmpty);
+      expect(await db.outbox.take(), isEmpty);
     });
   });
 
@@ -397,14 +361,14 @@ void main() {
         ],
         ['first'],
       );
-      expect(await db.takeOutbox(), hasLength(2));
+      expect(await db.outbox.take(), hasLength(2));
 
       server.failingIds.clear();
       await e.sync(pullKinds: const {});
 
       expect(server.rows['a']!['name'], 'second');
       expect(server.conflicts, 0);
-      expect(await db.takeOutbox(), isEmpty);
+      expect(await db.outbox.take(), isEmpty);
     });
   });
 
@@ -480,7 +444,7 @@ void main() {
         reason: 'only the first edit really conflicts',
       );
       expect(server.rows['a']!['name'], 'second');
-      expect(await db.takeOutbox(), isEmpty);
+      expect(await db.outbox.take(), isEmpty);
     });
 
     test('a resolution whose forced push fails is reported, and the op stays '
@@ -504,7 +468,7 @@ void main() {
       expect(unresolved.conflict.entityId, 'a');
       expect(unresolved.reason, contains('push of the resolution'));
       expect(server.rows['a']!['name'], 'theirs', reason: 'nothing forced');
-      expect((await db.takeOutbox()).map((op) => op.id), ['a']);
+      expect((await db.outbox.take()).map((op) => op.id), ['a']);
 
       // The server takes the forced push next time: resolved then.
       server.forceFailingIds.clear();
@@ -512,7 +476,7 @@ void main() {
 
       expect(second.conflictsResolved, 1);
       expect(server.rows['a']!['name'], 'mine');
-      expect(await db.takeOutbox(), isEmpty);
+      expect(await db.outbox.take(), isEmpty);
     });
 
     test('an op queued behind a resolved conflict carries the resolution, '
@@ -552,7 +516,7 @@ void main() {
         reason: 'the resolution stands: the body edit carried it along',
       );
       expect(server.rows['c']!['body'], 'my body', reason: 'and its own field');
-      expect(await db.takeOutbox(), isEmpty);
+      expect(await db.outbox.take(), isEmpty);
       final card = await localCard('c');
       expect((card.title, card.body), ('their title', 'my body'));
     });
@@ -575,80 +539,6 @@ void main() {
       expect(stats.conflicts, 1);
       expect(stats.conflictsResolved, 1);
       expect(server.rows['a']!['name'], 'edited');
-    });
-  });
-
-  group('ops enqueued by a version that stored milliseconds', () {
-    test('recover the full-precision version from an unchanged local '
-        'row', () async {
-      final e = engine();
-      final synced = await createSynced(e, 'a');
-      expect(synced.updatedAt.microsecond, isNot(0));
-      server.dispatched.clear();
-
-      final truncated = DateTime.fromMillisecondsSinceEpoch(
-        synced.updatedAt.millisecondsSinceEpoch,
-        isUtc: true,
-      );
-      await db.customStatement(
-        'INSERT INTO sync_outbox '
-        '(op_id, kind, entity_id, op, payload, ts, try_count, base_updated_at) '
-        "VALUES ('legacy', '$_kind', 'a', 'upsert', ?, ?, 0, ?)",
-        [
-          '{"id":"a","name":"legacy edit"}',
-          truncated.millisecondsSinceEpoch,
-          truncated.millisecondsSinceEpoch,
-        ],
-      );
-
-      await e.sync(pullKinds: const {});
-
-      expect(_baseOf(server.dispatched.single), synced.updatedAt);
-      expect(server.conflicts, 0);
-    });
-
-    test('recover it from a table keyed on more than one column too', () async {
-      // The lookup used to need a single-column primary key. An app that
-      // scopes its tables to the owner (`primaryKey => {userId, id}`) kept
-      // the truncated base and the server rejected it as stale.
-      final e = scopedEngine();
-      await scopedWriter.insertAndEnqueue(
-        ScopedItem(
-          userId: 'u1',
-          id: 'a',
-          name: 'created',
-          updatedAt: DateTime.now().toUtc(),
-        ),
-      );
-      await e.sync();
-      final synced = await localScoped('a');
-      expect(synced.updatedAt, server.versionOf('a'), reason: 'write-back');
-      expect(synced.updatedAt.microsecond, isNot(0));
-      server.dispatched.clear();
-
-      final truncated = DateTime.fromMillisecondsSinceEpoch(
-        synced.updatedAt.millisecondsSinceEpoch,
-        isUtc: true,
-      );
-      await db.customStatement(
-        'INSERT INTO sync_outbox '
-        '(op_id, kind, entity_id, op, payload, ts, try_count, base_updated_at) '
-        "VALUES ('legacy', '$_scopedKind', 'a', 'upsert', ?, ?, 0, ?)",
-        [
-          '{"user_id":"u1","id":"a","name":"legacy edit"}',
-          truncated.millisecondsSinceEpoch,
-          truncated.millisecondsSinceEpoch,
-        ],
-      );
-
-      await e.sync(pullKinds: const {});
-
-      expect(
-        server.conflicts,
-        0,
-        reason: 'a base the server cannot match is a stale one',
-      );
-      expect(_baseOf(server.dispatched.single), synced.updatedAt);
     });
   });
 }

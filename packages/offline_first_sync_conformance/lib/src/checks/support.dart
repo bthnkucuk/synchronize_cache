@@ -1,6 +1,7 @@
 import 'dart:collection';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:offline_first_sync_conformance/src/check.dart';
 import 'package:offline_first_sync_conformance/src/context.dart';
 import 'package:offline_first_sync_conformance/src/fixtures.dart';
@@ -310,17 +311,10 @@ Future<Version> newer(CheckContext ctx, Version version, {int? n}) async {
   );
 }
 
-/// FNV-1a (32 bit) of [text]'s UTF-8 bytes, as 8 hex digits — the
+/// SHA-256 of [text]'s UTF-8 bytes, as 64 lowercase hex digits — the
 /// fingerprint of a force push's key, `{opId}:force:{fingerprint}`, as
 /// RestTransport computes it.
-String fingerprint(String text) {
-  var hash = 0x811c9dc5;
-  for (final byte in utf8.encode(text)) {
-    hash ^= byte;
-    hash = (((hash << 24) & 0xffffffff) + hash * 403) & 0xffffffff;
-  }
-  return hash.toRadixString(16).padLeft(8, '0');
-}
+String fingerprint(String text) => sha256.convert(utf8.encode(text)).toString();
 
 /// The value of [record]'s [field], for the evidence.
 String valueOf(Map<String, Object?>? record, String? field) {

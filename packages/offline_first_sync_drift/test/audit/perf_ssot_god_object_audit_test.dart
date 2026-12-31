@@ -165,7 +165,6 @@ SyncableTable<TestItem> _testItemTable(
   toJson: toJson ?? (item) => item.toJson(),
   toInsertable: (item) => item.toInsertable(),
   getId: withGetId ? (item) => item.id : null,
-  getUpdatedAt: withGetUpdatedAt ? (item) => item.updatedAt : null,
 );
 
 SyncableTable<Card> _cardTable(TestDatabase db) => SyncableTable<Card>(
@@ -175,7 +174,6 @@ SyncableTable<Card> _cardTable(TestDatabase db) => SyncableTable<Card>(
   toJson: (card) => card.toJson(),
   toInsertable: (card) => card.toInsertable(),
   getId: (card) => card.id,
-  getUpdatedAt: (card) => card.updatedAt,
 );
 
 SyncableTable<ScopedItem> _scopedTable(TestDatabase db) =>
@@ -186,7 +184,6 @@ SyncableTable<ScopedItem> _scopedTable(TestDatabase db) =>
       toJson: (item) => item.toJson(),
       toInsertable: (item) => item.toInsertable(),
       getId: (item) => item.id,
-      getUpdatedAt: (item) => item.updatedAt,
     );
 
 SyncableTable<SlugItem> _slugTable(TestDatabase db) => SyncableTable<SlugItem>(
@@ -196,7 +193,6 @@ SyncableTable<SlugItem> _slugTable(TestDatabase db) => SyncableTable<SlugItem>(
   toJson: (item) => item.toJson(),
   toInsertable: (item) => item.toInsertable(),
   getId: (item) => item.slug,
-  getUpdatedAt: (item) => item.updatedAt,
 );
 
 String _packageRoot() {
@@ -351,10 +347,7 @@ void main() {
         'table (K = 4), not K^2 (16)', () async {
       final (db, recorder) = _openRecordedDb();
       await db.ensureSyncIndexes();
-      await db.setCursor(
-        CursorKinds.fullResync,
-        Cursor(ts: _baseTime, lastId: ''),
-      );
+      await db.cursors.setLastFullResync(_baseTime);
 
       final engine = SyncEngine<TestDatabase>(
         db: db,
@@ -393,110 +386,101 @@ void main() {
   });
 
   group('SC-3: Automatic conflict write amplification & duplicate queries', () {
-    test(
-      'resolving 10 serverWins conflicts does not persist transient '
-      'sync_outbox_meta conflict marks or duplicate queuedEntityIds',
-      () async {
-        const conflictCount = 10;
-        final (db, recorder) = _openRecordedDb();
-        await db.ensureSyncIndexes();
+    test('resolving 10 serverWins conflicts does not persist transient '
+        'conflict marks or duplicate queuedEntityIds', () async {
+      const conflictCount = 10;
+      final (db, recorder) = _openRecordedDb();
+      await db.ensureSyncIndexes();
 
-        for (var i = 0; i < conflictCount; i++) {
-          final id = 'conflict-$i';
-          await db.enqueue(
-            UpsertOp(
-              opId: 'op-$i',
-              kind: _itemKind,
-              id: id,
-              localTimestamp: _baseTime,
-              payloadJson: {
-                'id': id,
-                'name': 'local-$i',
-                'updated_at': _baseTime.toIso8601String(),
-              },
-              baseUpdatedAt: _baseTime.add(const Duration(microseconds: 1)),
-              changedFields: const {'name'},
-            ),
-          );
-        }
-
-        final serverTime = _baseTime.add(
-          const Duration(minutes: 1, microseconds: 7),
+      for (var i = 0; i < conflictCount; i++) {
+        final id = 'conflict-$i';
+        await db.outbox.enqueue(
+          UpsertOp(
+            opId: 'op-$i',
+            kind: _itemKind,
+            id: id,
+            localTimestamp: _baseTime,
+            payloadJson: {
+              'id': id,
+              'name': 'local-$i',
+              'updated_at': _baseTime.toIso8601String(),
+            },
+            baseUpdatedAt: _baseTime.add(const Duration(microseconds: 1)),
+            changedFields: const {'name'},
+          ),
         );
-        final transport = _ScriptedTransport(
-          onPush: (ops) => BatchPushResult(
-            results: [
-              for (final op in ops)
-                OpPushResult(
-                  opId: op.opId,
-                  result: PushConflict(
-                    serverData: {
-                      'id': op.id,
-                      'name': 'server-${op.id}',
-                      'updated_at': serverTime.toIso8601String(),
-                    },
-                    serverTimestamp: serverTime,
-                  ),
+      }
+
+      final serverTime = _baseTime.add(
+        const Duration(minutes: 1, microseconds: 7),
+      );
+      final transport = _ScriptedTransport(
+        onPush: (ops) => BatchPushResult(
+          results: [
+            for (final op in ops)
+              OpPushResult(
+                opId: op.opId,
+                result: PushConflict(
+                  serverData: {
+                    'id': op.id,
+                    'name': 'server-${op.id}',
+                    'updated_at': serverTime.toIso8601String(),
+                  },
+                  serverTimestamp: serverTime,
                 ),
-            ],
-          ),
-        );
-
-        final engine = SyncEngine<TestDatabase>(
-          db: db,
-          transport: transport,
-          tables: [_testItemTable(db)],
-          config: const SyncConfig(
-            conflictStrategy: ConflictStrategy.serverWins,
-          ),
-        );
-        addTearDown(engine.dispose);
-
-        recorder.reset();
-        final stats = await engine.sync(pullKinds: const {});
-        expect(stats.conflictsResolved, conflictCount);
-
-        final conflictMarkWrites = recorder.inserts
-            .where(
-              (entry) =>
-                  entry.$1.contains('INSERT INTO sync_outbox_meta') &&
-                  entry.$2.any(
-                    (arg) =>
-                        arg is String && arg.startsWith('Unresolved conflict:'),
-                  ),
-            )
-            .length;
-        final queuedIdLookups = recorder.selects
-            .where(
-              (entry) => entry.$1.contains(
-                'SELECT DISTINCT entity_id FROM sync_outbox',
               ),
-            )
-            .length;
+          ],
+        ),
+      );
 
-        final summary =
-            'measured for $conflictCount serverWins conflicts: '
-            'conflictMarkWrites=$conflictMarkWrites, '
-            'queuedIdLookups=$queuedIdLookups, '
-            'transactions=${recorder.transactions}';
-        expect(
-          conflictMarkWrites,
-          0,
-          reason:
-              'Automatic serverWins conflicts resolve synchronously without '
-              'a user dialog and should not serialize/write+delete '
-              'sync_outbox_meta conflict marks ($summary).',
-        );
-        expect(
-          queuedIdLookups,
-          lessThanOrEqualTo(conflictCount),
-          reason:
-              'Each settled conflict runs queuedEntityIds twice (once in '
-              'ConflictService._writeServerRow and again in '
-              'PushService -> rebaseAll) ($summary).',
-        );
-      },
-    );
+      final engine = SyncEngine<TestDatabase>(
+        db: db,
+        transport: transport,
+        tables: [_testItemTable(db)],
+        config: const SyncConfig(conflictStrategy: ConflictStrategy.serverWins),
+      );
+      addTearDown(engine.dispose);
+
+      recorder.reset();
+      final stats = await engine.sync(pullKinds: const {});
+      expect(stats.conflictsResolved, conflictCount);
+
+      final conflictMarkWrites = recorder.updates
+          .where(
+            (entry) =>
+                entry.$1.contains('UPDATE sync_outbox') &&
+                entry.$1.contains('conflict_json = ?'),
+          )
+          .length;
+      final queuedIdLookups = recorder.selects
+          .where(
+            (entry) =>
+                entry.$1.contains('SELECT DISTINCT entity_id FROM sync_outbox'),
+          )
+          .length;
+
+      final summary =
+          'measured for $conflictCount serverWins conflicts: '
+          'conflictMarkWrites=$conflictMarkWrites, '
+          'queuedIdLookups=$queuedIdLookups, '
+          'transactions=${recorder.transactions}';
+      expect(
+        conflictMarkWrites,
+        0,
+        reason:
+            'Automatic serverWins conflicts resolve synchronously without '
+            'a user dialog and should not serialize/write+clear '
+            'sync_outbox conflict marks ($summary).',
+      );
+      expect(
+        queuedIdLookups,
+        lessThanOrEqualTo(conflictCount),
+        reason:
+            'Each settled conflict runs queuedEntityIds twice (once in '
+            'ConflictService._writeServerRow and again in '
+            'PushService -> rebaseAll) ($summary).',
+      );
+    });
   });
 
   group('SC-4: Redundant toJson() on pulls/writes & triple fromJson()', () {
@@ -504,10 +488,7 @@ void main() {
         'every pulled row', () async {
       const rowCount = 50;
       final (db, _) = _openRecordedDb();
-      await db.setCursor(
-        CursorKinds.fullResync,
-        Cursor(ts: _baseTime, lastId: ''),
-      );
+      await db.cursors.setLastFullResync(_baseTime);
 
       var toJsonCalls = 0;
       final transport = _ScriptedTransport(
@@ -606,7 +587,7 @@ void main() {
         const Duration(seconds: 10, microseconds: 5),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: _itemKind,
@@ -674,7 +655,7 @@ void main() {
     test('SC-5a: enqueueCoalescing with changedFields == null does not fetch '
         'the discarded previous payload column from SQLite', () async {
       final (db, recorder) = _openRecordedDb();
-      await db.enqueueCoalescing(
+      await db.outbox.enqueueCoalescing(
         UpsertOp(
           opId: 'op-1',
           kind: _itemKind,
@@ -690,7 +671,7 @@ void main() {
       );
 
       recorder.reset();
-      await db.enqueueCoalescing(
+      await db.outbox.enqueueCoalescing(
         UpsertOp(
           opId: 'op-2',
           kind: _itemKind,
@@ -707,7 +688,7 @@ void main() {
       );
 
       final foldSelects = recorder.selects
-          .where((entry) => entry.$1.contains('never_taken'))
+          .where((entry) => entry.$1.contains('last_tried_at FROM sync_outbox'))
           .toList();
       expect(foldSelects, hasLength(1));
       expect(
@@ -740,13 +721,13 @@ void main() {
         });
 
         recorder.reset();
-        expect(await db.getOutboxEntries(kinds: const {}), isEmpty);
-        expect(await db.getOutboxEntries(ids: const {}), isEmpty);
+        expect(await db.outbox.getEntries(kinds: const {}), isEmpty);
+        expect(await db.outbox.getEntries(ids: const {}), isEmpty);
         final emptyFilterSelects = recorder.selects.length;
 
         recorder.reset();
         final requestedIds = {for (var i = 0; i < 501; i++) 'id-$i'};
-        final entries = await db.getOutboxEntries(ids: requestedIds);
+        final entries = await db.outbox.getEntries(ids: requestedIds);
         expect(entries, hasLength(501));
 
         final unfilteredFullScans = recorder.selects
@@ -779,7 +760,7 @@ void main() {
     test('SC-5c: OutboxService.hasOperations checks existence without SELECT * '
         'full payload hydration or ORDER BY', () async {
       final (db, recorder) = _openRecordedDb();
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: _itemKind,
@@ -899,10 +880,7 @@ void main() {
         'in at most 1 query, not 2 sequential SELECTs', () async {
       final (db, recorder) = _openRecordedDb();
       await db.ensureSyncIndexes();
-      await db.setCursor(
-        CursorKinds.fullResync,
-        Cursor(ts: _baseTime, lastId: ''),
-      );
+      await db.cursors.setLastFullResync(_baseTime);
 
       final engine = SyncEngine<TestDatabase>(
         db: db,
@@ -920,11 +898,11 @@ void main() {
       final metaCursorSelects = recorder.selects
           .where(
             (entry) =>
-                entry.$1.contains('FROM sync_cursors') &&
+                entry.$1.contains('FROM sync_meta') &&
                 entry.$2.any(
                   (arg) =>
-                      arg == CursorKinds.fullResync ||
-                      arg == CursorKinds.fullResyncInProgress,
+                      arg == MetaKeys.fullResync ||
+                      arg == MetaKeys.fullResyncInProgress,
                 ),
           )
           .length;
@@ -959,7 +937,7 @@ void main() {
                   updatedAt: msVersion,
                 ),
               );
-          await db.enqueue(
+          await db.outbox.enqueue(
             UpsertOp(
               opId: 'op-$i',
               kind: _itemKind,
@@ -1135,26 +1113,25 @@ void main() {
       return count;
     }
 
-    test('sync_engine.dart stays within 1,250 non-comment code lines and '
-        'outbox_service.dart stays within 180 non-comment code lines', () {
+    test('sync_engine.dart stays within 850 non-comment code lines and '
+        'sync_database.dart stays within 200 non-comment code lines', () {
       final root = _packageRoot();
       final engineCodeLines = countCodeLines(
         File('$root/lib/src/sync_engine.dart'),
       );
-      final outboxServiceCodeLines = countCodeLines(
-        File('$root/lib/src/services/outbox_service.dart'),
+      final databaseCodeLines = countCodeLines(
+        File('$root/lib/src/sync_database.dart'),
       );
 
       expect(
         engineCodeLines,
-        lessThanOrEqualTo(1250),
+        lessThanOrEqualTo(850),
         reason:
             'sync_engine.dart has $engineCodeLines non-comment code lines '
-            '(target <= 1,250 via retry_scheduler.dart + schema_graph.dart) '
-            'and outbox_service.dart has $outboxServiceCodeLines code lines '
-            '(target <= 180 via shared _guard<T>).',
+            '(target <= 850) and sync_database.dart has $databaseCodeLines '
+            'code lines (target <= 200).',
       );
-      expect(outboxServiceCodeLines, lessThanOrEqualTo(180));
+      expect(databaseCodeLines, lessThanOrEqualTo(200));
     });
   });
 }

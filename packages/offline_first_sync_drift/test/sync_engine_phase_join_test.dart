@@ -59,7 +59,6 @@ SyncableTable<TestItem> _table(TestDatabase db) => SyncableTable<TestItem>(
   toJson: (item) => item.toJson(),
   toInsertable: (item) => item.toInsertable(),
   getId: (item) => item.id,
-  getUpdatedAt: (item) => item.updatedAt,
 );
 
 Future<void> _until(bool Function() done) async {
@@ -79,10 +78,7 @@ void main() {
     db = TestDatabase();
     transport = _GatedTransport();
     engine = SyncEngine(db: db, transport: transport, tables: [_table(db)]);
-    await db.setCursor(
-      CursorKinds.fullResync,
-      Cursor(ts: DateTime.now().toUtc(), lastId: ''),
-    );
+    await db.cursors.setLastFullResync(DateTime.now().toUtc());
   });
 
   tearDown(() async {
@@ -176,7 +172,7 @@ void main() {
       expect(fullStats.pushed, 1);
       expect(pushStats.pushed, 1);
       expect(transport.calls, ['push', 'pull', 'push']);
-      expect(await db.takeOutbox(), isEmpty);
+      expect(await db.outbox.take(), isEmpty);
     });
 
     test('a push asked for during a failing pull still runs and succeeds once '
@@ -198,7 +194,7 @@ void main() {
 
       expect(pushStats.pushed, 1);
       expect(transport.calls, ['pull', 'push']);
-      expect(await db.takeOutbox(), isEmpty);
+      expect(await db.outbox.take(), isEmpty);
     });
   });
 

@@ -31,7 +31,6 @@ void main() {
     toJson: (c) => c.toJson(),
     toInsertable: (c) => c.toInsertable(),
     getId: (c) => c.id,
-    getUpdatedAt: (c) => c.updatedAt,
   );
 
   SyncEngine<TestDatabase> engine({SyncConfig config = const SyncConfig()}) {
@@ -150,7 +149,7 @@ void main() {
 
       await e.dropStuckOperations();
 
-      final left = await db.takeOutbox();
+      final left = await db.outbox.take();
       expect(left, hasLength(1));
       final later = left.single as UpsertOp;
       expect(baseOf(later), version);
@@ -225,7 +224,7 @@ void main() {
       await e.dropStuckOperations();
 
       expect(await e.getStuckOperations(), hasLength(1));
-      expect(await db.takeOutbox(limit: 10), hasLength(2));
+      expect(await db.outbox.take(limit: 10), hasLength(2));
       expect((await card('c'))!.title, 'refused title');
     });
 
@@ -276,7 +275,7 @@ void main() {
       expect(local.title, 'Server title');
       expect(local.body, 'Valid follow-up body');
 
-      final remaining = (await db.takeOutbox()).single as UpsertOp;
+      final remaining = (await db.outbox.take()).single as UpsertOp;
       expect(remaining.payloadJson['title'], 'Server title');
       expect(remaining.payloadJson['body'], 'Valid follow-up body');
     });
@@ -295,7 +294,6 @@ void main() {
         },
         toInsertable: (c) => c.toInsertable(),
         getId: (c) => c.id,
-        getUpdatedAt: (c) => c.updatedAt,
       );
       server.writeAsAnotherDevice('c2', {
         'title': 'Server title',
@@ -346,7 +344,7 @@ void main() {
       final local = (await card('c2'))!;
       expect(local.title, 'Server title');
       expect(local.body, '');
-      final remaining = (await db.takeOutbox()).single as UpsertOp;
+      final remaining = (await db.outbox.take()).single as UpsertOp;
       expect(remaining.payloadJson['title'], 'Server title');
       expect(remaining.payloadJson.containsKey('body'), isFalse);
     });

@@ -111,7 +111,6 @@ Future<void> main() async {
     toJson: (feeling) => feeling.toJson(),
     toInsertable: (feeling) => feeling.toInsertable(),
     getId: (feeling) => feeling.id,
-    getUpdatedAt: (feeling) => feeling.updatedAt,
   );
 
   // The default conflict strategy is `autoPreserve`: the fields this device

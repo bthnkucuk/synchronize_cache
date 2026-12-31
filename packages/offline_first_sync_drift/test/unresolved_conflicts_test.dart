@@ -98,7 +98,6 @@ void main() {
           toJson: (item) => item.toJson(),
           toInsertable: (item) => item.toInsertable(),
           getId: (item) => item.id,
-          getUpdatedAt: (item) => item.updatedAt,
         ),
       ],
       config: SyncConfig(
@@ -110,7 +109,7 @@ void main() {
     return engine;
   }
 
-  Future<void> edit() => db.enqueue(
+  Future<void> edit() => db.outbox.enqueue(
     UpsertOp.create(
       kind: _kind,
       id: 'a',
@@ -194,7 +193,7 @@ void main() {
     expect(seen.single.serverData['name'], 'theirs, later');
     expect(result.stats.conflictsResolved, 1);
     expect(await restarted.getUnresolvedConflicts(), isEmpty);
-    expect(await db.takeOutbox(), isEmpty);
+    expect(await db.outbox.take(), isEmpty);
   });
 
   test('resuming with nothing to resume sends nothing', () async {
@@ -210,7 +209,7 @@ void main() {
         .sync(pullKinds: const {});
 
     expect(await engine().getUnresolvedConflicts(), isEmpty);
-    expect(await db.select(db.syncOutboxMeta).get(), isEmpty);
+    expect(await db.select(db.syncOutbox).get(), isEmpty);
   });
 
   test('a resolution whose forced push failed is a failure to retry, not a '

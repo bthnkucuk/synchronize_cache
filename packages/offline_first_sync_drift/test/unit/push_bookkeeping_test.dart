@@ -194,15 +194,13 @@ void main() {
         toJson: (e) => e.toJson(),
         toInsertable: (e) => e.toInsertable(),
         getId: (e) => e.id,
-        getUpdatedAt: (e) => e.updatedAt,
       ),
     };
     return PushService(
       db: db,
       outbox: OutboxService(db),
       transport: transport,
-      conflictService: ConflictService<TestDatabase>(
-        db: db,
+      conflictService: ConflictService(
         transport: transport,
         tables: tables,
         config: config,
@@ -237,7 +235,7 @@ void main() {
 
   group('a transport that does not answer an op', () {
     test('ends the push instead of pushing the op again and again', () async {
-      await db.enqueue(_op(1, id: 'a'));
+      await db.outbox.enqueue(_op(1, id: 'a'));
       // Guard: the loop this test is about never ends on its own.
       transport.answer = (ops) {
         if (transport.pushCalls > 20) throw StateError('still pushing');
@@ -252,8 +250,8 @@ void main() {
     });
 
     test('counts as a failed attempt of that op only', () async {
-      await db.enqueue(_op(1, id: 'a'));
-      await db.enqueue(_op(2, id: 'b'));
+      await db.outbox.enqueue(_op(1, id: 'a'));
+      await db.outbox.enqueue(_op(2, id: 'b'));
       transport.answer = (ops) {
         if (transport.pushCalls > 20) throw StateError('still pushing');
         return BatchPushResult(
@@ -279,14 +277,14 @@ void main() {
 
       expect(stats.pushed, 1);
       expect(stats.errors, 1);
-      expect((await db.takeOutbox()).map((op) => op.opId), ['op-2']);
+      expect((await db.outbox.take()).map((op) => op.opId), ['op-2']);
       expect(await tryCountOf('op-2'), 1);
       expect(failures.single.opId, 'op-2');
       expect(failures.single.error, isA<TransportException>());
     });
 
     test('a result for an op that was not pushed still fails loudly', () async {
-      await db.enqueue(_op(1, id: 'a'));
+      await db.outbox.enqueue(_op(1, id: 'a'));
       transport.answer = (ops) => const BatchPushResult(
         results: [OpPushResult(opId: 'someone-else', result: PushSuccess())],
       );
@@ -310,9 +308,9 @@ void main() {
       // Five entities; only `a` has a second op waiting behind the first.
       var n = 0;
       for (final id in ['a', 'b', 'c', 'd', 'e']) {
-        await db.enqueue(_op(++n, id: id));
+        await db.outbox.enqueue(_op(++n, id: id));
       }
-      await db.enqueue(_op(++n, id: 'a'));
+      await db.outbox.enqueue(_op(++n, id: 'a'));
       transport.answer = (ops) {
         // Look at the first batch only: the second one pushes what is left.
         if (transport.pushCalls == 2) counter.reset();
@@ -345,9 +343,9 @@ void main() {
       () async {
         var n = 0;
         for (final id in ['a', 'b', 'c', 'd', 'e']) {
-          await db.enqueue(_op(++n, id: id));
+          await db.outbox.enqueue(_op(++n, id: id));
         }
-        await db.enqueue(_op(++n, id: 'a'));
+        await db.outbox.enqueue(_op(++n, id: 'a'));
         var firstBatchWrites = <String>[];
         var firstBatchBatchedWrites = <String>[];
         var firstBatchTransactions = 0;
@@ -367,10 +365,12 @@ void main() {
         // and the read of the second batch, which is how far it got.
         expect(firstBatchTransactions, 3);
         expect(
-          [
-            ...firstBatchWrites,
-            ...firstBatchBatchedWrites,
-          ].where((w) => w.startsWith('UPDATE') && w.contains('sync_outbox')),
+          [...firstBatchWrites, ...firstBatchBatchedWrites].where(
+            (w) =>
+                w.startsWith('UPDATE') &&
+                w.contains('sync_outbox') &&
+                w.contains('base_updated_at'),
+          ),
           hasLength(1),
           reason: 'five ops were pushed, one entity has another op queued',
         );
@@ -380,12 +380,12 @@ void main() {
     test(
       'an op enqueued while the batch was in flight is re-based too',
       () async {
-        await db.enqueue(_op(1, id: 'a'));
+        await db.outbox.enqueue(_op(1, id: 'a'));
         transport.answer = (ops) {
           if (transport.pushCalls == 1) {
             // The user edits `a` again while op-1 is on the wire: the edit is
             // based on the version the app still has, v0.
-            unawaited(db.enqueue(_op(2, id: 'a')));
+            unawaited(db.outbox.enqueue(_op(2, id: 'a')));
           }
           return acceptAll(ops);
         };
@@ -414,8 +414,8 @@ void main() {
     // that can be written are; the one that cannot is reported and counted.
     test('a server row that cannot be stored is reported, and the batch is '
         'acknowledged all the same', () async {
-      await db.enqueue(_op(1, id: 'a'));
-      await db.enqueue(_op(2, id: 'b'));
+      await db.outbox.enqueue(_op(1, id: 'a'));
+      await db.outbox.enqueue(_op(2, id: 'b'));
       transport.answer = (ops) => BatchPushResult(
         results: [
           for (final op in ops)
@@ -441,7 +441,7 @@ void main() {
 
       expect(stats.pushed, 2);
       expect(stats.errors, 1);
-      expect(await db.takeOutbox(), isEmpty);
+      expect(await db.outbox.take(), isEmpty);
       expect((await db.select(db.testItems).get()).map((r) => r.id), ['a']);
       await pumpEventQueue();
       expect(errors.single.error, isA<ParseException>());
@@ -450,15 +450,15 @@ void main() {
 
     test('OperationPushedEvent arrives when the batch is gone from the outbox '
         'and the local rows carry the server versions', () async {
-      await db.enqueue(_op(1, id: 'a'));
-      await db.enqueue(_op(2, id: 'b'));
+      await db.outbox.enqueue(_op(1, id: 'a'));
+      await db.outbox.enqueue(_op(2, id: 'b'));
       transport.answer = acceptAll;
       final seen = <String>[];
       final sub = events.stream
           .where((e) => e is OperationPushedEvent)
           .cast<OperationPushedEvent>()
           .listen((event) async {
-            final queued = await db.takeOutbox();
+            final queued = await db.outbox.take();
             final rows = await db.select(db.testItems).get();
             final mirrored = rows.where((r) => r.updatedAt.isAfter(_v0));
             seen.add(
@@ -479,7 +479,7 @@ void main() {
     final v1 = DateTime.utc(2026, 5, 2, 9, 0, 0, 0, 123);
 
     Future<Map<String, DateTime?>> bases() async => {
-      for (final op in await db.takeOutbox(limit: 5000))
+      for (final op in await db.outbox.take(limit: 5000))
         op.opId: switch (op) {
           UpsertOp(:final baseUpdatedAt) => baseUpdatedAt,
           DeleteOp(:final baseUpdatedAt) => baseUpdatedAt,
@@ -489,10 +489,10 @@ void main() {
     test(
       're-bases the queued ops of the given entities and nothing else',
       () async {
-        await db.enqueue(_op(1, id: 'a'));
-        await db.enqueue(_op(2, id: 'a'));
-        await db.enqueue(_op(3, id: 'b'));
-        await db.enqueue(
+        await db.outbox.enqueue(_op(1, id: 'a'));
+        await db.outbox.enqueue(_op(2, id: 'a'));
+        await db.outbox.enqueue(_op(3, id: 'b'));
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'op-4',
             kind: 'other_kind',
@@ -503,7 +503,7 @@ void main() {
           ),
         );
 
-        final rebased = await db.rebaseQueuedOutboxOps({
+        final rebased = await db.outbox.rebaseAll({
           (_kind, 'a'): v1,
           (_kind, 'not-queued'): v1,
         });
@@ -521,7 +521,7 @@ void main() {
     test(
       'leaves ops without a base alone (create, fail if it exists)',
       () async {
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'op-1',
             kind: _kind,
@@ -531,7 +531,7 @@ void main() {
           ),
         );
 
-        final rebased = await db.rebaseQueuedOutboxOps({(_kind, 'a'): v1});
+        final rebased = await db.outbox.rebaseAll({(_kind, 'a'): v1});
 
         expect(rebased, 0);
         expect(await bases(), {'op-1': null});
@@ -555,7 +555,7 @@ void main() {
         ]);
       });
 
-      final rebased = await db.rebaseQueuedOutboxOps({
+      final rebased = await db.outbox.rebaseAll({
         for (var i = 0; i < total; i++) (_kind, 'e-$i'): v1,
       });
 
@@ -564,7 +564,7 @@ void main() {
     });
 
     test('an empty map is a no-op', () async {
-      expect(await db.rebaseQueuedOutboxOps(const {}), 0);
+      expect(await db.outbox.rebaseAll(const {}), 0);
     });
 
     test('carries the server row into a long queue in one batch, not one '
@@ -577,7 +577,7 @@ void main() {
       const queued = 200;
       await db.transaction(() async {
         for (var i = 0; i < queued; i++) {
-          await db.enqueue(
+          await db.outbox.enqueue(
             UpsertOp(
               opId: 'op-${'$i'.padLeft(3, '0')}',
               kind: _kind,
@@ -602,7 +602,7 @@ void main() {
       counter.reset();
 
       await db.transaction(
-        () => db.rebaseQueuedOutboxOps(
+        () => db.outbox.rebaseAll(
           {(_kind, 'a'): v1},
           serverRows: {
             (_kind, 'a'): {
@@ -620,7 +620,7 @@ void main() {
           .length;
       expect(oneByOne, 0, reason: 'payload rewrites sent one by one');
       expect(counter.batches, 1);
-      final ops = await db.takeOutbox(limit: 500);
+      final ops = await db.outbox.take(limit: 500);
       expect(ops, hasLength(queued));
       for (final (i, op) in ops.indexed) {
         expect((op as UpsertOp).payloadJson, {
@@ -635,7 +635,7 @@ void main() {
 
     test('removes a cleared field listed in changedFields when omitted from '
         'the queued payload', () async {
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp.create(
           opId: 'op-clear-notes',
           kind: _kind,
@@ -646,7 +646,7 @@ void main() {
         ),
       );
 
-      await db.rebaseQueuedOutboxOps(
+      await db.outbox.rebaseAll(
         {(_kind, 'c1'): v1},
         serverRows: {
           (_kind, 'c1'): {
@@ -658,7 +658,7 @@ void main() {
         },
       );
 
-      final op = (await db.takeOutbox()).single as UpsertOp;
+      final op = (await db.outbox.take()).single as UpsertOp;
       expect(op.payloadJson['title'], 'From server');
       expect(op.payloadJson.containsKey('notes'), isFalse);
       expect(op.payloadJson['notes'], isNull);
@@ -670,14 +670,13 @@ void main() {
     final overLimitKinds = {for (var i = 0; i < 1100; i++) 'kind-$i'};
 
     final callers = <(String, Future<void> Function(TestDatabase db))>[
-      ('ackOutbox', (db) => db.ackOutbox(overLimitIds)),
+      ('ackOutbox', (db) => db.outbox.ack(overLimitIds)),
       (
         'incrementOutboxTryCount',
-        (db) => db.incrementOutboxTryCount(overLimitIds),
+        (db) => db.outbox.incrementTryCount(overLimitIds),
       ),
-      ('resetOutboxTryCount', (db) => db.resetOutboxTryCount(overLimitIds)),
-      ('deleteOutboxMeta', (db) => db.deleteOutboxMeta(overLimitIds)),
-      ('resetAllCursors', (db) => db.resetAllCursors(overLimitKinds)),
+      ('resetOutboxTryCount', (db) => db.outbox.resetTryCount(overLimitIds)),
+      ('resetAllCursors', (db) => db.cursors.resetAll(overLimitKinds)),
     ];
 
     for (final (name, action) in callers) {
@@ -696,23 +695,23 @@ void main() {
   group('recordOutboxFailures', () {
     test('stores the metadata of all ops in one batched statement', () async {
       for (var n = 1; n <= 4; n++) {
-        await db.enqueue(_op(n, id: 'e-$n'));
+        await db.outbox.enqueue(_op(n, id: 'e-$n'));
       }
       counter.reset();
 
-      await db.recordOutboxFailures({
+      await db.outbox.recordFailures({
         for (var n = 1; n <= 4; n++) 'op-$n': 'boom $n',
       });
 
       expect(counter.batches, 1);
       expect(
-        counter.writes.where((w) => w.contains('sync_outbox_meta')),
+        counter.writes.where((w) => w.contains('sync_outbox')),
         isEmpty,
-        reason: 'one round trip per failed op',
+        reason: 'batched in one round trip instead of per-op writes',
       );
-      final meta = await db.select(db.syncOutboxMeta).get();
+      final entries = await db.outbox.getEntries();
       expect(
-        {for (final m in meta) m.opId: m.lastError},
+        {for (final e in entries) e.opId: e.lastError},
         {for (var n = 1; n <= 4; n++) 'op-$n': 'boom $n'},
       );
       for (var n = 1; n <= 4; n++) {
@@ -753,7 +752,6 @@ void main() {
         toJson: (item) => item.toJson(),
         toInsertable: (item) => item.toInsertable(),
         getId: (item) => item.id,
-        getUpdatedAt: (item) => item.updatedAt,
       );
       final engine = SyncEngine<TestDatabase>(
         db: db,
@@ -774,7 +772,7 @@ void main() {
         ]);
       });
       for (var i = 0; i < batchCount; i++) {
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'op-$i',
             kind: _kind,
@@ -830,7 +828,6 @@ void main() {
             toJson: (item) => item.toJson(),
             toInsertable: (item) => item.toInsertable(),
             getId: (item) => item.id,
-            getUpdatedAt: (item) => item.updatedAt,
           ),
           SyncableTable<ScopedItem>(
             kind: 'scoped',
@@ -839,7 +836,6 @@ void main() {
             toJson: (item) => item.toJson(),
             toInsertable: (item) => item.toInsertable(),
             getId: (item) => item.id,
-            getUpdatedAt: (item) => item.updatedAt,
           ),
           SyncableTable<Card>(
             kind: 'cards',
@@ -848,7 +844,6 @@ void main() {
             toJson: (card) => card.toJson(),
             toInsertable: (card) => card.toInsertable(),
             getId: (card) => card.id,
-            getUpdatedAt: (card) => card.updatedAt,
           ),
         ],
         config: const SyncConfig(maxOutboxTryCount: 2),
@@ -863,9 +858,9 @@ void main() {
       // Complete the initial full resync before measuring incremental runs.
       await engine.sync();
 
-      await db.enqueue(_op(1, id: 'stuck-1').copyWith(kind: 'items'));
-      await db.incrementOutboxTryCount(const ['op-1']);
-      await db.incrementOutboxTryCount(const ['op-1']);
+      await db.outbox.enqueue(_op(1, id: 'stuck-1').copyWith(kind: 'items'));
+      await db.outbox.incrementTryCount(const ['op-1']);
+      await db.outbox.incrementTryCount(const ['op-1']);
 
       counter.reset();
       await engine.sync();

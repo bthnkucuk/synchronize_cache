@@ -98,7 +98,7 @@ final class ReadingsSync {
   Future<ReadingsSend> _send() async {
     const kind = FeatureKinds.readings;
     final before = {
-      for (final entry in await _db.getOutboxEntries(kinds: const {kind}))
+      for (final entry in await _db.outbox.getEntries(kinds: const {kind}))
         entry.opId: entry.tryCount,
     };
     final tap = _Tap(client, device: device, now: _now, tell: _tell);
@@ -144,7 +144,7 @@ final class ReadingsSync {
     // attempt counted — the outbox is where the engine keeps it. (Its
     // events come on a stream of their own, some after the run is over.)
     final rejected = {
-      for (final entry in await _db.getOutboxEntries(kinds: const {kind}))
+      for (final entry in await _db.outbox.getEntries(kinds: const {kind}))
         if (entry.tryCount > (before[entry.opId] ?? 0))
           entry.entityId: entry.lastError ?? 'refused',
     };

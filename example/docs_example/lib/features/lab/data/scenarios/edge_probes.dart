@@ -279,7 +279,7 @@ Future<ScenarioOutcome> idsGoThereAndBack(ScenarioContext ctx) async {
       for (final todo in await deviceB.select(deviceB.todos).get())
         if (ids.contains(todo.id) && todo.deletedAt == null) _shown(todo.id),
     ];
-    final left = (await ctx.db.takeOutbox()).length;
+    final left = (await ctx.db.outbox.take()).length;
 
     final evidence =
         '${ids.length} ids, the longest ${ids[1].length} characters. PUTs '
@@ -639,7 +639,7 @@ Future<ScenarioOutcome> theServerForgets(ScenarioContext ctx) async {
       for (final response in clientA.responses.skip(requestsBefore))
         if (response.method != 'GET') '${response.method} ${response.status}',
     ];
-    final left = (await ctx.db.takeOutbox()).length;
+    final left = (await ctx.db.outbox.take()).length;
     final server = await _serverRows(ctx, 'todos');
     await engineB.sync();
     final onB = {
@@ -1157,7 +1157,7 @@ Future<ScenarioOutcome> oneIdCreatedTwice(ScenarioContext ctx) async {
     await engineA.sync();
     final server = (await _serverRows(ctx, 'todos'))[id];
     final onA = await _localTodo(ctx.db, id);
-    final queuedB = (await deviceB.takeOutbox()).length;
+    final queuedB = (await deviceB.outbox.take()).length;
 
     final evidence =
         'A sent its creation (pushed ${statsA.pushed}); B sent its own '

@@ -138,19 +138,19 @@ Future<ScenarioOutcome> outboxQueriesAreIndexed(ScenarioContext ctx) async {
     const runs = 20;
     final take = Stopwatch()..start();
     for (var i = 0; i < runs; i++) {
-      await db.takeOutbox(limit: 100, kinds: {_kind}, maxTryCountExclusive: 5);
+      await db.outbox.take(limit: 100, kinds: {_kind}, maxTryCountExclusive: 5);
     }
     take.stop();
     final takeAll = Stopwatch()..start();
     for (var i = 0; i < runs; i++) {
-      await db.takeOutbox(limit: 100, maxTryCountExclusive: 5);
+      await db.outbox.take(limit: 100, maxTryCountExclusive: 5);
     }
     takeAll.stop();
     // What a push takes: the first operation of each row, the row's others
     // waiting behind it.
     final takeFirsts = Stopwatch()..start();
     for (var i = 0; i < runs; i++) {
-      await db.takeOutbox(
+      await db.outbox.take(
         limit: 100,
         kinds: {_kind},
         maxTryCountExclusive: 5,
@@ -160,11 +160,9 @@ Future<ScenarioOutcome> outboxQueriesAreIndexed(ScenarioContext ctx) async {
     takeFirsts.stop();
     final rebase = Stopwatch()..start();
     for (var i = 0; i < runs; i++) {
-      await db.rebaseOutboxOps(
-        kind: _kind,
-        entityId: 'entity-${i * 2}',
-        serverVersion: DateTime.utc(2026, 1, 2),
-      );
+      await db.outbox.rebaseAll({
+        (_kind, 'entity-${i * 2}'): DateTime.utc(2026, 1, 2),
+      });
     }
     rebase.stop();
 
@@ -257,7 +255,7 @@ Future<ScenarioOutcome> batchIsCommittedOnce(ScenarioContext ctx) async {
         '${probe.writesOutsideTransaction} write(s) committed on their own; '
         '${probe.readOnlyTransactions} transaction(s) that only read, which '
         'commit nothing); operations left in the outbox: '
-        '${(await db.takeOutbox()).length}.';
+        '${(await db.outbox.take()).length}.';
 
     if (stats.pushed == probeBatchOps && commits <= 2) {
       return ScenarioOutcome.pass(evidence);
@@ -381,7 +379,7 @@ Future<ScenarioOutcome> editsOfOneRowCoalesce(ScenarioContext ctx) async {
           );
     }
     final queued = [
-      for (final op in await ctx.db.takeOutbox(limit: 100))
+      for (final op in await ctx.db.outbox.take(limit: 100))
         if (op.id == synced.id) op,
     ];
     final path = '/$_kind/${synced.id}';
@@ -515,7 +513,7 @@ Future<ScenarioOutcome> writesPushThemselves(ScenarioContext ctx) async {
     final innerPushed = await _until(pushed);
     final innerRuns = [for (final (run, _) in runs) run.trigger];
     final innerPuts = client.count('PUT', '/$_kind/${inner.single}');
-    final queued = (await ctx.db.takeOutbox()).length;
+    final queued = (await ctx.db.outbox.take()).length;
 
     final evidence =
         '5 writes in ${writes.elapsedMilliseconds} ms → run(s) '
@@ -685,7 +683,7 @@ Future<ScenarioOutcome> retriesFollowTheSchedule(ScenarioContext ctx) async {
       await rejecting.sync(pushKinds: {_kind}, pullKinds: const {});
       final puts = client.count('PUT', rejectedPath) - before;
       putsPerSync.add(puts);
-      final entry = (await rejecting.getOutboxEntries(ids: {rejected})).single;
+      final entry = (await rejecting.outbox.getEntries(ids: {rejected})).single;
       tries.add(entry.tryCount);
       if (puts > 0) {
         lastTriedAt = entry.lastTriedAt;
@@ -719,7 +717,7 @@ Future<ScenarioOutcome> retriesFollowTheSchedule(ScenarioContext ctx) async {
     final unreachablePath = '/$_kind/$unreachable';
     final scheduled = <DateTime>[];
     final unreachableTries = <int>{};
-    final entries = retrying.watchOutboxEntries(ids: {unreachable}).listen((
+    final entries = retrying.outbox.watchEntries(ids: {unreachable}).listen((
       entries,
     ) {
       for (final entry in entries) {
@@ -894,7 +892,7 @@ Future<ScenarioOutcome> expiredTokenIsRenewedOnce(ScenarioContext ctx) async {
     final from = client.responses.length;
     final stats = await renewing.sync(pushKinds: {_kind}, pullKinds: const {});
     final answers = answersFrom(from);
-    final left = (await ctx.db.takeOutbox()).where(
+    final left = (await ctx.db.outbox.take()).where(
       (op) => renewed.contains(op.id),
     );
 
@@ -908,7 +906,7 @@ Future<ScenarioOutcome> expiredTokenIsRenewedOnce(ScenarioContext ctx) async {
       thrown = error;
     }
     final answers2 = answersFrom(from2);
-    final kept = await refused.getOutboxEntries(ids: waiting.toSet());
+    final kept = await refused.outbox.getEntries(ids: waiting.toSet());
     final category = thrown == null
         ? null
         : SyncErrorInfo.fromError(
@@ -1154,8 +1152,8 @@ Future<ScenarioOutcome> fullResyncPagesOnce(ScenarioContext ctx) async {
         .where(
           (s) =>
               s.write &&
-              s.sql.contains('sync_cursors') &&
-              s.args.contains(CursorKinds.fullResync),
+              s.sql.contains('sync_meta') &&
+              s.args.contains(MetaKeys.fullResync),
         )
         .length;
     final sameRun =
@@ -1592,7 +1590,7 @@ Future<ScenarioOutcome> watchersFireOncePerCommit(ScenarioContext ctx) async {
     await _queueNew(db, probeBatchOps, title: 'Watched');
 
     todoWatch = db.select(db.todos).watch().listen((r) => todos.add(r.length));
-    outboxWatch = engine.watchOutboxEntries().listen(
+    outboxWatch = engine.outbox.watchEntries().listen(
       (entries) => outbox.add(entries.length),
     );
     await _until(() => todos.isNotEmpty && outbox.isNotEmpty);
@@ -2054,7 +2052,7 @@ Future<ScenarioOutcome> discardHandsTheRowOver(ScenarioContext ctx) async {
 
     await engine.dropStuckOperations();
     final left = [
-      for (final op in await ctx.db.takeOutbox(limit: 100))
+      for (final op in await ctx.db.outbox.take(limit: 100))
         if (op.id == id) op,
     ];
     final later = left.length == 1 ? left.single as UpsertOp : null;
@@ -2131,7 +2129,7 @@ Future<ScenarioOutcome> editBehindAFailedSendIsBasedOnTheServer(
     await engine.sync(pushKinds: {_kind}, pullKinds: const {});
     final ownWrite = (await _todoIn(ctx.db, id))!.updatedAt;
     await _editPriorityLikeTheApp(ctx.db, id, priority: 2);
-    final entries = await engine.getOutboxEntries(ids: {id});
+    final entries = await engine.outbox.getEntries(ids: {id});
 
     final from = client.responses.length;
     final stats = await engine.sync(pushKinds: {_kind}, pullKinds: const {});
@@ -2427,9 +2425,9 @@ Future<ScenarioOutcome> watchedOutboxIsIndexed(ScenarioContext ctx) async {
     const runs = 20;
     final shapes = <String, Future<List<OutboxEntry>> Function()>{
       'one row': () => engine.watchOutboxEntry(_kind, 'entity-8').first,
-      'one kind': () => engine.watchOutboxEntries(kinds: {_kind}).first,
+      'one kind': () => engine.outbox.watchEntries(kinds: {_kind}).first,
       'two kinds': () =>
-          engine.watchOutboxEntries(kinds: {_kind, 'notes'}).first,
+          engine.outbox.watchEntries(kinds: {_kind, 'notes'}).first,
     };
     final plans = <String, List<String>>{};
     final times = <String, String>{};
@@ -2533,7 +2531,7 @@ Future<ScenarioOutcome> retryAfterIsHonoured(ScenarioContext ctx) async {
     );
     await _eventsDelivered();
     await Future<void>.delayed(const Duration(milliseconds: 50));
-    final entry = (await engine.getOutboxEntries(ids: {id})).firstOrNull;
+    final entry = (await engine.outbox.getEntries(ids: {id})).firstOrNull;
     final nextIn = entry?.nextAttemptAt?.difference(DateTime.now().toUtc());
     final delivered = await _until(
       () => completed.any((run) => (run.stats?.pushed ?? 0) > 0),
@@ -3059,7 +3057,7 @@ Future<ScenarioOutcome> enginesSendTheirOwnKinds(ScenarioContext ctx) async {
 
 /// The ids of the readings queued, in the order they are sent.
 Future<List<String>> _queuedReadings(AppDatabase db) async => [
-  for (final entry in await db.getOutboxEntries(
+  for (final entry in await db.outbox.getEntries(
     kinds: const {FeatureKinds.readings},
   ))
     entry.entityId,
@@ -3075,8 +3073,7 @@ Future<List<String>> _queuedReadings(AppDatabase db) async => [
 /// in: B's start, pass and search work (every start of anybody's used to
 /// fail with `fts5: corruption found` once one table was damaged). A signs
 /// in again: the search answers from the todos and names the notes, and
-/// the next pass builds them again. `simulateDamage` then does the same to
-/// A's notes without touching a table.
+/// the next pass builds them again.
 Future<ScenarioOutcome> damagedIndexIsItsUsers(ScenarioContext ctx) async {
   final db = ctx.openDatabase(_searchProbeDatabase);
   final search = SearchEngine<AppDatabase>(
@@ -3118,12 +3115,6 @@ Future<ScenarioOutcome> damagedIndexIsItsUsers(ScenarioContext ctx) async {
           ),
         );
   }
-
-  Future<int> postings(String table) async =>
-      (await db
-              .customSelect('SELECT COUNT(*) AS n FROM ${table}_data')
-              .getSingle())
-          .read<int>('n');
 
   String kindsOf(SearchResults results) =>
       '${results.total} hit(s) from ${results.totalsByKind.keys.toList()}, '
@@ -3168,28 +3159,13 @@ Future<ScenarioOutcome> damagedIndexIsItsUsers(ScenarioContext ctx) async {
     final repairedKinds = [...rebuilt];
     final after = await search.search(query);
 
-    // The same without a damaged table.
-    final notesNow = _searchTableOf('notes', a, generation: 1);
-    final before = await postings(notesNow);
-    search.simulateDamage('notes');
-    final simulated = await search.search(query);
-    final untouched = await postings(notesNow) == before;
-    rebuilt.clear();
-    await search.indexNow();
-    await Future<void>.delayed(Duration.zero);
-    final simulatedRepair = [...rebuilt];
-    final afterSimulation = await search.search(query);
-
     final evidence =
         'A\'s notes table ($notesOfA) damaged — its postings emptied, 1 of '
         '${tablesBefore.length} index table(s). B signed in: start '
         '${bStart ?? 'ok'}, pass ${bPassFailed ?? '${bPass?.indexed} indexed'}, '
         'search ${bSearchFailed ?? kindsOf(bSearch!)}. A signed in again: '
         'start ${aStart ?? 'ok'}; search ${kindsOf(during)}; the next pass '
-        'rebuilt $repairedKinds; then ${kindsOf(after)}. simulateDamage'
-        '(notes): ${kindsOf(simulated)}, the notes table untouched: '
-        '$untouched; the next pass rebuilt $simulatedRepair; then '
-        '${kindsOf(afterSimulation)}.';
+        'rebuilt $repairedKinds; then ${kindsOf(after)}.';
 
     if (bStart == null &&
         bPassFailed == null &&
@@ -3201,12 +3177,7 @@ Future<ScenarioOutcome> damagedIndexIsItsUsers(ScenarioContext ctx) async {
         during.total == 1 &&
         repairedKinds.any((kinds) => kinds.contains('notes')) &&
         after.failedKinds.isEmpty &&
-        after.total == 2 &&
-        _listEquals(simulated.failedKinds.keys.toList(), ['notes']) &&
-        untouched &&
-        simulatedRepair.any((kinds) => kinds.contains('notes')) &&
-        afterSimulation.failedKinds.isEmpty &&
-        afterSimulation.total == 2) {
+        after.total == 2) {
       return ScenarioOutcome.pass(evidence);
     }
     return ScenarioOutcome.fail(
@@ -3318,7 +3289,7 @@ Future<ScenarioOutcome> sameEditOnBothSidesSettles(ScenarioContext ctx) async {
     final local = await _todoIn(ctx.db, same.id);
     final server = await _serverTodo(ctx, same.id);
     final serverVersion = DateTime.parse(server['updated_at'] as String);
-    final waiting = await engine.getOutboxEntries(ids: {same.id});
+    final waiting = await engine.outbox.getEntries(ids: {same.id});
 
     final sameForced = putsOf(same.id, forced: true);
     final samePuts = putsOf(same.id, forced: false);
@@ -3414,12 +3385,14 @@ Future<ScenarioOutcome> oneKindsOldEditsGiveUpAlone(ScenarioContext ctx) async {
     await _wipe(db);
     // In this order: the queue's time never goes back.
     for (var i = 0; i < 3; i++) {
-      await db.enqueue(op(FeatureKinds.labels, 'old-$i', old));
-      await db.enqueue(op(_kind, 'old-$i', old));
+      await db.outbox.enqueue(op(FeatureKinds.labels, 'old-$i', old));
+      await db.outbox.enqueue(op(_kind, 'old-$i', old));
     }
-    await db.enqueue(op(FeatureKinds.labels, 'new', DateTime.utc(2026, 9, 29)));
-    await db.recordOutboxFailures({
-      for (final queued in await db.takeOutbox()) queued.opId: 'refused',
+    await db.outbox.enqueue(
+      op(FeatureKinds.labels, 'new', DateTime.utc(2026, 9, 29)),
+    );
+    await db.outbox.recordFailures({
+      for (final queued in await db.outbox.take()) queued.opId: 'refused',
     }, countAttempts: false);
 
     probe.reset();
@@ -3438,7 +3411,7 @@ Future<ScenarioOutcome> oneKindsOldEditsGiveUpAlone(ScenarioContext ctx) async {
           plan.any((step) => step.contains('idx_sync_outbox_kind_ts')) &&
           !plan.any((step) => step.contains('TEMP B-TREE')),
     );
-    final left = [for (final entry in await db.getOutboxEntries()) entry.opId];
+    final left = [for (final entry in await db.outbox.getEntries()) entry.opId];
     final meta =
         (await db
                 .customSelect('SELECT COUNT(*) AS n FROM sync_outbox_meta')
@@ -3480,7 +3453,7 @@ Future<ScenarioOutcome> oneKindsOldEditsGiveUpAlone(ScenarioContext ctx) async {
 
 /// P34 (QA F11's root cause): a wake names the device that wrote the change.
 /// The demo's backend puts the `X-Device-Id` of the write into its `changed`
-/// frame, and the listener hands it to `onWakeEvent`: this device ("S")
+/// frame, and the listener hands it to `onWake`: this device ("S")
 /// writes a todo, another ("O") writes one a moment later — the first wake
 /// is this device's own and needs no pull, the second is not. The app used
 /// to tell its own writes by comparing versions. Needs the demo's backend:
@@ -3513,7 +3486,7 @@ Future<ScenarioOutcome> wakeNamesItsWriter(ScenarioContext ctx) async {
   );
   final listener = SocketWakeListener<SyncDatabaseMixin>.channel(
     channel: channel,
-    onWakeEvent: (event) async => events.add(event),
+    onWake: (event) async => events.add(event),
     catchUp: () async => caughtUp = true,
     debounce: const Duration(milliseconds: 50),
   );
@@ -3708,7 +3681,7 @@ Future<List<({String opId, String? title})>> _queuedOf(
   AppDatabase db,
   String id,
 ) async => [
-  for (final op in await db.takeOutbox(limit: 1000))
+  for (final op in await db.outbox.take(limit: 1000))
     if (op.id == id) (opId: op.opId, title: _titleOf(op)),
 ];
 

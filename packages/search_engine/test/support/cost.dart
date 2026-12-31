@@ -1,6 +1,6 @@
-import 'package:search_engine/src/internal/fts_index.dart';
 import 'package:search_engine/src/internal/fts_tables.dart';
-import 'package:search_engine/src/internal/sql_statement.dart';
+import 'package:search_engine/src/internal/search_schema.dart';
+import 'package:search_engine/src/transport/drift_fts_search_transport.dart';
 
 import 'test_database.dart';
 
@@ -83,7 +83,7 @@ Future<void> fillIndex(
   String kind = 'notes',
   String userId = 'u1',
 }) async {
-  final table = FtsIndex.tableOf(kind, userId, 0);
+  final table = DriftFtsSearchTransport.tableOf(kind, userId, 0);
   await FtsTables(db).create(table);
   await db.customStatement(
     'INSERT INTO search_index (kind, user_id, live_generation, '

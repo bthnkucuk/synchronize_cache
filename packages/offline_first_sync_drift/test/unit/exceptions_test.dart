@@ -1,4 +1,4 @@
-import 'package:offline_first_sync_drift/src/exceptions.dart';
+import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -496,6 +496,17 @@ void main() {
       for (final exception in exceptions) {
         expect(exception, isA<SyncException>());
         expect(exception, isA<Exception>());
+      }
+    });
+  });
+
+  group('isRetryableHttpStatus', () {
+    test('classifies 408, 425, 429, and 5xx as retryable', () {
+      for (final code in [408, 425, 429, 500, 502, 503, 504, 599]) {
+        expect(isRetryableHttpStatus(code), isTrue, reason: 'HTTP $code');
+      }
+      for (final code in [200, 301, 400, 401, 403, 404, 409, 410, 422, 600]) {
+        expect(isRetryableHttpStatus(code), isFalse, reason: 'HTTP $code');
       }
     });
   });

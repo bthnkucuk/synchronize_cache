@@ -53,9 +53,7 @@ void main() {
           toInsertable: (item) => item.toInsertable(),
         ),
       ],
-      config: const SyncConfig(
-        pushImmediately: false, // We want to accumulate ops first
-      ),
+      config: const SyncConfig(),
     );
   }
 
@@ -66,7 +64,7 @@ void main() {
 
     // Create ops in DB
     for (var i = 0; i < opCount; i++) {
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-$i',
           kind: 'test_entity',
@@ -104,7 +102,7 @@ void main() {
 
     // Re-enqueue ops since they were acked
     for (var i = 0; i < opCount; i++) {
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-$i',
           kind: 'test_entity',

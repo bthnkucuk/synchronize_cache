@@ -41,6 +41,30 @@ abstract final class SyncFields {
     deletedAtLocal,
     deletedAtLocalSnake,
   };
+
+  /// All timestamp system fields compared as UTC moments.
+  static const timestampFields = {
+    updatedAt,
+    updatedAtSnake,
+    createdAt,
+    createdAtSnake,
+    ...softDeleteFields,
+  };
+
+  /// Identity and version fields excluded when checking whether an edit is
+  /// already on the server (soft-delete fields stay compared).
+  static const versionFields = {
+    id,
+    idUpper,
+    uuid,
+    updatedAt,
+    updatedAtSnake,
+    createdAt,
+    createdAtSnake,
+  };
+
+  /// All sync-managed system fields excluded from business diffs and merges.
+  static const systemFields = {...versionFields, ...softDeleteFields};
 }
 
 /// Table column names (snake_case for SQL).
@@ -56,28 +80,28 @@ abstract final class TableColumns {
   static const changedFields = 'changed_fields';
   static const lastTriedAt = 'last_tried_at';
   static const lastError = 'last_error';
+  static const conflictJson = 'conflict_json';
   static const lastId = 'last_id';
+  static const key = 'key';
+  static const value = 'value';
 }
 
 /// Table names.
 abstract final class TableNames {
   static const syncOutbox = 'sync_outbox';
-  static const syncOutboxMeta = 'sync_outbox_meta';
   static const syncCursors = 'sync_cursors';
+  static const syncMeta = 'sync_meta';
 }
 
-/// Special cursor kinds.
-abstract final class CursorKinds {
-  /// Cursor key for storing timestamp of last full resync.
-  static const fullResync = '__full_resync__';
+/// Keys stored in `sync_meta`.
+abstract final class MetaKeys {
+  /// Encoded timestamp of the last completed full resync.
+  static const fullResync = 'full_resync_at';
 
-  /// Cursor key present while a full resync is under way: written when its
-  /// pull starts (after the cursors were reset), removed when it completes.
-  /// If it is still there when the next sync begins, that resync was
-  /// interrupted and is continued from the cursors it reached.
-  static const fullResyncInProgress = '__full_resync_in_progress__';
+  /// Encoded timestamp present while a full resync is under way; removed on
+  /// completion so an interrupted resync resumes from the cursors it reached.
+  static const fullResyncInProgress = 'full_resync_in_progress';
 
-  /// Cursor key holding the user the database's sync was claimed for, in
-  /// its `last_id` (`SyncDatabaseMixin.claimSyncOwner`).
-  static const owner = '__owner__';
+  /// Stable user id that claimed this database (`SyncDatabaseMixin.claimSyncOwner`).
+  static const owner = 'owner';
 }

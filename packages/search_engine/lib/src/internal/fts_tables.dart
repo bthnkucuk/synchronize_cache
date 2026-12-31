@@ -2,17 +2,22 @@ import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:search_engine/src/internal/search_schema.dart';
 
+/// The layout and tokenizer of the FTS5 tables — and of the lookup rows that
+/// point into them. Bumping this triggers a rebuild of older tables on start.
+///
+/// 2: `generation` is part of the `search_lookup` key for dual-generation rebuilds.
+/// 3: one table per kind *and user*, and `search_index` keyed by `(kind, user_id)`.
+/// 4: `search_lookup.id` is the FTS5 rowid and batches write in rowid order.
+@internal
+const int searchStorageVersion = 4;
+
 /// The tables of the FTS5 index: making them, dropping them, and keeping
 /// them in shape.
 ///
 /// Everything here is `customStatement`, because drift cannot express the
 /// commands FTS5 takes through inserts into a table's own name.
 @internal
-final class FtsTables {
-  const FtsTables(this._db);
-
-  final GeneratedDatabase _db;
-
+final class const FtsTables(final GeneratedDatabase _db) {
   /// Creates [table] if a table of that name is not there already, and sets
   /// how eagerly it merges: `automerge` 8 instead of FTS5's 4, so a pass
   /// spends less of its writes merging segments that [tidy] merges after

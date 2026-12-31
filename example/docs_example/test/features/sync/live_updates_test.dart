@@ -179,7 +179,7 @@ void main() {
   // user, the writer's included: each push cost a pull of its own row and a
   // "Live update — 1 received" told as a change "elsewhere". The backend's
   // `changed` frame names the device that wrote (package round C), and the
-  // listener hands the wakes of a run over (`onWakeEvent`): a run whose
+  // listener hands the wakes of a run over (`onWake`): a run whose
   // wakes all name this device is its own write coming back.
   group('the device a frame names', () {
     setUp(() async {

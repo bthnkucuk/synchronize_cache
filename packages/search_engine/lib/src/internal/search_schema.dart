@@ -9,6 +9,25 @@ import 'package:search_engine/src/tables/search_queue.drift.dart';
 import 'package:search_engine/src/tables/search_state.dart';
 import 'package:search_engine/src/tables/search_state.drift.dart';
 
+/// One SQL statement, with what has to be bound to it — for what drift's
+/// query builder cannot say: FTS5 functions, window functions, and a plan
+/// the query planner has to be steered into.
+@internal
+typedef Statement = ({String sql, List<Variable<Object>> variables});
+
+/// SQLite builds before 3.32 accept at most 999 variables per statement; leave
+/// headroom for extra filter bindings alongside an `IN (...)` list.
+@internal
+const int maxSqlVariables = 500;
+
+/// Comma-separated `?` placeholders for an SQL `IN (...)` list of [count] items.
+@internal
+String sqlPlaceholders(int count) => List.filled(count, '?').join(', ');
+
+/// The SQL name of [column], double-quoted.
+@internal
+String quoteColumn(Column<Object> column) => quoteIdentifier(column.name);
+
 /// Tables of an older version of this package, dropped by
 /// `SearchDatabaseMixin.resetSearchSchema`. `global_search` is one of them
 /// now: the documents live in one FTS5 table per kind.

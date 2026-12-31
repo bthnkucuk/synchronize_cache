@@ -13,21 +13,14 @@ class SyncConfig {
     this.backoffMin = const Duration(seconds: 1),
     this.backoffMax = const Duration(minutes: 2),
     this.backoffMultiplier = 2.0,
-    this.maxPushRetries = 5,
     this.fullResyncInterval = const Duration(days: 7),
-    this.pullOnStartup = false,
-    this.pushImmediately = true,
-    this.reconcileInterval,
-    this.lazyReconcileOnMiss = false,
     this.conflictStrategy = ConflictStrategy.autoPreserve,
     this.conflictResolver,
     this.mergeFunction,
     this.maxConflictRetries = 3,
     this.conflictRetryDelay = const Duration(milliseconds: 500),
-    this.skipConflictingOps = false,
     this.maxOutboxTryCount = 5,
     this.skipInvalidPulledRows = true,
-    this.retryTransportErrorsInEngine = false,
     this.pushOnEnqueue = false,
     this.batchMultiKindSync = false,
     this.enqueuePushDebounce = const Duration(milliseconds: 250),
@@ -46,7 +39,7 @@ class SyncConfig {
 
   /// Minimum delay for retry backoff: the first retry the engine schedules
   /// after a push that failed for want of a connection or a server
-  /// ([pushOnEnqueue]), and the first wait of [retryTransportErrorsInEngine].
+  /// ([pushOnEnqueue]).
   final Duration backoffMin;
 
   /// Maximum delay for retry backoff.
@@ -56,37 +49,8 @@ class SyncConfig {
   /// waits this much longer than the one before, up to [backoffMax].
   final double backoffMultiplier;
 
-  /// Maximum number of attempts at a push batch whose transport call throws,
-  /// with [retryTransportErrorsInEngine] on; read nowhere else. The retry
-  /// budget of an operation is [maxOutboxTryCount].
-  final int maxPushRetries;
-
   /// Interval for full resynchronization.
   final Duration fullResyncInterval;
-
-  /// Legacy app-flow flag.
-  ///
-  /// Deprecated: use `SyncCoordinator(pullOnStartup: ...)` instead.
-  @Deprecated('Use SyncCoordinator.pullOnStartup instead.')
-  final bool pullOnStartup;
-
-  /// Legacy app-flow flag.
-  ///
-  /// Deprecated: use `SyncCoordinator(pushOnOutboxChanges: ...)` instead.
-  @Deprecated('Use SyncCoordinator.pushOnOutboxChanges instead.')
-  final bool pushImmediately;
-
-  /// Legacy app-flow flag.
-  ///
-  /// Deprecated: use `SyncCoordinator(autoInterval: ...)` instead.
-  @Deprecated('Use SyncCoordinator.autoInterval instead.')
-  final Duration? reconcileInterval;
-
-  /// Reserved for future use.
-  ///
-  /// Deprecated until dedicated lazy-reconcile API is introduced.
-  @Deprecated('Reserved for future API. Do not rely on this flag.')
-  final bool lazyReconcileOnMiss;
 
   /// Default conflict resolution strategy.
   /// Defaults to [ConflictStrategy.autoPreserve] — automatic merge without data loss.
@@ -111,23 +75,6 @@ class SyncConfig {
   /// resolution's rounds follow each other at once.
   final Duration conflictRetryDelay;
 
-  /// Give up an operation whose conflict nobody can decide: the `manual`
-  /// strategy without a resolver (neither `TableConflictConfig.resolver` nor
-  /// [conflictResolver]).
-  /// If true, such an operation is removed from the outbox, and its row
-  /// becomes what the server reported in the conflict (unless newer
-  /// operations of the row are queued: those own it until they are through);
-  /// its `ConflictUnresolvedEvent` says it is given up.
-  /// If false, it remains in the outbox for the next sync, as a deferred
-  /// conflict does.
-  /// Every other unresolved conflict keeps its operation queued either way —
-  /// a resolver's `DeferResolution`, a resolution whose write did not go
-  /// through, a record that kept changing for [maxConflictRetries] rounds —
-  /// and so does an operation that failed for another reason. To give edits
-  /// up on a conflict, use `ConflictStrategy.serverWins` or a resolver that
-  /// answers `DiscardOperation`.
-  final bool skipConflictingOps;
-
   /// Max attempt count before an outbox operation is considered stuck.
   final int maxOutboxTryCount;
 
@@ -143,12 +90,6 @@ class SyncConfig {
   /// production it means that one bad row on the server stops this kind from
   /// syncing at all: the cursor never gets past it.
   final bool skipInvalidPulledRows;
-
-  /// Whether push transport errors should be retried at engine level.
-  ///
-  /// Keep this false when transport already has robust retry logic
-  /// to avoid duplicate backoff layers.
-  final bool retryTransportErrorsInEngine;
 
   /// When true, every successful outbox enqueue (insert/replace/delete) of
   /// one of the engine's kinds (`SyncEngine.kinds`) schedules a debounced
@@ -285,21 +226,14 @@ class SyncConfig {
     Duration? backoffMin,
     Duration? backoffMax,
     double? backoffMultiplier,
-    int? maxPushRetries,
     Duration? fullResyncInterval,
-    bool? pullOnStartup,
-    bool? pushImmediately,
-    Duration? reconcileInterval,
-    bool? lazyReconcileOnMiss,
     ConflictStrategy? conflictStrategy,
     ConflictResolver? conflictResolver,
     MergeFunction? mergeFunction,
     int? maxConflictRetries,
     Duration? conflictRetryDelay,
-    bool? skipConflictingOps,
     int? maxOutboxTryCount,
     bool? skipInvalidPulledRows,
-    bool? retryTransportErrorsInEngine,
     bool? pushOnEnqueue,
     bool? batchMultiKindSync,
     Duration? enqueuePushDebounce,
@@ -315,22 +249,14 @@ class SyncConfig {
     backoffMin: backoffMin ?? this.backoffMin,
     backoffMax: backoffMax ?? this.backoffMax,
     backoffMultiplier: backoffMultiplier ?? this.backoffMultiplier,
-    maxPushRetries: maxPushRetries ?? this.maxPushRetries,
     fullResyncInterval: fullResyncInterval ?? this.fullResyncInterval,
-    pullOnStartup: pullOnStartup ?? this.pullOnStartup,
-    pushImmediately: pushImmediately ?? this.pushImmediately,
-    reconcileInterval: reconcileInterval ?? this.reconcileInterval,
-    lazyReconcileOnMiss: lazyReconcileOnMiss ?? this.lazyReconcileOnMiss,
     conflictStrategy: conflictStrategy ?? this.conflictStrategy,
     conflictResolver: conflictResolver ?? this.conflictResolver,
     mergeFunction: mergeFunction ?? this.mergeFunction,
     maxConflictRetries: maxConflictRetries ?? this.maxConflictRetries,
     conflictRetryDelay: conflictRetryDelay ?? this.conflictRetryDelay,
-    skipConflictingOps: skipConflictingOps ?? this.skipConflictingOps,
     maxOutboxTryCount: maxOutboxTryCount ?? this.maxOutboxTryCount,
     skipInvalidPulledRows: skipInvalidPulledRows ?? this.skipInvalidPulledRows,
-    retryTransportErrorsInEngine:
-        retryTransportErrorsInEngine ?? this.retryTransportErrorsInEngine,
     pushOnEnqueue: pushOnEnqueue ?? this.pushOnEnqueue,
     batchMultiKindSync: batchMultiKindSync ?? this.batchMultiKindSync,
     enqueuePushDebounce: enqueuePushDebounce ?? this.enqueuePushDebounce,

@@ -1,8 +1,8 @@
+import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:rxdart/rxdart.dart';
 import 'package:search_engine/src/internal/search_schema.dart';
-import 'package:search_engine/src/internal/sql_statement.dart';
 import 'package:search_engine/src/tables/search_index.dart';
 import 'package:search_engine/src/tables/search_lookup.dart';
 
@@ -21,12 +21,10 @@ import 'package:search_engine/src/tables/search_lookup.dart';
 /// found. At 100,000 documents in four scopes that is 0.16 ms, where
 /// reading every lookup row of the kind for its distinct scopes took 23.
 @internal
-final class ScopesService {
-  ScopesService(this._db, {required this._throttle});
-
-  final GeneratedDatabase _db;
-  final Duration _throttle;
-
+final class const ScopesService(
+  final GeneratedDatabase _db, {
+  required final Duration _throttle,
+}) {
   /// The distinct scopes of [kind] that [userId] can search — those of
   /// their own documents and of the shared ones — sorted by code point.
   Future<List<String>> read(String kind, {required String userId}) async {
@@ -55,7 +53,7 @@ final class ScopesService {
         .throttleTime(_throttle, trailing: true, leading: false);
     return Rx.merge<void>([Stream<void>.value(null), writes])
         .asyncMap((_) => read(kind, userId: userId))
-        .distinct(_sameScopes);
+        .distinct(const ListEquality<String>().equals);
   }
 
   /// The one statement behind [read]. Visible to the tests that check its
@@ -77,15 +75,16 @@ final class ScopesService {
     final index = searchIndexTable(_db);
     final SearchLookup l = lookup.asDslTable;
     final SearchIndex i = index.asDslTable;
-    final scope = 'l.${_name(l.scope)}';
-    final user = 'i.${_name(i.userId)}';
-    final live = 'i.${_name(i.liveGeneration)}';
+    final scope = 'l.${quoteColumn(l.scope)}';
+    final user = 'i.${quoteColumn(i.userId)}';
+    final live = 'i.${quoteColumn(i.liveGeneration)}';
 
     // The first scope of one table's documents that [after] lets through.
     String firstScope(String owner, String generation, String after) =>
         'SELECT $scope FROM ${quoteIdentifier(lookup.actualTableName)} l '
-        'WHERE l.${_name(l.userId)} = $owner AND l.${_name(l.kind)} = ?1 '
-        'AND +l.${_name(l.generation)} = $generation AND $scope $after '
+        'WHERE l.${quoteColumn(l.userId)} = $owner '
+        'AND l.${quoteColumn(l.kind)} = ?1 '
+        'AND +l.${quoteColumn(l.generation)} = $generation AND $scope $after '
         'ORDER BY $scope LIMIT 1';
 
     final first = firstScope(user, live, ">= ''");
@@ -95,7 +94,7 @@ final class ScopesService {
           'WITH RECURSIVE found(owner, generation, scope) AS ('
           'SELECT $user, $live, ($first) '
           'FROM ${quoteIdentifier(index.actualTableName)} i '
-          'WHERE i.${_name(i.kind)} = ?1 AND $user IN (?2, ?3) '
+          'WHERE i.${quoteColumn(i.kind)} = ?1 AND $user IN (?2, ?3) '
           'UNION ALL '
           'SELECT owner, generation, ($next) FROM found '
           'WHERE scope IS NOT NULL) '
@@ -108,14 +107,4 @@ final class ScopesService {
       ],
     );
   }
-
-  static bool _sameScopes(List<String> a, List<String> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
-    }
-    return true;
-  }
-
-  static String _name(Column<Object> column) => quoteIdentifier(column.name);
 }

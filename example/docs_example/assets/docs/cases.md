@@ -512,7 +512,7 @@ whose markers are the database's. Another device's readings arrive over the back
 
 - **Feature:** wakes are collected for a moment (`debounce`, 300 ms), then one pull runs per kind;
   wakes that arrive during it cause exactly one more.
-- **API:** `SocketWakeListener.channel(debounce:)`, `onWakeEvent` — called once per kind and burst,
+- **API:** `SocketWakeListener.channel(debounce:)`, `onWake` — called once per kind and burst,
   with the `WakeEvent` of its wakes.
 - **Run it:** with live updates on, `/app/lab/cases`, a burst: **Another device makes 5 changes**.
 - **The sync log shows:** one or two "Live update" runs for the five rows — not five.
@@ -585,7 +585,7 @@ whose markers are the database's. Another device's readings arrive over the back
   (re)connect catches up. Such a pull waits for this device's first full sync: the full resync's markers
   are the database's, and a pull of the readings alone would be taken for it.
 - **API:** `SocketWakeListener.channel(channel: SocketIoWakeChannel(urlProvider:, pathProvider:,
-  authProvider:), onWakeEvent:, catchUp:, onRefused:)`, `WakeEvent.onlyFrom`; the backend's
+  authProvider:), onWake:, catchUp:, onRefused:)`, `WakeEvent.onlyFrom`; the backend's
   `SocketIoFeed` — Engine.IO v4 and Socket.IO v5 over the websocket transport.
 - **Table / flow:** `readings`: the Lab's other device writes one (`/simulate/seed`, stamped `LAB`).
 - **Run it:** `/app/lab/cases`, the readings over socket.io: **Another device writes a reading** — `/ws`
@@ -790,7 +790,7 @@ fails today.
 - P28 — live updates refused for an expired sign-in (4401) renew it through `onRefused` and reconnect at once (the real backend only).
 - P29 — a wake during a full resync joins it (no pull beside its pages) and pulls its kind once more after it when the resync had pulled that kind already.
 - P30 — two engines on one database (the todos', the readings' batch engine made second) each send their own kinds, right after a write too: the todos' full resync leaves the refused reading queued, no `PUT /readings`.
-- P31 — a damaged search index is its user's: with user A's notes table damaged, user B starts, indexes and searches as usual; A's search names the notes and the next pass builds them again; `simulateDamage` does the same without touching a table.
+- P31 — a damaged search index is its user's: with user A's notes table damaged, user B starts, indexes and searches as usual; A's search names the notes and the next pass builds them again.
 - P32 — the same edit on both sides settles itself: a todo ticked on another device and here, on the version before, is a 409 settled without a question and without a forced PUT, the row the server's; different titles are still asked about.
 - P33 — one kind's old edits are given up alone: `purgeOlderThan(threshold, kinds: {'labels'})` takes the old label edits and their metadata in one transaction through `(kind, ts)`, and leaves the todos' and the newer label edit queued.
 - P34 — a wake names the device that wrote the change: this device's write comes back as its own (`WakeEvent.onlyFrom`, no pull), another device's names that device (the real backend only).

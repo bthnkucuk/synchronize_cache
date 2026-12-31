@@ -101,7 +101,7 @@ void main() {
           )
           .having((m) => m.detail, 'detail', 'No connection to the server'),
     );
-    expect(await db.takeOutbox(), hasLength(1));
+    expect(await db.outbox.take(), hasLength(1));
   });
 
   test('a push that cannot get through finishes, and says why nothing was '
@@ -124,7 +124,7 @@ void main() {
             contains('No connection to the server'),
           ),
     );
-    expect(await db.takeOutbox(), hasLength(1));
+    expect(await db.outbox.take(), hasLength(1));
   });
 
   test('a run the caller reports itself leaves the message alone', () async {

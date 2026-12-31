@@ -8,6 +8,9 @@ class SyncOutboxData {
   final int tryCount;
   final int? baseUpdatedAt;
   final String? changedFields;
+  final int? lastTriedAt;
+  final String? lastError;
+  final String? conflictJson;
 
   const SyncOutboxData({
     required this.opId,
@@ -19,6 +22,9 @@ class SyncOutboxData {
     required this.tryCount,
     this.baseUpdatedAt,
     this.changedFields,
+    this.lastTriedAt,
+    this.lastError,
+    this.conflictJson,
   });
 }
 
@@ -34,14 +40,9 @@ class SyncCursorData {
   });
 }
 
-class SyncOutboxMetaData {
-  final String opId;
-  final int? lastTriedAt;
-  final String? lastError;
+class SyncMetaData {
+  final String key;
+  final String value;
 
-  const SyncOutboxMetaData({
-    required this.opId,
-    this.lastTriedAt,
-    this.lastError,
-  });
+  const SyncMetaData({required this.key, required this.value});
 }

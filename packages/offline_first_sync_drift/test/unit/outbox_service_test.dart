@@ -1,429 +1,361 @@
 import 'dart:async';
 
-import 'package:mocktail/mocktail.dart';
+import 'package:drift/drift.dart' hide isNotNull, isNull;
+import 'package:drift/native.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
+import 'package:offline_first_sync_drift/src/internal/sqlite_errors.dart';
 import 'package:test/test.dart';
 
-class _MockDb extends Mock implements SyncDatabaseMixin {}
+import '../fixtures/test_database.dart';
 
-UpsertOp _upsert(String id) => UpsertOp(
-  opId: 'op-$id',
-  kind: 'items',
+final class _FakeSqliteException implements Exception {
+  const _FakeSqliteException(this.code, this.message);
+  final int code;
+  final String message;
+
+  @override
+  String toString() => 'SqliteException($code): $message';
+}
+
+final class _RollbackFailureInterceptor extends QueryInterceptor {
+  bool failNextInsert = false;
+
+  @override
+  Future<int> runInsert(
+    QueryExecutor executor,
+    String statement,
+    List<Object?> args,
+  ) {
+    if (failNextInsert && statement.contains('sync_outbox')) {
+      failNextInsert = false;
+      throw CouldNotRollBackException(
+        const _FakeSqliteException(13, 'database or disk is full'),
+        StackTrace.current,
+        Exception('cannot rollback - no transaction is active'),
+      );
+    }
+    return super.runInsert(executor, statement, args);
+  }
+}
+
+UpsertOp _upsert(
+  String id, {
+  String kind = 'items',
+  String? opId,
+  DateTime? ts,
+  DateTime? base,
+  Map<String, Object?>? payload,
+  Set<String>? changedFields,
+}) => UpsertOp(
+  opId: opId ?? 'op-$kind-$id',
+  kind: kind,
   id: id,
-  localTimestamp: DateTime.utc(2024, 1, 1),
-  payloadJson: const {'k': 'v'},
+  localTimestamp: ts ?? DateTime.utc(2024, 1, 1),
+  payloadJson: payload ?? {'id': id, 'k': 'v'},
+  baseUpdatedAt: base,
+  changedFields: changedFields,
 );
 
 void main() {
-  setUpAll(() {
-    registerFallbackValue(_upsert('fallback'));
-    registerFallbackValue(<String>{});
-    registerFallbackValue(<String>[]);
-    registerFallbackValue(DateTime.utc(2024));
-    registerFallbackValue(<String, String>{});
+  late TestDatabase db;
+  late OutboxService service;
+
+  setUp(() {
+    db = TestDatabase();
+    service = db.outbox;
+  });
+
+  tearDown(() async {
+    await db.close();
   });
 
   group('OutboxService', () {
-    late _MockDb db;
-    late OutboxService service;
+    group('enqueue & validation', () {
+      test('persists op, notifies listeners, and validates text', () async {
+        final committed = <String>[];
+        db.addOutboxCommittedListener(committed.add);
 
-    setUp(() {
-      db = _MockDb();
-      service = OutboxService(db);
-    });
+        await service.enqueue(_upsert('1'));
+        expect(committed, ['items']);
+        final ops = await service.take();
+        expect(ops, hasLength(1));
+        expect(ops.single.opId, 'op-items-1');
 
-    group('enqueue', () {
-      test('delegates to db.enqueue', () async {
-        final op = _upsert('1');
-        when(() => db.enqueue(any())).thenAnswer((_) async {});
-
-        await service.enqueue(op);
-
-        verify(() => db.enqueue(op)).called(1);
+        await expectLater(
+          service.enqueue(
+            _upsert('2', payload: const {'id': '2', 'bad': 'a\u0000b'}),
+          ),
+          throwsArgumentError,
+        );
+        expect(committed, ['items']);
       });
 
-      test('wraps db error in DatabaseException', () async {
-        when(() => db.enqueue(any())).thenThrow(Exception('boom'));
+      test('defers notifications until writeInTransaction commits', () async {
+        final committed = <String>[];
+        db.addOutboxCommittedListener(committed.add);
 
-        expect(
-          () => service.enqueue(_upsert('1')),
+        await db.writeInTransaction(() async {
+          await service.enqueue(_upsert('1'));
+          expect(committed, isEmpty);
+        });
+        expect(committed, ['items']);
+      });
+
+      test('wraps closed-db errors in DatabaseException', () async {
+        await service.hasOperations();
+        await db.close();
+        await expectLater(
+          service.enqueue(_upsert('1')),
           throwsA(isA<DatabaseException>()),
         );
       });
     });
 
-    group('take', () {
-      test('forwards limit, kinds and maxTryCountExclusive', () async {
-        final ops = [_upsert('1'), _upsert('2')];
-        when(
-          () => db.takeOutbox(
-            limit: any(named: 'limit'),
-            kinds: any(named: 'kinds'),
-            maxTryCountExclusive: any(named: 'maxTryCountExclusive'),
-          ),
-        ).thenAnswer((_) async => ops);
+    group('enqueueCoalescing', () {
+      test(
+        'folds untaken upserts of the same entity and stops once taken',
+        () async {
+          final first = await service.enqueueCoalescing(
+            _upsert('1', opId: 'op-1', payload: const {'id': '1', 'a': 1}),
+          );
+          final second = await service.enqueueCoalescing(
+            _upsert('1', opId: 'op-2', payload: const {'id': '1', 'a': 2}),
+          );
+          expect(second, first);
+          expect(await service.take(), hasLength(1));
 
-        final result = await service.take(
-          limit: 50,
-          kinds: {'items'},
-          maxTryCountExclusive: 5,
-        );
-
-        expect(result, hasLength(2));
-        verify(
-          () => db.takeOutbox(
-            limit: 50,
-            kinds: {'items'},
-            maxTryCountExclusive: 5,
-          ),
-        ).called(1);
-      });
-
-      test('defaults limit to 100 and leaves filters null', () async {
-        when(
-          () => db.takeOutbox(
-            limit: any(named: 'limit'),
-            kinds: any(named: 'kinds'),
-            maxTryCountExclusive: any(named: 'maxTryCountExclusive'),
-          ),
-        ).thenAnswer((_) async => <Op>[]);
-
-        await service.take();
-
-        verify(
-          () => db.takeOutbox(
-            limit: 100,
-            kinds: null,
-            maxTryCountExclusive: null,
-          ),
-        ).called(1);
-      });
-
-      test('wraps db error in DatabaseException', () async {
-        when(
-          () => db.takeOutbox(
-            limit: any(named: 'limit'),
-            kinds: any(named: 'kinds'),
-            maxTryCountExclusive: any(named: 'maxTryCountExclusive'),
-          ),
-        ).thenThrow(Exception('db fail'));
-
-        expect(() => service.take(), throwsA(isA<DatabaseException>()));
-      });
+          await service.markTaken([first]);
+          final third = await service.enqueueCoalescing(
+            _upsert('1', opId: 'op-3', payload: const {'id': '1', 'a': 3}),
+          );
+          expect(third, 'op-3');
+          expect(await service.take(), hasLength(2));
+        },
+      );
     });
 
-    group('ack', () {
-      test('is a no-op for empty input (does not touch db)', () async {
-        await service.ack(<String>[]);
+    group('take, ack, hasOperations, and streams', () {
+      test(
+        'respects limit, kinds, maxTryCountExclusive, and firstPerEntity',
+        () async {
+          await service.enqueue(_upsert('1', opId: 'op-a1', kind: 'a'));
+          await service.enqueue(_upsert('1', opId: 'op-a2', kind: 'a'));
+          await service.enqueue(_upsert('2', opId: 'op-b1', kind: 'b'));
+          await service.recordFailures({'op-b1': 'err'});
 
-        verifyNever(() => db.ackOutbox(any()));
+          expect(await service.take(limit: 1), hasLength(1));
+          expect((await service.take(kinds: const {'a'})).map((o) => o.opId), [
+            'op-a1',
+            'op-a2',
+          ]);
+          expect(
+            (await service.take(
+              kinds: const {'a'},
+              firstPerEntity: true,
+            )).map((o) => o.opId),
+            ['op-a1'],
+          );
+          expect(
+            (await service.take(maxTryCountExclusive: 1)).map((o) => o.opId),
+            ['op-a1', 'op-a2'],
+          );
+          expect(await service.take(kinds: const {}), isEmpty);
+        },
+      );
+
+      test('ack removes operations and ignores empty input', () async {
+        await service.ack(const []);
+        await service.enqueue(_upsert('1', opId: 'op-1'));
+        await service.enqueue(_upsert('2', opId: 'op-2'));
+        await service.ack(const ['op-1']);
+        expect((await service.take()).map((o) => o.opId), ['op-2']);
       });
 
-      test('delegates non-empty ids to db.ackOutbox', () async {
-        when(() => db.ackOutbox(any())).thenAnswer((_) async {});
-
-        await service.ack(['a', 'b']);
-
-        verify(() => db.ackOutbox(['a', 'b'])).called(1);
-      });
-
-      test('wraps db error in DatabaseException', () async {
-        when(() => db.ackOutbox(any())).thenThrow(Exception('boom'));
-
-        expect(() => service.ack(['a']), throwsA(isA<DatabaseException>()));
-      });
+      test(
+        'hasOperations and watchHasOperations reflect queue state',
+        () async {
+          expect(await service.hasOperations(), isFalse);
+          expect(await service.hasOperations(kinds: const {}), isFalse);
+          await service.enqueue(_upsert('1', kind: 'a'));
+          expect(await service.hasOperations(), isTrue);
+          expect(await service.hasOperations(kinds: const {'a'}), isTrue);
+          expect(await service.hasOperations(kinds: const {'b'}), isFalse);
+          expect(await service.watchHasOperations().first, isTrue);
+          expect(await service.watchPendingCount().first, 1);
+        },
+      );
     });
 
-    group('purgeOlderThan', () {
-      test('returns deleted row count from db', () async {
-        final threshold = DateTime.utc(2024, 6, 1);
-        when(() => db.purgeOutboxOlderThan(any(), kinds: any(named: 'kinds')))
-            .thenAnswer((_) async => 7);
+    group('stuck operations, try counts, failures, and conflicts', () {
+      test('tracks failures, stuck counts, reset, and delete', () async {
+        await service.enqueue(_upsert('1', opId: 'op-1', kind: 'a'));
+        await service.enqueue(_upsert('2', opId: 'op-2', kind: 'b'));
+        await service.incrementTryCount(const ['op-1']);
+        await service.incrementTryCount(const ['op-1']);
+        await service.recordFailures({'op-1': 'bad'});
+        expect(await service.countStuck(minTryCount: 3), 1);
+        expect(await service.watchStuckCount(minTryCount: 3).first, 1);
+        expect((await service.getStuck(minTryCount: 3)).map((o) => o.opId), [
+          'op-1',
+        ]);
+        expect(await service.resetStuck(minTryCount: 3), 1);
+        expect(await service.countStuck(minTryCount: 3), 0);
 
-        final n = await service.purgeOlderThan(threshold);
-        final m = await service.purgeOlderThan(threshold, kinds: {'a'});
+        await service.recordFailures({'op-2': 'bad2'});
+        await service.resetTryCount(const ['op-2']);
+        expect((await service.getEntries()).last.tryCount, 0);
 
-        expect(n, 7);
-        expect(m, 7);
-        verify(() => db.purgeOutboxOlderThan(threshold)).called(1);
-        verify(() => db.purgeOutboxOlderThan(threshold, kinds: {'a'}))
-            .called(1);
-      });
-
-      test('wraps db error in DatabaseException', () async {
-        when(() => db.purgeOutboxOlderThan(any(), kinds: any(named: 'kinds')))
-            .thenThrow(Exception('x'));
-
+        await service.recordFailures({'op-2': 'bad3'});
         expect(
-          () => service.purgeOlderThan(DateTime.utc(2024)),
-          throwsA(isA<DatabaseException>()),
+          await service.deleteStuck(minTryCount: 1, kinds: const {'b'}),
+          1,
+        );
+        expect((await service.take()).map((o) => o.opId), ['op-1']);
+      });
+
+      test('validates minTryCount > 0', () async {
+        await expectLater(
+          service.getStuck(minTryCount: 0),
+          throwsArgumentError,
+        );
+        await expectLater(
+          service.resetStuck(minTryCount: 0),
+          throwsArgumentError,
+        );
+        await expectLater(
+          service.deleteStuck(minTryCount: -1),
+          throwsArgumentError,
         );
       });
+
+      test(
+        'recordConflict persists and clears on subsequent failure',
+        () async {
+          await service.enqueue(_upsert('1', opId: 'op-1'));
+          await service.recordConflict(
+            'op-1',
+            serverData: const {'id': '1', 'name': 'Server'},
+            serverTimestamp: DateTime.utc(2026, 1, 1),
+            serverVersion: 'v2',
+          );
+          final conflicts = await service.getUnresolvedConflicts();
+          expect(conflicts, hasLength(1));
+          expect(conflicts.single.serverVersion, 'v2');
+          expect(
+            (await service.getEntries()).single.hasUnresolvedConflict,
+            isTrue,
+          );
+
+          await service.recordFailures({'op-1': 'err'}, countAttempts: false);
+          expect(await service.getUnresolvedConflicts(), isEmpty);
+          expect((await service.getEntries()).single.lastError, 'err');
+        },
+      );
     });
 
-    group('hasOperations', () {
-      test('returns true when at least one op pending', () async {
-        when(() => db.hasOutboxOperations(kinds: any(named: 'kinds')))
-            .thenAnswer((_) async => true);
+    group('purge & rebase', () {
+      test('purgeOlderThan and purgeExcess prune matching ops', () async {
+        final t1 = DateTime.utc(2024, 1, 1);
+        final t2 = DateTime.utc(2024, 1, 2);
+        final t3 = DateTime.utc(2024, 1, 3);
+        await service.enqueue(_upsert('1', opId: 'op-1', ts: t1));
+        await service.enqueue(_upsert('2', opId: 'op-2', ts: t2));
+        await service.enqueue(_upsert('3', opId: 'op-3', ts: t3));
 
-        final has = await service.hasOperations(kinds: {'items'});
-
-        expect(has, isTrue);
-        verify(() => db.hasOutboxOperations(kinds: {'items'})).called(1);
+        expect(await service.purgeOlderThan(t1), 1);
+        expect(await service.purgeExcess(kind: 'items', keepLatest: 1), 1);
+        expect((await service.take()).map((o) => o.opId), ['op-3']);
       });
 
-      test('returns false when outbox empty', () async {
-        when(() => db.hasOutboxOperations(kinds: any(named: 'kinds')))
-            .thenAnswer((_) async => false);
+      test(
+        'rebaseAll updates baseUpdatedAt and overlays changedFields',
+        () async {
+          final v1 = DateTime.utc(2024, 1, 1);
+          final v2 = DateTime.utc(2024, 1, 2, 0, 0, 0, 0, 123);
+          await service.enqueue(
+            _upsert(
+              '1',
+              opId: 'op-1',
+              base: v1,
+              payload: const {'id': '1', 'a': 'local-a', 'b': 'stale-b'},
+              changedFields: const {'a'},
+            ),
+          );
+          final count = await service.rebaseAll(
+            {('items', '1'): v2},
+            serverRows: const {
+              ('items', '1'): {'id': '1', 'a': 'server-a', 'b': 'server-b'},
+            },
+          );
+          expect(count, 1);
+          final op = (await service.take()).single as UpsertOp;
+          expect(op.baseUpdatedAt, v2);
+          expect(op.payloadJson, {'id': '1', 'a': 'local-a', 'b': 'server-b'});
+        },
+      );
 
-        expect(await service.hasOperations(), isFalse);
-        verify(() => db.hasOutboxOperations()).called(1);
-      });
-    });
-
-    group('watchPendingCount / watchHasOperations', () {
-      test('watchPendingCount forwards to db.watchOutboxCount', () async {
-        final controller = StreamController<int>();
-        when(
-          () => db.watchOutboxCount(
-            kinds: any(named: 'kinds'),
-            maxTryCountExclusive: any(named: 'maxTryCountExclusive'),
-          ),
-        ).thenAnswer((_) => controller.stream);
-
-        final stream = service.watchPendingCount(
-          kinds: {'items'},
-          maxTryCountExclusive: 3,
-        );
-
-        final received = <int>[];
-        final sub = stream.listen(received.add);
-        controller
-          ..add(0)
-          ..add(2);
-        await Future<void>.delayed(Duration.zero);
-
-        expect(received, [0, 2]);
-        verify(
-          () => db.watchOutboxCount(kinds: {'items'}, maxTryCountExclusive: 3),
-        ).called(1);
-
-        await sub.cancel();
-        await controller.close();
-      });
-
-      test('watchHasOperations maps counts to boolean', () async {
-        final controller = StreamController<int>();
-        when(
-          () => db.watchOutboxCount(
-            kinds: any(named: 'kinds'),
-            maxTryCountExclusive: any(named: 'maxTryCountExclusive'),
-          ),
-        ).thenAnswer((_) => controller.stream);
-
-        final received = <bool>[];
-        final sub = service.watchHasOperations().listen(received.add);
-
-        controller
-          ..add(0)
-          ..add(1)
-          ..add(5)
-          ..add(0);
-        await Future<void>.delayed(Duration.zero);
-
-        expect(received, [false, true, true, false]);
-
-        await sub.cancel();
-        await controller.close();
-      });
-    });
-
-    group('incrementTryCount', () {
-      test('delegates to db.incrementOutboxTryCount', () async {
-        when(() => db.incrementOutboxTryCount(any())).thenAnswer((_) async {});
-
-        await service.incrementTryCount(['a', 'b']);
-
-        verify(() => db.incrementOutboxTryCount(['a', 'b'])).called(1);
-      });
-
-      test('wraps db error in DatabaseException', () async {
-        when(() => db.incrementOutboxTryCount(any()))
-            .thenThrow(Exception('boom'));
-
+      test('queuedEntityIds and queued identify pending entities', () async {
+        await service.enqueue(_upsert('1', opId: 'op-1', kind: 'a'));
+        expect(await service.queuedEntityIds('a', const ['1', '2']), const {
+          '1',
+        });
         expect(
-          () => service.incrementTryCount(['a']),
-          throwsA(isA<DatabaseException>()),
-        );
-      });
-    });
-
-    group('recordFailures', () {
-      test('forwards errors map and triedAt', () async {
-        final triedAt = DateTime.utc(2024, 3, 1);
-        when(
-          () => db.recordOutboxFailures(any(), triedAt: any(named: 'triedAt')),
-        ).thenAnswer((_) async {});
-
-        await service.recordFailures({
-          'a': 'err-a',
-          'b': 'err-b',
-        }, triedAt: triedAt);
-
-        verify(
-          () => db.recordOutboxFailures({
-            'a': 'err-a',
-            'b': 'err-b',
-          }, triedAt: triedAt),
-        ).called(1);
-      });
-
-      test('wraps db error in DatabaseException', () async {
-        when(
-          () => db.recordOutboxFailures(any(), triedAt: any(named: 'triedAt')),
-        ).thenThrow(Exception('boom'));
-
-        expect(
-          () => service.recordFailures({'a': 'e'}),
-          throwsA(isA<DatabaseException>()),
-        );
-      });
-    });
-
-    group('resetTryCount', () {
-      test('delegates to db.resetOutboxTryCount', () async {
-        when(() => db.resetOutboxTryCount(any())).thenAnswer((_) async {});
-
-        await service.resetTryCount(['a']);
-
-        verify(() => db.resetOutboxTryCount(['a'])).called(1);
-      });
-
-      test('wraps db error in DatabaseException', () async {
-        when(() => db.resetOutboxTryCount(any())).thenThrow(Exception('boom'));
-
-        expect(
-          () => service.resetTryCount(['a']),
-          throwsA(isA<DatabaseException>()),
-        );
-      });
-    });
-
-    group('resetStuck', () {
-      test('forwards minTryCount and kinds and returns the count', () async {
-        when(
-          () => db.resetStuckOutbox(
-            minTryCount: any(named: 'minTryCount'),
-            kinds: any(named: 'kinds'),
+          await service.queuedEntityIds(
+            'a',
+            const ['1'],
+            exceptOpIds: const ['op-1'],
           ),
-        ).thenAnswer((_) async => 7);
-
-        final n = await service.resetStuck(minTryCount: 5, kinds: {'items'});
-
-        expect(n, 7);
-        verify(() => db.resetStuckOutbox(minTryCount: 5, kinds: {'items'}))
-            .called(1);
-      });
-
-      test('wraps db error in DatabaseException', () async {
-        when(
-          () => db.resetStuckOutbox(
-            minTryCount: any(named: 'minTryCount'),
-            kinds: any(named: 'kinds'),
-          ),
-        ).thenThrow(Exception('boom'));
-
-        expect(
-          () => service.resetStuck(minTryCount: 5),
-          throwsA(isA<DatabaseException>()),
+          isEmpty,
         );
-      });
-    });
-
-    group('getStuck', () {
-      test('forwards minTryCount, limit and kinds', () async {
-        final ops = [_upsert('1')];
-        when(
-          () => db.getStuckOutbox(
-            minTryCount: any(named: 'minTryCount'),
-            limit: any(named: 'limit'),
-            kinds: any(named: 'kinds'),
-          ),
-        ).thenAnswer((_) async => ops);
-
-        final result = await service.getStuck(
-          minTryCount: 3,
-          limit: 50,
-          kinds: {'items'},
-        );
-
-        expect(result, hasLength(1));
-        verify(
-          () => db.getStuckOutbox(minTryCount: 3, limit: 50, kinds: {'items'}),
-        ).called(1);
+        expect(await service.queued(const [('a', '1'), ('a', '2')]), const {
+          ('a', '1'),
+        });
       });
 
-      test('asks for all of them unless given a limit', () async {
-        when(
-          () => db.getStuckOutbox(
-            minTryCount: any(named: 'minTryCount'),
-            limit: any(named: 'limit'),
-            kinds: any(named: 'kinds'),
-          ),
-        ).thenAnswer((_) async => <Op>[]);
+      test(
+        'guardDb unwraps CouldNotRollBackException preserving SQLite code across '
+        'enqueueCoalescing, SyncWriter.enqueueUpsert, and db.enqueueRawJson',
+        () async {
+          final interceptor = _RollbackFailureInterceptor();
+          final fullDb = TestDatabase(
+            NativeDatabase.memory().interceptWith(interceptor),
+          );
+          addTearDown(fullDb.close);
 
-        await service.getStuck(minTryCount: 5);
-
-        verify(
-          () => db.getStuckOutbox(minTryCount: 5, limit: null, kinds: null),
-        ).called(1);
-      });
-
-      test('wraps db error in DatabaseException', () async {
-        when(
-          () => db.getStuckOutbox(
-            minTryCount: any(named: 'minTryCount'),
-            limit: any(named: 'limit'),
-            kinds: any(named: 'kinds'),
-          ),
-        ).thenThrow(Exception('boom'));
-
-        expect(
-          () => service.getStuck(minTryCount: 5),
-          throwsA(isA<DatabaseException>()),
-        );
-      });
-    });
-
-    group('countStuck', () {
-      test('returns count from db', () async {
-        when(
-          () => db.countStuckOutbox(
-            minTryCount: any(named: 'minTryCount'),
-            kinds: any(named: 'kinds'),
-          ),
-        ).thenAnswer((_) async => 4);
-
-        final n = await service.countStuck(minTryCount: 5, kinds: {'items'});
-
-        expect(n, 4);
-        verify(() => db.countStuckOutbox(minTryCount: 5, kinds: {'items'}))
-            .called(1);
-      });
-
-      test('wraps db error in DatabaseException', () async {
-        when(
-          () => db.countStuckOutbox(
-            minTryCount: any(named: 'minTryCount'),
-            kinds: any(named: 'kinds'),
-          ),
-        ).thenThrow(Exception('boom'));
-
-        expect(
-          () => service.countStuck(minTryCount: 5),
-          throwsA(isA<DatabaseException>()),
-        );
-      });
+          for (final action in <Future<void> Function()>[
+            () => fullDb.outbox.enqueueCoalescing(_upsert('1', opId: 'op-c1')),
+            () => fullDb.syncWriter().enqueueUpsert(
+              kind: 'items',
+              id: '2',
+              payloadJson: const {'id': '2'},
+            ),
+            () => fullDb.enqueueRawJson(
+              kind: 'items',
+              id: '3',
+              payloadJson: const {'id': '3'},
+            ),
+          ]) {
+            interceptor.failNextInsert = true;
+            await expectLater(
+              action(),
+              throwsA(
+                isA<DatabaseException>()
+                    .having(
+                      (e) => e.message,
+                      'message',
+                      contains('SQLITE_FULL'),
+                    )
+                    .having(
+                      (e) => e.cause,
+                      'cause',
+                      isNot(isA<CouldNotRollBackException>()),
+                    )
+                    .having((e) => sqliteResultCodeOf(e), 'sqliteCode', 13),
+              ),
+            );
+          }
+        },
+      );
     });
   });
 }

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:meta/meta.dart';
+import 'package:sync_socket_wake_listener/src/internal/wake_channel_lifecycle.dart';
 import 'package:sync_socket_wake_listener/src/internal/web_socket_connect.dart';
 import 'package:sync_socket_wake_listener/src/wake_channel.dart';
 import 'package:web_socket_channel/status.dart' as status;
@@ -93,10 +94,9 @@ final class WebSocketWakeChannel implements WakeChannel {
   final WebSocketAuthProvider? _authProvider;
   final WebSocketConnector? _connector;
 
-  final _events = StreamController<WakeChannelEvent>.broadcast();
+  final _lifecycle = WakeChannelLifecycle<WebSocketChannel>();
   final _messages = StreamController<Object?>.broadcast();
 
-  WebSocketChannel? _channel;
   StreamSubscription<Object?>? _subscription;
   bool _announced = false;
 
@@ -104,17 +104,8 @@ final class WebSocketWakeChannel implements WakeChannel {
   /// [WebSocketAuth.query], a token typically. See [_withoutSecrets].
   Iterable<String> _secrets = const [];
 
-  /// Bumped by [disconnect], so a handshake that was still being prepared
-  /// gives up instead of opening a connection nobody tracks.
-  int _generation = 0;
-
-  /// The generation a handshake is being prepared for. Cleared before that
-  /// attempt reports anything, so a connect() in answer to its report is not
-  /// taken for a second one.
-  int? _opening;
-
   @override
-  Stream<WakeChannelEvent> get events => _events.stream;
+  Stream<WakeChannelEvent> get events => _lifecycle.events;
 
   /// Every message the server sent, as it arrived — a `String` for a text
   /// frame, a `List<int>` for a binary one — wakes included. For an app that
@@ -123,25 +114,14 @@ final class WebSocketWakeChannel implements WakeChannel {
   Stream<Object?> get messages => _messages.stream;
 
   @override
-  Future<void> connect() async {
-    if (_channel != null || _opening == _generation) return;
-    final generation = _opening = _generation;
-    await _open(generation);
-  }
+  Future<void> connect() => _lifecycle.connect(_open);
 
   @override
-  Future<void> disconnect() {
-    _generation++;
-    _opening = null;
-    final channel = _channel;
-    if (channel != null) _release(channel);
-    return Future<void>.value();
-  }
+  Future<void> disconnect() => _lifecycle.disconnect(_release);
 
   /// Releases the streams; the channel cannot be used afterwards.
   Future<void> dispose() async {
-    await disconnect();
-    await _events.close();
+    await _lifecycle.dispose(_release);
     await _messages.close();
   }
 
@@ -150,18 +130,18 @@ final class WebSocketWakeChannel implements WakeChannel {
     final authProvider = _authProvider;
     if (authProvider != null) {
       try {
-        final result = authProvider();
-        auth = result is Future<WebSocketAuth> ? await result : result;
+        auth = await authProvider();
       } on Object catch (error, stackTrace) {
-        if (generation != _generation) return;
-        _opening = null;
-        _emit(
-          WakeChannelError(error, stackTrace, 'the WebSocket auth provider'),
+        _lifecycle.failOpen(
+          generation,
+          error,
+          stackTrace,
+          context: 'the WebSocket auth provider',
+          reason: 'the auth provider failed: $error',
         );
-        _emit(WakeChannelDisconnected('the auth provider failed: $error'));
         return;
       }
-      if (generation != _generation) return;
+      if (_lifecycle.isStale(generation)) return;
     }
 
     final target = auth.query.isEmpty
@@ -171,8 +151,9 @@ final class WebSocketWakeChannel implements WakeChannel {
       for (final value in auth.query.values)
         if (value.isNotEmpty) value,
     ];
-    // From here on the attempt is this channel's: connect() sees _channel.
-    _opening = null;
+    // From here on the attempt is this channel's: connect() sees
+    // _lifecycle.current.
+    _lifecycle.clearOpening(generation);
     final WebSocketChannel channel;
     try {
       final connector = _connector;
@@ -183,7 +164,7 @@ final class WebSocketWakeChannel implements WakeChannel {
               headers: auth.headers,
               pingInterval: pingInterval,
             );
-      _channel = channel;
+      _lifecycle.current = channel;
       _announced = false;
       // Listened to at once: without a subscription a channel never notices
       // that it was closed.
@@ -196,8 +177,8 @@ final class WebSocketWakeChannel implements WakeChannel {
     } on Object catch (error) {
       // Not left behind as the current connection: connect() would take it
       // for an open one and never try again.
-      _channel = null;
-      _emit(
+      _lifecycle.current = null;
+      _lifecycle.emit(
         WakeChannelDisconnected(
           _withoutSecrets(error),
           refused: _refusedBy(error),
@@ -217,32 +198,34 @@ final class WebSocketWakeChannel implements WakeChannel {
   /// Reports the connection once: when the handshake completes, or with the
   /// first message if that is delivered first.
   void _announce(WebSocketChannel channel) {
-    if (!_isCurrent(channel) || _announced) return;
+    if (!_lifecycle.isCurrent(channel) || _announced) return;
     _announced = true;
-    _emit(const WakeChannelConnected());
+    _lifecycle.emit(const WakeChannelConnected());
   }
 
   void _onMessage(WebSocketChannel channel, Object? message) {
-    if (!_isCurrent(channel)) return;
+    if (!_lifecycle.isCurrent(channel)) return;
     _announce(channel);
     if (!_messages.isClosed) _messages.add(message);
     final WakeMessage? wake;
     try {
       wake = _parse(message);
     } on Object catch (error, stackTrace) {
-      _emit(WakeChannelError(error, stackTrace, 'parsing a WebSocket message'));
+      _lifecycle.emit(
+        WakeChannelError(error, stackTrace, 'parsing a WebSocket message'),
+      );
       return;
     }
-    if (wake != null) _emit(WakeReceived(wake));
+    if (wake != null) _lifecycle.emit(WakeReceived(wake));
   }
 
   void _onClosed(WebSocketChannel channel) {
-    if (!_isCurrent(channel)) return;
+    if (!_lifecycle.isCurrent(channel)) return;
     final code = channel.closeCode;
     final reason = channel.closeReason;
     final why = reason == null || reason.isEmpty ? '' : ' $reason';
     _release(channel);
-    _emit(
+    _lifecycle.emit(
       WakeChannelDisconnected(
         code == null ? 'connection closed' : 'connection closed ($code$why)',
         refused: const {1008, 4401, 4403}.contains(code),
@@ -251,9 +234,9 @@ final class WebSocketWakeChannel implements WakeChannel {
   }
 
   void _onFailed(WebSocketChannel channel, Object error) {
-    if (!_isCurrent(channel)) return;
+    if (!_lifecycle.isCurrent(channel)) return;
     _release(channel);
-    _emit(
+    _lifecycle.emit(
       WakeChannelDisconnected(
         _withoutSecrets(error),
         refused: _refusedBy(error),
@@ -319,17 +302,11 @@ final class WebSocketWakeChannel implements WakeChannel {
   }
 
   void _release(WebSocketChannel channel) {
-    if (identical(_channel, channel)) _channel = null;
+    if (identical(_lifecycle.current, channel)) _lifecycle.current = null;
     unawaited(_subscription?.cancel());
     _subscription = null;
     unawaited(
       channel.sink.close(status.normalClosure).catchError((Object _) {}),
     );
-  }
-
-  bool _isCurrent(WebSocketChannel channel) => identical(_channel, channel);
-
-  void _emit(WakeChannelEvent event) {
-    if (!_events.isClosed) _events.add(event);
   }
 }

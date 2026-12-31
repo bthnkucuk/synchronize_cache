@@ -6,10 +6,10 @@ import 'package:offline_first_sync_drift/src/constants.dart';
 /// how far it got — `SyncEngine.getOutboxEntries`,
 /// `SyncEngine.watchOutboxEntries`, `SyncEngine.watchOutboxEntry`.
 ///
-/// It is read from `sync_outbox` and `sync_outbox_meta` with this package's
-/// own encoding of their timestamps — microseconds for a base version,
-/// milliseconds for rows an older version wrote — so an app does not read
-/// those tables, or copy that codec, itself.
+/// It is read from `sync_outbox` with this package's own encoding of its
+/// timestamps — microseconds for a base version, milliseconds for rows an
+/// older version wrote — so an app does not read that table, or copy that
+/// codec, itself.
 @immutable
 final class OutboxEntry {
   /// An entry as the engine reads it; made by hand in tests.

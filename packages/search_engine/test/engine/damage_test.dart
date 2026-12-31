@@ -159,16 +159,12 @@ void main() {
         expect(after.hits.map((h) => h.id), unorderedEquals(['n1', 't1']));
       },
     );
-  });
-
-  group('simulateDamage', () {
-    test('makes the kind look damaged to searches, the report and the '
-        'repair — and touches no table', () async {
+    test('repeated searches report damage once, spare healthy kinds, and '
+        'indexNow() repairs it', () async {
       final search = await indexed();
       final events = recordEvents(search);
-      final tables = await documentTables(db);
+      await _damage(db, _u1Notes);
 
-      search.simulateDamage('notes');
       final during = await search.search(const SearchQuery(text: 'foxes'));
       final again = await search.search(const SearchQuery(text: 'foxes'));
       final tagsOnly = await search.search(
@@ -178,67 +174,17 @@ void main() {
       final after = await search.search(const SearchQuery(text: 'foxes'));
       await pumpEventQueue();
 
-      expect(tables, contains(_u1Notes));
       expect(during.failedKinds.keys, ['notes']);
-      expect(during.failedKinds['notes'], isA<SimulatedIndexDamage>());
       expect(during.hits.map((hit) => hit.id), ['t1']);
       expect(again.failedKinds.keys, ['notes'], reason: 'until it is repaired');
       expect(tagsOnly.failedKinds, isEmpty, reason: 'a search without notes');
       final reported = events.whereType<IndexingErrorEvent>().toList();
-      expect(reported, hasLength(1), reason: 'once, as a real damage is');
+      expect(reported, hasLength(1), reason: 'reported once per damage');
       expect(reported.single.kind, 'notes');
-      expect(events.whereType<RebuildStarted>().single.kinds, {
-        'notes',
-      }, reason: 'the pass built it again, as it does a damaged table');
+      expect(events.whereType<RebuildStarted>().single.kinds, {'notes'});
       expect(pass.indexed, greaterThanOrEqualTo(1));
       expect(after.failedKinds, isEmpty);
       expect(after.hits.map((hit) => hit.id), unorderedEquals(['n1', 't1']));
-    });
-
-    test('is one user\'s: another user signed in searches as usual', () async {
-      final search = await indexed();
-      search.simulateDamage('notes');
-
-      await search.start(userId: 'u2');
-      await putNote(db, id: 'n2', userId: 'u2', title: 'u2 writes on foxes');
-      await search.indexNow();
-      final theirs = await search.search(const SearchQuery(text: 'foxes'));
-      await search.start(userId: 'u1');
-      final mine = await search.search(const SearchQuery(text: 'foxes'));
-
-      expect(theirs.failedKinds, isEmpty);
-      expect(mine.failedKinds.keys, ['notes'], reason: 'still u1\'s');
-    });
-
-    test('verify() reports the kind and builds it again', () async {
-      final search = await indexed();
-      search.simulateDamage('notes');
-
-      final broken = await search.verify();
-      final after = await search.search(const SearchQuery(text: 'foxes'));
-
-      expect(broken, {'notes'});
-      expect(after.failedKinds, isEmpty);
-      expect(await search.verify(), isEmpty, reason: 'the simulation is over');
-    });
-
-    test('rebuild() clears simulatedDamage without verify()', () async {
-      final search = await indexed();
-      search.simulateDamage('notes');
-
-      await search.rebuild(kinds: const {'notes'});
-
-      final after = await search.search(const SearchQuery(text: 'foxes'));
-      expect(after.failedKinds, isEmpty);
-      expect(after.hits.map((h) => h.id), unorderedEquals(['n1', 't1']));
-      expect(await search.verify(), isEmpty);
-    });
-
-    test('needs a kind the engine indexes and a user', () async {
-      final search = engineFor(db, tables: [db.notes]);
-      expect(() => search.simulateDamage('notes'), throwsStateError);
-      await search.start(userId: 'u1');
-      expect(() => search.simulateDamage('boards'), throwsArgumentError);
     });
   });
 }

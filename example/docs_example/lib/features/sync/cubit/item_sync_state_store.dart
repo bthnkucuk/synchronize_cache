@@ -189,7 +189,7 @@ final class ItemSyncStateStore
     final ids = {for (final (_, id) in keys) id};
     final entries =
         _watchEntries?.call(kinds: kinds, ids: ids) ??
-        db.watchOutboxEntries(kinds: kinds, ids: ids, stuckAt: maxTryCount);
+        db.outbox.watchEntries(kinds: kinds, ids: ids, stuckAt: maxTryCount);
     return entries.map(
       (entries) => [
         for (final entry in entries)

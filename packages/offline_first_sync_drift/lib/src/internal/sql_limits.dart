@@ -3,6 +3,36 @@ import 'dart:convert';
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:offline_first_sync_drift/src/constants.dart';
+import 'package:offline_first_sync_drift/src/exceptions.dart';
+import 'package:offline_first_sync_drift/src/internal/sqlite_errors.dart';
+
+/// Executes [action], translating raw database errors into [DatabaseException]
+/// while letting [ArgumentError] and [SyncException] propagate unchanged and
+/// unwrapping Drift's [CouldNotRollBackException] to preserve the underlying
+/// SQLite error code and cause.
+@internal
+Future<T> guardDb<T>(Future<T> Function() action) async {
+  try {
+    return await action();
+  } on ArgumentError {
+    rethrow;
+  } on SyncException {
+    rethrow;
+  } on CouldNotRollBackException catch (e, st) {
+    final sqlite = sqliteErrorOf(e, st);
+    final detail = sqlite == null
+        ? '${e.cause}'
+        : '${sqliteCodeName(sqlite.extendedCode)}: '
+              '${firstLineOf(sqlite.error)}';
+    throw DatabaseException(
+      'Database operation failed ($detail)',
+      sqlite?.error ?? e.cause,
+      sqlite?.stackTrace ?? e.originalStackTrace,
+    );
+  } catch (e, st) {
+    throw DatabaseException.fromError(e, st);
+  }
+}
 
 /// The most ids this package binds in one statement.
 ///

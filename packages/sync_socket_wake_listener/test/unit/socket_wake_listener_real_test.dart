@@ -180,11 +180,11 @@ void main() {
     });
   });
 
-  test('start() after dispose() re-arms the auth subscription', () async {
+  test('start() after stop() re-arms the auth subscription', () async {
     await guarded(() async {
       final listener = makeListener();
       await listener.start();
-      await listener.dispose();
+      await listener.stop();
 
       await listener.start();
 
@@ -195,6 +195,14 @@ void main() {
 
       await listener.dispose();
     });
+  });
+
+  test('start() after dispose() throws StateError', () async {
+    final listener = makeListener();
+    await listener.start();
+    await listener.dispose();
+
+    expect(listener.start, throwsStateError);
   });
 
   test('multiple sign-in events trigger setup each time', () async {

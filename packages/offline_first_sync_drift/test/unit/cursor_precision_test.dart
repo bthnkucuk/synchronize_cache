@@ -64,9 +64,9 @@ void main() {
     test('keeps the microseconds of the server version', () async {
       final version = DateTime.utc(2026, 5, 1, 12, 0, 0, 123, 456);
 
-      await db.setCursor(_kind, Cursor(ts: version, lastId: 'z'));
+      await db.cursors.set(_kind, Cursor(ts: version, lastId: 'z'));
 
-      final cursor = await db.getCursor(_kind);
+      final cursor = await db.cursors.get(_kind);
       expect(cursor!.ts, version);
       expect(cursor.lastId, 'z');
     });
@@ -80,14 +80,14 @@ void main() {
           [_kind, version.millisecondsSinceEpoch, 'z'],
         );
 
-        expect((await db.getCursor(_kind))!.ts, version);
+        expect((await db.cursors.get(_kind))!.ts, version);
       },
     );
 
     test('the reset cursor is still the epoch', () async {
       await CursorService(db).reset(_kind);
 
-      final cursor = await db.getCursor(_kind);
+      final cursor = await db.cursors.get(_kind);
       expect(cursor!.ts, DateTime.fromMillisecondsSinceEpoch(0, isUtc: true));
     });
 
@@ -116,7 +116,6 @@ void main() {
           toJson: (e) => e.toJson(),
           toInsertable: (e) => e.toInsertable(),
           getId: (e) => e.id,
-          getUpdatedAt: (e) => e.updatedAt,
         ),
       ],
     );
@@ -171,7 +170,7 @@ void main() {
 
   test('an outbox base from before 1973 survives the outbox', () async {
     final base = DateTime.utc(1970, 1, 1, 0, 0, 5);
-    await db.enqueue(
+    await db.outbox.enqueue(
       UpsertOp(
         opId: 'op-1',
         kind: _kind,
@@ -182,7 +181,7 @@ void main() {
       ),
     );
 
-    final op = (await db.takeOutbox()).single as UpsertOp;
+    final op = (await db.outbox.take()).single as UpsertOp;
     expect(op.baseUpdatedAt, base);
 
     final stored = await db

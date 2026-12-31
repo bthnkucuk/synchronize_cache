@@ -8,7 +8,3 @@ typedef WakeErrorHandler = void Function(
   StackTrace stackTrace, [
   String? context,
 ]);
-
-/// The name [WakeErrorHandler] had when only the socket listener reported
-/// errors.
-typedef SocketErrorHandler = WakeErrorHandler;

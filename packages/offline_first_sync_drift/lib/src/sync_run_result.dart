@@ -7,7 +7,6 @@ class SyncRunResult {
   const SyncRunResult({
     required this.push,
     required this.pull,
-    required this.stats,
     required this.duration,
     required this.kindsPushed,
     required this.kindsPulled,
@@ -55,13 +54,6 @@ class SyncRunResult {
         errors: pushErrors,
       ),
       pull: PullStats(pulled: pulled, errors: pullErrors),
-      stats: SyncStats(
-        pushed: pushed,
-        pulled: pulled,
-        conflicts: conflicts,
-        conflictsResolved: conflictsResolved,
-        errors: pushErrors + pullErrors,
-      ),
       duration: duration,
       kindsPushed: kindsPushed,
       kindsPulled: kindsPulled,
@@ -78,7 +70,13 @@ class SyncRunResult {
   final PullStats pull;
 
   /// Both together, as `sync()` returns them.
-  final SyncStats stats;
+  SyncStats get stats => SyncStats(
+    pushed: push.pushed,
+    pulled: pull.pulled,
+    conflicts: push.conflicts,
+    conflictsResolved: push.conflictsResolved,
+    errors: push.errors + pull.errors,
+  );
 
   /// How long the run took, by `SyncConfig.clock`.
   final Duration duration;

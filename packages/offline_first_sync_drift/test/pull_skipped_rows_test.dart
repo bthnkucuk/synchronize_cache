@@ -28,7 +28,6 @@ void main() {
     toJson: (item) => item.toJson(),
     toInsertable: (item) => item.toInsertable(),
     getId: (item) => item.id,
-    getUpdatedAt: (item) => item.updatedAt,
   );
 
   SyncableTable<Card> cards() => SyncableTable<Card>(
@@ -38,7 +37,6 @@ void main() {
     toJson: (card) => card.toJson(),
     toInsertable: (card) => card.toInsertable(),
     getId: (card) => card.id,
-    getUpdatedAt: (card) => card.updatedAt,
   );
 
   SyncEngine<TestDatabase> engine([List<SyncableTable<dynamic>>? tables]) {

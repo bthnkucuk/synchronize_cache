@@ -26,14 +26,14 @@ void main() {
   test('two edits stay in the order they were queued when the clock steps '
       'back between them', () async {
     final noon = DateTime.utc(2026, 5, 1, 12);
-    await db.enqueue(edit('first', 'first', noon));
+    await db.outbox.enqueue(edit('first', 'first', noon));
     // An NTP correction, a time zone fixed by hand: the second edit is
     // stamped half a minute before the first.
-    await db.enqueue(
+    await db.outbox.enqueue(
       edit('second', 'second', noon.subtract(const Duration(seconds: 30))),
     );
 
-    final ops = await db.takeOutbox();
+    final ops = await db.outbox.take();
 
     expect(
       ops.map((op) => op.opId),
@@ -52,11 +52,11 @@ void main() {
   test('an edit stamped later than everything queued keeps its own '
       'timestamp', () async {
     final noon = DateTime.utc(2026, 5, 1, 12);
-    await db.enqueue(edit('first', 'first', noon));
+    await db.outbox.enqueue(edit('first', 'first', noon));
     final later = noon.add(const Duration(minutes: 5));
-    await db.enqueue(edit('second', 'second', later));
+    await db.outbox.enqueue(edit('second', 'second', later));
 
-    final ops = await db.takeOutbox();
+    final ops = await db.outbox.take();
 
     expect(ops.map((op) => op.opId), equals(['first', 'second']));
     expect(ops.last.localTimestamp, later);

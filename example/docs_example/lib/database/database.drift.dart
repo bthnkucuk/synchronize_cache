@@ -5,9 +5,8 @@ import 'package:search_engine/src/tables/search_state.drift.dart' as i1;
 import 'package:search_engine/src/tables/search_queue.drift.dart' as i2;
 import 'package:search_engine/src/tables/search_lookup.drift.dart' as i3;
 import 'package:search_engine/src/tables/search_index.drift.dart' as i4;
-import 'package:offline_first_sync_drift/src/tables/cursors.drift.dart' as i5;
-import 'package:offline_first_sync_drift/src/tables/outbox_meta.drift.dart'
-    as i6;
+import 'package:offline_first_sync_drift/src/tables/meta.drift.dart' as i5;
+import 'package:offline_first_sync_drift/src/tables/cursors.drift.dart' as i6;
 import 'package:offline_first_sync_drift/src/tables/outbox.drift.dart' as i7;
 import 'package:docs_example/database/tables/app_settings.drift.dart' as i8;
 import 'package:docs_example/database/tables/todos.drift.dart' as i9;
@@ -24,10 +23,8 @@ abstract class $AppDatabase extends i0.GeneratedDatabase {
   late final i2.$SearchQueueTable searchQueue = i2.$SearchQueueTable(this);
   late final i3.$SearchLookupTable searchLookup = i3.$SearchLookupTable(this);
   late final i4.$SearchIndexTable searchIndex = i4.$SearchIndexTable(this);
-  late final i5.$SyncCursorsTable syncCursors = i5.$SyncCursorsTable(this);
-  late final i6.$SyncOutboxMetaTable syncOutboxMeta = i6.$SyncOutboxMetaTable(
-    this,
-  );
+  late final i5.$SyncMetaTable syncMeta = i5.$SyncMetaTable(this);
+  late final i6.$SyncCursorsTable syncCursors = i6.$SyncCursorsTable(this);
   late final i7.$SyncOutboxTable syncOutbox = i7.$SyncOutboxTable(this);
   late final i8.$AppSettingsTable appSettings = i8.$AppSettingsTable(this);
   late final i9.$TodosTable todos = i9.$TodosTable(this);
@@ -60,12 +57,13 @@ abstract class $AppDatabase extends i0.GeneratedDatabase {
     i3.idxSearchLookupUserKindScope,
     i3.idxSearchLookupDocument,
     searchIndex,
+    syncMeta,
     syncCursors,
-    syncOutboxMeta,
     syncOutbox,
     i7.idxSyncOutboxKindTs,
     i7.idxSyncOutboxTs,
     i7.idxSyncOutboxKindEntity,
+    i7.idxSyncOutboxTryKind,
     appSettings,
     todos,
     notes,
@@ -116,10 +114,10 @@ class $AppDatabaseManager {
       i3.$$SearchLookupTableTableManager(_db, _db.searchLookup);
   i4.$$SearchIndexTableTableManager get searchIndex =>
       i4.$$SearchIndexTableTableManager(_db, _db.searchIndex);
-  i5.$$SyncCursorsTableTableManager get syncCursors =>
-      i5.$$SyncCursorsTableTableManager(_db, _db.syncCursors);
-  i6.$$SyncOutboxMetaTableTableManager get syncOutboxMeta =>
-      i6.$$SyncOutboxMetaTableTableManager(_db, _db.syncOutboxMeta);
+  i5.$$SyncMetaTableTableManager get syncMeta =>
+      i5.$$SyncMetaTableTableManager(_db, _db.syncMeta);
+  i6.$$SyncCursorsTableTableManager get syncCursors =>
+      i6.$$SyncCursorsTableTableManager(_db, _db.syncCursors);
   i7.$$SyncOutboxTableTableManager get syncOutbox =>
       i7.$$SyncOutboxTableTableManager(_db, _db.syncOutbox);
   i8.$$AppSettingsTableTableManager get appSettings =>

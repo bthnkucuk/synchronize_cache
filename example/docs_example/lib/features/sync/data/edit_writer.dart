@@ -55,6 +55,7 @@ final class EditWriter<T> {
 
       final now = DateTime.now().toUtc();
       final updated = edit(current, now);
+      final currentJson = _table.toJson(current);
       try {
         await _writer.writeAndEnqueueOp(
           localWrite: () async {
@@ -68,7 +69,10 @@ final class EditWriter<T> {
             id: _table.idOf(updated),
             payloadJson: _table.toJson(updated),
             // The row the edit was laid over.
-            baseUpdatedAt: _table.updatedAtOf(current),
+            baseUpdatedAt: tryParseServerTimestamp(
+              currentJson[SyncFields.updatedAtSnake] ??
+                  currentJson[SyncFields.updatedAt],
+            ),
             changedFields: changedFields,
             localTimestamp: now,
           ),

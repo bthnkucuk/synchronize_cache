@@ -58,7 +58,7 @@ void main() {
   group('E2E Batch Push', () {
     test('successfully pushes multiple items in batch', () async {
       // Create 3 items locally
-      await database.enqueue(
+      await database.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -67,7 +67,7 @@ void main() {
           payloadJson: const {'id': '1', 'name': 'Item 1'},
         ),
       );
-      await database.enqueue(
+      await database.outbox.enqueue(
         UpsertOp(
           opId: 'op-2',
           kind: 'test_entity',
@@ -76,7 +76,7 @@ void main() {
           payloadJson: const {'id': '2', 'name': 'Item 2'},
         ),
       );
-      await database.enqueue(
+      await database.outbox.enqueue(
         UpsertOp(
           opId: 'op-3',
           kind: 'test_entity',
@@ -123,7 +123,7 @@ void main() {
       final item2 = items.firstWhere((i) => i.id == '2');
 
       // Delete locally
-      await database.enqueue(
+      await database.outbox.enqueue(
         DeleteOp(
           opId: 'del-1',
           kind: 'test_entity',
@@ -132,7 +132,7 @@ void main() {
           baseUpdatedAt: item1.updatedAt,
         ),
       );
-      await database.enqueue(
+      await database.outbox.enqueue(
         DeleteOp(
           opId: 'del-2',
           kind: 'test_entity',
@@ -159,7 +159,7 @@ void main() {
       final items = await database.select(database.testEntities).get();
       final item1 = items.firstWhere((i) => i.id == '1');
 
-      await database.enqueue(
+      await database.outbox.enqueue(
         DeleteOp(
           opId: 'del-1',
           kind: 'test_entity',
@@ -169,7 +169,7 @@ void main() {
         ),
       );
 
-      await database.enqueue(
+      await database.outbox.enqueue(
         UpsertOp(
           opId: 'up-2',
           kind: 'test_entity',
@@ -202,7 +202,7 @@ void main() {
       server.update('test_entity', '1', {'name': 'Server Update'});
 
       // 3. Update item locally (conflict)
-      await database.enqueue(
+      await database.outbox.enqueue(
         UpsertOp(
           opId: 'up-1',
           kind: 'test_entity',
@@ -214,7 +214,7 @@ void main() {
       );
 
       // 4. Create new item locally (success)
-      await database.enqueue(
+      await database.outbox.enqueue(
         UpsertOp(
           opId: 'up-2',
           kind: 'test_entity',
@@ -250,7 +250,7 @@ void main() {
 
       // Create 3 items
       for (var i = 1; i <= 3; i++) {
-        await database.enqueue(
+        await database.outbox.enqueue(
           UpsertOp(
             opId: 'op-$i',
             kind: 'test_entity',

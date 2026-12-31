@@ -10,5 +10,4 @@ SyncableTable<Note> noteSyncTable(AppDatabase db) => SyncableTable<Note>(
   toJson: (note) => note.toJson(),
   toInsertable: (note) => note.toInsertable(),
   getId: (note) => note.id,
-  getUpdatedAt: (note) => note.updatedAt,
 );

@@ -156,7 +156,6 @@ void main() {
           toJson: (item) => item.toJson(),
           toInsertable: (item) => item.toInsertable(),
           getId: (item) => item.id,
-          getUpdatedAt: (item) => item.updatedAt,
         ),
       ],
       config: const SyncConfig(pageSize: 2),
@@ -170,15 +169,14 @@ void main() {
 
   bool rows(String sql) => sql.contains('"test_items"');
   bool cursor(String sql) => sql.contains('sync_cursors');
+  bool cursorOrMeta(String sql) =>
+      sql.contains('sync_cursors') || sql.contains('sync_meta');
 
   test('a pulled page is one commit: its rows and its cursor', () async {
     // A push-only sync: the engine's indexes, and no full resync.
     await engine.sync(pushKinds: {_kind}, pullKinds: const {});
-    await db.setCursor(_kind, Cursor(ts: DateTime.utc(2026), lastId: ''));
-    await db.setCursor(
-      CursorKinds.fullResync,
-      Cursor(ts: DateTime.now().toUtc(), lastId: ''),
-    );
+    await db.cursors.set(_kind, Cursor(ts: DateTime.utc(2026), lastId: ''));
+    await db.cursors.setLastFullResync(DateTime.now().toUtc());
     commits.reset();
 
     final stats = await engine.sync(pushKinds: const {}, pullKinds: {_kind});
@@ -191,16 +189,13 @@ void main() {
       expect(page.any(rows), isTrue, reason: '$page');
       expect(page.any(cursor), isTrue, reason: '$page');
     }
-    expect((await db.getCursor(_kind))!.lastId, 'r5');
+    expect((await db.cursors.get(_kind))!.lastId, 'r5');
   });
 
   test('a page the database refuses a row of is still one commit, and the '
       'row is reported once it is', () async {
     await engine.sync(pushKinds: {_kind}, pullKinds: const {});
-    await db.setCursor(
-      CursorKinds.fullResync,
-      Cursor(ts: DateTime.now().toUtc(), lastId: ''),
-    );
+    await db.cursors.setLastFullResync(DateTime.now().toUtc());
     // A trigger that refuses one row, as a constraint would.
     await db.customStatement(
       'CREATE TRIGGER refuse_r2 BEFORE INSERT ON test_items '
@@ -225,7 +220,7 @@ void main() {
     );
     expect(reported, hasLength(1));
     expect('${reported.single.error}', contains('r2'));
-    expect((await db.getCursor(_kind))!.lastId, 'r5');
+    expect((await db.cursors.get(_kind))!.lastId, 'r5');
   });
 
   test('a full resync commits its bookkeeping in a transaction at each end, '
@@ -239,13 +234,17 @@ void main() {
     final writing = commits.writing;
     // Reset and marked, three pages, finished and unmarked.
     expect(writing, hasLength(5));
-    expect(writing.first.every(cursor), isTrue, reason: '${writing.first}');
-    expect(writing.last.every(cursor), isTrue, reason: '${writing.last}');
+    expect(
+      writing.first.every(cursorOrMeta),
+      isTrue,
+      reason: '${writing.first}',
+    );
+    expect(writing.last.every(cursorOrMeta), isTrue, reason: '${writing.last}');
     for (final page in writing.sublist(1, 4)) {
       expect(page.any(rows) && page.any(cursor), isTrue, reason: '$page');
     }
-    expect(await db.getCursor(CursorKinds.fullResyncInProgress), isNull);
-    expect(await db.getCursor(CursorKinds.fullResync), isNotNull);
+    expect(await db.cursors.isFullResyncInProgress(), isFalse);
+    expect(await db.cursors.getLastFullResync(), isNotNull);
   });
 
   test('a full resync that fails half way leaves its mark, and the next one '
@@ -264,7 +263,6 @@ void main() {
           toJson: (item) => item.toJson(),
           toInsertable: (item) => item.toInsertable(),
           getId: (item) => item.id,
-          getUpdatedAt: (item) => item.updatedAt,
         ),
       ],
       config: const SyncConfig(pageSize: 2),
@@ -273,11 +271,11 @@ void main() {
 
     await expectLater(interrupted.fullResync(), throwsA(isA<SyncException>()));
 
-    expect(await db.getCursor(CursorKinds.fullResyncInProgress), isNotNull);
-    expect((await db.getCursor(_kind))!.lastId, 'r2');
+    expect(await db.cursors.isFullResyncInProgress(), isTrue);
+    expect((await db.cursors.get(_kind))!.lastId, 'r2');
 
     await engine.fullResync();
-    expect(await db.getCursor(CursorKinds.fullResyncInProgress), isNull);
+    expect(await db.cursors.isFullResyncInProgress(), isFalse);
     expect((await db.select(db.testItems).get()).length, 5);
   });
 
@@ -292,7 +290,6 @@ void main() {
           toJson: (item) => item.toJson(),
           toInsertable: (item) => item.toInsertable(),
           getId: (item) => item.id,
-          getUpdatedAt: (item) => item.updatedAt,
         ),
       );
       await db.getSyncOwner();
@@ -320,7 +317,6 @@ void main() {
         toJson: (item) => item.toJson(),
         toInsertable: (item) => item.toInsertable(),
         getId: (item) => item.id,
-        getUpdatedAt: (item) => item.updatedAt,
       ),
     );
     await db.getSyncOwner();
@@ -347,13 +343,12 @@ void main() {
           toJson: (item) => item.toJson(),
           toInsertable: (item) => item.toInsertable(),
           getId: (item) => item.id,
-          getUpdatedAt: (item) => item.updatedAt,
         ),
       ],
     );
     addTearDown(failingEngine.dispose);
 
-    await db.enqueue(
+    await db.outbox.enqueue(
       UpsertOp(
         opId: 'op-fail',
         kind: _kind,
@@ -362,7 +357,7 @@ void main() {
         payloadJson: const {'id': 'item-1', 'name': 'Alpha'},
       ),
     );
-    await db.enqueue(
+    await db.outbox.enqueue(
       UpsertOp(
         opId: 'op-reject',
         kind: _kind,

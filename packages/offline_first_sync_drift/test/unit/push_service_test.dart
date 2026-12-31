@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:mocktail/mocktail.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
+import 'package:offline_first_sync_drift/src/internal/server_rows.dart';
 import 'package:test/test.dart' hide isNull, isNotNull;
 
 import '../fixtures/test_database.dart';
@@ -21,22 +22,27 @@ import '../fixtures/test_database.dart';
 class _MockTransport extends Mock implements TransportAdapter;
 
 // ignore: must_be_immutable
-final class _StubConflictService<DB extends SyncDatabaseMixin>
-    implements ConflictService<DB> {
+final class _StubConflictService implements ConflictService {
   _StubConflictService(this._result);
 
   final ConflictResolutionResult _result;
   int callCount = 0;
 
   @override
-  Future<ConflictResolutionResult> resolve(
-    Op op,
-    PushConflict serverConflict, {
-    int? runId,
-  }) {
+  bool get persistsConflictMarks => false;
+
+  @override
+  Future<ConflictResolutionResult> resolve(Op op, PushConflict serverConflict) {
     callCount++;
     return Future.value(_result);
   }
+
+  @override
+  Future<ConflictResolutionResult> resolveParsed(
+    Op op,
+    PushConflict serverConflict,
+    ParsedServerRow parsed,
+  ) => resolve(op, serverConflict);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -80,7 +86,6 @@ void main() {
       toJson: (e) => e.toJson(),
       toInsertable: (e) => e.toInsertable(),
       getId: (e) => e.id,
-      getUpdatedAt: (e) => e.updatedAt,
     );
     tables = {'test_item': testItemTable};
   });
@@ -92,14 +97,13 @@ void main() {
 
   PushService buildService({
     SyncConfig? config,
-    ConflictService<dynamic>? conflictService,
+    ConflictService? conflictService,
   }) => PushService(
     db: db,
     outbox: outbox,
     transport: transport,
     conflictService:
-        conflictService ??
-        _StubConflictService(const ConflictResolutionResult(resolved: false)),
+        conflictService ?? _StubConflictService(const ConflictUnresolved()),
     tables: tables,
     config: config ?? const SyncConfig(),
     events: events,
@@ -329,71 +333,6 @@ void main() {
     );
   });
 
-  group('PushService transport retry (retryTransportErrorsInEngine=true)', () {
-    test('retries with backoff until success', () async {
-      await outbox.enqueue(_upsert(id: 'a'));
-
-      var attempt = 0;
-      when(() => transport.push(any())).thenAnswer((invocation) async {
-        attempt++;
-        if (attempt < 3) {
-          throw Exception('transient');
-        }
-        final ops = invocation.positionalArguments[0] as List<Op>;
-        return BatchPushResult(
-          results: ops
-              .map(
-                (o) => OpPushResult(opId: o.opId, result: const PushSuccess()),
-              )
-              .toList(),
-        );
-      });
-
-      final service = buildService(
-        config: const SyncConfig(
-          retryTransportErrorsInEngine: true,
-          maxPushRetries: 5,
-          backoffMin: Duration(milliseconds: 1),
-          backoffMax: Duration(milliseconds: 2),
-        ),
-      );
-
-      final stats = await service.pushAll();
-
-      expect(attempt, 3);
-      expect(stats.pushed, 1);
-    });
-
-    test('throws MaxRetriesExceededException when retries exhausted', () async {
-      await outbox.enqueue(_upsert());
-
-      when(() => transport.push(any())).thenThrow(Exception('always fails'));
-
-      final service = buildService(
-        config: const SyncConfig(
-          retryTransportErrorsInEngine: true,
-          maxPushRetries: 2,
-          backoffMin: Duration(milliseconds: 1),
-          backoffMax: Duration(milliseconds: 1),
-        ),
-      );
-
-      try {
-        await service.pushAll();
-        fail('expected MaxRetriesExceededException (wrapped)');
-      } on SyncOperationException catch (e) {
-        // MaxRetriesExceededException is a SyncException → rethrown as-is.
-        // Actually: SyncException is rethrown without wrapping, so we should
-        // get MaxRetriesExceededException directly. Adjust if that path
-        // changed.
-        fail('unexpected SyncOperationException: $e');
-      } on MaxRetriesExceededException catch (e) {
-        expect(e.maxRetries, 2);
-        expect(e.attempts, 2);
-      }
-    });
-  });
-
   group('PushService conflict branch', () {
     test('records resolved conflict and acks op', () async {
       final op = _upsert(id: 'c1');
@@ -416,13 +355,11 @@ void main() {
         );
       });
 
-      final conflictService = _StubConflictService<TestDatabase>(
-        const ConflictResolutionResult(resolved: true),
+      final conflictService = _StubConflictService(
+        const ConflictResolved(resolution: AcceptServer()),
       );
 
-      final service = buildService(
-        conflictService: conflictService as ConflictService<dynamic>,
-      );
+      final service = buildService(conflictService: conflictService);
 
       final stats = await service.pushAll();
 
@@ -434,83 +371,46 @@ void main() {
       expect(pending, isEmpty);
     });
 
-    test('a conflict given up (nobody can decide it, skipConflictingOps) acks '
-        'the op', () async {
-      final op = _upsert(id: 'c2');
-      await outbox.enqueue(op);
-
-      when(() => transport.push(any())).thenAnswer((invocation) async {
-        final ops = invocation.positionalArguments[0] as List<Op>;
-        return BatchPushResult(
-          results: ops
-              .map(
-                (o) => OpPushResult(
-                  opId: o.opId,
-                  result: PushConflict(
-                    serverData: {'id': 'c2'},
-                    serverTimestamp: DateTime.utc(2024, 6, 5),
-                  ),
-                ),
-              )
-              .toList(),
-        );
-      });
-
-      final skipService = buildService(
-        config: const SyncConfig(skipConflictingOps: true),
-        conflictService: _StubConflictService<TestDatabase>(
-          const ConflictResolutionResult(resolved: false, givenUp: true),
-        ) as ConflictService<dynamic>,
-      );
-      final stats = await skipService.pushAll();
-      expect(stats.conflicts, 1);
-      expect(stats.conflictsResolved, 0);
-      final pending = await outbox.take(limit: 100, maxTryCountExclusive: null);
-      expect(pending, isEmpty);
-    });
-
-    // Any other unresolved conflict — a deferral, a resolution that did not
-    // go through — keeps its op: skipConflictingOps used to give up all of
-    // them (decisions review, 2026-10-03, §18).
     for (final resolution in [
       const DeferResolution(),
       const AcceptMerged({'id': 'c4', 'name': 'merged'}),
     ]) {
-      test('an unresolved conflict that is not given up keeps the op with '
-          'skipConflictingOps=true (${resolution.runtimeType})', () async {
-        await outbox.enqueue(_upsert(id: 'c4'));
-        when(() => transport.push(any())).thenAnswer((invocation) async {
-          final ops = invocation.positionalArguments[0] as List<Op>;
-          return BatchPushResult(
-            results: [
-              for (final o in ops)
-                OpPushResult(
-                  opId: o.opId,
-                  result: PushConflict(
-                    serverData: const {'id': 'c4'},
-                    serverTimestamp: DateTime.utc(2024, 6, 5),
+      test(
+        'an unresolved conflict keeps the op (${resolution.runtimeType})',
+        () async {
+          await outbox.enqueue(_upsert(id: 'c4'));
+          when(() => transport.push(any())).thenAnswer((invocation) async {
+            final ops = invocation.positionalArguments[0] as List<Op>;
+            return BatchPushResult(
+              results: [
+                for (final o in ops)
+                  OpPushResult(
+                    opId: o.opId,
+                    result: PushConflict(
+                      serverData: const {'id': 'c4'},
+                      serverTimestamp: DateTime.utc(2024, 6, 5),
+                    ),
                   ),
-                ),
-            ],
+              ],
+            );
+          });
+
+          final service = buildService(
+            conflictService: _StubConflictService(
+              ConflictUnresolved(resolution: resolution),
+            ),
           );
-        });
+          final stats = await service.pushAll();
 
-        final skipService = buildService(
-          config: const SyncConfig(skipConflictingOps: true),
-          conflictService: _StubConflictService<TestDatabase>(
-            ConflictResolutionResult(resolved: false, resolution: resolution),
-          ) as ConflictService<dynamic>,
-        );
-        final stats = await skipService.pushAll();
-
-        expect(stats.conflicts, 1);
-        expect(stats.conflictsResolved, 0);
-        final pending = await outbox.take(
-          limit: 100,
-          maxTryCountExclusive: null,
-        );
-        expect(pending.map((op) => op.id), ['c4']);
-      });
+          expect(stats.conflicts, 1);
+          expect(stats.conflictsResolved, 0);
+          final pending = await outbox.take(
+            limit: 100,
+            maxTryCountExclusive: null,
+          );
+          expect(pending.map((op) => op.id), ['c4']);
+        },
+      );
     }
 
     test(
@@ -546,12 +446,8 @@ void main() {
           );
         });
 
-        final conflictStub = _StubConflictService<TestDatabase>(
-          const ConflictResolutionResult(resolved: false),
-        );
-        final service = buildService(
-          conflictService: conflictStub as ConflictService<dynamic>,
-        );
+        final conflictStub = _StubConflictService(const ConflictUnresolved());
+        final service = buildService(conflictService: conflictStub);
 
         final stats = await service.pushAll();
 
@@ -569,68 +465,199 @@ void main() {
       },
     );
 
-    test(
-      'unresolved conflict without skipConflictingOps is retried by the next '
-      'pushAll',
-      () async {
-        // First push returns a conflict that stays unresolved; the op must
-        // remain queued. The NEXT pushAll run retries it and succeeds.
-        await outbox.enqueue(_upsert(id: 'c3'));
+    test('unresolved conflict is retried by the next pushAll', () async {
+      // First push returns a conflict that stays unresolved; the op must
+      // remain queued. The NEXT pushAll run retries it and succeeds.
+      await outbox.enqueue(_upsert(id: 'c3'));
 
-        var pushCall = 0;
-        when(() => transport.push(any())).thenAnswer((invocation) async {
-          pushCall++;
-          final ops = invocation.positionalArguments[0] as List<Op>;
-          if (pushCall == 1) {
-            return BatchPushResult(
-              results: ops
-                  .map(
-                    (o) => OpPushResult(
-                      opId: o.opId,
-                      result: PushConflict(
-                        serverData: const {'id': 'c3'},
-                        serverTimestamp: DateTime.utc(2024, 6, 5),
-                      ),
-                    ),
-                  )
-                  .toList(),
-            );
-          }
+      var pushCall = 0;
+      when(() => transport.push(any())).thenAnswer((invocation) async {
+        pushCall++;
+        final ops = invocation.positionalArguments[0] as List<Op>;
+        if (pushCall == 1) {
           return BatchPushResult(
             results: ops
                 .map(
-                  (o) =>
-                      OpPushResult(opId: o.opId, result: const PushSuccess()),
+                  (o) => OpPushResult(
+                    opId: o.opId,
+                    result: PushConflict(
+                      serverData: const {'id': 'c3'},
+                      serverTimestamp: DateTime.utc(2024, 6, 5),
+                    ),
+                  ),
                 )
                 .toList(),
           );
-        });
+        }
+        return BatchPushResult(
+          results: ops
+              .map(
+                (o) => OpPushResult(opId: o.opId, result: const PushSuccess()),
+              )
+              .toList(),
+        );
+      });
 
-        final conflictStub = _StubConflictService<TestDatabase>(
-          const ConflictResolutionResult(resolved: false),
-        );
-        final service = buildService(
-          conflictService: conflictStub as ConflictService<dynamic>,
+      final conflictStub = _StubConflictService(const ConflictUnresolved());
+      final service = buildService(conflictService: conflictStub);
+
+      final first = await service.pushAll();
+      expect(pushCall, 1);
+      expect(conflictStub.callCount, 1);
+      expect(first.conflicts, 1);
+      expect(first.pushed, 0);
+      expect(
+        await outbox.take(limit: 100, maxTryCountExclusive: null),
+        hasLength(1),
+        reason: 'unresolved op stays queued',
+      );
+
+      final second = await service.pushAll();
+      expect(pushCall, 2);
+      expect(second.pushed, 1);
+      expect(
+        await outbox.take(limit: 100, maxTryCountExclusive: null),
+        isEmpty,
+      );
+    });
+
+    test('unusable conflict payload fails in batch and aligns PushStats with '
+        'PushBatchProcessedEvent', () async {
+      final captured = <SyncEvent>[];
+      final sub = events.stream.listen(captured.add);
+      addTearDown(sub.cancel);
+
+      await outbox.enqueue(_upsert(id: 'item-1'));
+      when(() => transport.push(any())).thenAnswer(
+        (_) async => BatchPushResult(
+          results: [
+            OpPushResult(
+              opId: 'op-item-1',
+              result: PushConflict(
+                // Wrong entity id: unusable for item-1.
+                serverData: const {
+                  'id': 'other-item',
+                  'name': 'Wrong',
+                  'updated_at': '2024-06-02T00:00:00.000Z',
+                },
+                serverTimestamp: DateTime.utc(2024, 6, 2),
+              ),
+            ),
+          ],
+        ),
+      );
+
+      final stub = _StubConflictService(const ConflictUnresolved());
+      final stats = await buildService(conflictService: stub).pushAll();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(stub.callCount, 0);
+      expect(stats.conflicts, 0);
+      expect(stats.errors, 1);
+      final batch = captured.whereType<PushBatchProcessedEvent>().single;
+      expect(batch.conflictCount, 0);
+      expect(batch.errorCount, 1);
+      expect(captured.whereType<OperationFailedEvent>(), hasLength(1));
+    });
+
+    test(
+      'throwing conflict resolver still counts conflict in PushStats matching '
+      'PushBatchProcessedEvent',
+      () async {
+        final captured = <SyncEvent>[];
+        final sub = events.stream.listen(captured.add);
+        addTearDown(sub.cancel);
+
+        await outbox.enqueue(_upsert(id: 'item-1'));
+        when(() => transport.push(any())).thenAnswer(
+          (_) async => BatchPushResult(
+            results: [
+              OpPushResult(
+                opId: 'op-item-1',
+                result: PushConflict(
+                  serverData: const {
+                    'id': 'item-1',
+                    'name': 'Server',
+                    'updated_at': '2024-06-02T00:00:00.000Z',
+                  },
+                  serverTimestamp: DateTime.utc(2024, 6, 2),
+                ),
+              ),
+            ],
+          ),
         );
 
-        final first = await service.pushAll();
-        expect(pushCall, 1);
-        expect(conflictStub.callCount, 1);
-        expect(first.conflicts, 1);
-        expect(first.pushed, 0);
-        expect(
-          await outbox.take(limit: 100, maxTryCountExclusive: null),
-          hasLength(1),
-          reason: 'unresolved op stays queued',
+        final config = SyncConfig(
+          conflictStrategy: ConflictStrategy.manual,
+          conflictResolver: (_) => throw StateError('resolver boom'),
+        );
+        final realConflicts = ConflictService(
+          transport: transport,
+          tables: tables,
+          config: config,
+          tableConflictConfigs: const {},
+          events: events,
+        );
+        final stats = await buildService(
+          config: config,
+          conflictService: realConflicts,
+        ).pushAll();
+        await Future<void>.delayed(Duration.zero);
+
+        expect(stats.conflicts, 1);
+        expect(stats.conflictsResolved, 0);
+        expect(stats.errors, 1);
+        final batch = captured.whereType<PushBatchProcessedEvent>().single;
+        expect(batch.conflictCount, 1);
+        expect(captured.whereType<OperationFailedEvent>(), hasLength(1));
+      },
+    );
+
+    test(
+      'standalone PushService + ConflictService(outbox: null) still persists '
+      'deferred unresolved conflicts',
+      () async {
+        await outbox.enqueue(_upsert(id: 'item-1'));
+        when(() => transport.push(any())).thenAnswer(
+          (_) async => BatchPushResult(
+            results: [
+              OpPushResult(
+                opId: 'op-item-1',
+                result: PushConflict(
+                  serverData: const {
+                    'id': 'item-1',
+                    'name': 'Server',
+                    'updated_at': '2024-06-02T00:00:00.000Z',
+                  },
+                  serverTimestamp: DateTime.utc(2024, 6, 2),
+                ),
+              ),
+            ],
+          ),
         );
 
-        final second = await service.pushAll();
-        expect(pushCall, 2);
-        expect(second.pushed, 1);
-        expect(
-          await outbox.take(limit: 100, maxTryCountExclusive: null),
-          isEmpty,
+        final config = SyncConfig(
+          conflictStrategy: ConflictStrategy.manual,
+          conflictResolver: (_) async => const DeferResolution(),
         );
+        final standaloneConflicts = ConflictService(
+          transport: transport,
+          tables: tables,
+          config: config,
+          tableConflictConfigs: const {},
+          events: events,
+          // Intentionally omit `outbox:`.
+        );
+        final stats = await buildService(
+          config: config,
+          conflictService: standaloneConflicts,
+        ).pushAll();
+
+        expect(stats.conflicts, 1);
+        expect(stats.conflictsResolved, 0);
+        final unresolved = await outbox.getUnresolvedConflicts();
+        expect(unresolved, hasLength(1));
+        expect(unresolved.single.opId, 'op-item-1');
       },
     );
   });

@@ -26,7 +26,7 @@ void main() {
       final listener = SocketWakeListener<SyncDatabaseMixin>.channel(
         channel: channel,
         catchUp: () async {},
-        onWakeEvent: (event) async {
+        onWake: (event) async {
           events.add(event);
           // A run that takes a while: the wakes pile up behind it.
           await Future<void>.delayed(const Duration(seconds: 5));
@@ -66,7 +66,7 @@ void main() {
       final listener = SocketWakeListener<SyncDatabaseMixin>.channel(
         channel: channel,
         catchUp: () async => catchUps++,
-        onWakeEvent: (event) async => woken.add(event.kind),
+        onWake: (event) async => woken.add(event.kind),
       );
       unawaited(listener.start());
       async.flushMicrotasks();

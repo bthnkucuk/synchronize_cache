@@ -1,3 +1,4 @@
+import 'package:collection/collection.dart' show ListEquality;
 import 'package:meta/meta.dart';
 
 /// "Records of [kind] changed on the server; pull them."
@@ -7,7 +8,7 @@ import 'package:meta/meta.dart';
 /// that knows about them.
 ///
 /// What else the server said about the change travels with it, for an app
-/// that looks ([WakeEvent], `SocketWakeListener(onWakeEvent:)`): the record
+/// that looks ([WakeEvent], `SocketWakeListener(onWake:)`): the record
 /// ([id]) and the device that wrote it ([device]) — how an app knows the
 /// wake of its own write.
 @immutable
@@ -45,13 +46,15 @@ final class WakeMessage {
 
 /// What a run of one kind was woken by: the wakes of [kind] that arrived
 /// since its last run, collected for the listener's debounce — what
-/// `SocketWakeListener(onWakeEvent:)` is handed.
+/// `SocketWakeListener(onWake:)` is handed.
 ///
 /// An app skips the wake of its own write by it: when every wake names
 /// this device as the writer ([onlyFrom]), nothing changed elsewhere.
 @immutable
 final class WakeEvent {
   const WakeEvent(this.kind, [this.messages = const []]);
+
+  static const _messagesEquality = ListEquality<WakeMessage>();
 
   /// The kind to pull.
   final String kind;
@@ -83,11 +86,7 @@ final class WakeEvent {
   bool operator ==(Object other) =>
       other is WakeEvent &&
       other.kind == kind &&
-      other.messages.length == messages.length &&
-      [
-        for (var i = 0; i < messages.length; i++)
-          other.messages[i] == messages[i],
-      ].every((same) => same);
+      _messagesEquality.equals(other.messages, messages);
 
   @override
   int get hashCode => Object.hash(kind, Object.hashAll(messages));
@@ -187,7 +186,8 @@ final class WakeRefusedException implements Exception {
 /// and `WebSocketWakeChannel` for a plain WebSocket feed.
 abstract interface class WakeChannel {
   /// Everything the channel has to report, as a broadcast stream: the
-  /// listener subscribes when it starts and cancels when it is disposed.
+  /// listener subscribes when it starts and cancels when it is stopped or
+  /// disposed.
   Stream<WakeChannelEvent> get events;
 
   /// Opens the connection. Does nothing while it is open or opening.

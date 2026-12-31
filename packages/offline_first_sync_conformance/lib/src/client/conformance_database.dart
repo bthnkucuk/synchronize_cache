@@ -89,5 +89,4 @@ SyncableTable<ConformanceRecord> conformanceTable(
   fromJson: recordFromJson,
   toJson: (row) => recordToJson(row, fields),
   getId: (row) => row.id,
-  getUpdatedAt: (row) => row.updatedAt,
 );

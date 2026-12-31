@@ -346,8 +346,8 @@ final class TablesCubit extends CubitSignal<TablesState> {
       (List<Reading> rows) => value.copyWith(readings: rows),
     );
     _subscriptions.add(
-      (db as SyncDatabaseMixin)
-          .watchOutboxEntries(kinds: const {FeatureKinds.readings})
+      (db as SyncDatabaseMixin).outbox
+          .watchEntries(kinds: const {FeatureKinds.readings})
           .listen(
             (entries) => _emit(
               value.copyWith(

@@ -73,7 +73,7 @@ void main() {
   test('every API a case of the catalogue names is named in its entry in '
       'docs/cases.md', () {
     final page = casesPage();
-    // `SyncWriter.forTable`, `onWakeEvent`, `RestTransport` — a qualified
+    // `SyncWriter.forTable`, `onWake`, `RestTransport` — a qualified
     // name, or one with a capital after its first letter; SQL keywords and
     // header names (`DEFERRABLE`, `X-Force-Update`) are not looked for.
     final word = RegExp(r'[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*');

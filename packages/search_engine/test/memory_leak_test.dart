@@ -217,7 +217,8 @@ Future<WeakReference<SearchEngine<TestDatabase>>> _exerciseFullLifecycle(
         );
         engine.resume();
         await engine.rebuild(kinds: _notesKinds);
-        engine.simulateDamage('notes');
+        final notesTable = DriftFtsSearchTransport.tableOf('notes', 'u1', 1);
+        await database.customStatement('DELETE FROM ${notesTable}_data');
         await engine.search(_foxesQuery);
         await engine.verify(kinds: _notesKinds);
         await engine.optimize(kinds: _notesKinds);

@@ -25,7 +25,7 @@ void main() {
   tearDown(() => db.close());
 
   Future<void> ackAll() async =>
-      db.ackOutbox([for (final op in await db.takeOutbox()) op.opId]);
+      db.outbox.ack([for (final op in await db.outbox.take()) op.opId]);
 
   test('a row that changes between the read and the write gets the edit '
       'laid over its new version, based on that version', () async {
@@ -56,7 +56,7 @@ void main() {
     expect(row, written);
     expect(row.completed, isTrue);
     expect(row.description, 'From the server', reason: 'the pull is kept');
-    final op = (await db.takeOutbox()).single as UpsertOp;
+    final op = (await db.outbox.take()).single as UpsertOp;
     expect(op.changedFields, {'completed'});
     expect(op.baseUpdatedAt, pulledAt);
     expect(op.payloadJson['description'], 'From the server');
@@ -84,7 +84,7 @@ void main() {
       throwsStateError,
     );
 
-    final queued = await db.takeOutbox();
+    final queued = await db.outbox.take();
     expect(queued, hasLength(1), reason: 'the delete, and nothing else');
     expect((await todos.getById(todo.id))!.title, 'Doomed');
   });

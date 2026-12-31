@@ -1,10 +1,19 @@
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:search_engine/src/config.dart';
-import 'package:search_engine/src/internal/fts_index.dart';
+import 'package:search_engine/src/internal/fts_tables.dart';
 import 'package:search_engine/src/internal/query_folding.dart';
-import 'package:search_engine/src/internal/sql_statement.dart';
+import 'package:search_engine/src/internal/search_schema.dart';
+import 'package:search_engine/src/internal/segments.dart';
 import 'package:search_engine/src/models/search_query.dart';
+import 'package:search_engine/src/models/search_results.dart';
+import 'package:search_engine/src/search_database.dart';
+
+/// One FTS5 table a search reads: its name, the generation its lookup rows
+/// carry, and whose documents it holds — a user id, or `''` for the shared
+/// ones.
+@internal
+typedef IndexTable = ({String table, int generation, String scope});
 
 /// What the trigram tokenizer can index: nothing shorter than this.
 @internal
@@ -40,6 +49,176 @@ List<TermVariants> searchableTerms(QueryFolding folding, String text) {
       if (term.term.length >= shortestIndexedWord) term,
   ];
   return long.isEmpty ? all : long;
+}
+
+/// Executes [query] across [kinds] for [userId], resolving each kind's live
+/// generation inside its own transaction so a concurrent rebuild swap is
+/// atomic with respect to search reads.
+@internal
+Future<SearchResults> executeFtsSearch({
+  required SearchDatabaseMixin db,
+  required QueryFolding folding,
+  required SearchConfig config,
+  required SearchQuery query,
+  required String userId,
+  required List<String> kinds,
+  required Future<List<IndexTable>> Function(
+    String kind, {
+    required String userId,
+  })
+  liveOf,
+}) async {
+  final took = Stopwatch()..start();
+  // Nothing long enough to look up: the answer is "too short", and no
+  // statement is worth running for it.
+  if (isTooShort(query.text, config.minQueryLength)) {
+    return SearchResults(
+      query: query,
+      groups: const [],
+      took: Duration.zero,
+      tooShort: true,
+    );
+  }
+  // The query's words and their spellings, once for every kind.
+  final terms = searchableTerms(folding, query.text);
+  if (terms.isEmpty) {
+    return SearchResults(query: query, groups: const [], took: took.elapsed);
+  }
+  // What the hits are marked with, folded like the text once per search.
+  final variants = foldedVariants(terms);
+  final groups = <SearchGroup>[];
+  final failedKinds = <String, Object>{};
+  var usedFallback = false;
+
+  Future<List<QueryRow>> rowsOf(Statement statement) =>
+      db.customSelect(statement.sql, variables: statement.variables).get();
+
+  SearchHit hitOf(
+    String kind,
+    QueryRow row, {
+    required QueryRow? text,
+    bool content = true,
+  }) => SearchHit(
+    kind: kind,
+    id: row.read<String>('original_id'),
+    userId: row.read<String>('user_id'),
+    scope: row.readNullable<String>('scope'),
+    updatedAt: switch (row.readNullable<int>('updated_at_ms')) {
+      final ms? => DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true),
+      null => null,
+    },
+    title: markVariants(text?.read<String>('title') ?? '', variants),
+    description: markVariants(
+      text?.read<String>('description') ?? '',
+      variants,
+    ),
+    snippet: content
+        ? snippetOf(
+            text?.read<String>('content') ?? '',
+            variants,
+            tokens: config.snippetTokens,
+          )
+        : const [],
+  );
+
+  for (final kind in kinds) {
+    // One transaction per kind, and the live generation resolved inside
+    // it: a rebuild's swap is a transaction too, so it is either entirely
+    // before this one or entirely after it. Without that, a search can
+    // resolve a generation and then run its statements against the table
+    // the swap has just dropped — `no such table: global_search__…__g0`,
+    // out of a search the app did nothing wrong to ask for.
+    final ({bool fallback, SearchGroup? group})? found;
+    try {
+      found = await db.transaction(() async {
+        final branches = await liveOf(kind, userId: userId);
+        if (branches.isEmpty) return null;
+        final plan = FtsQuery(
+          query: query,
+          userId: userId,
+          kind: kind,
+          branches: branches,
+          terms: terms,
+          config: config,
+        );
+        if (plan.needsFallback) {
+          // The fallback reads the titles and descriptions it matched on along
+          // with the page; it never looks at the content, so there is no
+          // snippet.
+          final page = await rowsOf(plan.fallbackPage());
+          return (
+            fallback: true,
+            group: page.isEmpty
+                ? null
+                : SearchGroup(
+                    kind: kind,
+                    total: page.first.read<int>('total'),
+                    hits: [
+                      for (final row in page)
+                        hitOf(kind, row, text: row, content: false),
+                    ],
+                  ),
+          );
+        }
+        final page = await rowsOf(plan.page());
+        if (page.isEmpty) return (fallback: false, group: null);
+        // The page's rowids, table by table: rowids of different tables
+        // collide, and every table's text is read with one statement of its
+        // own.
+        final rowidsByOwner = <String, List<int>>{};
+        for (final row in page) {
+          rowidsByOwner
+              .putIfAbsent(row.read<String>('owner'), () => [])
+              .add(row.read<int>('fts_rowid'));
+        }
+        final texts = <(String, int), QueryRow>{};
+        for (final branch in plan.branches) {
+          final rowids = rowidsByOwner[branch.scope];
+          if (rowids == null) continue;
+          for (final row in await rowsOf(plan.texts(branch, rowids))) {
+            texts[(branch.scope, row.read<int>('fts_rowid'))] = row;
+          }
+        }
+        return (
+          fallback: false,
+          group: SearchGroup(
+            kind: kind,
+            total: page.first.read<int>('total'),
+            hits: [
+              for (final row in page)
+                hitOf(
+                  kind,
+                  row,
+                  text:
+                      texts[(
+                        row.read<String>('owner'),
+                        row.read<int>('fts_rowid'),
+                      )],
+                ),
+            ],
+          ),
+        );
+      });
+    } catch (error) {
+      // One damaged table must not take the answers of every other kind
+      // with it: the kind is left out and named, and the engine repairs
+      // it. Anything else — a database that is gone, a statement that is
+      // wrong — fails the search, as it always did.
+      if (!FtsTables.isDamage(error)) rethrow;
+      failedKinds[kind] = error;
+      continue;
+    }
+    if (found == null) continue;
+    usedFallback |= found.fallback;
+    if (found.group case final group?) groups.add(group);
+  }
+  return SearchResults(
+    query: query,
+    groups: groups,
+    took: took.elapsed,
+    usedFallback: usedFallback,
+    failedKinds: failedKinds,
+  );
 }
 
 /// Builds the statements of a search over one kind's tables — the user's
@@ -170,7 +349,7 @@ final class FtsQuery {
     sql:
         'SELECT rowid AS fts_rowid, title, description, content '
         'FROM ${branch.table} '
-        'WHERE rowid IN (${List.filled(rowids.length, '?').join(', ')})',
+        'WHERE rowid IN (${sqlPlaceholders(rowids.length)})',
     variables: [for (final rowid in rowids) Variable.withInt(rowid)],
   );
 
@@ -255,7 +434,7 @@ final class FtsQuery {
   /// `NULL` is in no list.
   String _inScopes() => _scopes.length == 1
       ? 'l.scope = ?'
-      : 'l.scope IN (${List.filled(_scopes.length, '?').join(', ')})';
+      : 'l.scope IN (${sqlPlaceholders(_scopes.length)})';
 
   List<Variable<Object>> _scopeVariables() => [
     for (final scope in _scopes) Variable.withString(scope),

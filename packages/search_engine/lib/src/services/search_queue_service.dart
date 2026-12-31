@@ -5,6 +5,7 @@ import 'package:search_engine/src/internal/due_query.dart';
 import 'package:search_engine/src/internal/queue_filters.dart';
 import 'package:search_engine/src/internal/search_schema.dart';
 import 'package:search_engine/src/internal/source_binding.dart';
+import 'package:search_engine/src/models/stuck_document.dart';
 import 'package:search_engine/src/tables/search_queue.dart';
 import 'package:search_engine/src/tables/search_queue.drift.dart';
 
@@ -131,18 +132,7 @@ final class SearchQueueService {
     )..where((t) => t.userId.equals(userId) & t.kind.equals(kind))).go();
   }
 
-  /// Removes [row] from the queue, but only while it is still the version
-  /// that was indexed. Returns whether it was: `false` means the row changed
-  /// again in the meantime and stays queued.
-  Future<bool> ack(SearchQueueRow row) async {
-    final deleted = await (_db.delete(
-      _queue,
-    )..where((t) => sameRow(t, row))).go();
-    return deleted > 0;
-  }
-
-  /// [ack] for every one of [rows], as one statement batch — one round
-  /// trip for a batch of documents instead of one per document.
+  /// Removes [rows] from the queue guarded by each row's `seq` in one batch.
   Future<void> ackAll(List<SearchQueueRow> rows) async {
     if (rows.isEmpty) return;
     await _db.batch((batch) {
@@ -152,17 +142,8 @@ final class SearchQueueService {
     });
   }
 
-  /// Notes that the document of [row] is written but its `content` callback
-  /// still has to run. Guarded by the `seq`, like every other write: a row
-  /// that changed in the meantime is already queued afresh, with its content
-  /// flag cleared.
-  Future<void> markContentPending(SearchQueueRow row) async {
-    await (_db.update(_queue)..where((t) => sameRow(t, row))).write(
-      const SearchQueueCompanion(contentPending: Value(true)),
-    );
-  }
-
-  /// [markContentPending] for every one of [rows], as one statement batch.
+  /// Notes that the documents of [rows] are written but still owe their
+  /// `content` pass, guarded by `seq`, in one batch.
   Future<void> markContentPendingAll(List<SearchQueueRow> rows) async {
     if (rows.isEmpty) return;
     await _db.batch((batch) {
@@ -281,7 +262,7 @@ final class SearchQueueService {
     required String userId,
     required DateTime now,
   }) async {
-    final id = _name(binding.idColumn);
+    final id = quoteColumn(binding.idColumn);
     final userColumn = binding.userColumn;
     final variables = <Variable<Object>>[
       Variable.withString(binding.kind),
@@ -292,7 +273,7 @@ final class SearchQueueService {
     ];
     final userValue = userColumn == null
         ? '?'
-        : 'IFNULL(${_name(userColumn)}, ?)';
+        : 'IFNULL(${quoteColumn(userColumn)}, ?)';
 
     // SQLite needs a WHERE before ON CONFLICT when the values come from a
     // SELECT, or it cannot tell the upsert from a join clause.
@@ -300,12 +281,13 @@ final class SearchQueueService {
     if (userColumn == null) {
       where = '1';
     } else if (userId.isEmpty) {
-      where = '(${_name(userColumn)} IS NULL OR ${_name(userColumn)} = ?)';
+      where =
+          '(${quoteColumn(userColumn)} IS NULL OR ${quoteColumn(userColumn)} = ?)';
       variables.add(Variable.withString(''));
     } else {
       where =
-          '(${_name(userColumn)} = ? OR '
-          '${_name(userColumn)} IS NULL OR ${_name(userColumn)} = ?)';
+          '(${quoteColumn(userColumn)} = ? OR '
+          '${quoteColumn(userColumn)} IS NULL OR ${quoteColumn(userColumn)} = ?)';
       variables
         ..add(Variable.withString(userId))
         ..add(Variable.withString(''));
@@ -319,7 +301,7 @@ final class SearchQueueService {
         entityId: id,
         userId: userValue,
         seq:
-            '(SELECT IFNULL(MAX(${_name(_q.seq)}), 0) FROM $queue) + '
+            '(SELECT IFNULL(MAX(${quoteColumn(_q.seq)}), 0) FROM $queue) + '
             'ROW_NUMBER() OVER (ORDER BY $id)',
         enqueuedAtMs: '?',
         from: quoteIdentifier(binding.table.actualTableName),
@@ -331,9 +313,67 @@ final class SearchQueueService {
     );
   }
 
-  /// The SQL name of [column], quoted — the only way identifiers reach the
-  /// statements in this package.
-  static String _name(Column<Object> column) => quoteIdentifier(column.name);
+  /// Documents of [userId] (and the shared ones) that exhausted [maxTryCount].
+  Future<List<StuckDocument>> getStuck({
+    required String userId,
+    required int maxTryCount,
+    Set<String>? kinds,
+  }) async {
+    final rows =
+        await (_db.select(_queue)
+              ..where((t) => _isStuck(t, userId, maxTryCount, kinds))
+              ..orderBy([(t) => OrderingTerm(expression: t.seq)]))
+            .get();
+    return [
+      for (final row in rows)
+        StuckDocument(
+          kind: row.kind,
+          id: row.entityId,
+          userId: row.userId,
+          tryCount: row.tryCount,
+          lastError: row.lastError,
+          lastTriedAt: switch (row.lastTriedAtMs) {
+            final ms? => DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true),
+            null => null,
+          },
+        ),
+    ];
+  }
+
+  /// Gives stuck documents of [userId] a fresh retry budget, due immediately.
+  Future<void> retryStuck({
+    required String userId,
+    required int maxTryCount,
+    Set<String>? kinds,
+  }) =>
+      (_db.update(
+        _queue,
+      )..where((t) => _isStuck(t, userId, maxTryCount, kinds))).write(
+        const SearchQueueCompanion(
+          tryCount: Value(0),
+          nextAttemptAtMs: Value(null),
+        ),
+      );
+
+  /// Drops stuck queue rows of [userId] without removing existing indexed text.
+  Future<void> dropStuck({
+    required String userId,
+    required int maxTryCount,
+    Set<String>? kinds,
+  }) => (_db.delete(
+    _queue,
+  )..where((t) => _isStuck(t, userId, maxTryCount, kinds))).go();
+
+  static Expression<bool> _isStuck(
+    SearchQueue t,
+    String userId,
+    int maxTryCount,
+    Set<String>? kinds,
+  ) {
+    final base =
+        ownedBy(t, userId) & t.tryCount.isBiggerOrEqualValue(maxTryCount);
+    return kinds == null ? base : base & t.kind.isIn(kinds);
+  }
 
   /// Keeps one unlucky row from storing a megabyte of stack trace.
   static String _shorten(String error) =>

@@ -53,7 +53,6 @@ List<SyncableTable<dynamic>> _tables(TestDatabase db) => [
     toJson: (item) => item.toJson(),
     toInsertable: (item) => item.toInsertable(),
     getId: (item) => item.id,
-    getUpdatedAt: (item) => item.updatedAt,
   ),
   SyncableTable<Card>(
     kind: 'cards',
@@ -62,7 +61,6 @@ List<SyncableTable<dynamic>> _tables(TestDatabase db) => [
     toJson: (card) => card.toJson(),
     toInsertable: (card) => card.toInsertable(),
     getId: (card) => card.id,
-    getUpdatedAt: (card) => card.updatedAt,
   ),
   SyncableTable<TestItem>(
     kind: 'items',
@@ -71,7 +69,6 @@ List<SyncableTable<dynamic>> _tables(TestDatabase db) => [
     toJson: (item) => item.toJson(),
     toInsertable: (item) => item.toInsertable(),
     getId: (item) => item.id,
-    getUpdatedAt: (item) => item.updatedAt,
   ),
 ];
 
@@ -135,8 +132,8 @@ void main() {
 
           await engine.sync();
           expect(transport.pullOrder, ['items', 'cards', 'scoped']);
-          expect((await db.getCursor('cards'))?.ts, _t1);
-          expect((await db.getCursor('scoped'))?.ts, _t1);
+          expect((await db.cursors.get('cards'))?.ts, _t1);
+          expect((await db.cursors.get('scoped'))?.ts, _t1);
 
           // Now fail the root parent ('items') with 503 during incremental sync.
           transport.pullOrder.clear();
@@ -169,8 +166,8 @@ void main() {
           // Neither 'cards' nor transitive grandchild 'scoped' was pulled, and
           // both cursors remained at _t1.
           expect(transport.pullOrder, ['items']);
-          expect((await db.getCursor('cards'))?.ts, _t1);
-          expect((await db.getCursor('scoped'))?.ts, _t1);
+          expect((await db.cursors.get('cards'))?.ts, _t1);
+          expect((await db.cursors.get('scoped'))?.ts, _t1);
         },
       );
     }
@@ -217,8 +214,8 @@ void main() {
       );
 
       expect(transport.pullOrder, ['items']);
-      expect(await db.getCursor('cards'), isNull);
-      expect(await db.getCursor('scoped'), isNull);
+      expect(await db.cursors.get('cards'), isNull);
+      expect(await db.cursors.get('scoped'), isNull);
 
       // Next sync resumes the full resync cleanly in parent-before-child order.
       transport.pullOrder.clear();
@@ -253,8 +250,8 @@ void main() {
       final res = await engine.syncRun();
       expect(res.pull.pulled, 3);
       expect(transport.pullOrder, ['items', 'cards', 'scoped']);
-      expect((await db.getCursor('cards'))?.ts, _t2);
-      expect((await db.getCursor('scoped'))?.ts, _t2);
+      expect((await db.cursors.get('cards'))?.ts, _t2);
+      expect((await db.cursors.get('scoped'))?.ts, _t2);
     });
 
     test('partial pullKinds respects transitive ancestor failure when '
@@ -303,7 +300,7 @@ void main() {
         ),
       );
       expect(transport.pullOrder, ['items']);
-      expect(await db.getCursor('scoped'), isNull);
+      expect(await db.cursors.get('scoped'), isNull);
     });
 
     test('combines with pullBlockedByOutboxKinds transitively', () async {
@@ -330,7 +327,7 @@ void main() {
       await engine.sync();
       transport.pullOrder.clear();
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'ev-1',
           kind: 'item_events',

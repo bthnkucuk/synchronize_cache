@@ -22,6 +22,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  collection: ^1.19.1
   connectivity_plus: ^7.3.2
   meta: ^1.16.0
   offline_first_sync_drift: ^0.3.0

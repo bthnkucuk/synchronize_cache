@@ -328,7 +328,6 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     bool liveUpdates = true,
     this._connectLiveFeed,
     this._maxRetries = maxRetries,
-    this._maxPushRetries = 5,
     this._requestTimeout = const Duration(seconds: 10),
     DateTime Function()? clock,
     this._extraTables = const [],
@@ -511,7 +510,6 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   final SyncSettings? _settings;
   final WebSocketChannel Function(Uri url)? _connectLiveFeed;
   final int _maxRetries;
-  final int _maxPushRetries;
   final Duration _requestTimeout;
   final DateTime Function() _now;
   final bool _liveUpdatesAllowed;
@@ -696,12 +694,12 @@ final class SyncService extends CubitSignal<SyncServiceState> {
     // What this engine sends: its kinds' operations. Another engine's (the
     // readings', which "Send the readings" sends) wait in the same outbox,
     // and a Send now here could never send them (QA round 4, N32).
-    _pendingCounts = _db.watchOutboxCount(kinds: kinds).listen((count) {
+    _pendingCounts = _db.outbox.watchPendingCount(kinds: kinds).listen((count) {
       _emitState(value.copyWith(pending: count));
       _followerQueued(count);
     });
-    _stuckCounts = _db
-        .watchStuckOutboxCount(minTryCount: maxOutboxTryCount, kinds: kinds)
+    _stuckCounts = _db.outbox
+        .watchStuckCount(minTryCount: maxOutboxTryCount, kinds: kinds)
         .listen((count) => _emitState(value.copyWith(stuck: count)));
 
     _askedSubscription = _leadership.asked.listen(_onAsked);
@@ -1148,7 +1146,7 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   Stream<List<OutboxEntry>> watchOutboxEntries({
     Set<String>? kinds,
     Set<String>? ids,
-  }) => _engine.watchOutboxEntries(kinds: kinds, ids: ids);
+  }) => _engine.outbox.watchEntries(kinds: kinds, ids: ids);
 
   /// Puts the stuck operations back in the queue with a fresh budget.
   Future<void> retryStuck() async {
@@ -1494,33 +1492,34 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   // ---------------------------------------------------------------------
 
   SyncEngine<AppDatabase> _buildEngine({String? owner}) {
-    final engine = createRestSyncEngine<AppDatabase>(
+    final engine = SyncEngine<AppDatabase>(
       db: _db,
       // The user this database is synced for: a database first used by
       // somebody else is refused before anything is sent.
       owner: owner,
-      base: _backendUrl,
-      token: _token,
-      // A request answered `401` — a token the server forgot, signed out,
-      // expired — is sent again in the same run with a new one.
-      refreshToken: _refreshToken,
-      client: _client,
+      transport: RestTransport(
+        base: _backendUrl,
+        token: _token,
+        // A request answered `401` — a token the server forgot, signed out,
+        // expired — is sent again in the same run with a new one.
+        refreshToken: _refreshToken,
+        client: _client,
+        // An interactive app must answer "Send now" quickly, also when it
+        // cannot get through. RestTransport's defaults (5 retries backing off
+        // 1 s → 16 s) are meant for unattended background syncs: a tap
+        // without a connection would say "Syncing…" for about a minute. The
+        // change stays queued either way, and the next sync — automatic, a
+        // live update, a tap — tries again.
+        maxRetries: _maxRetries,
+        backoffMin: const Duration(milliseconds: 250),
+        backoffMax: const Duration(seconds: 1),
+        requestTimeout: _requestTimeout,
+      ),
       tables: [todoTable, noteTable, ..._extraTables],
-      // An interactive app must answer "Send now" quickly, also when it
-      // cannot get through. RestTransport's defaults (5 retries backing off
-      // 1 s → 16 s) are meant for unattended background syncs: a tap
-      // without a connection would say "Syncing…" for about a minute. The
-      // change stays queued either way, and the next sync — automatic, a
-      // live update, a tap — tries again.
-      maxRetries: _maxRetries,
-      backoffMin: const Duration(milliseconds: 250),
-      backoffMax: const Duration(seconds: 1),
-      requestTimeout: _requestTimeout,
       config: SyncConfig(
         // Todos ask the user; notes, below, settle themselves.
         conflictStrategy: ConflictStrategy.manual,
         conflictResolver: conflicts.resolve,
-        maxPushRetries: _maxPushRetries,
         pageSize: pageSize,
         // The device's clock, as far off as the Sync lab puts it.
         clock: () => DateTime.now().add(_clockSkew),
@@ -1549,19 +1548,21 @@ final class SyncService extends CubitSignal<SyncServiceState> {
   /// the database's, and a full resync is the session's engine's to run.
   SyncEngine<AppDatabase>? _buildWakeEngine({String? owner}) {
     if (_socketIoTables.isEmpty) return null;
-    final engine = createRestSyncEngine<AppDatabase>(
+    final engine = SyncEngine<AppDatabase>(
       db: _db,
       // The same user's engine on the same database: the claim holds.
       owner: owner,
-      base: _backendUrl,
-      token: _token,
-      refreshToken: _refreshToken,
-      client: _client,
+      transport: RestTransport(
+        base: _backendUrl,
+        token: _token,
+        refreshToken: _refreshToken,
+        client: _client,
+        maxRetries: _maxRetries,
+        backoffMin: const Duration(milliseconds: 250),
+        backoffMax: const Duration(seconds: 1),
+        requestTimeout: _requestTimeout,
+      ),
       tables: _socketIoTables,
-      maxRetries: _maxRetries,
-      backoffMin: const Duration(milliseconds: 250),
-      backoffMax: const Duration(seconds: 1),
-      requestTimeout: _requestTimeout,
       config: SyncConfig(
         pageSize: pageSize,
         fullResyncInterval: const Duration(days: 365 * 1000),

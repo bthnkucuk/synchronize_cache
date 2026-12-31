@@ -214,7 +214,7 @@ Future<ScenarioOutcome> _compositeKey(ScenarioContext ctx) async {
       ctx.db.checklistItems,
     )..where((i) => i.id.equals(second))).getSingle();
     await repository.toggleItem(item);
-    final queued = await ctx.db.getOutboxEntries(
+    final queued = await ctx.db.outbox.getEntries(
       kinds: const {FeatureKinds.checklistItems},
     );
     await sync.sync(pullKinds: const {});
@@ -507,7 +507,7 @@ Future<ScenarioOutcome> _giveUpOldEdits(ScenarioContext ctx) async {
     await before.renameChecklist(list, 'Packing for the trip');
     final stale = await now.staleLabelEdits();
     final gone = await now.purgeLabelEdits();
-    final left = await ctx.db.getOutboxEntries();
+    final left = await ctx.db.outbox.getEntries();
     final alpha = await (ctx.db.select(
       ctx.db.labels,
     )..where((l) => l.id.equals(a.id))).getSingle();
@@ -560,7 +560,7 @@ Future<ScenarioOutcome> _batchPush(ScenarioContext ctx) async {
         if (await _serverRecord(ctx, FeatureKinds.readings, reading.id) != null)
           reading.id,
     ];
-    final left = await ctx.db.getOutboxEntries(
+    final left = await ctx.db.outbox.getEntries(
       kinds: const {FeatureKinds.readings},
     );
 
@@ -626,7 +626,7 @@ Future<ScenarioOutcome> _retryAfter(ScenarioContext ctx) async {
     final send = await readings.send();
     final statuses = [for (final e in send.exchanges) e.status];
     final wait = send.waits.isEmpty ? null : send.waits.single;
-    final left = await ctx.db.getOutboxEntries(
+    final left = await ctx.db.outbox.getEntries(
       kinds: const {FeatureKinds.readings},
     );
 

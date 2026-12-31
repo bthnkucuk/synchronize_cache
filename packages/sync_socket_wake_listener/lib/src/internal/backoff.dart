@@ -3,21 +3,15 @@ import 'dart:math' as math;
 /// Exponential backoff with jitter: [min], twice that, four times … capped
 /// at [max], each spread by ±[randomizationFactor] — socket.io's formula,
 /// so the retries the listener owns look like the ones socket.io owns.
-final class Backoff {
-  Backoff({
-    required this.min,
-    required this.max,
-    this.randomizationFactor = 0.5,
-    math.Random? random,
-  }) : _random = random ?? math.Random();
-
-  final Duration min;
-  final Duration max;
+final class Backoff({
+  required final Duration min,
+  required final Duration max,
 
   /// 0 turns the jitter off.
-  final double randomizationFactor;
-
-  final math.Random _random;
+  final double randomizationFactor = 0.5,
+  math.Random? random,
+}) {
+  final math.Random _random = random ?? math.Random();
   int _attempts = 0;
 
   /// How many delays were handed out since the last [reset].

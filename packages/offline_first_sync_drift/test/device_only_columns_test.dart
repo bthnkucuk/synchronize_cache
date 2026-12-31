@@ -47,7 +47,6 @@ void main() {
         toJson: (note) => note.toJson(),
         toInsertable: toInsertable,
         getId: (note) => note.id,
-        getUpdatedAt: (note) => note.updatedAt,
       );
 
   /// The recipe: what only the device fills is left out, so no server row

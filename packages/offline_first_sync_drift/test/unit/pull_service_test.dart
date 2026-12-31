@@ -75,7 +75,6 @@ void main() {
       toJson: (e) => e.toJson(),
       toInsertable: (e) => e.toInsertable(),
       getId: (e) => e.id,
-      getUpdatedAt: (e) => e.updatedAt,
     );
     tables = {'test_item': testItemTable};
   });
@@ -508,7 +507,6 @@ void main() {
             toJson: (e) => e.toJson(),
             toInsertable: (e) => e.toInsertable(),
             getId: (e) => e.id,
-            getUpdatedAt: (e) => e.updatedAt,
           ),
         };
         when(
@@ -669,7 +667,6 @@ void main() {
         toJson: (item) => item.toJson(),
         toInsertable: (item) => item.toInsertable(),
         getId: (item) => item.id,
-        getUpdatedAt: (item) => item.updatedAt,
       );
 
       var served = false;
@@ -744,5 +741,59 @@ void main() {
         ),
       );
     });
+  });
+
+  group('PullService.fetchAllSnapshots & SyncEngine.fetchAllSnapshots', () {
+    test(
+      'paginates all server rows without mutating local tables or cursors',
+      () async {
+        final t1 = DateTime.utc(2026, 1, 1, 10);
+        final t2 = DateTime.utc(2026, 1, 1, 11);
+        var call = 0;
+        when(
+          () => transport.pull(
+            kind: any(named: 'kind'),
+            updatedSince: any(named: 'updatedSince'),
+            pageSize: any(named: 'pageSize'),
+            pageToken: any(named: 'pageToken'),
+            afterId: any(named: 'afterId'),
+            includeDeleted: any(named: 'includeDeleted'),
+          ),
+        ).thenAnswer((_) async {
+          call++;
+          if (call == 1) {
+            return PullPage(
+              items: [
+                {'id': 'a', 'name': 'A', 'updated_at': t1.toIso8601String()},
+                {'id': 'b', 'name': 'B', 'updated_at': t1.toIso8601String()},
+              ],
+              nextPageToken: 'p2',
+            );
+          }
+          return PullPage(
+            items: [
+              {'id': 'c', 'name': 'C', 'updated_at': t2.toIso8601String()},
+            ],
+          );
+        });
+
+        final engine = SyncEngine<TestDatabase>(
+          db: db,
+          transport: transport,
+          tables: [tables['test_item']!],
+          config: const SyncConfig(pageSize: 2),
+        );
+        addTearDown(engine.dispose);
+
+        final snapshots = await engine.fetchAllSnapshots('test_item');
+        expect(snapshots.map((r) => r['id']), ['a', 'b', 'c']);
+        expect(await db.select(db.testItems).get(), isEmpty);
+        expect(await cursorService.get('test_item') == null, isTrue);
+        await expectLater(
+          engine.fetchAllSnapshots('unknown_kind'),
+          throwsArgumentError,
+        );
+      },
+    );
   });
 }

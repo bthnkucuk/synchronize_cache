@@ -36,19 +36,7 @@ class ChangedFieldsTracker {
 /// Utilities for automatic changed-fields diffing.
 abstract final class ChangedFieldsDiff {
   /// System fields that should not participate in business diff logic.
-  static const defaultIgnoredFields = {
-    SyncFields.id,
-    SyncFields.idUpper,
-    SyncFields.uuid,
-    SyncFields.updatedAt,
-    SyncFields.updatedAtSnake,
-    SyncFields.createdAt,
-    SyncFields.createdAtSnake,
-    SyncFields.deletedAt,
-    SyncFields.deletedAtSnake,
-    SyncFields.deletedAtLocal,
-    SyncFields.deletedAtLocalSnake,
-  };
+  static const defaultIgnoredFields = SyncFields.systemFields;
 
   /// Returns changed top-level fields between [before] and [after].
   static Set<String> diffMaps(

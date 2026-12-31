@@ -1,7 +1,6 @@
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:search_engine/src/internal/search_schema.dart';
-import 'package:search_engine/src/internal/sql_statement.dart';
 import 'package:search_engine/src/tables/search_queue.dart';
 import 'package:search_engine/src/tables/search_queue.drift.dart';
 
@@ -21,42 +20,33 @@ import 'package:search_engine/src/tables/search_queue.drift.dart';
 /// `INDEXED BY` it cannot fail — should the index ever be missing, the
 /// statement gets slower, not broken.
 @internal
-final class DueQuery {
-  const DueQuery(
-    this._queue, {
-    required this.userId,
-    required this.kinds,
-    required this.afterSeq,
-    required this.now,
-    required this.maxTryCount,
-  });
-
-  final TableInfo<SearchQueue, SearchQueueRow> _queue;
+final class const DueQuery(
+  final TableInfo<SearchQueue, SearchQueueRow> _queue, {
 
   /// Whose rows: this user's and the shared ones (`''`).
-  final String userId;
+  required final String userId,
 
   /// The registered kinds; rows of other kinds wait for the engine that
   /// registers them.
-  final Set<String> kinds;
+  required final Set<String> kinds,
 
   /// The drain's cursor: only rows queued after it.
-  final int afterSeq;
+  required final int afterSeq,
 
   /// Rows whose backoff runs out later than this are not due yet.
-  final DateTime now;
+  required final DateTime now,
 
   /// Rows that used up this many attempts are stuck, not due.
-  final int maxTryCount;
-
+  required final int maxTryCount,
+}) {
   /// The next [limit] due rows, oldest first.
   Statement rows({required int limit}) {
     final due = _due();
-    final columns = [for (final column in _queue.$columns) _name(column)];
+    final columns = [for (final column in _queue.$columns) quoteColumn(column)];
     return (
       sql:
           'SELECT ${columns.join(', ')} FROM ${_table()} WHERE ${due.sql} '
-          'ORDER BY ${_name(_q.seq)} LIMIT ?',
+          'ORDER BY ${quoteColumn(_q.seq)} LIMIT ?',
       variables: [...due.variables, Variable.withInt(limit)],
     );
   }
@@ -76,14 +66,14 @@ final class DueQuery {
 
   Statement _due() {
     final owners = userId.isEmpty ? const [''] : [userId, ''];
-    final user = '+${_name(_q.userId)}';
-    final next = _name(_q.nextAttemptAtMs);
+    final user = '+${quoteColumn(_q.userId)}';
+    final next = quoteColumn(_q.nextAttemptAtMs);
     return (
       sql:
-          '${_name(_q.seq)} > ? '
-          'AND +${_name(_q.kind)} IN (${[for (final _ in kinds) '?'].join(', ')}) '
+          '${quoteColumn(_q.seq)} > ? '
+          'AND +${quoteColumn(_q.kind)} IN (${sqlPlaceholders(kinds.length)}) '
           'AND (${[for (final _ in owners) '$user = ?'].join(' OR ')}) '
-          'AND ${_name(_q.tryCount)} < ? '
+          'AND ${quoteColumn(_q.tryCount)} < ? '
           'AND ($next IS NULL OR $next <= ?)',
       variables: [
         Variable.withInt(afterSeq),
@@ -94,6 +84,4 @@ final class DueQuery {
       ],
     );
   }
-
-  static String _name(Column<Object> column) => quoteIdentifier(column.name);
 }

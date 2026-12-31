@@ -8,7 +8,6 @@ import 'package:test/test.dart';
 import 'fixtures/test_database.dart';
 
 const _kind = 'test_item';
-const _noResyncConfig = SyncConfig(fullResyncInterval: Duration(days: 365));
 const _pushConfig = SyncConfig(
   pushOnEnqueue: true,
   enqueuePushDebounce: Duration(milliseconds: 20),
@@ -59,7 +58,6 @@ SyncableTable<TestItem> _testItemTable(TestDatabase db) =>
       toJson: (item) => item.toJson(),
       toInsertable: (item) => item.toInsertable(),
       getId: (item) => item.id,
-      getUpdatedAt: (item) => item.updatedAt,
     );
 
 SyncEngine<TestDatabase> _createEngine(
@@ -76,24 +74,11 @@ SyncEngine<TestDatabase> _createEngine(
   owner: owner,
 );
 
-SyncCoordinator _createCoordinator(
-  SyncEngine<TestDatabase> engine, {
-  bool pullOnStartup = false,
-}) => SyncCoordinator(
-  engine: engine,
-  pullOnStartup: pullOnStartup,
-  autoInterval: const Duration(minutes: 1),
-  pushOnOutboxChanges: true,
-  pushDebounce: const Duration(seconds: 5),
-);
-
 UpsertOp _upsertOp(String id) =>
     UpsertOp.create(kind: _kind, id: id, payloadJson: {'id': id, 'name': id});
 
-Future<void> _seedResync(TestDatabase db) => db.setCursor(
-  CursorKinds.fullResync,
-  Cursor(ts: DateTime.now().toUtc(), lastId: ''),
-);
+Future<void> _seedResync(TestDatabase db) =>
+    db.cursors.setLastFullResync(DateTime.now().toUtc());
 
 void _tick(
   FakeAsync async, [
@@ -231,7 +216,7 @@ Future<WeakReference<Object>> _disposeMidFlight(
   final engine = _createEngine(db, transport, config: _fastRetryConfig);
   try {
     await _seedResync(db);
-    if (!isPull) await db.enqueue(_upsertOp('mid-$fail'));
+    if (!isPull) await db.outbox.enqueue(_upsertOp('mid-$fail'));
     Object? caught;
     final run = isPull
         ? engine.sync(pushKinds: const {})
@@ -259,34 +244,6 @@ Future<WeakReference<Object>> _disposeMidFlight(
   }
 }
 
-Future<WeakReference<Object>> _exerciseCoordinator(
-  SyncEngine<TestDatabase> engine,
-  TestDatabase db, {
-  Completer<void>? started,
-  Completer<void>? gate,
-}) async {
-  final coordinator = _createCoordinator(
-    engine,
-    pullOnStartup: started != null,
-  );
-  try {
-    final startFuture = coordinator.start();
-    if (started != null && gate != null) {
-      await started.future;
-      coordinator.dispose();
-      gate.complete();
-      await startFuture;
-    } else {
-      await startFuture;
-      await db.enqueue(_upsertOp('coord-1'));
-      await pumpEventQueue();
-    }
-    return WeakReference<Object>(coordinator);
-  } finally {
-    coordinator.dispose();
-  }
-}
-
 Future<(WeakReference<Object>, WeakReference<Object>)> _subscribeAndCancelOnce(
   SyncEngine<TestDatabase> engine,
   TestDatabase db,
@@ -302,7 +259,7 @@ Future<(WeakReference<Object>, WeakReference<Object>)> _subscribeAndCancelOnce(
       countToken.received.future,
     ]);
     if (index.isEven) {
-      await db.enqueue(_upsertOp('churn-$index'));
+      await db.outbox.enqueue(_upsertOp('churn-$index'));
       await pumpEventQueue();
     }
     return (
@@ -332,7 +289,7 @@ Future<WeakReference<Object>> _runBatchEngine(
   );
   final eventsSub = engine.events.listen((_) {});
   try {
-    await db.enqueue(_upsertOp('batch-$index'));
+    await db.outbox.enqueue(_upsertOp('batch-$index'));
     await engine.sync(pullKinds: const {});
     return WeakReference<Object>(engine);
   } finally {
@@ -426,47 +383,9 @@ void main() {
           ..add((countRef, 'count #$i'));
       }
       await engine.sync(pullKinds: const {});
-      await db.enqueue(_upsertOp('after-churn'));
+      await db.outbox.enqueue(_upsertOp('after-churn'));
       await pumpEventQueue();
       await _gcAndExpect(refs);
-    });
-  });
-
-  group('SyncCoordinator GC & disposal', () {
-    test('disposed SyncCoordinator is GC-collected', () async {
-      final db = _openDb();
-      final engine = _createEngine(
-        db,
-        _ControllableTransport(),
-        config: _noResyncConfig,
-      );
-      addTearDown(engine.dispose);
-      await _seedResync(db);
-
-      final ref = await _exerciseCoordinator(engine, db);
-      await _gcAndExpect([(ref, 'SyncCoordinator')]);
-    });
-
-    // Regression guard: disposing SyncCoordinator while pullOnStartup is
-    // in-flight must neither attach a Drift outbox subscription (which would
-    // retain the coordinator) nor arm a periodic auto-sync timer.
-    test('mid-flight dispose during pullOnStartup leaks no sub', () async {
-      final db = _openDb();
-      final (started, gate) = (Completer<void>(), Completer<void>());
-      final engine = _createEngine(
-        db,
-        _ControllableTransport(started: started, gate: gate),
-        config: _noResyncConfig,
-      );
-      addTearDown(engine.dispose);
-      await _seedResync(db);
-      final ref = await _exerciseCoordinator(
-        engine,
-        db,
-        started: started,
-        gate: gate,
-      );
-      await _gcAndExpect([(ref, 'SyncCoordinator (mid-flight pullOnStartup)')]);
     });
   });
 
@@ -487,7 +406,7 @@ void main() {
         )..startAuto(interval: const Duration(minutes: 1));
         try {
           unawaited(
-            db
+            db.outbox
                 .enqueue(_upsertOp('f1'))
                 .then((_) => engine.sync(pullKinds: const {})),
           );
@@ -516,7 +435,7 @@ void main() {
         try {
           unawaited(
             _seedResync(db)
-                .then((_) => db.enqueue(_upsertOp('mid-err')))
+                .then((_) => db.outbox.enqueue(_upsertOp('mid-err')))
                 .then((_) => engine.sync(pullKinds: const {}))
                 .catchError((Object _) => const SyncStats()),
           );
@@ -534,58 +453,6 @@ void main() {
       });
     });
 
-    test('zero pending timers after SyncCoordinator.dispose()', () {
-      _withFakeDb((async, db) {
-        final transport = _ControllableTransport();
-        final engine = _createEngine(db, transport, config: _noResyncConfig);
-        final coordinator = _createCoordinator(engine);
-        try {
-          unawaited(
-            _seedResync(db)
-                .then((_) => coordinator.start())
-                .then((_) => db.enqueue(_upsertOp('c1'))),
-          );
-          _tick(async);
-          expect(async.pendingTimers.length, greaterThanOrEqualTo(2));
-
-          coordinator.dispose();
-          // Drain Drift's Duration.zero StreamQueryStore eviction timer only.
-          _tick(async, Duration.zero);
-          expect(async.pendingTimers, isEmpty);
-          _tick(async, const Duration(days: 30));
-          expect((transport.pushCallCount, transport.pullCallCount), (0, 0));
-        } finally {
-          coordinator.dispose();
-          engine.dispose();
-        }
-      });
-    });
-
-    // Regression guard: resuming after pullOnStartup on a disposed coordinator
-    // must not arm `_engine.startAuto(...)` or leave any pending timers.
-    test('mid-flight SyncCoordinator.dispose() leaves zero timers', () {
-      _withFakeDb((async, db) {
-        final (started, gate) = (Completer<void>(), Completer<void>());
-        final engine = _createEngine(
-          db,
-          _ControllableTransport(started: started, gate: gate),
-          config: _noResyncConfig,
-        );
-        final coordinator = _createCoordinator(engine, pullOnStartup: true);
-        try {
-          unawaited(_seedResync(db).then((_) => coordinator.start()));
-          _tick(async);
-          expect(started.isCompleted, isTrue);
-          coordinator.dispose();
-          gate.complete();
-          _tick(async, Duration.zero);
-          expect(async.pendingTimers, isEmpty, reason: 'No zombie auto timer.');
-        } finally {
-          engine.dispose();
-        }
-      });
-    });
-
     test('30x fail-and-recover retry cycles leave zero timers', () {
       _withFakeDb((async, db) {
         final transport = _ControllableTransport();
@@ -596,7 +463,7 @@ void main() {
           for (var i = 0; i < 30; i++) {
             transport.failures.add(const NetworkException('offline'));
             unawaited(
-              db
+              db.outbox
                   .enqueue(_upsertOp('cycle-$i'))
                   .then((_) => engine.sync(pullKinds: const {})),
             );

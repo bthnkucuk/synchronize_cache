@@ -4,17 +4,20 @@ import 'package:collection/collection.dart' show ListExtensions;
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:offline_first_sync_drift/src/config.dart';
-import 'package:offline_first_sync_drift/src/conflict_resolution.dart';
 import 'package:offline_first_sync_drift/src/constants.dart';
 import 'package:offline_first_sync_drift/src/cursor.dart';
 import 'package:offline_first_sync_drift/src/exceptions.dart';
 import 'package:offline_first_sync_drift/src/internal/event_emitter.dart';
 import 'package:offline_first_sync_drift/src/internal/json_depth.dart';
+import 'package:offline_first_sync_drift/src/internal/server_rows.dart';
 import 'package:offline_first_sync_drift/src/internal/sql_limits.dart';
 import 'package:offline_first_sync_drift/src/internal/sqlite_errors.dart';
 import 'package:offline_first_sync_drift/src/server_timestamp.dart';
 import 'package:offline_first_sync_drift/src/services/cursor_service.dart';
+import 'package:offline_first_sync_drift/src/services/push_service.dart'
+    show RunFailureRecorder;
 import 'package:offline_first_sync_drift/src/sync_database.dart';
+import 'package:offline_first_sync_drift/src/sync_error.dart';
 import 'package:offline_first_sync_drift/src/sync_events.dart';
 import 'package:offline_first_sync_drift/src/sync_run_result.dart';
 import 'package:offline_first_sync_drift/src/syncable_table.dart';
@@ -22,27 +25,15 @@ import 'package:offline_first_sync_drift/src/transport_adapter.dart';
 
 /// Service for pulling changes from the server.
 @immutable
-final class PullService<DB extends SyncDatabaseMixin> {
-  const PullService({
-    required this._db,
-    required this._transport,
-    required this._tables,
-    required this._cursorService,
-    required this._config,
-    required this._events,
-    bool Function()? hasEventListeners,
-  }) : _hasEventListenersCallback = hasEventListeners;
-
-  final DB _db;
-  final TransportAdapter _transport;
-  final Map<String, SyncableTable<dynamic>> _tables;
-  final CursorService _cursorService;
-  final SyncConfig _config;
-  final StreamController<SyncEvent> _events;
-  final bool Function()? _hasEventListenersCallback;
-
-  bool get _hasEventListeners =>
-      _hasEventListenersCallback?.call() ?? _events.hasListener;
+final class const PullService<DB extends SyncDatabaseMixin>({
+  required final DB _db,
+  required final TransportAdapter _transport,
+  required final Map<String, SyncableTable<dynamic>> _tables,
+  required final CursorService _cursorService,
+  required final SyncConfig _config,
+  required final StreamController<SyncEvent> _events,
+}) {
+  bool get _hasEventListeners => _events.hasListener;
 
   /// Empty pages followed in a row before a pull gives up on a server that
   /// never returns rows — and pages that did not move the cursor, before it
@@ -51,12 +42,20 @@ final class PullService<DB extends SyncDatabaseMixin> {
 
   /// Pull changes for specified kinds, and add up what [pullKind] says of
   /// each. [runId]: see [pullKind].
-  Future<PullStats> pullKinds(Set<String> kinds, {int? runId}) async {
+  Future<PullStats> pullKinds(
+    Set<String> kinds, {
+    int? runId,
+    @internal RunFailureRecorder? failureRecorder,
+  }) async {
     var pulled = 0;
     var errors = 0;
     for (final kind in kinds) {
       if (_tables.containsKey(kind)) {
-        final stats = await pullKind(kind, runId: runId);
+        final stats = await pullKind(
+          kind,
+          runId: runId,
+          failureRecorder: failureRecorder,
+        );
         pulled += stats.pulled;
         errors += stats.errors;
       }
@@ -64,10 +63,125 @@ final class PullService<DB extends SyncDatabaseMixin> {
     return PullStats(pulled: pulled, errors: errors);
   }
 
+  /// Fetches all server rows for [kind] across every page without mutating
+  /// local tables or advancing sync cursors (e.g. for `410` snapshot recovery).
+  Future<List<Map<String, Object?>>> fetchAllSnapshots(
+    String kind, {
+    DateTime? updatedSince,
+    bool includeDeleted = false,
+  }) async {
+    final snapshots = <Map<String, Object?>>[];
+    await _paginate(
+      kind: kind,
+      since:
+          (updatedSince ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true))
+              .toUtc(),
+      includeDeleted: includeDeleted,
+      onPage: (page) async {
+        snapshots.addAll(page.items);
+        return _lastPositionOf(page.items);
+      },
+    );
+    return snapshots;
+  }
+
+  /// Shared keyset + pageToken pagination driver with empty-page and
+  /// standing-cursor loop guards.
+  Future<void> _paginate({
+    required String kind,
+    required DateTime since,
+    String? afterId,
+    required bool includeDeleted,
+    required Future<(DateTime, String)?> Function(PullPage page) onPage,
+  }) async {
+    var currentSince = since;
+    var currentAfterId = afterId;
+    String? token;
+    var emptyPages = 0;
+    // Pages in a row that did not move the cursor, and named a next page.
+    var standingPages = 0;
+
+    while (true) {
+      final asked = token;
+      final page = await _transport.pull(
+        kind: kind,
+        updatedSince: currentSince,
+        pageSize: _config.pageSize,
+        pageToken: asked,
+        afterId: currentAfterId,
+        includeDeleted: includeDeleted,
+      );
+
+      if (page.items.isEmpty) {
+        // No rows, but the server may still name a next page (a filter
+        // hid every row of this one). Follow it — unless it repeats, or a
+        // server keeps producing empty pages without end.
+        final next = page.nextPageToken;
+        if (next == null ||
+            next == token ||
+            ++emptyPages > _maxConsecutiveEmptyPages) {
+          break;
+        }
+        token = next;
+        continue;
+      }
+      emptyPages = 0;
+
+      final cursorRow = await onPage(page);
+      var moved = false;
+      if (cursorRow case (final nextSince, final nextAfterId)) {
+        moved =
+            !nextSince.isAtSameMomentAs(currentSince) ||
+            nextAfterId != currentAfterId;
+        currentSince = nextSince;
+        currentAfterId = nextAfterId;
+      }
+
+      token = page.nextPageToken;
+      // A full page that neither moved the cursor nor names a next page
+      // would be asked for again, and answered the same way, without end.
+      if (token == null && (page.items.length < _config.pageSize || !moved)) {
+        break;
+      }
+      // Nor does one that names a next page: the same rows under a new
+      // token every time, or the page naming itself again, kept the pull —
+      // and the sync — going for good (security pass, 2026-10-02). Followed
+      // like an empty page: a bounded number of times in a row, and never
+      // again under the token it was asked with.
+      if (moved) {
+        standingPages = 0;
+      } else if (token == asked ||
+          ++standingPages > _maxConsecutiveEmptyPages) {
+        break;
+      }
+    }
+  }
+
   static Object? _rawId(Map<String, Object?>? json) =>
       json?[SyncFields.id] ??
       json?[SyncFields.idUpper] ??
       json?[SyncFields.uuid];
+
+  void _emitPullError(
+    String kind,
+    Object error,
+    StackTrace? stackTrace, {
+    int? runId,
+    RunFailureRecorder? failureRecorder,
+  }) {
+    failureRecorder?.recordError(SyncErrorInfo.fromError(error));
+    if (_hasEventListeners) {
+      _events.emit(
+        SyncErrorEvent.of(
+          SyncPhase.pull,
+          error,
+          stackTrace: stackTrace,
+          runId: runId,
+          kind: kind,
+        ),
+      );
+    }
+  }
 
   /// Reports a pulled row that was skipped: one the app could not read
   /// ([refused] false: `fromJson` or the `Insertable` threw) as a
@@ -82,21 +196,20 @@ final class PullService<DB extends SyncDatabaseMixin> {
     StackTrace stackTrace, {
     required bool refused,
     int? runId,
+    RunFailureRecorder? failureRecorder,
   }) {
     final id = _rawId(json);
     final what =
         'Skipped a pulled "$kind" row${id == null ? '' : ' (id $id)'} that '
         'could not be ${refused ? 'stored' : 'read'}: $error';
-    _events.emit(
-      SyncErrorEvent.of(
-        SyncPhase.pull,
-        refused
-            ? DatabaseException(what, error, stackTrace)
-            : ParseException(what, error, stackTrace),
-        stackTrace: stackTrace,
-        runId: runId,
-        kind: kind,
-      ),
+    _emitPullError(
+      kind,
+      refused
+          ? DatabaseException(what, error, stackTrace)
+          : ParseException(what, error, stackTrace),
+      stackTrace,
+      runId: runId,
+      failureRecorder: failureRecorder,
     );
   }
 
@@ -114,10 +227,6 @@ final class PullService<DB extends SyncDatabaseMixin> {
       return null;
     }
   }
-
-  /// The ids among [ids] of [kind] with operations queued here.
-  Future<Set<String>> _queuedIds(String kind, Iterable<String> ids) =>
-      _db.queuedEntityIds(kind, ids);
 
   /// The ids among [ids] that have a local row in [table]'s table; null when
   /// the table cannot pick rows out by their entity id
@@ -169,6 +278,7 @@ final class PullService<DB extends SyncDatabaseMixin> {
     int rows,
     Map<String, Object?>? first, {
     int? runId,
+    RunFailureRecorder? failureRecorder,
   }) {
     final ts =
         first?[SyncFields.updatedAt] ?? first?[SyncFields.updatedAtSnake];
@@ -180,29 +290,47 @@ final class PullService<DB extends SyncDatabaseMixin> {
       (_, final String version, _) => 'its first row has updated_at "$version"',
       (_, final version, _) => 'its first row has updated_at $version',
     };
-    _events.emit(
-      SyncErrorEvent.of(
-        SyncPhase.pull,
-        ParseException(
-          'Pull of kind=$kind: no row of a page of $rows says where it is — '
-          'a version the engine can read (an ISO-8601 string, or '
-          'milliseconds since the epoch) and an id; $what. The cursor stays '
-          'where it was, and the next pull asks for the same rows again.',
-        ),
-        runId: runId,
-        kind: kind,
+    _emitPullError(
+      kind,
+      ParseException(
+        'Pull of kind=$kind: no row of a page of $rows says where it is — '
+        'a version the engine can read (an ISO-8601 string, or '
+        'milliseconds since the epoch) and an id; $what. The cursor stays '
+        'where it was, and the next pull asks for the same rows again.',
       ),
+      null,
+      runId: runId,
+      failureRecorder: failureRecorder,
     );
   }
 
   /// Where a pulled row is in `(updated_at, id)` order, or `null` when it
   /// does not say: either is missing, or the version is not a timestamp.
-  (DateTime, String)? _positionOf(Map<String, Object?> json) {
+  /// When [strictKind] is provided, throws [ParseException] instead.
+  (DateTime, String)? _positionOf(
+    Map<String, Object?> json, {
+    String? strictKind,
+  }) {
+    final tsRaw = json[SyncFields.updatedAt] ?? json[SyncFields.updatedAtSnake];
     final id = _rawId(json);
+    if (strictKind != null) {
+      if (tsRaw == null) {
+        throw ParseException(
+          'Transport returned item without updatedAt for kind=$strictKind',
+        );
+      }
+      // `null.toString()` is the legal string "null"; persisting it would
+      // silently poison keyset pagination for this kind.
+      if (id == null) {
+        throw ParseException(
+          'Transport returned item without id for kind=$strictKind',
+        );
+      }
+      return (parseServerTimestamp(tsRaw), id.toString());
+    }
     if (id == null) return null;
-    final ts = ConflictUtils.extractTimestamp(json);
-    if (ts == null) return null;
-    return (ts, id.toString());
+    final ts = tryParseServerTimestamp(tsRaw);
+    return ts == null ? null : (ts, id.toString());
   }
 
   /// Scans [items] backward to find the last row that names a readable
@@ -217,22 +345,6 @@ final class PullService<DB extends SyncDatabaseMixin> {
       }
     }
     return null;
-  }
-
-  (DateTime, String) _strictPositionOf(String kind, Map<String, Object?> last) {
-    final ts = last[SyncFields.updatedAt] ?? last[SyncFields.updatedAtSnake];
-    final id = _rawId(last);
-    if (ts == null) {
-      throw ParseException(
-        'Transport returned item without updatedAt for kind=$kind',
-      );
-    }
-    // `null.toString()` is the legal string "null"; persisting it would
-    // silently poison keyset pagination for this kind.
-    if (id == null) {
-      throw ParseException('Transport returned item without id for kind=$kind');
-    }
-    return (parseServerTimestamp(ts), id.toString());
   }
 
   /// Whether [error] is the database refusing one row — a constraint it
@@ -255,7 +367,7 @@ final class PullService<DB extends SyncDatabaseMixin> {
     Future<void> Function() store,
   ) async {
     try {
-      await _db.transaction(store);
+      await _db.writeInTransaction(store);
     } on SyncException {
       rethrow;
     } on Object catch (e, st) {
@@ -277,267 +389,218 @@ final class PullService<DB extends SyncDatabaseMixin> {
   /// ([PullStats.errors], with [SyncConfig.skipInvalidPulledRows]: each one
   /// is reported as a [SyncErrorEvent]). [runId] is the run this pull is part
   /// of, for those events ([SyncErrorEvent.runId]).
-  Future<PullStats> pullKind(String kind, {int? runId}) async {
+  Future<PullStats> pullKind(
+    String kind, {
+    int? runId,
+    @internal RunFailureRecorder? failureRecorder,
+  }) async {
     final tableConfig = _tables[kind];
     if (tableConfig == null) return const PullStats(pulled: 0);
 
-    int done = 0;
+    var done = 0;
     var skippedRows = 0;
-    String? token;
-    var emptyPages = 0;
-    // Pages in a row that did not move the cursor, and named a next page.
-    var standingPages = 0;
 
     try {
       final cursor = await _cursorService.get(kind);
-      var since =
-          cursor?.ts ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
-      var afterId = cursor?.lastId;
+      await _paginate(
+        kind: kind,
+        since:
+            cursor?.ts ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+        afterId: cursor?.lastId,
+        includeDeleted: true,
+        onPage: (page) async {
+          var upserts = 0;
+          var deletes = 0;
+          // A row this app cannot read (a field the model does not expect, a
+          // null where it needs a value, …) must not take the page down with
+          // it: the cursor only moves when a page was stored, so one such row
+          // stopped this kind at the same place in every later sync, forever.
+          // It is skipped and reported; everything around it arrives.
+          final rows = <Insertable<dynamic>>[];
+          final tombstones = <bool>[];
+          // The entity id of each row, as the outbox keys it; null when the
+          // table cannot say.
+          final ids = <String?>[];
+          // The JSON each row was read from, so that a row the database
+          // refuses is reported with its id.
+          final jsons = <Map<String, Object?>?>[];
+          // The page's first row, for a page of which no row names a position.
+          Map<String, Object?>? firstRow;
 
-      while (true) {
-        final asked = token;
-        final page = await _transport.pull(
-          kind: kind,
-          updatedSince: since,
-          pageSize: _config.pageSize,
-          pageToken: asked,
-          afterId: afterId,
-          includeDeleted: true,
-        );
-
-        if (page.items.isEmpty) {
-          // No rows, but the server may still name a next page (a filter
-          // hid every row of this one). Follow it — unless it repeats, or a
-          // server keeps producing empty pages without end.
-          final next = page.nextPageToken;
-          emptyPages++;
-          if (next == null ||
-              next == token ||
-              emptyPages > _maxConsecutiveEmptyPages) {
-            break;
-          }
-          token = next;
-          continue;
-        }
-        emptyPages = 0;
-
-        int upserts = 0;
-        int deletes = 0;
-
-        // A row this app cannot read (a field the model does not expect, a
-        // null where it needs a value, …) must not take the page down with
-        // it: the cursor only moves when a page was stored, so one such row
-        // stopped this kind at the same place in every later sync, forever.
-        // It is skipped and reported; everything around it arrives.
-        final rows = <Insertable<dynamic>>[];
-        final tombstones = <bool>[];
-        // The entity id of each row, as the outbox keys it; null when the
-        // table cannot say.
-        final ids = <String?>[];
-        // The JSON each row was read from, so that a row the database
-        // refuses is reported with its id.
-        final jsons = <Map<String, Object?>?>[];
-        // The page's first row, for a page of which no row names a position.
-        Map<String, Object?>? firstRow;
-        for (var i = 0; i < page.items.length; i++) {
-          Map<String, Object?>? json;
-          final Object? entity;
-          final Insertable<dynamic> row;
-          try {
-            // By index, inside the `try`: a transport may hand over a lazily
-            // cast list (`RestTransport` does), which throws right here for
-            // an element that is not a JSON object.
-            json = page.items[i];
-            if (i == 0) firstRow = json;
-            // Read, stored, encoded into an edit's operation, compared or
-            // printed, it would run out of stack.
-            if (nestsDeeperThan(json, maxRowDepth)) {
-              throw const FormatException(
-                'The row nests deeper than $maxRowDepth levels',
-              );
-            }
-            entity = tableConfig.fromJson(json);
-            row = tableConfig.serverRow(entity);
-          } on Object catch (e, st) {
-            if (!_config.skipInvalidPulledRows) rethrow;
-            skippedRows++;
-            _reportSkippedRow(kind, json, e, st, refused: false, runId: runId);
-            continue;
-          }
-          final deletedAt =
-              json[SyncFields.deletedAt] ?? json[SyncFields.deletedAtSnake];
-          rows.add(row);
-          tombstones.add(deletedAt != null);
-          ids.add(_idOf(tableConfig, entity, json));
-          jsons.add(json);
-        }
-
-        // With `skipInvalidPulledRows` a last row that does not say where it
-        // is (no version, no id) is one more row to skip: the cursor goes to
-        // the last row that does. Without it, it is the error it always was —
-        // before anything of the page is written.
-        final cursorRow = _config.skipInvalidPulledRows
-            ? _lastPositionOf(page.items)
-            : _strictPositionOf(kind, page.items.last);
-
-        // The page's rows and the cursor that moves past them are one
-        // commit. They used to be two — the rows in the batch's transaction,
-        // the cursor on its own — and on a device every commit is a write to
-        // storage: a pull of N pages cost 2N of them, and the cursor could be
-        // committed apart from the rows it stands for.
-        final skipped = <(Map<String, Object?>?, Object, StackTrace)>[];
-        var waiting = 0;
-        var unknownDeletes = 0;
-        await _storePage(kind, page.items.length, () async {
-          // A row with operations queued here shows this device's version:
-          // the pulled one is not written over it. Its operations still carry
-          // the version they were based on, so their push meets this one as
-          // the conflict it is; the write-back of the last of them makes the
-          // row the server's. Read in the page's transaction, so an edit
-          // queued meanwhile is either seen here or made after the page.
-          final queued = await _queuedIds(kind, ids.nonNulls);
-          // A tombstone of a row this device does not have deletes nothing
-          // here: it is not stored, nor counted as a deletion. A new
-          // device's first pull used to store every row ever deleted on the
-          // server, and report them as deletions ("1337 received (122
-          // deletions)").
-          final presentOrFuture = _presentIds(tableConfig, [
-            for (var i = 0; i < rows.length; i++)
-              if (tombstones[i] && !queued.contains(ids[i])) ?ids[i],
-          ]);
-          final present = presentOrFuture is Future<Set<String>?>
-              ? await presentOrFuture
-              : presentOrFuture;
-          final stored = <int>[];
-          for (var i = 0; i < rows.length; i++) {
-            final id = ids[i];
-            if (queued.contains(id)) {
-              waiting++;
-            } else if (tombstones[i] &&
-                id != null &&
-                present != null &&
-                !present.contains(id)) {
-              unknownDeletes++;
-            } else {
-              stored.add(i);
-            }
-          }
-          for (final i in stored) {
-            tombstones[i] ? deletes++ : upserts++;
-          }
-          // An upsert, never `INSERT OR REPLACE`: REPLACE deletes the row and
-          // writes a new one, and with `PRAGMA foreign_keys = ON` that delete
-          // cascades — every pulled update of a parent row took its local
-          // child rows with it. The push and conflict paths write the same
-          // way.
-          if (stored.isNotEmpty) {
+          for (var i = 0; i < page.items.length; i++) {
+            Map<String, Object?>? json;
+            final Object? entity;
+            final Insertable<dynamic> row;
             try {
-              await _db.batch(
-                (batch) => batch.insertAllOnConflictUpdate(tableConfig.table, [
-                  for (final i in stored) rows[i],
-                ]),
+              // By index, inside the `try`: a transport may hand over a lazily
+              // cast list (`RestTransport` does), which throws right here for
+              // an element that is not a JSON object.
+              json = page.items[i];
+              if (i == 0) firstRow = json;
+              // Read, stored, encoded into an edit's operation, compared or
+              // printed, it would run out of stack.
+              if (nestsDeeperThan(json, maxRowDepth)) {
+                throw const FormatException(
+                  'The row nests deeper than $maxRowDepth levels',
+                );
+              }
+              entity = tableConfig.fromJson(json);
+              row = tableConfig.serverRow(entity);
+            } on Object catch (e, st) {
+              if (!_config.skipInvalidPulledRows) rethrow;
+              skippedRows++;
+              _reportSkippedRow(
+                kind,
+                json,
+                e,
+                st,
+                refused: false,
+                runId: runId,
+                failureRecorder: failureRecorder,
               );
-            } on Object catch (e) {
-              // Only a row the database refused is a row to skip: store them
-              // one by one to find out which, and keep the rest — an upsert of
-              // a row the batch did write is a no-op. Anything else failed the
-              // page, not a row (edge-cases round, LS3): on a full disk
-              // SQLite rolls the whole transaction back, and every statement
-              // after that ran outside it and stuck — the rows one by one, then
-              // the cursor past the rows that never made it. So it is thrown
-              // before another statement runs.
-              if (!_config.skipInvalidPulledRows || !_refusesARow(e)) rethrow;
-              for (final i in stored) {
-                try {
-                  await _db
-                      .into(tableConfig.table)
-                      .insertOnConflictUpdate(rows[i]);
-                } on Object catch (e, st) {
-                  if (!_refusesARow(e)) rethrow;
-                  tombstones[i] ? deletes-- : upserts--;
-                  skipped.add((jsons[i], e, st));
-                }
+              continue;
+            }
+            final deletedAt =
+                json[SyncFields.deletedAt] ?? json[SyncFields.deletedAtSnake];
+            rows.add(row);
+            tombstones.add(deletedAt != null);
+            ids.add(_idOf(tableConfig, entity, json));
+            jsons.add(json);
+          }
+
+          // With `skipInvalidPulledRows` a last row that does not say where it
+          // is (no version, no id) is one more row to skip: the cursor goes to
+          // the last row that does. Without it, it is the error it always was —
+          // before anything of the page is written.
+          final cursorRow = _config.skipInvalidPulledRows
+              ? _lastPositionOf(page.items)
+              : _positionOf(page.items.last, strictKind: kind);
+
+          // The page's rows and the cursor that moves past them are one
+          // commit. They used to be two — the rows in the batch's transaction,
+          // the cursor on its own — and on a device every commit is a write to
+          // storage: a pull of N pages cost 2N of them, and the cursor could be
+          // committed apart from the rows it stands for.
+          final skipped = <(Map<String, Object?>?, Object, StackTrace)>[];
+          var waiting = 0;
+          var unknownDeletes = 0;
+          await _storePage(kind, page.items.length, () async {
+            // A row with operations queued here shows this device's version:
+            // the pulled one is not written over it. Its operations still carry
+            // the version they were based on, so their push meets this one as
+            // the conflict it is; the write-back of the last of them makes the
+            // row the server's. Read in the page's transaction, so an edit
+            // queued meanwhile is either seen here or made after the page.
+            final queued = await _db.outbox.queuedEntityIds(kind, ids.nonNulls);
+            // A tombstone of a row this device does not have deletes nothing
+            // here: it is not stored, nor counted as a deletion. A new
+            // device's first pull used to store every row ever deleted on the
+            // server, and report them as deletions ("1337 received (122
+            // deletions)").
+            final presentOrFuture = _presentIds(tableConfig, [
+              for (var i = 0; i < rows.length; i++)
+                if (tombstones[i] && !queued.contains(ids[i])) ?ids[i],
+            ]);
+            final present = presentOrFuture is Future<Set<String>?>
+                ? await presentOrFuture
+                : presentOrFuture;
+            final stored = <int>[];
+            for (var i = 0; i < rows.length; i++) {
+              final id = ids[i];
+              if (queued.contains(id)) {
+                waiting++;
+              } else if (tombstones[i] &&
+                  id != null &&
+                  present != null &&
+                  !present.contains(id)) {
+                unknownDeletes++;
+              } else {
+                stored.add(i);
               }
             }
-          }
-          if (cursorRow case (final nextSince, final nextAfterId)) {
-            await _cursorService.set(
+            for (final i in stored) {
+              tombstones[i] ? deletes++ : upserts++;
+            }
+            // An upsert, never `INSERT OR REPLACE`: REPLACE deletes the row and
+            // writes a new one, and with `PRAGMA foreign_keys = ON` that delete
+            // cascades — every pulled update of a parent row took its local
+            // child rows with it. Only a row the database refused is a row to
+            // skip; anything else (e.g. SQLITE_FULL) fails the page before
+            // another statement runs (edge-cases round, LS3).
+            await batchUpsertWithFallback<int>(
+              _db,
+              tableConfig.table,
+              stored,
+              insertableOf: (i) => rows[i],
+              shouldFallback: (e) =>
+                  _config.skipInvalidPulledRows && _refusesARow(e),
+              onRowError: (i, e, st) {
+                tombstones[i] ? deletes-- : upserts--;
+                skipped.add((jsons[i], e, st));
+              },
+            );
+            if (cursorRow case (final nextSince, final nextAfterId)) {
+              await _cursorService.set(
+                kind,
+                Cursor(ts: nextSince, lastId: nextAfterId),
+              );
+            }
+          });
+
+          // Said once the page is committed: a listener that reads the table
+          // then finds what was reported.
+          skippedRows += skipped.length;
+          for (final (json, error, stackTrace) in skipped) {
+            _reportSkippedRow(
               kind,
-              Cursor(ts: nextSince, lastId: nextAfterId),
+              json,
+              error,
+              stackTrace,
+              refused: true,
+              runId: runId,
+              failureRecorder: failureRecorder,
             );
           }
-        });
-
-        // Said once the page is committed: a listener that reads the table
-        // then finds what was reported.
-        skippedRows += skipped.length;
-        for (final (json, error, stackTrace) in skipped) {
-          _reportSkippedRow(
-            kind,
-            json,
-            error,
-            stackTrace,
-            refused: true,
-            runId: runId,
-          );
-        }
-        if (_hasEventListeners) {
-          _events.emit(
-            CacheUpdateEvent(
-              kind,
-              upserts: upserts,
-              deletes: deletes,
-              waiting: waiting,
-              unknownDeletes: unknownDeletes,
-            ),
-          );
-        }
-
-        var moved = false;
-        if (cursorRow != null) {
-          final (nextSince, nextAfterId) = cursorRow;
-          moved = !nextSince.isAtSameMomentAs(since) || nextAfterId != afterId;
-          since = nextSince;
-          afterId = nextAfterId;
-        } else {
-          _reportNoPosition(kind, page.items.length, firstRow, runId: runId);
-        }
-
-        done += page.items.length;
-        if (_hasEventListeners) {
-          _events
-            ..emit(
-              PullPageProcessedEvent(
-                kind: kind,
-                pageSize: page.items.length,
-                totalDone: done,
-                // The rows that could be read: the page itself may be a lazily
-                // cast list that throws for an element that is not an object.
-                rows: _config.eventsCarryRows ? [...jsons.nonNulls] : null,
+          if (_hasEventListeners) {
+            _events.emit(
+              CacheUpdateEvent(
+                kind,
+                upserts: upserts,
+                deletes: deletes,
+                waiting: waiting,
+                unknownDeletes: unknownDeletes,
               ),
-            )
-            ..emit(SyncProgress(SyncPhase.pull, done, done));
-        }
+            );
+          }
+          if (cursorRow == null) {
+            _reportNoPosition(
+              kind,
+              page.items.length,
+              firstRow,
+              runId: runId,
+              failureRecorder: failureRecorder,
+            );
+          }
 
-        token = page.nextPageToken;
-        if (token == null && page.items.length < _config.pageSize) {
-          break;
-        }
-        // A full page that neither moved the cursor nor names a next page
-        // would be asked for again, and answered the same way, without end.
-        if (token == null && !moved) break;
-        // Nor does one that names a next page: the same rows under a new
-        // token every time, or the page naming itself again, kept the pull —
-        // and the sync — going for good (security pass, 2026-10-02). Followed
-        // like an empty page: a bounded number of times in a row, and never
-        // again under the token it was asked with.
-        if (moved) {
-          standingPages = 0;
-        } else if (token == asked ||
-            ++standingPages > _maxConsecutiveEmptyPages) {
-          break;
-        }
-      }
+          done += page.items.length;
+          if (_hasEventListeners) {
+            _events
+              ..emit(
+                PullPageProcessedEvent(
+                  kind: kind,
+                  pageSize: page.items.length,
+                  totalDone: done,
+                  // The rows that could be read: the page itself may be a
+                  // lazily cast list that throws for an element that is not an
+                  // object.
+                  rows: _config.eventsCarryRows ? [...jsons.nonNulls] : null,
+                ),
+              )
+              ..emit(SyncProgress(SyncPhase.pull, done, done));
+          }
+          return cursorRow;
+        },
+      );
     } on SyncException {
       rethrow;
     } catch (e, st) {

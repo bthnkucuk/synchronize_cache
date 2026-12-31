@@ -81,7 +81,7 @@ void main() {
         config: const SyncConfig(conflictStrategy: ConflictStrategy.serverWins),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -142,7 +142,7 @@ void main() {
         config: const SyncConfig(conflictStrategy: ConflictStrategy.serverWins),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -155,7 +155,7 @@ void main() {
 
       await engine.sync();
 
-      final outbox = await db.takeOutbox();
+      final outbox = await db.outbox.take();
       expect(outbox, isEmpty, reason: 'Outbox should be cleared');
 
       engine.dispose();
@@ -180,7 +180,7 @@ void main() {
         config: const SyncConfig(conflictStrategy: ConflictStrategy.clientWins),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -238,7 +238,7 @@ void main() {
         config: const SyncConfig(conflictStrategy: ConflictStrategy.clientWins),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -285,7 +285,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -336,7 +336,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -387,7 +387,7 @@ void main() {
         config: const SyncConfig(conflictStrategy: ConflictStrategy.merge),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -453,7 +453,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -497,7 +497,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -566,7 +566,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -621,7 +621,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -673,7 +673,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -719,7 +719,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -762,7 +762,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -799,11 +799,10 @@ void main() {
         config: SyncConfig(
           conflictStrategy: ConflictStrategy.manual,
           conflictResolver: (conflict) async => const DeferResolution(),
-          skipConflictingOps: true,
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -849,7 +848,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -862,7 +861,7 @@ void main() {
 
       await engine.sync();
 
-      final outbox = await db.takeOutbox();
+      final outbox = await db.outbox.take();
       expect(outbox, isEmpty, reason: 'Operation should be removed');
 
       final serverData = server.get('test_entity', 'entity-1')!;
@@ -884,13 +883,10 @@ void main() {
       server.update('test_entity', 'entity-1', {'name': 'Server'});
 
       final engine = createEngine(
-        config: const SyncConfig(
-          conflictStrategy: ConflictStrategy.manual,
-          skipConflictingOps: true,
-        ),
+        config: const SyncConfig(conflictStrategy: ConflictStrategy.manual),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -937,7 +933,7 @@ void main() {
       // autoPreserve, the default strategy: merge, then force-push.
       final engine = createEngine();
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -963,7 +959,7 @@ void main() {
       expect(keys.last, isNot('op-1'));
 
       expect(stats.conflictsResolved, 1);
-      expect(await db.takeOutbox(), isEmpty);
+      expect(await db.outbox.take(), isEmpty);
       expect(
         server.get('test_entity', 'entity-1'),
         allOf(
@@ -999,7 +995,7 @@ void main() {
         config: const SyncConfig(conflictStrategy: ConflictStrategy.serverWins),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -1010,7 +1006,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-2',
           kind: 'test_entity',
@@ -1021,7 +1017,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-3',
           kind: 'test_entity',
@@ -1046,7 +1042,7 @@ void main() {
       final resolvedEvents = events.whereType<ConflictResolvedEvent>().toList();
       expect(resolvedEvents.length, 2, reason: 'Should resolve 2 conflicts');
 
-      final outbox = await db.takeOutbox();
+      final outbox = await db.outbox.take();
       expect(outbox, isEmpty, reason: 'All operations should be processed');
 
       engine.dispose();
@@ -1068,7 +1064,7 @@ void main() {
         config: const SyncConfig(conflictStrategy: ConflictStrategy.clientWins),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -1079,7 +1075,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-2',
           kind: 'test_entity',
@@ -1123,7 +1119,7 @@ void main() {
         config: const SyncConfig(conflictStrategy: ConflictStrategy.serverWins),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'conflict-op',
           kind: 'test_entity',
@@ -1177,7 +1173,7 @@ void main() {
         config: const SyncConfig(conflictStrategy: ConflictStrategy.serverWins),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -1225,7 +1221,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -1273,7 +1269,7 @@ void main() {
         config: const SyncConfig(conflictStrategy: ConflictStrategy.serverWins),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -1331,7 +1327,7 @@ void main() {
         config: const SyncConfig(conflictStrategy: ConflictStrategy.serverWins),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         DeleteOp(
           opId: 'delete-op',
           kind: 'test_entity',
@@ -1396,7 +1392,7 @@ void main() {
         config: const SyncConfig(conflictStrategy: ConflictStrategy.clientWins),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         DeleteOp(
           opId: 'delete-op',
           kind: 'test_entity',
@@ -1452,7 +1448,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         DeleteOp(
           opId: 'delete-op',
           kind: 'test_entity',
@@ -1497,7 +1493,7 @@ void main() {
         },
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -1542,7 +1538,7 @@ void main() {
         },
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -1593,7 +1589,7 @@ void main() {
         },
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -1620,7 +1616,7 @@ void main() {
 
       final engine = createEngine();
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -1650,7 +1646,7 @@ void main() {
     test('create new entity', () async {
       final engine = createEngine();
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -1693,7 +1689,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -1744,7 +1740,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -1798,7 +1794,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -1851,7 +1847,7 @@ void main() {
         config: const SyncConfig(conflictStrategy: ConflictStrategy.merge),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -1898,7 +1894,7 @@ void main() {
         config: const SyncConfig(conflictStrategy: ConflictStrategy.serverWins),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -1955,13 +1951,10 @@ void main() {
       });
 
       final engine = createEngine(
-        config: const SyncConfig(
-          conflictStrategy: ConflictStrategy.clientWins,
-          maxPushRetries: 5,
-        ),
+        config: const SyncConfig(conflictStrategy: ConflictStrategy.clientWins),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -1997,10 +1990,7 @@ void main() {
         ..failNextRequests(10, statusCode: 503);
 
       final engine = createEngine(
-        config: const SyncConfig(
-          conflictStrategy: ConflictStrategy.serverWins,
-          maxPushRetries: 2,
-        ),
+        config: const SyncConfig(conflictStrategy: ConflictStrategy.serverWins),
       );
 
       Object? caughtError;
@@ -2031,7 +2021,7 @@ void main() {
         config: const SyncConfig(conflictStrategy: ConflictStrategy.serverWins),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -2068,13 +2058,10 @@ void main() {
       });
 
       final engine = createEngine(
-        config: const SyncConfig(
-          conflictStrategy: ConflictStrategy.serverWins,
-          skipConflictingOps: true,
-        ),
+        config: const SyncConfig(conflictStrategy: ConflictStrategy.serverWins),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -2113,13 +2100,10 @@ void main() {
       server.update('test_entity', 'entity-1', {'name': 'Server Modified'});
 
       final engine = createEngine(
-        config: const SyncConfig(
-          conflictStrategy: ConflictStrategy.serverWins,
-          skipConflictingOps: true,
-        ),
+        config: const SyncConfig(conflictStrategy: ConflictStrategy.serverWins),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -2141,7 +2125,7 @@ void main() {
 
       expect(stats.conflicts, 0);
       expect(stats.errors, 1);
-      expect(await db.takeOutbox(), hasLength(1));
+      expect(await db.outbox.take(), hasLength(1));
       expect(server.get('test_entity', 'entity-1')!['name'], 'Server Modified');
 
       server.returnIncompleteConflict(false);
@@ -2163,13 +2147,10 @@ void main() {
         server.update('test_entity', 'entity-1', {'name': 'Server Modified'});
 
         final engine = createEngine(
-          config: const SyncConfig(
-            conflictStrategy: ConflictStrategy.merge,
-            skipConflictingOps: true,
-          ),
+          config: const SyncConfig(conflictStrategy: ConflictStrategy.merge),
         );
 
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'op-1',
             kind: 'test_entity',
@@ -2213,7 +2194,7 @@ void main() {
           for (final row in await db.select(db.testEntities).get()) row.id,
         ];
         expect(ids, isNot(contains('wrong-entity-id')));
-        expect(await db.takeOutbox(), hasLength(1));
+        expect(await db.outbox.take(), hasLength(1));
         expect(
           server.get('test_entity', 'entity-1')!['name'],
           'Server Modified',
@@ -2241,7 +2222,7 @@ void main() {
 
         final engine = createEngine();
 
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'op-1',
             kind: 'test_entity',
@@ -2254,7 +2235,7 @@ void main() {
         final stats = await engine.sync();
 
         expect(stats.pushed, 1);
-        expect(await db.takeOutbox(), isEmpty);
+        expect(await db.outbox.take(), isEmpty);
         // Brought by the pull that follows the push.
         final rows = await db.select(db.testEntities).get();
         expect(rows.single.name, 'Client');
@@ -2273,7 +2254,6 @@ void main() {
       final engine = createEngine(
         config: const SyncConfig(
           conflictStrategy: ConflictStrategy.serverWins,
-          maxPushRetries: 1,
           maxConflictRetries: 1,
         ),
       );
@@ -2344,8 +2324,8 @@ void main() {
       addTearDown(engineA.dispose);
       final (dbB, engineB) = await deviceB(config);
 
-      await db.enqueue(creation('op-a', 'As A wrote it'));
-      await dbB.enqueue(creation('op-b', 'As B wrote it'));
+      await db.outbox.enqueue(creation('op-a', 'As A wrote it'));
+      await dbB.outbox.enqueue(creation('op-b', 'As B wrote it'));
       final statsA = await engineA.sync();
       final statsB = await engineB.sync();
 
@@ -2357,7 +2337,7 @@ void main() {
       expect(asked.single.localData['name'], 'As B wrote it');
       expect(server.get('test_entity', id)!['name'], 'As A wrote it');
       // Deferred: B's creation waits for an answer.
-      expect((await dbB.getOutboxEntries()).map((e) => e.opId), ['op-b']);
+      expect((await dbB.outbox.getEntries()).map((e) => e.opId), ['op-b']);
     });
 
     test(
@@ -2370,15 +2350,15 @@ void main() {
         addTearDown(engineA.dispose);
         final (dbB, engineB) = await deviceB(config);
 
-        await db.enqueue(creation('op-a', 'As A wrote it'));
-        await dbB.enqueue(creation('op-b', 'As B wrote it'));
+        await db.outbox.enqueue(creation('op-a', 'As A wrote it'));
+        await dbB.outbox.enqueue(creation('op-b', 'As B wrote it'));
         await engineA.sync();
         final statsB = await engineB.sync();
 
         expect(statsB.conflicts, 1);
         expect(statsB.conflictsResolved, 1);
         expect(server.get('test_entity', id)!['name'], 'As A wrote it');
-        expect(await dbB.getOutboxEntries(), isEmpty);
+        expect(await dbB.outbox.getEntries(), isEmpty);
       },
     );
 
@@ -2388,7 +2368,7 @@ void main() {
       final engineA = createEngine();
       addTearDown(engineA.dispose);
 
-      await db.enqueue(creation('op-a', 'As A wrote it'));
+      await db.outbox.enqueue(creation('op-a', 'As A wrote it'));
       // The server has it already, from an attempt whose answer was lost.
       server.seed('test_entity', {
         'id': id,
@@ -2407,7 +2387,7 @@ void main() {
         events.whereType<ConflictResolvedEvent>().single.alreadyOnServer,
         isTrue,
       );
-      expect(await db.getOutboxEntries(), isEmpty);
+      expect(await db.outbox.getEntries(), isEmpty);
     });
   });
 }

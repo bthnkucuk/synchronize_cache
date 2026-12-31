@@ -16,7 +16,7 @@ typedef OpIdFactory = String Function();
 
 /// High-level DX wrapper for local writes + outbox enqueue.
 ///
-/// Keeps the low-level escape hatch (`db.enqueue(Op)`) intact, but removes
+/// Keeps the low-level escape hatch (`db.outbox.enqueue(Op)`) intact, but removes
 /// boilerplate like opId/now/kind/toJson from typical CRUD flows.
 ///
 /// An edit of a row whose previous edit is still queued and not taken by a
@@ -39,7 +39,7 @@ class SyncWriter<DB extends SyncDatabaseMixin> {
   final SyncClock clock;
 
   /// Whether an upsert is folded into the queued, untaken upsert of the same
-  /// row ([SyncDatabaseMixin.enqueueCoalescing]) instead of being queued as
+  /// row (`OutboxService.enqueueCoalescing`) instead of being queued as
   /// an operation of its own. Default `true`.
   ///
   /// With `false` every write is an operation and a request, as it used to be:
@@ -133,7 +133,7 @@ class SyncEntityWriter<T, DB extends SyncDatabaseMixin> {
   ///
   /// An upsert of a row whose previous upsert is still queued and not taken
   /// by a push is folded into it, unless the writer was made with
-  /// `coalesce: false`; see [SyncDatabaseMixin.enqueueCoalescing]. The
+  /// `coalesce: false`; see `OutboxService.enqueueCoalescing`. The
   /// operation that goes out then has the queued one's `opId`, not [op]'s.
   ///
   /// A write SQLite rolls back by itself — on a full disk, an I/O error —
@@ -325,6 +325,19 @@ extension SyncWriterDatabaseExtension<DB extends SyncDatabaseMixin> on DB {
   );
 }
 
+/// Validates [op]'s kind, entity id, and upsert payload strings so SQLite and
+/// cross-platform UTF-8/UTF-16 round-trips never silently corrupt data.
+@internal
+void validateOpText(Op op) {
+  if (op.kind.trim().isEmpty) {
+    throw ArgumentError.value(op.kind, 'kind', 'kind must not be empty');
+  }
+  _refuseUnreadableId(op);
+  if (op case UpsertOp(:final payloadJson)) {
+    _refuseUnreadableText(payloadJson);
+  }
+}
+
 /// Shared validation, persistence, rollback wrapping, and post-commit
 /// notification for both table-backed and outbox-only writes.
 Future<void> _persistAndNotify(
@@ -333,27 +346,17 @@ Future<void> _persistAndNotify(
   required bool coalesce,
   Future<void> Function()? localWrite,
 }) async {
-  if (op.kind.trim().isEmpty) {
-    throw ArgumentError.value(op.kind, 'kind', 'kind must not be empty');
-  }
-  _refuseUnreadableId(op);
-  if (op case UpsertOp(:final payloadJson)) {
-    _refuseUnreadableText(payloadJson);
-  }
+  validateOpText(op);
+  Future<void> enqueueOp() =>
+      db.outbox.enqueueValidated(op, coalesce: coalesce && op is UpsertOp);
   try {
     if (localWrite != null) {
-      await db.transaction(() async {
+      await db.writeInTransaction(() async {
         await localWrite();
-        if (coalesce && op is UpsertOp) {
-          await db.enqueueCoalescingInTransaction(op);
-        } else {
-          await db.enqueue(op);
-        }
+        await enqueueOp();
       });
-    } else if (coalesce && op is UpsertOp) {
-      await db.enqueueCoalescing(op);
     } else {
-      await db.enqueue(op);
+      await enqueueOp();
     }
   } on CouldNotRollBackException catch (e, st) {
     final sqlite = sqliteErrorOf(e, st);
@@ -368,9 +371,6 @@ Future<void> _persistAndNotify(
       sqlite?.stackTrace ?? e.originalStackTrace,
     );
   }
-  // Notify after commit. If the write or enqueue threw, control never reaches
-  // here, so listeners are not notified on rollback.
-  db.notifyOutboxCommitted(op.kind);
 }
 
 /// Throws an [ArgumentError] naming the first value of [payload] — a

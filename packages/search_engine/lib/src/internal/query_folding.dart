@@ -86,18 +86,16 @@ final RegExp _closing = RegExp(r'^[,.;:!?()"]+|[,.;:!?()"]+$');
 /// Expansion happens per term and is capped, leftmost positions first: one
 /// long word of plain letters cannot turn into thousands of variants.
 @internal
-final class QueryFolding {
-  const QueryFolding({this.foldings = const {}, this.extra, this.cap = 16});
-
+final class const QueryFolding({
   /// What an app asked for, letting plain letters find the special ones.
-  final Set<SearchFolding> foldings;
+  final Set<SearchFolding> foldings = const {},
 
   /// `SearchConfig.queryVariants`: more spellings of a term from the app.
-  final Iterable<String> Function(String term)? extra;
+  final Iterable<String> Function(String term)? extra,
 
   /// Most spellings one term may turn into.
-  final int cap;
-
+  final int cap = 16,
+}) {
   /// The terms of [query] — its [queryWords] — each with its spellings.
   /// Empty when there is nothing to search for.
   List<TermVariants> terms(String query) => [

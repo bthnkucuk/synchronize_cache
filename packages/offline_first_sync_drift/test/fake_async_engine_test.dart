@@ -35,7 +35,6 @@ void main() {
             toJson: (item) => item.toJson(),
             toInsertable: (item) => item.toInsertable(),
             getId: (item) => item.id,
-            getUpdatedAt: (item) => item.updatedAt,
           ),
         ],
       );
@@ -53,7 +52,7 @@ void main() {
     return completed;
   }
 
-  Future<void> queue(TestDatabase db) => db.enqueue(
+  Future<void> queue(TestDatabase db) => db.outbox.enqueue(
     UpsertOp.create(kind: _kind, id: 'a', payloadJson: const {'id': 'a'}),
   );
 
@@ -84,11 +83,11 @@ void main() {
     );
   });
 
-  test('PushService retry backoff timer is cancelled on dispose()', () {
+  test('PushRetryScheduler retry backoff timer is cancelled on dispose()', () {
     fakeAsync((async) {
       final db = TestDatabase();
       final transport = _ScriptedRetryTransport(
-        onPush: (_) => throw Exception('transient failure'),
+        onPush: (_) => throw const NetworkException('transient failure'),
       );
       final engine = SyncEngine<TestDatabase>(
         db: db,
@@ -101,19 +100,17 @@ void main() {
             toJson: (item) => item.toJson(),
             toInsertable: (item) => item.toInsertable(),
             getId: (item) => item.id,
-            getUpdatedAt: (item) => item.updatedAt,
           ),
         ],
         config: const SyncConfig(
-          retryTransportErrorsInEngine: true,
-          maxPushRetries: 3,
+          pushOnEnqueue: true,
           backoffMin: Duration(seconds: 30),
           backoffMax: Duration(minutes: 2),
         ),
       );
       try {
         unawaited(
-          db
+          db.outbox
               .enqueue(
                 UpsertOp.create(
                   kind: _kind,
@@ -179,7 +176,6 @@ void main() {
             toJson: (item) => item.toJson(),
             toInsertable: (item) => item.toInsertable(),
             getId: (item) => item.id,
-            getUpdatedAt: (item) => item.updatedAt,
           ),
         ],
         config: const SyncConfig(
@@ -190,7 +186,7 @@ void main() {
       );
       try {
         unawaited(
-          db
+          db.outbox
               .enqueue(
                 UpsertOp.create(
                   kind: _kind,

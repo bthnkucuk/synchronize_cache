@@ -1,174 +1,96 @@
-import 'package:mocktail/mocktail.dart';
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:test/test.dart';
 
-class _MockDb extends Mock implements SyncDatabaseMixin {}
-
-class _FakeCursor extends Fake implements Cursor {}
+import '../fixtures/test_database.dart';
 
 void main() {
-  setUpAll(() {
-    registerFallbackValue(_FakeCursor());
+  late TestDatabase db;
+  late CursorService service;
+
+  setUp(() {
+    db = TestDatabase();
+    service = db.cursors;
+  });
+
+  tearDown(() async {
+    await db.close();
   });
 
   group('CursorService', () {
-    late _MockDb db;
-    late CursorService service;
+    test('get, set, getMany, reset, and resetAll round-trip cursors', () async {
+      expect(await service.get('items'), isNull);
 
-    setUp(() {
-      db = _MockDb();
-      service = CursorService(db);
+      final c1 = Cursor(
+        ts: DateTime.utc(2024, 6, 1, 0, 0, 0, 0, 456),
+        lastId: 'id-1',
+      );
+      final c2 = Cursor(ts: DateTime.utc(2024, 6, 2), lastId: 'id-2');
+      await service.set('items', c1);
+      await service.set('cards', c2);
+
+      final loaded = await service.get('items');
+      expect(loaded?.ts, c1.ts);
+      expect(loaded?.lastId, c1.lastId);
+      final many = await service.getMany(const {'items', 'cards', 'missing'});
+      expect(many.keys, unorderedEquals(['items', 'cards']));
+      expect(many['items']?.ts, c1.ts);
+      expect(many['cards']?.lastId, c2.lastId);
+      expect(await service.getMany(const {}), isEmpty);
+
+      await service.reset('items');
+      final reset = await service.get('items');
+      expect(reset!.ts, DateTime.fromMillisecondsSinceEpoch(0, isUtc: true));
+      expect(reset.lastId, isEmpty);
+
+      await service.resetAll(const {'items', 'cards'});
+      expect(await service.get('items'), isNull);
+      expect(await service.get('cards'), isNull);
     });
 
-    group('get', () {
-      test('returns cursor from db', () async {
-        final cursor = Cursor(ts: DateTime.utc(2024, 1, 1), lastId: 'id-1');
-        when(() => db.getCursor('items')).thenAnswer((_) async => cursor);
+    test('persists full-resync metadata in sync_meta without polluting sync_cursors', () async {
+      expect(await service.getLastFullResync(), isNull);
+      expect(await service.isFullResyncInProgress(), isFalse);
 
-        final result = await service.get('items');
+      final ts = DateTime.utc(2026, 3, 15, 12, 30, 0, 0, 789);
+      await service.setLastFullResync(ts);
+      await service.setFullResyncInProgress(inProgress: true, at: ts);
 
-        expect(result, same(cursor));
-        verify(() => db.getCursor('items')).called(1);
-      });
+      expect(await service.getLastFullResync(), ts);
+      expect(await service.isFullResyncInProgress(), isTrue);
+      expect(await db.select(db.syncCursors).get(), isEmpty);
 
-      test('returns null when db returns null', () async {
-        when(() => db.getCursor(any())).thenAnswer((_) async => null);
-
-        final result = await service.get('items');
-
-        expect(result, isNull);
-      });
-
-      test('wraps db error in DatabaseException', () async {
-        when(() => db.getCursor(any())).thenThrow(StateError('boom'));
-
-        expect(() => service.get('items'), throwsA(isA<DatabaseException>()));
-      });
+      await service.setFullResyncInProgress(inProgress: false);
+      expect(await service.isFullResyncInProgress(), isFalse);
     });
 
-    group('set', () {
-      test('delegates to db.setCursor', () async {
-        final cursor = Cursor(ts: DateTime.utc(2024, 6, 1), lastId: 'x');
-        when(() => db.setCursor(any(), any())).thenAnswer((_) async {});
+    test('owner claim is idempotent for same user and throws DatabaseOwnerException for another', () async {
+      expect(await service.getOwner(), isNull);
+      await service.claimOwner('alice');
+      await service.claimOwner('alice');
+      expect(await service.getOwner(), 'alice');
 
-        await service.set('items', cursor);
-
-        verify(() => db.setCursor('items', cursor)).called(1);
-      });
-
-      test('wraps db error in DatabaseException', () async {
-        when(() => db.setCursor(any(), any()))
-            .thenThrow(Exception('disk full'));
-
-        expect(
-          () =>
-              service.set('items', Cursor(ts: DateTime.utc(2024), lastId: '')),
-          throwsA(isA<DatabaseException>()),
-        );
-      });
+      await expectLater(
+        service.claimOwner('bob'),
+        throwsA(isA<DatabaseOwnerException>()),
+      );
+      await expectLater(service.claimOwner(''), throwsArgumentError);
     });
 
-    group('reset', () {
-      test('writes epoch cursor with empty lastId', () async {
-        Cursor? captured;
-        when(() => db.setCursor(any(), any())).thenAnswer((invocation) async {
-          captured = invocation.positionalArguments[1] as Cursor;
-        });
-
-        await service.reset('items');
-
-        expect(captured, isNotNull);
-        expect(
-          captured!.ts,
-          DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-        );
-        expect(captured!.lastId, isEmpty);
-        verify(() => db.setCursor('items', any())).called(1);
-      });
-
-      test('propagates DatabaseException from set', () async {
-        when(() => db.setCursor(any(), any())).thenThrow(Exception('fail'));
-
-        expect(() => service.reset('items'), throwsA(isA<DatabaseException>()));
-      });
-    });
-
-    group('resetAll', () {
-      test('delegates to db.resetAllCursors', () async {
-        when(() => db.resetAllCursors(any())).thenAnswer((_) async {});
-
-        await service.resetAll({'a', 'b'});
-
-        verify(() => db.resetAllCursors({'a', 'b'})).called(1);
-      });
-
-      test('wraps db error in DatabaseException', () async {
-        when(() => db.resetAllCursors(any())).thenThrow(Exception('boom'));
-
-        expect(
-          () => service.resetAll({'a'}),
-          throwsA(isA<DatabaseException>()),
-        );
-      });
-    });
-
-    group('getLastFullResync', () {
-      test('returns null when no cursor stored', () async {
-        when(() => db.getCursor(CursorKinds.fullResync))
-            .thenAnswer((_) async => null);
-
-        final ts = await service.getLastFullResync();
-
-        expect(ts, isNull);
-      });
-
-      test('returns cursor timestamp when present', () async {
-        final ts = DateTime.utc(2025, 3, 5);
-        when(() => db.getCursor(CursorKinds.fullResync))
-            .thenAnswer((_) async => Cursor(ts: ts, lastId: ''));
-
-        final result = await service.getLastFullResync();
-
-        expect(result, equals(ts));
-      });
-
-      test('wraps db error in DatabaseException', () async {
-        when(() => db.getCursor(any())).thenThrow(Exception('crash'));
-
-        expect(
-          () => service.getLastFullResync(),
-          throwsA(isA<DatabaseException>()),
-        );
-      });
-    });
-
-    group('setLastFullResync', () {
-      test('writes UTC cursor under full-resync kind', () async {
-        Cursor? captured;
-        String? capturedKind;
-        when(() => db.setCursor(any(), any())).thenAnswer((invocation) async {
-          capturedKind = invocation.positionalArguments[0] as String;
-          captured = invocation.positionalArguments[1] as Cursor;
-        });
-
-        final localTs = DateTime(2024, 1, 1, 12);
-        await service.setLastFullResync(localTs);
-
-        expect(capturedKind, CursorKinds.fullResync);
-        expect(captured, isNotNull);
-        expect(captured!.ts.isUtc, isTrue);
-        expect(captured!.ts, equals(localTs.toUtc()));
-        expect(captured!.lastId, isEmpty);
-      });
-
-      test('wraps db error in DatabaseException', () async {
-        when(() => db.setCursor(any(), any())).thenThrow(Exception('boom'));
-
-        expect(
-          () => service.setLastFullResync(DateTime.utc(2024)),
-          throwsA(isA<DatabaseException>()),
-        );
-      });
+    test('wraps closed-db errors in DatabaseException', () async {
+      await service.get('init');
+      await db.close();
+      await expectLater(
+        service.get('items'),
+        throwsA(isA<DatabaseException>()),
+      );
+      await expectLater(
+        service.set('items', Cursor(ts: DateTime.utc(2024), lastId: '')),
+        throwsA(isA<DatabaseException>()),
+      );
+      await expectLater(
+        service.resetAll(const {'a'}),
+        throwsA(isA<DatabaseException>()),
+      );
     });
   });
 }

@@ -3,10 +3,9 @@
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
 import 'package:search_engine/search_engine.dart';
-import 'package:search_engine/src/internal/fts_index.dart';
 import 'package:search_engine/src/internal/fts_query.dart';
 import 'package:search_engine/src/internal/query_folding.dart';
-import 'package:search_engine/src/internal/sql_statement.dart';
+import 'package:search_engine/src/internal/search_schema.dart';
 import 'package:test/test.dart';
 
 import '../support/cost.dart';
@@ -213,7 +212,7 @@ void main() {
       branches: [
         for (final owner in ['u1', ''])
           (
-            table: FtsIndex.tableOf('notes', owner, 0),
+            table: DriftFtsSearchTransport.tableOf('notes', owner, 0),
             generation: 0,
             scope: owner,
           ),

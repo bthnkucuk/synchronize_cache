@@ -13,7 +13,6 @@ SyncableTable<TestItem> _table(TestDatabase db, String kind) =>
       toJson: (item) => item.toJson(),
       toInsertable: (item) => item.toInsertable(),
       getId: (item) => item.id,
-      getUpdatedAt: (item) => item.updatedAt,
     );
 
 void main() {
@@ -58,18 +57,17 @@ void main() {
       await expectLater(write('a', '1'), throwsA(isA<StateError>()));
 
       expect(heard, ['a']);
-      expect((await db.getOutboxEntries()).single.kind, 'a');
+      expect((await db.outbox.getEntries()).single.kind, 'a');
     });
 
     test('removing a listener that was never added does nothing', () {
       expect(() => db.removeOutboxCommittedListener((_) {}), returnsNormally);
     });
 
-    test('the deprecated single hook is called too, and an engine no longer '
-        'takes it over', () async {
+    test('engine pushOnEnqueue registers a listener cleanly and removes it on '
+        'dispose without affecting app listeners', () async {
       final heard = <String>[];
-      // ignore: deprecated_member_use_from_same_package
-      db.onOutboxCommitted = heard.add;
+      db.addOutboxCommittedListener(heard.add);
       final engine = SyncEngine(
         db: db,
         transport: MockTransport(),
@@ -82,8 +80,6 @@ void main() {
       await write('a', '2');
 
       expect(heard, ['a', 'a']);
-      // ignore: deprecated_member_use_from_same_package
-      expect(db.onOutboxCommitted, isNot(equals(null)));
     });
   });
 
@@ -110,8 +106,7 @@ void main() {
         db: db,
         outbox: OutboxService(db),
         transport: transport,
-        conflictService: ConflictService<TestDatabase>(
-          db: db,
+        conflictService: ConflictService(
           transport: transport,
           tables: tables,
           config: const SyncConfig(),
@@ -138,21 +133,21 @@ void main() {
 
     test('pushes the kinds it has tables for, and leaves the rest', () async {
       final transport = MockTransport();
-      await db.enqueue(op('a', '1'));
-      await db.enqueue(op('b', '2'));
+      await db.outbox.enqueue(op('a', '1'));
+      await db.outbox.enqueue(op('b', '2'));
 
       final stats = await service(transport).pushAll();
 
       expect(stats.pushed, 1);
       expect([for (final op in transport.pushedOps) op.kind], ['a']);
-      expect([for (final op in await db.takeOutbox()) op.kind], ['b']);
+      expect([for (final op in await db.outbox.take()) op.kind], ['b']);
     });
 
     test(
       'a kind it has no table for, named on purpose, is a mistake',
       () async {
         final transport = MockTransport();
-        await db.enqueue(op('b', '2'));
+        await db.outbox.enqueue(op('b', '2'));
 
         await expectLater(
           service(transport).pushAll(kinds: const {'a', 'b'}),

@@ -1,12 +1,11 @@
-import 'dart:async';
-
+import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
 import 'package:search_engine/src/config.dart';
-import 'package:search_engine/src/internal/event_emitter.dart';
+import 'package:search_engine/src/internal/search_schema.dart';
 import 'package:search_engine/src/internal/source_binding.dart';
 import 'package:search_engine/src/search_events.dart';
 import 'package:search_engine/src/services/search_queue_service.dart';
-import 'package:search_engine/src/services/search_state_service.dart';
+import 'package:search_engine/src/tables/search_state.dart';
 import 'package:search_engine/src/tables/search_state.drift.dart';
 import 'package:search_engine/src/transport/search_transport.dart';
 
@@ -14,33 +13,26 @@ import 'package:search_engine/src/transport/search_transport.dart';
 /// signs in for the first time, a bumped `indexVersion`, `rebuild()`, and the
 /// wipe a sign-out asks for.
 @internal
-final class BackfillService {
-  BackfillService({
-    required this._queue,
-    required this._state,
-    required this._transport,
-    required this._config,
-    required this._bindings,
-    required this._events,
-    required this._onRebuild,
-    required this._clock,
-  });
-
-  final SearchQueueService _queue;
-  final SearchStateService _state;
-  final SearchTransport _transport;
-  final SearchConfig _config;
-  final Map<String, SourceBinding> _bindings;
-  final StreamController<SearchEvent> _events;
+final class BackfillService({
+  required final GeneratedDatabase _db,
+  required final SearchQueueService _queue,
+  required final SearchTransport _transport,
+  required final SearchConfig _config,
+  required final Map<String, SourceBinding> _bindings,
+  required final void Function(SearchEvent) _emit,
 
   /// Told about every rebuild as it starts, so the engine can answer what
   /// the last one was to an app that was not listening yet.
-  final void Function(RebuildStarted) _onRebuild;
-  final DateTime Function() _clock;
+  required final void Function(RebuildStarted) _onRebuild,
+  required final DateTime Function() _clock,
+}) {
+  late final TableInfo<SearchState, SearchStateRow> _state = searchStateTable(
+    _db,
+  );
 
   void _announce(RebuildStarted event) {
     _onRebuild(event);
-    _events.emit(event);
+    _emit(event);
   }
 
   /// Queues the rows of every kind that has to be written again for this
@@ -63,14 +55,20 @@ final class BackfillService {
     final now = _clock();
 
     final knownStates = <(String, String), SearchStateRow>{};
-    for (final state in await _state.statesOf({userId, ''})) {
+    final existingStates = await (_db.select(
+      _state,
+    )..where((t) => t.userId.isIn({userId, ''}))).get();
+    for (final state in existingStates) {
       if (_bindings.containsKey(state.kind)) {
         knownStates[(state.userId, state.kind)] = state;
         continue;
       }
       await _transport.deleteKind(userId: state.userId, kind: state.kind);
       await _queue.forgetKind(userId: state.userId, kind: state.kind);
-      await _state.forgetKind(userId: state.userId, kind: state.kind);
+      await (_db.delete(_state)..where(
+            (t) => t.userId.equals(state.userId) & t.kind.equals(state.kind),
+          ))
+          .go();
     }
 
     final reasons = <RebuildReason, Set<String>>{};
@@ -93,18 +91,7 @@ final class BackfillService {
       if (reason == null) continue;
       reasons.putIfAbsent(reason, () => {}).add(binding.kind);
       // An empty table has no hole to avoid and nothing to swap.
-      if (!empty) {
-        for (final rebuildScope in binding.userScopes(userId)) {
-          await _beside(binding.kind, rebuildScope);
-        }
-      }
-      await _queue.enqueueAll(binding: binding, userId: scope, now: now);
-      await _state.writeState(
-        userId: scope,
-        kind: binding.kind,
-        indexVersion: _config.indexVersion,
-        at: now,
-      );
+      await _queueKind(binding, userId: userId, now: now, beside: !empty);
     }
 
     for (final MapEntry(key: reason, value: kinds) in reasons.entries) {
@@ -129,30 +116,43 @@ final class BackfillService {
     );
 
     for (final binding in bindings) {
-      final scope = binding.userScope(userId);
-      for (final rebuildScope in binding.userScopes(userId)) {
-        await _beside(binding.kind, rebuildScope);
-      }
-      await _queue.enqueueAll(binding: binding, userId: scope, now: now);
-      await _state.writeState(
-        userId: scope,
-        kind: binding.kind,
-        indexVersion: _config.indexVersion,
-        at: now,
-      );
+      await _queueKind(binding, userId: userId, now: now, beside: true);
     }
   }
-
-  /// Starts a new generation of [kind] for [scope] — one user's documents,
-  /// or the shared ones; nobody else's table is involved.
-  Future<void> _beside(String kind, String scope) =>
-      _transport.beginRebuild(kind, userId: scope);
 
   /// Removes everything that belongs to [userId]: documents, queued rows and
   /// what the engine remembers about them.
   Future<void> clear(String userId) async {
     await _transport.deleteUser(userId: userId);
     await _queue.forgetUser(userId);
-    await _state.forgetUser(userId);
+    await (_db.delete(_state)..where((t) => t.userId.equals(userId))).go();
+  }
+
+  /// Queues every row of [binding] for [userId], starting a new generation
+  /// beside the live table when [beside] is `true`, and records the current
+  /// `indexVersion`.
+  Future<void> _queueKind(
+    SourceBinding binding, {
+    required String userId,
+    required DateTime now,
+    required bool beside,
+  }) async {
+    final scope = binding.userScope(userId);
+    if (beside) {
+      for (final rebuildScope in binding.userScopes(userId)) {
+        await _transport.beginRebuild(binding.kind, userId: rebuildScope);
+      }
+    }
+    await _queue.enqueueAll(binding: binding, userId: scope, now: now);
+    await _db
+        .into(_state)
+        .insertOnConflictUpdate(
+          SearchStateCompanion.insert(
+            userId: scope,
+            kind: binding.kind,
+            indexVersion: _config.indexVersion,
+            backfilledAtMs: now.toUtc().millisecondsSinceEpoch,
+          ),
+        );
   }
 }

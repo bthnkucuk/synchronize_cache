@@ -77,7 +77,7 @@ void main() {
 
     expect(alice.credentials.token, isNot(expired));
     expect(stats.pushed, 1);
-    expect(await alice.db.takeOutbox(), isEmpty);
+    expect(await alice.db.outbox.take(), isEmpty);
     // Refused once, sent again with the new token.
     expect(backend.callersOf('/todos'), contains('alice'));
   });
@@ -94,7 +94,7 @@ void main() {
 
     expect(alice.credentials.token, isNotNull);
     expect(stats.pushed, 1);
-    expect(await alice.db.takeOutbox(), isEmpty);
+    expect(await alice.db.outbox.take(), isEmpty);
   });
 
   test("an attachment is downloaded with the user's token", () async {

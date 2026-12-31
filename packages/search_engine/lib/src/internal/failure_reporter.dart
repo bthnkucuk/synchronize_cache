@@ -1,7 +1,4 @@
-import 'dart:async';
-
 import 'package:meta/meta.dart';
-import 'package:search_engine/src/internal/event_emitter.dart';
 import 'package:search_engine/src/search_events.dart';
 import 'package:search_engine/src/tables/search_queue.drift.dart';
 
@@ -14,12 +11,10 @@ import 'package:search_engine/src/tables/search_queue.drift.dart';
 /// every one of them is still in `getStuckDocuments()` once it runs out of
 /// attempts.
 @internal
-final class FailureReporter {
-  FailureReporter({required this.events, required this.cap});
-
-  final StreamController<SearchEvent> events;
-  final int cap;
-
+final class FailureReporter({
+  required final void Function(SearchEvent) emit,
+  required final int cap,
+}) {
   int _reported = 0;
   int _suppressed = 0;
 
@@ -36,7 +31,7 @@ final class FailureReporter {
       return;
     }
     _reported++;
-    events.emit(
+    emit(
       DocumentFailedEvent(
         kind: row.kind,
         id: row.entityId,
@@ -53,7 +48,7 @@ final class FailureReporter {
   /// any.
   void finish() {
     if (_suppressed == 0) return;
-    events.emit(IndexingFailuresSuppressed(_suppressed));
+    emit(IndexingFailuresSuppressed(_suppressed));
     _suppressed = 0;
   }
 }

@@ -29,7 +29,6 @@ void main() {
     toJson: (c) => c.toJson(),
     toInsertable: (c) => c.toInsertable(),
     getId: (c) => c.id,
-    getUpdatedAt: (c) => c.updatedAt,
   );
 
   /// An engine whose conflicts are put before the user — the docs app's
@@ -170,7 +169,7 @@ void main() {
         final e = await synced(strategy: ConflictStrategy.clientWins);
         final version = server.versionOf('c');
         server.deleteAsAnotherDevice('c');
-        await db.enqueue(
+        await db.outbox.enqueue(
           DeleteOp(
             opId: 'delete-c',
             kind: _kind,
@@ -207,7 +206,7 @@ void main() {
         'from the version and the stampFields it is given', () async {
       Future<void> queueWholeRow(SyncEngine<TestDatabase> e) async {
         final local = (await card('c'))!;
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'whole-${asked.length}-${server.dispatched.length}',
             kind: _kind,
@@ -234,7 +233,6 @@ void main() {
 
       // With it: nothing but the stamps differs.
       await db.customStatement('DELETE FROM sync_outbox');
-      await db.customStatement('DELETE FROM sync_outbox_meta');
       final stamped = engine(stampFields: const {'device_id'});
       await stamped.sync();
       server.writeAsAnotherDevice('c', {'title': 'same', 'device_id': 'A'});

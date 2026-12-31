@@ -1,15 +1,66 @@
-import 'dart:math' as math;
-
+import 'package:collection/collection.dart';
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
-import 'package:search_engine/src/internal/dependency_binding.dart';
+import 'package:search_engine/src/internal/search_schema.dart';
 import 'package:search_engine/src/models/search_dependency.dart';
 import 'package:search_engine/src/models/searchable.dart';
 import 'package:search_engine/src/models/searchable_table.dart';
 
-/// SQLite builds before 3.32 accept at most 999 variables per statement; the
-/// user filter and the odd column expression take a few of them too.
-const int _maxIdsPerQuery = 500;
+/// Resolves every registered [SearchSource] and rejects invalid or duplicate
+/// kind/table registrations up front.
+@internal
+Map<String, SourceBinding> resolveBindings(List<SearchSource> tables) {
+  final bindings = <String, SourceBinding>{};
+  final kindByTable = <String, String>{};
+  for (final source in tables) {
+    final binding = SourceBinding.resolve(source);
+    if (!_kindPattern.hasMatch(binding.kind)) {
+      throw ArgumentError.value(
+        binding.kind,
+        'tables',
+        'a kind becomes part of the name of its index table, so it may only '
+            'contain letters, digits and underscores. Override searchKind '
+            'with such a name',
+      );
+    }
+    if (bindings.containsKey(binding.kind)) {
+      throw ArgumentError.value(
+        binding.kind,
+        'tables',
+        'two tables are registered as kind "${binding.kind}". A kind names '
+            'one table: give one of them another searchKind',
+      );
+    }
+    final table = binding.table.actualTableName;
+    if (kindByTable[table] case final kind?) {
+      throw ArgumentError.value(
+        table,
+        'tables',
+        'table "$table" is registered twice, as "$kind" and as '
+            '"${binding.kind}". One table is indexed as one kind',
+      );
+    }
+    bindings[binding.kind] = binding;
+    kindByTable[table] = binding.kind;
+  }
+  return bindings;
+}
+
+final RegExp _kindPattern = RegExp(r'^[A-Za-z0-9_]+$');
+
+/// A `dependsOn` entry resolved against the child table: where the parent id
+/// is, and whose rows they are.
+@internal
+final class const DependencyBinding({
+  /// The table holding the child rows.
+  required final TableInfo<Table, Object?> table,
+
+  /// Column of [table] holding the id of the parent row.
+  required final GeneratedColumn<String> parentIdColumn,
+
+  /// The child's own user column, when it has one under the parent's name.
+  required final GeneratedColumn<Object>? userColumn,
+});
 
 /// One row of a registered table, reduced to what a document is made of.
 @internal
@@ -233,11 +284,7 @@ final class SourceBinding {
     final rows = <String, TypedResult>{};
     // One query per batch of ids, never one per row. The chunk keeps the
     // bound ids under the variable limit of older SQLite builds.
-    for (var from = 0; from < ids.length; from += _maxIdsPerQuery) {
-      final chunk = ids.sublist(
-        from,
-        math.min(from + _maxIdsPerQuery, ids.length),
-      );
+    for (final chunk in ids.slices(maxSqlVariables)) {
       rows.addAll(await _readChunk(db, ids: chunk, userId: userId));
     }
     return rows;
@@ -286,11 +333,7 @@ final class SourceBinding {
     required String userId,
   }) async {
     final rows = <String, Object?>{};
-    for (var from = 0; from < ids.length; from += _maxIdsPerQuery) {
-      final chunk = ids.sublist(
-        from,
-        math.min(from + _maxIdsPerQuery, ids.length),
-      );
+    for (final chunk in ids.slices(maxSqlVariables)) {
       final query = (db.select<Table, Object?>(
         table,
       )..where((_) => _filter(chunk, userId))).join(const []);

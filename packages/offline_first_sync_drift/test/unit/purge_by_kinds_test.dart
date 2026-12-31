@@ -26,29 +26,32 @@ void main() {
     addTearDown(db.close);
     // In this order: the queue's `ts` never goes back, so an operation
     // queued after a newer one takes that one's time.
-    await db.enqueue(_op('labels', 'old', _old));
-    await db.enqueue(_op('todos', 'old', _old));
-    await db.enqueue(_op('notes', 'old', _old));
-    await db.enqueue(_op('labels', 'new', _new));
+    await db.outbox.enqueue(_op('labels', 'old', _old));
+    await db.outbox.enqueue(_op('todos', 'old', _old));
+    await db.outbox.enqueue(_op('notes', 'old', _old));
+    await db.outbox.enqueue(_op('labels', 'new', _new));
     // Metadata of every operation: an attempt that failed.
-    await db.recordOutboxFailures({
-      for (final op in await db.takeOutbox()) op.opId: 'refused',
+    await db.outbox.recordFailures({
+      for (final op in await db.outbox.take()) op.opId: 'refused',
     }, countAttempts: false);
   });
 
   Future<List<String>> queued() async => [
-    for (final op in await db.takeOutbox()) op.opId,
+    for (final op in await db.outbox.take()) op.opId,
   ];
 
   Future<int> metaRows() async =>
       (await db
-              .customSelect('SELECT COUNT(*) AS n FROM sync_outbox_meta')
+              .customSelect(
+                'SELECT COUNT(*) AS n FROM sync_outbox '
+                'WHERE last_error IS NOT NULL',
+              )
               .getSingle())
           .read<int>('n');
 
   test('purgeOutboxOlderThan(kinds:) gives up on the old operations of those '
       'kinds and nothing else, with their metadata', () async {
-    final purged = await db.purgeOutboxOlderThan(
+    final purged = await db.outbox.purgeOlderThan(
       _threshold,
       kinds: const {'labels'},
     );
@@ -60,12 +63,12 @@ void main() {
 
   test('several kinds, and no kinds at all', () async {
     expect(
-      await db.purgeOutboxOlderThan(_threshold, kinds: const {}),
+      await db.outbox.purgeOlderThan(_threshold, kinds: const {}),
       0,
       reason: 'an empty set names no kind',
     );
     expect(
-      await db.purgeOutboxOlderThan(
+      await db.outbox.purgeOlderThan(
         _threshold,
         kinds: const {'labels', 'todos'},
       ),
@@ -75,7 +78,7 @@ void main() {
   });
 
   test('without kinds it purges every kind, as it always did', () async {
-    expect(await db.purgeOutboxOlderThan(_threshold), 3);
+    expect(await db.outbox.purgeOlderThan(_threshold), 3);
     expect(await queued(), ['labels-new']);
     expect(await metaRows(), 1);
   });

@@ -11,7 +11,7 @@
 //   every device, while the server keeps it. One inside the text is kept.
 //
 // The writer refuses such text — in a payload, and in the id an operation
-// addresses — naming the field, before anything is written. `db.enqueue(op)`
+// addresses — naming the field, before anything is written. `db.outbox.enqueue(op)`
 // takes what it is given.
 import 'package:offline_first_sync_drift/offline_first_sync_drift.dart';
 import 'package:test/test.dart';
@@ -31,7 +31,6 @@ void main() {
     toJson: (item) => item.toJson(),
     toInsertable: (item) => item.toInsertable(),
     getId: (item) => item.id,
-    getUpdatedAt: (item) => item.updatedAt,
   );
 
   SyncEntityWriter<TestItem, TestDatabase> writer() =>
@@ -42,7 +41,7 @@ void main() {
 
   Future<(int, int)> counts() async => (
     (await db.select(db.testItems).get()).length,
-    (await db.takeOutbox()).length,
+    (await db.outbox.take()).length,
   );
 
   TypeMatcher<ArgumentError> refusedNaming(
@@ -308,7 +307,7 @@ void main() {
         await writer().enqueueDelete(id: id);
       }
 
-      final queued = await db.takeOutbox(limit: 100);
+      final queued = await db.outbox.take(limit: 100);
       expect({for (final op in queued) op.id}, ids.toSet());
     });
   });
@@ -348,19 +347,23 @@ void main() {
     expect((await db.select(db.testItems).get()).single.name, 'from a server');
   });
 
-  test('db.enqueue(op) takes what it is given', () async {
-    await db.enqueue(
-      UpsertOp.create(
-        kind: 'test_item',
-        id: 'a\u0000b',
-        payloadJson: {'id': 'a\u0000b', 'name': '\uFEFFx\u0000y'},
-      ),
-    );
+  test(
+    'db.outbox.enqueue(op) shares the same unreadable text validation',
+    () async {
+      await expectLater(
+        db.outbox.enqueue(
+          UpsertOp.create(
+            kind: 'test_item',
+            id: 'a\u0000b',
+            payloadJson: const {'id': 'a\u0000b', 'name': '\uFEFFx\u0000y'},
+          ),
+        ),
+        throwsArgumentError,
+      );
 
-    final queued = await db.takeOutbox();
-    expect(queued.single.id, 'a\u0000b');
-    expect((queued.single as UpsertOp).payloadJson['name'], '\uFEFFx\u0000y');
-  });
+      expect(await db.outbox.take(), isEmpty);
+    },
+  );
 
   test('whole emoji, joiners, skin tones, other scripts, controls and a '
       'byte order mark inside are written as they are', () async {

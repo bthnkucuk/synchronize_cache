@@ -1,9 +1,8 @@
 // dart format width=80
 // ignore_for_file: type=lint
 import 'package:drift/drift.dart' as i0;
-import 'package:offline_first_sync_drift/src/tables/cursors.drift.dart' as i1;
-import 'package:offline_first_sync_drift/src/tables/outbox_meta.drift.dart'
-    as i2;
+import 'package:offline_first_sync_drift/src/tables/meta.drift.dart' as i1;
+import 'package:offline_first_sync_drift/src/tables/cursors.drift.dart' as i2;
 import 'package:offline_first_sync_drift/src/tables/outbox.drift.dart' as i3;
 
 import 'example.drift.dart' as i4;
@@ -291,10 +290,8 @@ typedef $$DailyFeelingsTableProcessedTableManager =
 abstract class $AppDatabase extends i0.GeneratedDatabase {
   $AppDatabase(i0.QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
-  late final i1.$SyncCursorsTable syncCursors = i1.$SyncCursorsTable(this);
-  late final i2.$SyncOutboxMetaTable syncOutboxMeta = i2.$SyncOutboxMetaTable(
-    this,
-  );
+  late final i1.$SyncMetaTable syncMeta = i1.$SyncMetaTable(this);
+  late final i2.$SyncCursorsTable syncCursors = i2.$SyncCursorsTable(this);
   late final i3.$SyncOutboxTable syncOutbox = i3.$SyncOutboxTable(this);
   late final i4.$DailyFeelingsTable dailyFeelings = i4.$DailyFeelingsTable(
     this,
@@ -304,12 +301,13 @@ abstract class $AppDatabase extends i0.GeneratedDatabase {
       allSchemaEntities.whereType<i0.TableInfo<i0.Table, Object?>>();
   @override
   List<i0.DatabaseSchemaEntity> get allSchemaEntities => [
+    syncMeta,
     syncCursors,
-    syncOutboxMeta,
     syncOutbox,
     i3.idxSyncOutboxKindTs,
     i3.idxSyncOutboxTs,
     i3.idxSyncOutboxKindEntity,
+    i3.idxSyncOutboxTryKind,
     dailyFeelings,
   ];
   @override
@@ -320,10 +318,10 @@ abstract class $AppDatabase extends i0.GeneratedDatabase {
 class $AppDatabaseManager {
   final $AppDatabase _db;
   $AppDatabaseManager(this._db);
-  i1.$$SyncCursorsTableTableManager get syncCursors =>
-      i1.$$SyncCursorsTableTableManager(_db, _db.syncCursors);
-  i2.$$SyncOutboxMetaTableTableManager get syncOutboxMeta =>
-      i2.$$SyncOutboxMetaTableTableManager(_db, _db.syncOutboxMeta);
+  i1.$$SyncMetaTableTableManager get syncMeta =>
+      i1.$$SyncMetaTableTableManager(_db, _db.syncMeta);
+  i2.$$SyncCursorsTableTableManager get syncCursors =>
+      i2.$$SyncCursorsTableTableManager(_db, _db.syncCursors);
   i3.$$SyncOutboxTableTableManager get syncOutbox =>
       i3.$$SyncOutboxTableTableManager(_db, _db.syncOutbox);
   i4.$$DailyFeelingsTableTableManager get dailyFeelings =>

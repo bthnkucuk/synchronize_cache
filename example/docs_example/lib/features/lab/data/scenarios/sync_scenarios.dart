@@ -493,8 +493,7 @@ final List<Scenario> syncScenarios = [
     expectation:
         'With user A\'s notes index damaged — that one table — user B '
         'signs in, indexes and searches as usual; A\'s search answers from '
-        'the todos and names the notes, and the next pass builds them again. '
-        'simulateDamage does the same without touching a table.',
+        'the todos and names the notes, and the next pass builds them again.',
     run: damagedIndexIsItsUsers,
   ),
   const Scenario(
@@ -583,7 +582,7 @@ Future<ScenarioOutcome> _deferredConflictDoesNotSpin(
       error = e;
     }
     final pushes = client.count('PUT', path) - pushesBefore;
-    final pending = (await ctx.db.takeOutbox()).length;
+    final pending = (await ctx.db.outbox.take()).length;
 
     if (pushes == 1 && !client.guardTripped && error == null) {
       return ScenarioOutcome.pass(
@@ -845,7 +844,7 @@ Future<ScenarioOutcome> _zoneLessTimestampsKeepTheCursor(
   };
 
   await _pullOnce(ctx, _FixedPageTransport([item]));
-  final cursor = await ctx.db.getCursor(_kind);
+  final cursor = await ctx.db.cursors.get(_kind);
 
   final evidence =
       'Device UTC offset ${_signed(offset)}; server sent "$zoneLess"; cursor '
@@ -953,12 +952,12 @@ Future<ScenarioOutcome> _bareConflictIsNotResolved(ScenarioContext ctx) async {
         .skip(requestsBefore)
         .where((r) => r.headers.containsKey('X-Force-Update'))
         .length;
-    final queuedAfterFirst = (await ctx.db.takeOutbox()).length;
+    final queuedAfterFirst = (await ctx.db.outbox.take()).length;
     final serverAfterFirst = (await _serverTodo(ctx, synced.id))['title'];
 
     // Nothing is simulated any more: the queued edit must simply go through.
     final retry = await engine.sync(pushKinds: {_kind}, pullKinds: const {});
-    final queuedAfterRetry = (await ctx.db.takeOutbox()).length;
+    final queuedAfterRetry = (await ctx.db.outbox.take()).length;
     final serverAfterRetry = (await _serverTodo(ctx, synced.id))['title'];
 
     final evidence =
@@ -1028,7 +1027,7 @@ Future<ScenarioOutcome> _ownEditsDoNotConflict(ScenarioContext ctx) async {
     final afterTwoQuickEdits = conflicts - afterOneEdit;
 
     final server = await _serverTodo(ctx, synced.id);
-    final pending = (await ctx.db.takeOutbox()).length;
+    final pending = (await ctx.db.outbox.take()).length;
     final evidence =
         'Conflicts after one edit: $afterOneEdit; after two quick edits in '
         'one sync: $afterTwoQuickEdits; server title="${server['title']}"; '
@@ -1187,7 +1186,7 @@ Future<ScenarioOutcome> _outagesDoNotParkWrites(ScenarioContext ctx) async {
         : attempts.first.read<int>('try_count');
 
     final recovery = await online.sync(pushKinds: {_kind}, pullKinds: const {});
-    final queued = (await ctx.db.takeOutbox(limit: 10)).length;
+    final queued = (await ctx.db.outbox.take(limit: 10)).length;
     final response = await ctx.get(
       Uri.parse('${ctx.backendUrl}/$_kind/${todo.id}'),
       headers: ctx.authorization,
@@ -1443,7 +1442,7 @@ Future<ScenarioOutcome> _notFoundUpsertIsNotDropped(ScenarioContext ctx) async {
     final stats = await engine.sync(pushKinds: {_kind}, pullKinds: const {});
     await _simulate(ctx, 'fail_writes', {'status': 404, 'requests': 0});
 
-    final queued = (await ctx.db.takeOutbox(limit: 10)).length;
+    final queued = (await ctx.db.outbox.take(limit: 10)).length;
     final server = await _serverTodo(ctx, synced.id);
     final evidence =
         'The server answered the edit with 404. errors=${stats.errors}, '
@@ -1495,7 +1494,7 @@ Future<ScenarioOutcome> _discardRestoresTheRow(ScenarioContext ctx) async {
     await engine.dropStuckOperations();
 
     final local = await _localTodo(ctx, synced.id);
-    final queued = (await ctx.db.takeOutbox(limit: 10)).length;
+    final queued = (await ctx.db.outbox.take(limit: 10)).length;
     final evidence =
         'Stuck before discarding: $stuck. After: $queued op(s) queued, the '
         'local title is "${local?.title}" (the server has "Server version").';
@@ -1564,7 +1563,9 @@ Future<ScenarioOutcome> _unreadableConflictDoesNotBlockTheKind(
       threw = true;
     }
 
-    final queued = [for (final op in await ctx.db.takeOutbox(limit: 10)) op.id];
+    final queued = [
+      for (final op in await ctx.db.outbox.take(limit: 10)) op.id,
+    ];
     final goodLocal = await _localTodo(ctx, good.id);
     final pulled = await _localTodo(ctx, fresh) != null;
     final resolvedStillQueued = queued.contains(good.id)
@@ -1638,7 +1639,7 @@ Future<ScenarioOutcome> _fullResyncWaitsForThePush(ScenarioContext ctx) async {
     ]);
 
     final sent = client.count('PUT', '/$_kind/${todo.id}');
-    final queued = (await ctx.db.takeOutbox(limit: 10)).length;
+    final queued = (await ctx.db.outbox.take(limit: 10)).length;
     final evidence =
         'The item was sent $sent time(s) ($sentBeforeFullSync before the '
         'full resync started); $queued op(s) left in the queue.';
@@ -1665,7 +1666,7 @@ Future<ScenarioOutcome> _streamsFollowASync(ScenarioContext ctx) async {
   final client = RecordingClient(maxRequests: 40, inner: ctx.client);
   final engine = _engine(ctx, client, config: const SyncConfig());
   final seen = <int>[];
-  final subscription = ctx.db.watchOutboxCount().listen(seen.add);
+  final subscription = ctx.db.outbox.watchPendingCount().listen(seen.add);
 
   Future<bool> reports(int expected) async {
     final deadline = DateTime.now().add(const Duration(seconds: 3));
@@ -1694,7 +1695,7 @@ Future<ScenarioOutcome> _streamsFollowASync(ScenarioContext ctx) async {
 
     final stats = await engine.sync(pushKinds: {_kind}, pullKinds: const {});
     final sawTheSync = await reports(0);
-    final reallyQueued = (await ctx.db.takeOutbox(limit: 10)).length;
+    final reallyQueued = (await ctx.db.outbox.take(limit: 10)).length;
 
     final evidence =
         'The pending-count stream reported $seen (expected to end 1, 0); the '

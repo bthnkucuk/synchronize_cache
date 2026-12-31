@@ -59,6 +59,6 @@ void main() {
     );
 
     expect(await db.select(db.testItems).get(), isEmpty);
-    expect(await db.takeOutbox(), isEmpty);
+    expect(await db.outbox.take(), isEmpty);
   });
 }

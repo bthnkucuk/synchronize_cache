@@ -27,7 +27,7 @@ final class _OwnerClaimGate extends QueryInterceptor {
     String statement,
     List<Object?> args,
   ) async {
-    if (!_tripped && statement.contains('sync_cursors')) {
+    if (!_tripped && statement.contains('sync_meta')) {
       _tripped = true;
       entered.complete();
       await release.future;
@@ -51,7 +51,6 @@ void main() {
     toJson: (item) => item.toJson(),
     toInsertable: (item) => item.toInsertable(),
     getId: (item) => item.id,
-    getUpdatedAt: (item) => item.updatedAt,
   );
 
   SyncEngine<TestDatabase> engine({
@@ -172,7 +171,7 @@ void main() {
 
       expect(theirs.pushCallCount, 0, reason: 'alice\'s edit went nowhere');
       expect(theirs.pullCallCount, 0, reason: 'bob\'s rows came nowhere');
-      expect((await db.takeOutbox()).map((op) => op.id), ['a']);
+      expect((await db.outbox.take()).map((op) => op.id), ['a']);
       expect((await db.select(db.testItems).get()).map((i) => i.id), ['a']);
       expect(await db.getSyncOwner(), 'alice');
       await pumpEventQueue();
@@ -203,7 +202,7 @@ void main() {
       expect(theirs.pushCallCount, 0);
       expect(errors.map((e) => e.error), [refused]);
       expect(errors.single.phase, SyncPhase.push);
-      expect((await db.takeOutbox()).map((op) => op.id), ['a']);
+      expect((await db.outbox.take()).map((op) => op.id), ['a']);
     });
 
     test(
@@ -269,7 +268,6 @@ void main() {
               toJson: (item) => item.toJson(),
               toInsertable: (item) => item.toInsertable(),
               getId: (item) => item.id,
-              getUpdatedAt: (item) => item.updatedAt,
             ),
           ],
           owner: 'user-1',
@@ -314,9 +312,9 @@ void main() {
     await expectLater(bob.sync(), throwsA(refused));
 
     // Handing a database to another user means wiping the first one's data,
-    // and every cursor with it: they are where that user's pulls got to.
-    // The claim is one of them.
+    // cursors, and sync metadata (including the owner claim).
     await db.customStatement('DELETE FROM sync_cursors');
+    await db.customStatement('DELETE FROM sync_meta');
 
     await bob.sync();
     expect(await db.getSyncOwner(), 'bob');

@@ -88,7 +88,7 @@ void main() {
 
       final engine = createEngine();
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -127,7 +127,7 @@ void main() {
 
       await engine.sync();
 
-      var cursor = await db.getCursor('test_entity');
+      var cursor = await db.cursors.get('test_entity');
       expect(cursor != null, isTrue);
       final firstSyncTs = cursor!.ts;
 
@@ -136,7 +136,7 @@ void main() {
 
       await engine.fullResync();
 
-      cursor = await db.getCursor('test_entity');
+      cursor = await db.cursors.get('test_entity');
       expect(cursor != null, isTrue);
       expect(cursor!.ts.isAfter(firstSyncTs), isTrue);
 
@@ -208,10 +208,7 @@ void main() {
         config: const SyncConfig(fullResyncInterval: Duration(days: 7)),
       );
 
-      await db.setCursor(
-        CursorKinds.fullResync,
-        Cursor(ts: DateTime.now().toUtc(), lastId: ''),
-      );
+      await db.cursors.setLastFullResync(DateTime.now().toUtc());
 
       final events = <SyncEvent>[];
       final sub = engine.events.listen(events.add);
@@ -237,14 +234,14 @@ void main() {
       await engine.fullResync();
       final afterSync = DateTime.now().toUtc();
 
-      final cursor = await db.getCursor(CursorKinds.fullResync);
-      expect(cursor != null, isTrue);
+      final lastResync = await db.cursors.getLastFullResync();
+      expect(lastResync != null, isTrue);
       expect(
-        cursor!.ts.isAfter(beforeSync.subtract(const Duration(seconds: 1))),
+        lastResync!.isAfter(beforeSync.subtract(const Duration(seconds: 1))),
         isTrue,
       );
       expect(
-        cursor.ts.isBefore(afterSync.add(const Duration(seconds: 1))),
+        lastResync.isBefore(afterSync.add(const Duration(seconds: 1))),
         isTrue,
       );
 
@@ -318,7 +315,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'conflict-op',
           kind: 'test_entity',
@@ -358,7 +355,7 @@ void main() {
 
       final engine = createEngine();
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -404,7 +401,7 @@ void main() {
 
       final engine = createEngine();
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_entity',
@@ -445,7 +442,7 @@ void main() {
     test('fullResync recovers from network error', () async {
       server.seed('test_entity', {'id': 'entity-1', 'name': 'Entity'});
 
-      final engine = createEngine(config: const SyncConfig(maxPushRetries: 1));
+      final engine = createEngine();
 
       server.failNextRequests(5, statusCode: 500);
 

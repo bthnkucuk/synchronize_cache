@@ -198,17 +198,7 @@ final class const PushError(final Object error, [final StackTrace? stackTrace])
 /// Conflict utility functions.
 abstract final class ConflictUtils {
   /// System fields that should not be merged.
-  static const systemFields = {
-    SyncFields.id,
-    SyncFields.idUpper,
-    SyncFields.uuid,
-    SyncFields.updatedAt,
-    SyncFields.updatedAtSnake,
-    SyncFields.createdAt,
-    SyncFields.createdAtSnake,
-    SyncFields.deletedAt,
-    SyncFields.deletedAtSnake,
-  };
+  static const systemFields = SyncFields.systemFields;
 
   /// Default merge: the server's fields with every local field that is not
   /// null laid over them. It does not know which fields the client changed,
@@ -411,22 +401,13 @@ abstract final class ConflictUtils {
   static bool _alike(String key, Object? local, Object? server) {
     if (deepEquals(local, server)) return true;
     if (local == null || server == null) return false;
-    if (!_timestampFields.contains(key)) return false;
+    if (!SyncFields.timestampFields.contains(key)) return false;
     final localTime = tryParseServerTimestamp(local);
     final serverTime = tryParseServerTimestamp(server);
     return localTime != null &&
         serverTime != null &&
         localTime.isAtSameMomentAs(serverTime);
   }
-
-  static const _timestampFields = {
-    SyncFields.updatedAt,
-    SyncFields.updatedAtSnake,
-    SyncFields.createdAt,
-    SyncFields.createdAtSnake,
-    SyncFields.deletedAt,
-    SyncFields.deletedAtSnake,
-  };
 
   /// Merge lists: the server's items, then the local items the server does
   /// not have, in local order.

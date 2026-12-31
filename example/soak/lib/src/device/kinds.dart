@@ -53,7 +53,6 @@ abstract base class SoakKind<T extends DataClass> {
     fromJson: fromWire,
     toJson: toWire,
     getId: idOf,
-    getUpdatedAt: updatedAtOf,
   );
 
   /// Makes the [n]th row of this device and queues it, as an app's

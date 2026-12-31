@@ -1,6 +1,5 @@
 import 'package:drift/drift.dart';
 import 'package:meta/meta.dart';
-import 'package:search_engine/src/internal/dependency_binding.dart';
 import 'package:search_engine/src/internal/queue_filters.dart';
 import 'package:search_engine/src/internal/search_schema.dart';
 import 'package:search_engine/src/internal/source_binding.dart';
@@ -60,7 +59,7 @@ final class SearchTriggerService {
   Map<String, String> triggersFor(SourceBinding binding) {
     final table = binding.table.actualTableName;
     final quoted = quoteIdentifier(table);
-    final id = _name(binding.idColumn);
+    final id = quoteColumn(binding.idColumn);
     final user = binding.userColumn;
 
     String queueRow(String row, {String when = '1'}) => _enqueue(
@@ -68,7 +67,7 @@ final class SearchTriggerService {
       entityId: '$row.$id',
       user: user == null
           ? _text('')
-          : 'IFNULL($row.${_name(user)}, ${_text('')})',
+          : 'IFNULL($row.${quoteColumn(user)}, ${_text('')})',
       when: when,
     );
 
@@ -77,8 +76,8 @@ final class SearchTriggerService {
     final movedAway = [
       'OLD.$id <> NEW.$id',
       if (user != null)
-        'IFNULL(OLD.${_name(user)}, ${_text('')}) <> '
-            'IFNULL(NEW.${_name(user)}, ${_text('')})',
+        'IFNULL(OLD.${quoteColumn(user)}, ${_text('')}) <> '
+            'IFNULL(NEW.${quoteColumn(user)}, ${_text('')})',
     ].join(' OR ');
 
     // A table whose documents are built from its columns alone only has to
@@ -97,8 +96,8 @@ final class SearchTriggerService {
     ];
     final gate = binding.needsRows
         ? ''
-        : 'WHEN (${watched.map((column) => 'OLD.${_name(column)} IS NOT '
-              'NEW.${_name(column)}').join(' OR ')}) ';
+        : 'WHEN (${watched.map((column) => 'OLD.${quoteColumn(column)} IS NOT '
+              'NEW.${quoteColumn(column)}').join(' OR ')}) ';
 
     return {
       '$triggerPrefix${table}__ai':
@@ -125,7 +124,7 @@ final class SearchTriggerService {
   ) {
     final child = dependency.table.actualTableName;
     final quoted = quoteIdentifier(child);
-    final parentId = _name(dependency.parentIdColumn);
+    final parentId = quoteColumn(dependency.parentIdColumn);
     final prefix =
         '$triggerPrefix${child}__to__${parent.table.actualTableName}';
 
@@ -135,12 +134,12 @@ final class SearchTriggerService {
     final parentUser = parent.userColumn;
     String owner(String row) {
       if (dependency.userColumn case final column?) {
-        return 'IFNULL($row.${_name(column)}, ${_text('')})';
+        return 'IFNULL($row.${quoteColumn(column)}, ${_text('')})';
       }
       if (parentUser == null) return _text('');
-      return 'IFNULL((SELECT ${_name(parentUser)} FROM '
+      return 'IFNULL((SELECT ${quoteColumn(parentUser)} FROM '
           '${quoteIdentifier(parent.table.actualTableName)} WHERE '
-          '${_name(parent.idColumn)} = $row.$parentId), ${_text('')})';
+          '${quoteColumn(parent.idColumn)} = $row.$parentId), ${_text('')})';
     }
 
     String queueParent(String row, {String when = '1'}) => _enqueue(
@@ -156,8 +155,8 @@ final class SearchTriggerService {
     final moved = [
       'OLD.$parentId IS NOT NULL AND OLD.$parentId IS NOT NEW.$parentId',
       if (dependency.userColumn case final column?)
-        'IFNULL(OLD.${_name(column)}, ${_text('')}) <> '
-            'IFNULL(NEW.${_name(column)}, ${_text('')})',
+        'IFNULL(OLD.${quoteColumn(column)}, ${_text('')}) <> '
+            'IFNULL(NEW.${quoteColumn(column)}, ${_text('')})',
     ].join(' OR ');
 
     return {
@@ -192,7 +191,7 @@ final class SearchTriggerService {
       kind: _text(kind),
       entityId: entityId,
       userId: user,
-      seq: '(SELECT IFNULL(MAX(${_name(_q.seq)}), 0) + 1 FROM $queue)',
+      seq: '(SELECT IFNULL(MAX(${quoteColumn(_q.seq)}), 0) + 1 FROM $queue)',
       enqueuedAtMs: _nowMs,
       where: when,
     );
@@ -201,8 +200,6 @@ final class SearchTriggerService {
   /// Milliseconds since epoch, in an expression every SQLite understands.
   static const String _nowMs =
       "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
-
-  static String _name(Column<Object> column) => quoteIdentifier(column.name);
 
   static String _text(String value) => "'${value.replaceAll("'", "''")}'";
 }

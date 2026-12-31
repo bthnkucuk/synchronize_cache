@@ -205,7 +205,7 @@ final class SessionSync {
   /// same outbox for an engine of their own ("Send the readings"): counted
   /// here, two refused ones read "2 waiting" for good, which no Send now
   /// could send (QA round 4, N32).
-  Stream<int> watchQueued() => _db.watchOutboxCount(kinds: kinds);
+  Stream<int> watchQueued() => _db.outbox.watchPendingCount(kinds: kinds);
 
   /// Starts following the outbox, what the settings ask for — automatic
   /// sync, live updates — and the chips.

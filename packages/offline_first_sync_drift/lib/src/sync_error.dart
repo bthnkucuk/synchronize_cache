@@ -2,6 +2,14 @@ import 'dart:async';
 
 import 'package:offline_first_sync_drift/src/exceptions.dart';
 
+/// Whether an HTTP [statusCode] indicates a transient server or rate-limit
+/// failure that may succeed on retry (`408`, `425`, `429`, and `5xx`).
+bool isRetryableHttpStatus(int statusCode) =>
+    statusCode == 408 ||
+    statusCode == 425 ||
+    statusCode == 429 ||
+    (statusCode >= 500 && statusCode < 600);
+
 /// High-level category for sync failures.
 enum SyncErrorCategory {
   /// No connection, a timeout, retries used up ([NetworkException],
@@ -54,10 +62,6 @@ class SyncErrorInfo {
   /// ([TransportException.retryAfter]).
   final Duration? retryAfter;
 
-  /// Statuses with which a server says "not now" rather than "not this":
-  /// request timeout, too early, too many requests.
-  static const _notNowStatuses = {408, 425, 429};
-
   /// Whether the failure describes the conditions an operation was sent
   /// under — no connectivity, a timeout, missing or expired credentials,
   /// rate limiting, a server that is down — rather than the operation.
@@ -71,7 +75,7 @@ class SyncErrorInfo {
     final code = statusCode;
     return category == SyncErrorCategory.network ||
         category == SyncErrorCategory.auth ||
-        (code != null && (code >= 500 || _notNowStatuses.contains(code)));
+        (code != null && isRetryableHttpStatus(code));
   }
 
   static const _maxCauseDepth = 8;
@@ -101,7 +105,7 @@ class SyncErrorInfo {
         category: isServer
             ? SyncErrorCategory.server
             : SyncErrorCategory.unknown,
-        retryable: isServer || _notNowStatuses.contains(code),
+        retryable: code != null && isRetryableHttpStatus(code),
         statusCode: code,
         message: error.message,
         retryAfter: _maxDuration(

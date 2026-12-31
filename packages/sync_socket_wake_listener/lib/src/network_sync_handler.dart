@@ -94,6 +94,10 @@ final class NetworkSyncHandler<DB extends SyncDatabaseMixin> {
   }
 
   Future<void> _sync() async {
+    if (engine.isDisposed) {
+      dispose();
+      return;
+    }
     try {
       final onReconnect = _onReconnect;
       if (onReconnect != null) {

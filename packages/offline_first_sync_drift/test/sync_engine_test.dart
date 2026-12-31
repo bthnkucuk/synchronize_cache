@@ -106,7 +106,7 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'test-op-1',
           kind: 'test_item',
@@ -239,7 +239,7 @@ void main() {
 
       await engine.sync();
 
-      final cursor = await db.getCursor('test_item');
+      final cursor = await db.cursors.get('test_item');
       expect(cursor != null, isTrue);
       expect(cursor!.lastId, 'cursor-test-1');
     });
@@ -261,7 +261,7 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'clear-test-1',
           kind: 'test_item',
@@ -271,11 +271,11 @@ void main() {
         ),
       );
 
-      expect((await db.takeOutbox()).length, 1);
+      expect((await db.outbox.take()).length, 1);
 
       await engine.sync();
 
-      expect((await db.takeOutbox()).length, 0);
+      expect((await db.outbox.take()).length, 0);
     });
 
     test('sync can filter by kinds', () async {
@@ -294,11 +294,8 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.setCursor(
-        CursorKinds.fullResync,
-        Cursor(ts: DateTime.now().toUtc(), lastId: ''),
-      );
-      await db.enqueue(
+      await db.cursors.setLastFullResync(DateTime.now().toUtc());
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'filtered-out',
           kind: 'test_item',
@@ -308,19 +305,16 @@ void main() {
         ),
       );
 
-      // ignore: deprecated_member_use_from_same_package
-      await engine.sync(kinds: {'other_kind'});
+      await engine.sync(pushKinds: {'other_kind'}, pullKinds: {'other_kind'});
 
-      // Pulled other_kind only, and did not push test_item: legacy kinds
-      // applies to both.
+      // Pulled other_kind only, and did not push test_item.
       expect(transport.pullCallCount, 1);
       expect(transport.pushCallCount, 0);
-      expect(await db.takeOutbox(), hasLength(1));
+      expect(await db.outbox.take(), hasLength(1));
       // A kind the engine has no table for is a mistake, not a filter that
       // matches nothing.
       await expectLater(
-        // ignore: deprecated_member_use_from_same_package
-        engine.sync(kinds: {'not_a_table'}),
+        engine.sync(pushKinds: {'not_a_table'}, pullKinds: {'not_a_table'}),
         throwsA(isA<ArgumentError>()),
       );
     });
@@ -341,7 +335,7 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'split-kinds-op',
           kind: 'test_item',
@@ -351,17 +345,14 @@ void main() {
         ),
       );
 
-      await db.setCursor(
-        CursorKinds.fullResync,
-        Cursor(ts: DateTime.now().toUtc(), lastId: ''),
-      );
+      await db.cursors.setLastFullResync(DateTime.now().toUtc());
 
       await engine.sync(pushKinds: {'test_item'}, pullKinds: {'other_kind'});
 
       // test_item pushed and not pulled; other_kind pulled.
       expect(transport.pushCallCount, 1);
       expect(transport.pullCallCount, 1);
-      expect((await db.takeOutbox()).length, 0);
+      expect((await db.outbox.take()).length, 0);
     });
 
     test('startAuto and stopAuto', () async {
@@ -462,7 +453,7 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'push-error-op',
           kind: 'test_item',
@@ -476,7 +467,7 @@ void main() {
       expect(stats.errors, 1);
 
       // Item stays queued for a future sync attempt.
-      expect((await db.takeOutbox()).length, 1);
+      expect((await db.outbox.take()).length, 1);
     });
 
     test('push emits OperationFailedEvent on PushError', () async {
@@ -497,7 +488,7 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-error-1',
           kind: 'test_item',
@@ -543,14 +534,13 @@ void main() {
             ),
           ],
           config: const SyncConfig(
-            // With manual strategy and no resolver, conflicts won't be resolved
+            // With manual strategy and no resolver, conflicts stay queued.
             conflictStrategy: ConflictStrategy.manual,
-            skipConflictingOps: true,
           ),
         );
         addTearDown(engine.dispose);
 
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'op-conflict-1',
             kind: 'test_item',
@@ -562,14 +552,14 @@ void main() {
 
         await engine.sync();
 
-        // Verify outbox is empty (skipConflictingOps removed the unresolved conflict)
-        final remainingOps = await db.takeOutbox();
-        expect(remainingOps.length, 0);
+        // Unresolved manual conflict stays queued until resolved.
+        final remainingOps = await db.outbox.take();
+        expect(remainingOps.length, 1);
       },
     );
 
     test(
-      'push throws MaxRetriesExceededException after retries exhausted',
+      'push surfaces transport error directly without engine-level retry loop',
       () async {
         // Create a transport that throws during push (not PushError, but actual exception)
         final transport = _ExceptionThrowingPushTransport();
@@ -585,15 +575,10 @@ void main() {
               toInsertable: (item) => item.toInsertable(),
             ),
           ],
-          config: const SyncConfig(
-            maxPushRetries: 1,
-            backoffMin: Duration.zero,
-            retryTransportErrorsInEngine: true,
-          ),
         );
         addTearDown(engine.dispose);
 
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'op-throw-1',
             kind: 'test_item',
@@ -603,125 +588,13 @@ void main() {
           ),
         );
 
-        await expectLater(
-          engine.sync(),
-          throwsA(isA<MaxRetriesExceededException>()),
-        );
+        await expectLater(engine.sync(), throwsA(isA<SyncException>()));
+        expect((await db.outbox.take()).length, 1);
       },
     );
-  });
-
-  group('Retry logic', () {
-    test('sync retries push on failure', () async {
-      final transport = RetryTransport(failCount: 2);
-      final engine = SyncEngine(
-        db: db,
-        transport: transport,
-        tables: [
-          SyncableTable<TestItem>(
-            kind: 'test_item',
-            table: db.testItems,
-            fromJson: TestItem.fromJson,
-            toJson: (item) => item.toJson(),
-            toInsertable: (item) => item.toInsertable(),
-          ),
-        ],
-        config: const SyncConfig(
-          maxPushRetries: 3,
-          backoffMin: Duration(milliseconds: 10), // Fast retry for test
-          backoffMultiplier: 1.0,
-          retryTransportErrorsInEngine: true,
-        ),
-      );
-      addTearDown(engine.dispose);
-
-      await db.enqueue(
-        UpsertOp(
-          opId: 'op-1',
-          kind: 'test_item',
-          id: 'item-1',
-          localTimestamp: DateTime.now().toUtc(),
-          payloadJson: const {'id': 'item-1', 'name': 'Test'},
-        ),
-      );
-
-      await engine.sync();
-
-      expect(transport.pushAttempts, 3); // 2 failures + 1 success
-
-      // Verify outbox is empty
-      expect((await db.takeOutbox()).length, 0);
-    });
-
-    test('sync gives up after max retries', () async {
-      final transport = RetryTransport(failCount: 5);
-      final engine = SyncEngine(
-        db: db,
-        transport: transport,
-        tables: [
-          SyncableTable<TestItem>(
-            kind: 'test_item',
-            table: db.testItems,
-            fromJson: TestItem.fromJson,
-            toJson: (item) => item.toJson(),
-            toInsertable: (item) => item.toInsertable(),
-          ),
-        ],
-        config: const SyncConfig(
-          maxPushRetries: 3,
-          backoffMin: Duration(milliseconds: 10),
-          backoffMultiplier: 1.0,
-          retryTransportErrorsInEngine: true,
-        ),
-      );
-      addTearDown(engine.dispose);
-
-      await db.enqueue(
-        UpsertOp(
-          opId: 'op-1',
-          kind: 'test_item',
-          id: 'item-1',
-          localTimestamp: DateTime.now().toUtc(),
-          payloadJson: const {'id': 'item-1', 'name': 'Test'},
-        ),
-      );
-
-      await expectLater(engine.sync(), throwsA(isA<Exception>()));
-
-      expect(transport.pushAttempts, 3); // Max retries reached
-
-      // Verify outbox is NOT empty
-      expect((await db.takeOutbox()).length, 1);
-    });
   });
 
   group('SyncRunResult and pending push tracking', () {
-    test(
-      'syncRun throws when legacy kinds is combined with split filters',
-      () async {
-        final transport = MockTransport();
-        final engine = SyncEngine(
-          db: db,
-          transport: transport,
-          tables: [
-            SyncableTable<TestItem>(
-              kind: 'test_item',
-              table: db.testItems,
-              fromJson: TestItem.fromJson,
-              toJson: (item) => item.toJson(),
-              toInsertable: (item) => item.toInsertable(),
-            ),
-          ],
-        );
-        addTearDown(engine.dispose);
-
-        await expectLater(
-          () => engine.syncRun(kinds: {'test_item'}, pushKinds: {'test_item'}),
-          throwsArgumentError,
-        );
-      },
-    );
-
     test('syncRun returns structured push/pull result', () async {
       final transport = MockTransport();
       final now = DateTime.now().toUtc();
@@ -746,11 +619,8 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.setCursor(
-        CursorKinds.fullResync,
-        Cursor(ts: DateTime.now().toUtc(), lastId: ''),
-      );
-      await db.enqueue(
+      await db.cursors.setLastFullResync(DateTime.now().toUtc());
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'sync-run-op',
           kind: 'test_item',
@@ -796,7 +666,7 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'sync-run-full-op',
           kind: 'test_item',
@@ -831,11 +701,8 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.setCursor(
-        CursorKinds.fullResync,
-        Cursor(ts: DateTime.now().toUtc(), lastId: ''),
-      );
-      await db.enqueue(
+      await db.cursors.setLastFullResync(DateTime.now().toUtc());
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'sync-run-error-op',
           kind: 'test_item',
@@ -875,7 +742,7 @@ void main() {
         );
         addTearDown(engine.dispose);
 
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'pending-op',
             kind: 'test_item',
@@ -888,8 +755,8 @@ void main() {
         final pendingBefore = await engine.watchPendingPushCount().first;
         expect(pendingBefore, 1);
 
-        await db.incrementOutboxTryCount(['pending-op']);
-        await db.incrementOutboxTryCount(['pending-op']);
+        await db.outbox.incrementTryCount(['pending-op']);
+        await db.outbox.incrementTryCount(['pending-op']);
         await Future<void>.delayed(const Duration(milliseconds: 20));
 
         final pendingAfter = await engine.watchPendingPushCount().first;
@@ -905,7 +772,7 @@ void main() {
 
   group('Outbox operations', () {
     test('enqueue UpsertOp', () async {
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'upsert-1',
           kind: 'test_item',
@@ -915,13 +782,13 @@ void main() {
         ),
       );
 
-      final ops = await db.takeOutbox();
+      final ops = await db.outbox.take();
       expect(ops.length, 1);
       expect(ops.first, isA<UpsertOp>());
     });
 
     test('enqueue DeleteOp', () async {
-      await db.enqueue(
+      await db.outbox.enqueue(
         DeleteOp(
           opId: 'delete-1',
           kind: 'test_item',
@@ -930,14 +797,14 @@ void main() {
         ),
       );
 
-      final ops = await db.takeOutbox();
+      final ops = await db.outbox.take();
       expect(ops.length, 1);
       expect(ops.first, isA<DeleteOp>());
     });
 
     test('takeOutbox respects limit', () async {
       for (var i = 0; i < 10; i++) {
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'limit-$i',
             kind: 'test_item',
@@ -948,12 +815,12 @@ void main() {
         );
       }
 
-      final ops = await db.takeOutbox(limit: 3);
+      final ops = await db.outbox.take(limit: 3);
       expect(ops.length, 3);
     });
 
     test('ackOutbox removes operations', () async {
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'ack-1',
           kind: 'test_item',
@@ -962,7 +829,7 @@ void main() {
           payloadJson: const {},
         ),
       );
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'ack-2',
           kind: 'test_item',
@@ -972,9 +839,9 @@ void main() {
         ),
       );
 
-      await db.ackOutbox(['ack-1']);
+      await db.outbox.ack(['ack-1']);
 
-      final ops = await db.takeOutbox();
+      final ops = await db.outbox.take();
       expect(ops.length, 1);
       expect(ops.first.opId, 'ack-2');
     });
@@ -995,18 +862,18 @@ void main() {
 
       final metaRows = await db
           .customSelect(
-            'SELECT last_error FROM sync_outbox_meta WHERE op_id = ?',
+            'SELECT last_error FROM sync_outbox WHERE op_id = ?',
             variables: [Variable.withString('meta-op-1')],
           )
           .get();
       expect(metaRows.length, 1);
       expect(metaRows.first.read<String>('last_error'), 'boom');
 
-      await db.ackOutbox(['meta-op-1']);
+      await db.outbox.ack(['meta-op-1']);
 
       final metaAfterAck = await db
           .customSelect(
-            'SELECT op_id FROM sync_outbox_meta WHERE op_id = ?',
+            'SELECT op_id FROM sync_outbox WHERE op_id = ?',
             variables: [Variable.withString('meta-op-1')],
           )
           .get();
@@ -1015,7 +882,7 @@ void main() {
 
     test('getStuckOutbox validates minTryCount', () async {
       await expectLater(
-        () => db.getStuckOutbox(minTryCount: 0),
+        () => db.outbox.getStuck(minTryCount: 0),
         throwsArgumentError,
       );
     });
@@ -1023,7 +890,7 @@ void main() {
 
   group('Cursor operations', () {
     test('getCursor returns null for unknown kind', () async {
-      final cursor = await db.getCursor('unknown');
+      final cursor = await db.cursors.get('unknown');
       expect(cursor == null, isTrue);
     });
 
@@ -1033,8 +900,8 @@ void main() {
         lastId: 'last-id-123',
       );
 
-      await db.setCursor('test_kind', original);
-      final retrieved = await db.getCursor('test_kind');
+      await db.cursors.set('test_kind', original);
+      final retrieved = await db.cursors.get('test_kind');
 
       expect(retrieved != null, isTrue);
       expect(retrieved!.lastId, original.lastId);
@@ -1204,7 +1071,7 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'conflict-op',
           kind: 'test_item',
@@ -1258,7 +1125,7 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'merge-test',
           kind: 'test_item',
@@ -1310,14 +1177,14 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.setCursor(
+      await db.cursors.set(
         'test_item',
         Cursor(ts: DateTime(2024, 1, 1).toUtc(), lastId: 'old-item'),
       );
 
       await engine.fullResync();
 
-      final cursor = await db.getCursor('test_item');
+      final cursor = await db.cursors.get('test_item');
       expect(cursor != null, isTrue);
       expect(cursor!.lastId, 'item-1');
 
@@ -1410,10 +1277,7 @@ void main() {
         );
         addTearDown(engine.dispose);
 
-        await db.setCursor(
-          CursorKinds.fullResync,
-          Cursor(ts: DateTime.now().toUtc(), lastId: ''),
-        );
+        await db.cursors.setLastFullResync(DateTime.now().toUtc());
 
         final events = <SyncEvent>[];
         final sub = engine.events.listen(events.add);
@@ -1445,7 +1309,7 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'before-resync',
           kind: 'test_item',
@@ -1460,7 +1324,7 @@ void main() {
       expect(transport.pushedOps.length, 1);
       expect(transport.pushedOps.first.opId, 'before-resync');
 
-      final outbox = await db.takeOutbox();
+      final outbox = await db.outbox.take();
       expect(outbox, isEmpty);
     });
 
@@ -1533,14 +1397,16 @@ void main() {
       await engine.fullResync();
       final afterSync = DateTime.now().toUtc();
 
-      final cursor = await db.getCursor(CursorKinds.fullResync);
-      expect(cursor != null, isTrue);
+      final lastFullResync = await db.cursors.getLastFullResync();
+      expect(lastFullResync != null, isTrue);
       expect(
-        cursor!.ts.isAfter(beforeSync.subtract(const Duration(seconds: 1))),
+        lastFullResync!.isAfter(
+          beforeSync.subtract(const Duration(seconds: 1)),
+        ),
         isTrue,
       );
       expect(
-        cursor.ts.isBefore(afterSync.add(const Duration(seconds: 1))),
+        lastFullResync.isBefore(afterSync.add(const Duration(seconds: 1))),
         isTrue,
       );
     });
@@ -1568,7 +1434,7 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_item',
@@ -1615,7 +1481,7 @@ void main() {
     test('enqueue preserves baseUpdatedAt', () async {
       final baseTime = DateTime(2024, 1, 1, 12, 0, 0).toUtc();
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'base-test',
           kind: 'test_item',
@@ -1626,7 +1492,7 @@ void main() {
         ),
       );
 
-      final ops = await db.takeOutbox();
+      final ops = await db.outbox.take();
       expect(ops.length, 1);
 
       final op = ops.first as UpsertOp;
@@ -1635,7 +1501,7 @@ void main() {
     });
 
     test('enqueue preserves changedFields', () async {
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'changed-test',
           kind: 'test_item',
@@ -1646,7 +1512,7 @@ void main() {
         ),
       );
 
-      final ops = await db.takeOutbox();
+      final ops = await db.outbox.take();
       expect(ops.length, 1);
 
       final op = ops.first as UpsertOp;
@@ -1654,7 +1520,7 @@ void main() {
     });
 
     test('isNewRecord returns true when baseUpdatedAt is null', () async {
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'new-record',
           kind: 'test_item',
@@ -1664,7 +1530,7 @@ void main() {
         ),
       );
 
-      final ops = await db.takeOutbox();
+      final ops = await db.outbox.take();
       final op = ops.first as UpsertOp;
       expect(op.isNewRecord, isTrue);
     });
@@ -1702,7 +1568,7 @@ void main() {
 
       engine.events.listen(events.add);
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'server-wins-op',
           kind: 'test_item',
@@ -1757,7 +1623,7 @@ void main() {
 
       engine.events.listen(events.add);
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'client-wins-op',
           kind: 'test_item',
@@ -1813,7 +1679,7 @@ void main() {
       engine.events.listen(events.add);
 
       final newLocalTime = DateTime.now().toUtc();
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'lww-client-op',
           kind: 'test_item',
@@ -1871,7 +1737,7 @@ void main() {
       final oldLocalTime = DateTime.now()
           .subtract(const Duration(hours: 2))
           .toUtc();
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'lww-server-op',
           kind: 'test_item',
@@ -1930,7 +1796,7 @@ void main() {
 
       engine.events.listen(events.add);
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'merge-op',
           kind: 'test_item',
@@ -1988,7 +1854,7 @@ void main() {
 
       engine.events.listen(events.add);
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'manual-op',
           kind: 'test_item',
@@ -2042,7 +1908,7 @@ void main() {
 
       engine.events.listen(events.add);
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'discard-op',
           kind: 'test_item',
@@ -2066,7 +1932,7 @@ void main() {
     test('enqueue DeleteOp preserves baseUpdatedAt', () async {
       final baseTime = DateTime(2024, 1, 1, 12, 0, 0).toUtc();
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         DeleteOp(
           opId: 'delete-base-test',
           kind: 'test_item',
@@ -2076,7 +1942,7 @@ void main() {
         ),
       );
 
-      final ops = await db.takeOutbox();
+      final ops = await db.outbox.take();
       expect(ops.length, 1);
 
       final op = ops.first as DeleteOp;
@@ -2102,7 +1968,7 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         DeleteOp(
           opId: 'delete-op-1',
           kind: 'test_item',
@@ -2117,7 +1983,7 @@ void main() {
       expect(transport.pushedOps.first, isA<DeleteOp>());
       expect(transport.pushedOps.first.id, 'item-to-delete');
 
-      final outbox = await db.takeOutbox();
+      final outbox = await db.outbox.take();
       expect(outbox, isEmpty);
     });
   });
@@ -2142,7 +2008,7 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'not-found-op',
           kind: 'test_item',
@@ -2169,7 +2035,7 @@ void main() {
       // It used to be acknowledged like a success: the edit vanished without
       // an event or a counter. It is a rejection of this op.
       expect(stats.errors, 1);
-      expect((await db.takeOutbox()).map((op) => op.opId), ['not-found-op']);
+      expect((await db.outbox.take()).map((op) => op.opId), ['not-found-op']);
       expect(
         failures.single.error,
         isA<TransportException>().having((e) => e.statusCode, 'status', 404),
@@ -2199,7 +2065,7 @@ void main() {
         ],
       );
       addTearDown(engine.dispose);
-      await db.enqueue(
+      await db.outbox.enqueue(
         DeleteOp(
           opId: 'gone-already',
           kind: 'test_item',
@@ -2211,13 +2077,13 @@ void main() {
       final stats = await engine.sync();
 
       expect(stats.errors, 0);
-      expect(await db.takeOutbox(), isEmpty);
+      expect(await db.outbox.take(), isEmpty);
     });
   });
 
   group('Drift DAC queries', () {
     test('filter outbox by kind using DAC', () async {
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'dac-op-1',
           kind: 'users',
@@ -2227,7 +2093,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'dac-op-2',
           kind: 'posts',
@@ -2237,14 +2103,14 @@ void main() {
         ),
       );
 
-      final allOps = await db.takeOutbox();
+      final allOps = await db.outbox.take();
       expect(allOps.length, 2);
 
-      await db.ackOutbox(['dac-op-1', 'dac-op-2']);
+      await db.outbox.ack(['dac-op-1', 'dac-op-2']);
     });
 
     test('takeOutbox can filter by kinds', () async {
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'kind-filter-1',
           kind: 'users',
@@ -2253,7 +2119,7 @@ void main() {
           payloadJson: const {'id': 'user-1'},
         ),
       );
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'kind-filter-2',
           kind: 'posts',
@@ -2263,11 +2129,11 @@ void main() {
         ),
       );
 
-      final onlyUsers = await db.takeOutbox(kinds: {'users'});
+      final onlyUsers = await db.outbox.take(kinds: {'users'});
       expect(onlyUsers.length, 1);
       expect(onlyUsers.first.kind, 'users');
 
-      await db.ackOutbox(['kind-filter-1', 'kind-filter-2']);
+      await db.outbox.ack(['kind-filter-1', 'kind-filter-2']);
     });
 
     test(
@@ -2280,7 +2146,7 @@ void main() {
         final time2 = DateTime.now().subtract(const Duration(hours: 1)).toUtc();
         final time3 = DateTime.now().toUtc();
 
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'order-op-3',
             kind: 'test_item',
@@ -2290,7 +2156,7 @@ void main() {
           ),
         );
 
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'order-op-1',
             kind: 'test_item',
@@ -2300,7 +2166,7 @@ void main() {
           ),
         );
 
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'order-op-2',
             kind: 'test_item',
@@ -2310,7 +2176,7 @@ void main() {
           ),
         );
 
-        final ops = await db.takeOutbox();
+        final ops = await db.outbox.take();
         expect(ops.length, 3);
         expect(ops[0].opId, 'order-op-3');
         expect(ops[1].opId, 'order-op-1');
@@ -2323,46 +2189,46 @@ void main() {
         expect(ops[1].localTimestamp.isAfter(ops[0].localTimestamp), isTrue);
         expect(ops[2].localTimestamp.isAfter(ops[1].localTimestamp), isTrue);
 
-        await db.ackOutbox(['order-op-1', 'order-op-2', 'order-op-3']);
+        await db.outbox.ack(['order-op-1', 'order-op-2', 'order-op-3']);
       },
     );
 
     test('cursor operations', () async {
       final cursor1 = Cursor(ts: DateTime.now().toUtc(), lastId: 'item-1');
-      await db.setCursor('users', cursor1);
+      await db.cursors.set('users', cursor1);
 
       final cursor2 = Cursor(ts: DateTime.now().toUtc(), lastId: 'item-2');
-      await db.setCursor('posts', cursor2);
+      await db.cursors.set('posts', cursor2);
 
-      final userCursor = await db.getCursor('users');
+      final userCursor = await db.cursors.get('users');
       expect(userCursor != null, isTrue);
       expect(userCursor!.lastId, 'item-1');
 
-      final postCursor = await db.getCursor('posts');
+      final postCursor = await db.cursors.get('posts');
       expect(postCursor != null, isTrue);
       expect(postCursor!.lastId, 'item-2');
 
-      await db.resetAllCursors({'users', 'posts'});
+      await db.cursors.resetAll({'users', 'posts'});
 
-      final resetUserCursor = await db.getCursor('users');
+      final resetUserCursor = await db.cursors.get('users');
       expect(resetUserCursor == null, isTrue);
 
-      final resetPostCursor = await db.getCursor('posts');
+      final resetPostCursor = await db.cursors.get('posts');
       expect(resetPostCursor == null, isTrue);
     });
 
     test('cursor update replaces existing', () async {
       final cursor1 = Cursor(ts: DateTime.now().toUtc(), lastId: 'old-id');
-      await db.setCursor('test_kind', cursor1);
+      await db.cursors.set('test_kind', cursor1);
 
       final cursor2 = Cursor(ts: DateTime.now().toUtc(), lastId: 'new-id');
-      await db.setCursor('test_kind', cursor2);
+      await db.cursors.set('test_kind', cursor2);
 
-      final cursor = await db.getCursor('test_kind');
+      final cursor = await db.cursors.get('test_kind');
       expect(cursor != null, isTrue);
       expect(cursor!.lastId, 'new-id');
 
-      await db.resetAllCursors({'test_kind'});
+      await db.cursors.resetAll({'test_kind'});
     });
   });
 
@@ -2383,7 +2249,7 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.setCursor(
+      await db.cursors.set(
         'test_kind',
         Cursor(ts: DateTime.now().toUtc(), lastId: 'some-id'),
       );
@@ -2391,7 +2257,7 @@ void main() {
       final cursorService = CursorService(db);
       await cursorService.reset('test_kind');
 
-      final cursor = await db.getCursor('test_kind');
+      final cursor = await db.cursors.get('test_kind');
       expect(cursor != null, isTrue);
       expect(cursor!.ts.millisecondsSinceEpoch, 0);
       expect(cursor.lastId, '');
@@ -2472,7 +2338,7 @@ void main() {
       final oldTime = DateTime.now().subtract(const Duration(days: 30)).toUtc();
       final newTime = DateTime.now().toUtc();
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'old-op',
           kind: 'test_item',
@@ -2482,7 +2348,7 @@ void main() {
         ),
       );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'new-op',
           kind: 'test_item',
@@ -2495,17 +2361,17 @@ void main() {
       final threshold = DateTime.now()
           .subtract(const Duration(days: 7))
           .toUtc();
-      final deleted = await db.purgeOutboxOlderThan(threshold);
+      final deleted = await db.outbox.purgeOlderThan(threshold);
 
       expect(deleted, 1);
 
-      final remaining = await db.takeOutbox();
+      final remaining = await db.outbox.take();
       expect(remaining.length, 1);
       expect(remaining.first.opId, 'new-op');
     });
 
     test('ackOutbox with empty list does nothing', () async {
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'op-1',
           kind: 'test_item',
@@ -2515,21 +2381,21 @@ void main() {
         ),
       );
 
-      await db.ackOutbox([]);
+      await db.outbox.ack([]);
 
-      final ops = await db.takeOutbox();
+      final ops = await db.outbox.take();
       expect(ops.length, 1);
     });
 
     test('resetAllCursors with empty set does nothing', () async {
-      await db.setCursor(
+      await db.cursors.set(
         'test_item',
         Cursor(ts: DateTime.now().toUtc(), lastId: 'item-1'),
       );
 
-      await db.resetAllCursors({});
+      await db.cursors.resetAll({});
 
-      final cursor = await db.getCursor('test_item');
+      final cursor = await db.cursors.get('test_item');
       expect(cursor != null, isTrue);
     });
 
@@ -2746,10 +2612,7 @@ void main() {
 
     // Sets a fresh full-resync cursor so tests don't trigger a scheduled resync.
     Future<void> seedFullResyncCursor(TestDatabase db) async {
-      await db.setCursor(
-        CursorKinds.fullResync,
-        Cursor(ts: DateTime.now().toUtc(), lastId: ''),
-      );
+      await db.cursors.setLastFullResync(DateTime.now().toUtc());
     }
 
     test('same kind: five concurrent sync calls share one Future', () async {
@@ -2788,10 +2651,7 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.setCursor(
-        CursorKinds.fullResync,
-        Cursor(ts: DateTime.now().toUtc(), lastId: ''),
-      );
+      await db.cursors.setLastFullResync(DateTime.now().toUtc());
 
       // Both calls are issued before either completes (SlowTransport delays).
       final f1 = engine.sync(pullKinds: {'kind_a'});
@@ -2821,10 +2681,7 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.setCursor(
-        CursorKinds.fullResync,
-        Cursor(ts: DateTime.now().toUtc(), lastId: ''),
-      );
+      await db.cursors.setLastFullResync(DateTime.now().toUtc());
 
       // kind_a and kind_b are registered; issue parallel pulls for each.
       final f1 = engine.sync(pullKinds: {'kind_a'});
@@ -2860,10 +2717,7 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      await db.setCursor(
-        CursorKinds.fullResync,
-        Cursor(ts: DateTime.now().toUtc(), lastId: ''),
-      );
+      await db.cursors.setLastFullResync(DateTime.now().toUtc());
 
       // First call starts a run for kind_a (slow transport → still in flight).
       final f1 = engine.sync(pullKinds: {'kind_a'});
@@ -2947,7 +2801,7 @@ void main() {
               ).toInsertable(),
             );
 
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'writeback-op-1',
             kind: 'test_item',
@@ -3023,7 +2877,7 @@ void main() {
               ).toInsertable(),
             );
 
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'writeback-op-2',
             kind: 'test_item',
@@ -3069,7 +2923,7 @@ void main() {
         );
         addTearDown(engine.dispose);
 
-        await db.enqueue(
+        await db.outbox.enqueue(
           DeleteOp(
             opId: 'delete-writeback-op',
             kind: 'test_item',
@@ -3081,7 +2935,7 @@ void main() {
         await engine.sync();
 
         // Op was acked despite no serverData on the delete success.
-        expect(await db.takeOutbox(), isEmpty);
+        expect(await db.outbox.take(), isEmpty);
       },
     );
 
@@ -3107,7 +2961,7 @@ void main() {
         );
         addTearDown(engine.dispose);
 
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'no-body-upsert',
             kind: 'test_item',
@@ -3124,7 +2978,7 @@ void main() {
         await engine.sync();
 
         // Op was acked; no exception thrown.
-        expect(await db.takeOutbox(), isEmpty);
+        expect(await db.outbox.take(), isEmpty);
       },
     );
 
@@ -3174,7 +3028,7 @@ void main() {
                   name: id.toUpperCase(),
                 ).toInsertable(),
               );
-          await db.enqueue(
+          await db.outbox.enqueue(
             UpsertOp(
               opId: 'op-$id',
               kind: 'test_item',
@@ -3257,7 +3111,7 @@ void main() {
           );
 
       // The op was enqueued against T_old and never re-based.
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'stale-base-op',
           kind: 'test_item',
@@ -3310,7 +3164,7 @@ void main() {
               ).toInsertable(),
             );
 
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'same-base-op',
             kind: 'test_item',
@@ -3350,7 +3204,7 @@ void main() {
         addTearDown(engine.dispose);
 
         // Note: NO local row inserted for 'ghost-id'.
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'ghost-op',
             kind: 'test_item',
@@ -3407,7 +3261,7 @@ void main() {
               ).toInsertable(),
             );
 
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'first-write-op',
             kind: 'test_item',
@@ -3458,7 +3312,7 @@ void main() {
             ).toInsertable(),
           );
 
-      await db.enqueue(
+      await db.outbox.enqueue(
         DeleteOp(
           opId: 'delete-no-base-op',
           kind: 'test_item',
@@ -3507,7 +3361,7 @@ void main() {
               ).toInsertable(),
             );
 
-        await db.enqueue(
+        await db.outbox.enqueue(
           DeleteOp(
             opId: 'delete-stale-op',
             kind: 'test_item',
@@ -3580,7 +3434,7 @@ void main() {
             );
 
         // Two stale-base ops queued in fast succession.
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'op-1',
             kind: 'test_item',
@@ -3594,7 +3448,7 @@ void main() {
             },
           ),
         );
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'op-2',
             kind: 'test_item',
@@ -3647,7 +3501,7 @@ void main() {
         );
 
         // Outbox should be drained (both succeeded).
-        expect(await db.takeOutbox(), isEmpty);
+        expect(await db.outbox.take(), isEmpty);
       },
     );
 
@@ -3667,7 +3521,7 @@ void main() {
 
       // Enqueue a stranger-kind op directly into outbox — bypass enqueue
       // helpers because they may guard kinds. Use the lowest-level path.
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'stranger-op',
           kind: 'unknown_kind',
@@ -3682,7 +3536,7 @@ void main() {
       await engine.fullResync();
 
       expect(transport.pushedOps, isEmpty);
-      final queued = await db.takeOutbox();
+      final queued = await db.outbox.take();
       expect(queued.single.opId, 'stranger-op');
       expect((queued.single as UpsertOp).baseUpdatedAt, tBase);
       await expectLater(

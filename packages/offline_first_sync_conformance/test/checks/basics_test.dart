@@ -216,8 +216,13 @@ void main() {
   });
 
   group('delete.force', () {
-    test('PASS: deleted under {opId}:force:811c9dc5', () async {
-      expect(await checkWith('delete.force'), passes([':force:811c9dc5']));
+    test('PASS: deleted under {opId}:force:<sha256 of empty body>', () async {
+      expect(
+        await checkWith('delete.force'),
+        passes([
+          ':force:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+        ]),
+      );
     });
     test('FAIL: X-Force-Delete refused', () async {
       expect(

@@ -50,7 +50,6 @@ SyncableTable<TestItem> _items(
   toJson: (item) => item.toJson(),
   toInsertable: (item) => item.toInsertable(),
   getId: (item) => item.id,
-  getUpdatedAt: (item) => item.updatedAt,
 );
 
 SyncableTable<Card> _cards(TestDatabase db) => SyncableTable<Card>(
@@ -60,7 +59,6 @@ SyncableTable<Card> _cards(TestDatabase db) => SyncableTable<Card>(
   toJson: (card) => card.toJson(),
   toInsertable: (card) => card.toInsertable(),
   getId: (card) => card.id,
-  getUpdatedAt: (card) => card.updatedAt,
 );
 
 /// An engine for one test, disposed after it; the kind `test_item` unless
@@ -91,10 +89,8 @@ List<SyncEvent> _events(SyncEngine<TestDatabase> engine) {
 
 /// Records a full resync as done at [at] (now): the syncs of a test are then
 /// the incremental ones it is about, not the database's first full resync.
-Future<void> _fullResyncDone(TestDatabase db, [DateTime? at]) => db.setCursor(
-  CursorKinds.fullResync,
-  Cursor(ts: (at ?? DateTime.now()).toUtc(), lastId: ''),
-);
+Future<void> _fullResyncDone(TestDatabase db, [DateTime? at]) =>
+    db.cursors.setLastFullResync((at ?? DateTime.now()).toUtc());
 
 Future<int> _count(TestDatabase db, String table) async =>
     (await db.customSelect('SELECT COUNT(*) AS c FROM $table').getSingle())
@@ -185,7 +181,7 @@ Future<List<String>> _queueUpserts(TestDatabase db, int count) async {
           'updated_at': at.toIso8601String(),
         },
       );
-      await db.enqueue(op);
+      await db.outbox.enqueue(op);
       opIds.add(op.opId);
     }
   });
@@ -978,7 +974,7 @@ void main() {
     // `coalesce: false` semantics: an operation of its own per edit.
     await db.transaction(() async {
       for (var i = 0; i < 600; i++) {
-        await db.enqueue(
+        await db.outbox.enqueue(
           UpsertOp(
             opId: 'x-${'$i'.padLeft(3, '0')}',
             kind: _itemKind,
@@ -988,7 +984,7 @@ void main() {
           ),
         );
       }
-      await db.enqueue(
+      await db.outbox.enqueue(
         UpsertOp(
           opId: 'y-000',
           kind: _itemKind,
@@ -1047,17 +1043,15 @@ void main() {
     final engine = _engine(db, server, config: SyncConfig(clock: clock.call));
 
     await engine.sync(); // The database's first full resync, at T.
-    final cursorBefore = (await db.getCursor(_itemKind))!;
+    final cursorBefore = (await db.cursors.get(_itemKind))!;
     clock.now = clock.now.add(const Duration(days: 7, hours: 1));
     final queued = await _queueUpserts(db, 10000);
     final events = _events(engine);
     final cursorsAtPush = <Cursor?>[];
     final markedAtPush = <bool>[];
     server.onPush = (_) async {
-      cursorsAtPush.add(await db.getCursor(_itemKind));
-      markedAtPush.add(
-        await db.getCursor(CursorKinds.fullResyncInProgress) != null,
-      );
+      cursorsAtPush.add(await db.cursors.get(_itemKind));
+      markedAtPush.add(await db.cursors.isFullResyncInProgress());
     };
     final callsBefore = server.calls.length;
     final pullsBefore = server.pulls.length;
@@ -1088,7 +1082,7 @@ void main() {
           cursor.ts.isAtSameMomentAs(cursorBefore.ts) &&
           cursor.lastId == cursorBefore.lastId,
     );
-    final lastResync = await db.getCursor(CursorKinds.fullResync);
+    final lastResync = await db.cursors.getLastFullResync();
     final evidence =
         'full resyncs started: ${resyncs.length} '
         '(${resyncs.map((event) => event.reason.name).join(', ')}); '
@@ -1102,7 +1096,7 @@ void main() {
         '${firstPullSince?.toIso8601String()}; pulled ${stats.pulled} in '
         '${pullsOfThisSync.length} pages; failed ops $failed, stuck '
         '${stuck.length}; outbox $outbox; last full resync recorded at '
-        '${lastResync?.ts.toIso8601String()}; sync took '
+        '${lastResync?.toIso8601String()}; sync took '
         '${watch.elapsedMilliseconds} ms';
     _report('MD3', evidence);
 
@@ -1143,11 +1137,11 @@ void main() {
           .whereType<FullResyncStarted>()
           .skip(before)
           .toList();
-      final recorded = await db.getCursor(CursorKinds.fullResync);
+      final recorded = await db.cursors.getLastFullResync();
       steps.add(
         '$label: ${resyncs.length} full resync'
         '${resyncs.isEmpty ? '' : ' (${resyncs.map((e) => e.reason.name).join(', ')})'}'
-        ', last one recorded at ${recorded?.ts.toIso8601String()}',
+        ', last one recorded at ${recorded?.toIso8601String()}',
       );
       return resyncs.length;
     }
@@ -1333,7 +1327,7 @@ void main() {
       await a.sync();
       final statsB = await b.sync();
       final onB = await _local(dbB, 'r');
-      final cursorB = await dbB.getCursor(_itemKind);
+      final cursorB = await dbB.cursors.get(_itemKind);
       final evidence =
           'the server has "${server.rows['r']!['name']}" at '
           '${server.rows['r']!['updated_at']}; B\'s cursor '
@@ -1414,7 +1408,7 @@ void main() {
     watch.stop();
 
     final stored = await _count(db, 'test_items');
-    final cursor = await db.getCursor(_itemKind);
+    final cursor = await db.cursors.get(_itemKind);
     final (lastVersion, lastId) = server.lastOf(_itemKind);
     final full = (total / _pageSize).ceil();
     final pulls = server.pulls.length;
@@ -1523,9 +1517,8 @@ void main() {
 
     final (firstStats, firstError) = await _syncCatching(engine);
     final itemsAfterFirst = await _count(db, 'test_items');
-    final cursorAfterFirst = await db.getCursor(_itemKind);
-    final markedAfterFirst =
-        await db.getCursor(CursorKinds.fullResyncInProgress) != null;
+    final cursorAfterFirst = await db.cursors.get(_itemKind);
+    final markedAfterFirst = await db.cursors.isFullResyncInProgress();
     final errorEvents = [
       for (final e in events.whereType<SyncErrorEvent>())
         '${e.phase.name} ${e.kind} ${e.errorInfo.statusCode}',
@@ -1573,17 +1566,17 @@ void main() {
       server.write(_cardKind, {'id': 'k-1', 'title': 'a card', 'body': ''});
       final (_, thirdError) = await _syncCatching(engine);
       final cards = await _count(db, 'cards');
-      final marked = await db.getCursor(CursorKinds.fullResyncInProgress);
-      final done = await db.getCursor(CursorKinds.fullResync);
+      final marked = await db.cursors.isFullResyncInProgress();
+      final done = await db.cursors.getLastFullResync();
       final then =
           'the server has card: the sync '
           '${thirdError == null ? 'returned' : 'threw ${_short(thirdError)}'}, '
-          'cards stored $cards, marked in progress ${marked != null}, last '
-          'full resync ${done?.ts.toIso8601String()}';
+          'cards stored $cards, marked in progress $marked, last '
+          'full resync ${done?.toIso8601String()}';
       _report('$id/then', then);
       expect(thirdError, isNull, reason: then);
       expect(cards, 1, reason: then);
-      expect(marked, isNull, reason: then);
+      expect(marked, isFalse, reason: then);
       expect(done, isNotNull, reason: then);
     }
   }
@@ -1664,7 +1657,7 @@ void main() {
     final engine = _engine(db, server);
     await engine.sync(); // The full resync: one small row, the cursors.
     final rowsBefore = await _count(db, 'test_items');
-    final cursorBefore = await db.getCursor(_itemKind);
+    final cursorBefore = await db.cursors.get(_itemKind);
     final pageSize = await _pragma(db, 'page_size');
     final pages = await _pragma(db, 'page_count');
     final maxPages = await _pragma(db, 'max_page_count = ${pages + 2}');
@@ -1685,7 +1678,7 @@ void main() {
               .get())
         row.read<String>('id'),
     ];
-    final cursorOnFullDisk = await db.getCursor(_itemKind);
+    final cursorOnFullDisk = await db.cursors.get(_itemKind);
     final errorEvents = events.whereType<SyncErrorEvent>().toList();
     await _pragma(db, 'max_page_count = 1073741823');
     final (after, afterError) = await _syncCatching(engine);
@@ -1760,7 +1753,7 @@ void main() {
                   .get())
             row.read<String>('id'),
         ];
-        final cursor = await db.getCursor(_itemKind);
+        final cursor = await db.cursors.get(_itemKind);
         final evidence =
             '$label: the sync '
             '${error == null ? 'returned (pulled ${stats?.pulled}, errors ${stats?.errors})' : 'threw ${_short(error)}'}; '
@@ -1847,7 +1840,7 @@ void main() {
 
     final first = await engine.sync();
     final stored = await _count(db, 'test_items');
-    final cursor = await db.getCursor(_itemKind);
+    final cursor = await db.cursors.get(_itemKind);
     final second = await engine.sync();
     final errors = events.whereType<SyncErrorEvent>().toList();
     final evidence =
@@ -1910,7 +1903,7 @@ void main() {
 
     final (stats, error) = await _syncCatching(engine);
     final stored = await _count(db, 'test_items');
-    final cursor = await db.getCursor(_itemKind);
+    final cursor = await db.cursors.get(_itemKind);
     final version = server.rows['e2']!['updated_at']! as int;
     final evidence =
         'the sync ${error == null ? 'returned (pulled ${stats?.pulled})' : 'threw ${error.runtimeType}: ${_short(error)}'}; '
@@ -1972,7 +1965,7 @@ void main() {
 
     final run = await engine.syncRun();
     final stored = await _count(db, 'test_items');
-    final cursor = await db.getCursor(_itemKind);
+    final cursor = await db.cursors.get(_itemKind);
     final errors = events.whereType<SyncErrorEvent>().toList();
     final version = '${server.rows['s1']!['updated_at']}';
     final evidence =

@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:search_engine/src/models/search_document.dart';
 import 'package:search_engine/src/models/search_query.dart';
 import 'package:search_engine/src/models/search_results.dart';
 import 'package:search_engine/src/models/search_write.dart';
@@ -12,9 +11,9 @@ import 'package:search_engine/src/models/search_write.dart';
 ///
 /// The default implementation is `DriftFtsSearchTransport`, which the engine
 /// builds when no transport is passed. The write side takes the engine's
-/// internal document model, which this package does not export: documents
-/// are the engine's to build, and a backend of another kind is written
-/// inside this package, next to the model it depends on.
+/// internal write model, which this package does not export: documents are
+/// the engine's to build, and a backend of another kind is written inside
+/// this package, next to the model it depends on.
 abstract interface class const SearchTransport() {
   /// Makes the backend ready for exactly these [kinds] and returns the ones
   /// [userId] has to write again — a rebuild of theirs that was interrupted,
@@ -23,49 +22,16 @@ abstract interface class const SearchTransport() {
   /// Called by `start()`, before anything is indexed.
   Future<Set<String>> prepare(Set<String> kinds, {required String userId});
 
-  /// Insert (or replace) the whole [document], `content` included.
-  Future<void> upsert(SearchDocument document);
-
-  /// Insert (or replace) everything about [document] except its `content`,
-  /// which keeps the text that is already indexed for it.
-  ///
-  /// This is what the first indexing pass writes: titles and descriptions
-  /// are in the row itself and are searchable within milliseconds, while
-  /// content that has to be fetched or assembled arrives later without
-  /// overwriting what is already there.
-  Future<void> upsertText(SearchDocument document);
-
-  /// Replace only the `content` of a document that is already indexed, once
-  /// the `content` callback has answered.
-  ///
-  /// [ifQueuedSeq] is the `search_queue.seq` the content was resolved for. A
-  /// backend that can check it must not write when the row has changed
-  /// since; one that cannot may ignore it, because a row that changed is
-  /// queued again and passes here once more.
-  Future<void> upsertContent({
-    required String originalId,
-    required String kind,
-    required String userId,
-    required String content,
-    int? ifQueuedSeq,
-  });
-
-  /// Remove the document identified by `(originalId, kind, userId)`.
-  Future<void> delete({
-    required String originalId,
-    required String kind,
-    required String userId,
-  });
-
-  /// Apply all of [writes] — one batch of a pass — as one unit: a backend
-  /// that can send a batch in one round trip does. On a device that round
-  /// trip is the dominant cost of indexing — not SQLite, but the message to
-  /// the isolate or worker that runs it, once per statement.
+  /// Apply all of [writes] — one batch of a pass, or a single write during
+  /// per-row fallback — as one unit: a backend that can send a batch in one
+  /// round trip does. On a device that round trip is the dominant cost of
+  /// indexing — not SQLite, but the message to the isolate or worker that
+  /// runs it, once per statement.
   ///
   /// All or nothing: throws when any of them failed, with none of them
-  /// applied. The engine then writes them one at a time through
-  /// [upsertText], [upsertContent] and [delete] to find the one it was, so
-  /// a backend that cannot batch may simply loop over those here.
+  /// applied. The engine then writes them one at a time via single-element
+  /// [writeAll] calls to isolate the failing row, so a backend that cannot
+  /// batch may simply loop over [writes] here.
   Future<void> writeAll(List<SearchWrite> writes);
 
   /// Remove every document of [userId] that belongs to [kind].
@@ -124,15 +90,6 @@ abstract interface class const SearchTransport() {
   /// The order is the one the tables were registered in: it decides the
   /// order of the groups in the results.
   Future<SearchResults> search(
-    SearchQuery query, {
-    required String userId,
-    required List<String> kinds,
-  });
-
-  /// Reactive variant of [search]: a fresh result whenever the index
-  /// changes, no more often than `SearchConfig.watchThrottle`, and always
-  /// ending on the state the index settles in.
-  Stream<SearchResults> watchSearch(
     SearchQuery query, {
     required String userId,
     required List<String> kinds,

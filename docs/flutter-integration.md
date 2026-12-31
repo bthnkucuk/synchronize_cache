@@ -344,7 +344,7 @@ final live = SocketWakeListener<AppDatabase>.channel(
       final kind = frame['kind'];
       return frame['type'] == 'changed' && kind is String
           // The record and the device that wrote it, when the server says:
-          // `onWakeEvent` hands them over, to skip the wake of a write of
+          // `onWake` hands them over, to skip the wake of a write of
           // this device's own (`event.onlyFrom(thisDevice)`).
           ? WakeMessage(
               kind,
@@ -379,7 +379,7 @@ await live.start();
 listener counts as signed in — right for an app that builds one listener per
 signed-in user and disposes it at sign-out; a listener that outlives a sign-out
 needs the stream. To skip the wake of a write of this device's own, give
-`onWakeEvent` instead of the default (see the package README).
+`onWake` instead of the default (see the package README).
 
 - Connected while signed in and on screen; closed when the app is hidden, and
   opened again — with a catch-up sync — when it is shown.

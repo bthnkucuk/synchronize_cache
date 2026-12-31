@@ -1,3 +1,4 @@
+import 'package:collection/collection.dart';
 import 'package:meta/meta.dart';
 
 /// What a search field holds once its `#tags` are taken out: the text to
@@ -11,12 +12,13 @@ final class const ScopeTags({
   /// The known scopes the tags named, spelled the way they are known.
   required final Set<String> scopes,
 }) {
+  static const _setEq = SetEquality<String>();
+
   @override
   bool operator ==(Object other) =>
       other is ScopeTags &&
       text == other.text &&
-      scopes.length == other.scopes.length &&
-      scopes.containsAll(other.scopes);
+      _setEq.equals(scopes, other.scopes);
 
   @override
   int get hashCode => Object.hash(text, Object.hashAllUnordered(scopes));
