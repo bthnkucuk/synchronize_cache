@@ -10,11 +10,12 @@ import 'package:offline_first_sync_drift/src/internal/server_rows.dart';
 import 'package:offline_first_sync_drift/src/internal/sql_limits.dart';
 import 'package:offline_first_sync_drift/src/internal/timestamp_codec.dart';
 import 'package:offline_first_sync_drift/src/op.dart';
+import 'package:offline_first_sync_drift/src/op_id.dart';
 import 'package:offline_first_sync_drift/src/outbox_entry.dart';
 import 'package:offline_first_sync_drift/src/server_timestamp.dart';
 import 'package:offline_first_sync_drift/src/sync_database.dart';
 import 'package:offline_first_sync_drift/src/sync_writer.dart'
-    show validateOpText;
+    show validateEncodedOpText, validateOpText;
 import 'package:offline_first_sync_drift/src/tables/outbox.drift.dart';
 import 'package:offline_first_sync_drift/src/tables/sync_data_classes.dart';
 
@@ -95,38 +96,120 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
     return enqueueValidated(op, coalesce: true);
   }
 
+  /// Enqueues an outbox-only upsert whose [payloadJson] is already an encoded
+  /// JSON object string, avoiding redundant JSON decode/encode passes.
+  ///
+  /// Validates [kind], [id], and raw UTF-16/NUL/BOM/surrogate text on
+  /// [payloadJson] in O(N) without decoding JSON, stamps a monotonic `ts`,
+  /// optionally coalesces into an untaken queued upsert for `(kind, id)`, and
+  /// notifies `pushOnEnqueue` listeners once the enclosing transaction commits.
+  ///
+  /// Returns the id of the operation holding the change: [opId] (or a newly
+  /// generated id), or the queued operation's id when coalesced.
+  Future<String> enqueueRawEncodedJson({
+    required String kind,
+    required String id,
+    required String payloadJson,
+    String? opId,
+    DateTime? localTimestamp,
+    DateTime? baseUpdatedAt,
+    Set<String>? changedFields,
+    bool coalesce = true,
+  }) {
+    validateEncodedOpText(kind: kind, id: id, payloadJson: payloadJson);
+    return _persistValidated(
+      opId: opId ?? OpId.v4(),
+      kind: kind,
+      id: id,
+      opType: OpType.upsert,
+      localTimestamp: (localTimestamp ?? DateTime.now().toUtc()).toUtc(),
+      baseUpdatedAt: baseUpdatedAt,
+      changedFields: changedFields,
+      coalesce: coalesce,
+      encodedPayload: payloadJson,
+    );
+  }
+
   /// Persists an already-validated [op] (optionally coalescing untaken upserts)
   /// and notifies `pushOnEnqueue` listeners once committed.
   @internal
-  Future<String> enqueueValidated(Op op, {required bool coalesce}) async {
-    final opId = await guardDb(() async {
-      if (!coalesce || op is! UpsertOp) {
-        await _insertOp(op);
-        return op.opId;
+  Future<String> enqueueValidated(Op op, {required bool coalesce}) =>
+      _persistValidated(
+        opId: op.opId,
+        kind: op.kind,
+        id: op.id,
+        opType: op is UpsertOp ? OpType.upsert : OpType.delete,
+        localTimestamp: op.localTimestamp,
+        baseUpdatedAt: op.baseUpdatedAt,
+        changedFields: op is UpsertOp ? op.changedFields : null,
+        coalesce: coalesce,
+        payloadMap: op is UpsertOp ? op.payloadJson : null,
+      );
+
+  Future<String> _persistValidated({
+    required String opId,
+    required String kind,
+    required String id,
+    required String opType,
+    required DateTime localTimestamp,
+    required DateTime? baseUpdatedAt,
+    required Set<String>? changedFields,
+    required bool coalesce,
+    String? encodedPayload,
+    Map<String, Object?>? payloadMap,
+  }) async {
+    Future<void> insert() => _insertRawOp(
+      opId: opId,
+      kind: kind,
+      id: id,
+      opType: opType,
+      localTimestamp: localTimestamp,
+      payload:
+          encodedPayload ??
+          (payloadMap == null ? null : jsonEncode(payloadMap)),
+      baseUpdatedAt: baseUpdatedAt,
+      changedFields: changedFields == null
+          ? null
+          : jsonEncode(changedFields.toList()),
+    );
+
+    final storedOpId = await guardDb(() async {
+      if (!coalesce || opType != OpType.upsert) {
+        await insert();
+        return opId;
       }
       return _db.writeInTransaction(() async {
-        final holder = await _foldIntoQueued(op);
+        final holder = await _foldRawIntoQueued(
+          opId: opId,
+          kind: kind,
+          id: id,
+          changedFields: changedFields,
+          encodedPayload: encodedPayload,
+          payloadMap: payloadMap,
+        );
         if (holder != null) return holder;
-        await _insertOp(op);
-        return op.opId;
+        await insert();
+        return opId;
       });
     });
-    _db.markOutboxEnqueued(op.kind);
-    return opId;
+    _db.markOutboxEnqueued(kind);
+    return storedOpId;
   }
 
-  Future<void> _insertOp(Op op) {
-    final (payload, changedFields) = switch (op) {
-      UpsertOp(:final payloadJson, :final changedFields) => (
-        jsonEncode(payloadJson),
-        changedFields == null ? null : jsonEncode(changedFields.toList()),
-      ),
-      DeleteOp() => (null, null),
-    };
+  Future<void> _insertRawOp({
+    required String opId,
+    required String kind,
+    required String id,
+    required String opType,
+    required DateTime localTimestamp,
+    required String? payload,
+    required DateTime? baseUpdatedAt,
+    required String? changedFields,
+  }) {
     const t = TableNames.syncOutbox;
-    final storedBase = op.baseUpdatedAt == null
+    final storedBase = baseUpdatedAt == null
         ? null
-        : encodeTimestamp(op.baseUpdatedAt!);
+        : encodeTimestamp(baseUpdatedAt);
     // One statement, the stamp and the base computed inside it: an enqueue
     // that read the queue first would land a moment later than it used to,
     // behind a push that was re-basing what it found queued.
@@ -147,16 +230,16 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
       'changed_fields = excluded.changed_fields, '
       'last_tried_at = NULL, last_error = NULL, conflict_json = NULL',
       variables: [
-        Variable.withString(op.opId),
-        Variable.withString(op.kind),
-        Variable.withString(op.id),
-        Variable.withString(op is UpsertOp ? OpType.upsert : OpType.delete),
-        Variable.withInt(op.localTimestamp.toUtc().millisecondsSinceEpoch),
+        Variable.withString(opId),
+        Variable.withString(kind),
+        Variable.withString(id),
+        Variable.withString(opType),
+        Variable.withInt(localTimestamp.toUtc().millisecondsSinceEpoch),
         Variable<String>(payload),
         Variable<int>(storedBase),
-        Variable.withString(op.kind),
-        Variable.withString(op.id),
-        Variable.withString(op.opId),
+        Variable.withString(kind),
+        Variable.withString(id),
+        Variable.withString(opId),
         Variable<int>(storedBase),
         Variable<String>(changedFields),
       ],
@@ -164,18 +247,25 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
     );
   }
 
-  /// Folds [op] into the latest queued operation of its row when that is an
-  /// upsert no push has taken; returns its id, or null when there is none.
-  Future<String?> _foldIntoQueued(UpsertOp op) async {
-    final newChanged = op.changedFields;
-    final readPrevious = newChanged != null;
+  /// Folds an incoming upsert into the latest queued operation of `(kind, id)`
+  /// when that is an upsert no push has taken; returns its id, or null when
+  /// there is none.
+  Future<String?> _foldRawIntoQueued({
+    required String opId,
+    required String kind,
+    required String id,
+    required Set<String>? changedFields,
+    String? encodedPayload,
+    Map<String, Object?>? payloadMap,
+  }) async {
+    final readPrevious = changedFields != null;
     final rows = await _db
         .customSelect(
           'SELECT op_id, op, ${readPrevious ? 'payload, changed_fields, ' : ''}'
           'try_count, last_tried_at FROM ${TableNames.syncOutbox} '
           'WHERE kind = ? AND entity_id = ? '
           'ORDER BY +ts DESC, rowid DESC LIMIT 1',
-          variables: [Variable.withString(op.kind), Variable.withString(op.id)],
+          variables: [Variable.withString(kind), Variable.withString(id)],
           readsFrom: {_outbox},
         )
         .get();
@@ -183,28 +273,29 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
 
     final row = rows.single;
     final queuedId = row.read<String>(TableColumns.opId);
-    if (queuedId == op.opId ||
+    if (queuedId == opId ||
         row.read<String>(TableColumns.op) != OpType.upsert ||
         row.read<int>(TableColumns.tryCount) != 0 ||
         row.readNullable<int>(TableColumns.lastTriedAt) != null) {
       return null;
     }
 
-    final Map<String, Object?> payload;
-    final Set<String>? changed;
+    final String nextPayload;
+    final String? nextChanged;
     if (!readPrevious) {
       // The edit says every field is its own: skip fetching/decoding the old
-      // payload and changed_fields columns altogether.
-      payload = op.payloadJson;
-      changed = null;
+      // payload and changed_fields columns (and keep pre-encoded JSON as-is).
+      nextPayload = encodedPayload ?? jsonEncode(payloadMap);
+      nextChanged = null;
     } else {
+      final incoming = payloadMap ?? decodeJsonMap(encodedPayload)!;
       final queuedPayload =
           decodeJsonMap(row.readNullable<String>(TableColumns.payload)) ??
           const {};
       final queuedChanged = decodeStringSet(
         row.readNullable<String>(TableColumns.changedFields),
       );
-      payload = {...op.payloadJson};
+      final merged = {...incoming};
       // The fields the queued edit changed and this one does not keep the
       // queued values: the local row may have been written over since.
       // When the queued op had no changedFields (e.g. a creation), skip
@@ -216,28 +307,29 @@ final class const OutboxService(final SyncDatabaseMixin _db) {
           queuedPayload.keys.where(
             (field) =>
                 !ChangedFieldsDiff.defaultIgnoredFields.contains(field) ||
-                (!op.payloadJson.containsKey(field) &&
+                (!incoming.containsKey(field) &&
                     !SyncFields.softDeleteFields.contains(field)),
           );
       for (final field in keepFromQueued) {
-        if (newChanged.contains(field)) continue;
+        if (changedFields.contains(field)) continue;
         if (queuedPayload.containsKey(field)) {
-          payload[field] = queuedPayload[field];
+          merged[field] = queuedPayload[field];
         } else {
-          payload.remove(field);
+          merged.remove(field);
         }
       }
-      changed = queuedChanged == null
+      nextPayload = jsonEncode(merged);
+      nextChanged = queuedChanged == null
           ? null
-          : {...queuedChanged, ...newChanged};
+          : jsonEncode({...queuedChanged, ...changedFields}.toList());
     }
 
     await _db.customUpdate(
       'UPDATE ${TableNames.syncOutbox} SET payload = ?, changed_fields = ? '
       'WHERE op_id = ?',
       variables: [
-        Variable.withString(jsonEncode(payload)),
-        Variable<String>(changed == null ? null : jsonEncode(changed.toList())),
+        Variable.withString(nextPayload),
+        Variable<String>(nextChanged),
         Variable.withString(queuedId),
       ],
       updates: {_outbox},

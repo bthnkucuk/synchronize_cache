@@ -28,7 +28,7 @@ export 'src/syncable_table.dart';
 export 'src/transport_adapter.dart';
 export 'src/changed_fields.dart';
 export 'src/sync_clock.dart';
-export 'src/sync_writer.dart' hide validateOpText;
+export 'src/sync_writer.dart' hide validateOpText, validateEncodedOpText;
 
 // Services
 export 'src/services/outbox_service.dart';

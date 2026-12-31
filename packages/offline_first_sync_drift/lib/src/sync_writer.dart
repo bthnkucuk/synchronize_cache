@@ -323,18 +323,76 @@ extension SyncWriterDatabaseExtension<DB extends SyncDatabaseMixin> on DB {
     clock: clock,
     coalesce: coalesce,
   );
+
+  /// Enqueues an outbox-only upsert whose [payloadJson] is already an encoded
+  /// JSON object string, avoiding redundant JSON decode/encode passes.
+  ///
+  /// Delegates to [OutboxService.enqueueRawEncodedJson], validating [kind],
+  /// [id], and raw UTF-16/NUL/BOM/surrogate text on [payloadJson] in O(N),
+  /// assigning a monotonic `ts`, optionally coalescing into an untaken queued
+  /// upsert, and notifying `pushOnEnqueue` listeners once committed.
+  Future<String> enqueueRawEncodedJson({
+    required String kind,
+    required String id,
+    required String payloadJson,
+    String? opId,
+    DateTime? localTimestamp,
+    DateTime? baseUpdatedAt,
+    Set<String>? changedFields,
+    bool coalesce = true,
+  }) => outbox.enqueueRawEncodedJson(
+    kind: kind,
+    id: id,
+    payloadJson: payloadJson,
+    opId: opId,
+    localTimestamp: localTimestamp,
+    baseUpdatedAt: baseUpdatedAt,
+    changedFields: changedFields,
+    coalesce: coalesce,
+  );
+}
+
+void _validateKindAndId(String kind, String id) {
+  if (kind.trim().isEmpty) {
+    throw ArgumentError.value(kind, 'kind', 'kind must not be empty');
+  }
+  if (_unreadable(id) case final problem?) {
+    final consequence =
+        'The id is read back to address its record: this "$kind" '
+        'operation would go to another one.';
+    throw ArgumentError('$problem $consequence', 'id');
+  }
 }
 
 /// Validates [op]'s kind, entity id, and upsert payload strings so SQLite and
 /// cross-platform UTF-8/UTF-16 round-trips never silently corrupt data.
 @internal
 void validateOpText(Op op) {
-  if (op.kind.trim().isEmpty) {
-    throw ArgumentError.value(op.kind, 'kind', 'kind must not be empty');
-  }
-  _refuseUnreadableId(op);
+  _validateKindAndId(op.kind, op.id);
   if (op case UpsertOp(:final payloadJson)) {
     _refuseUnreadableText(payloadJson);
+  }
+}
+
+/// Validates [kind], [id], and a pre-encoded JSON object string [payloadJson]
+/// in O(N) without decoding JSON.
+@internal
+void validateEncodedOpText({
+  required String kind,
+  required String id,
+  required String payloadJson,
+}) {
+  _validateKindAndId(kind, id);
+  if (_unreadable(payloadJson) case final problem?) {
+    throw ArgumentError(problem, 'payloadJson');
+  }
+  final trimmed = payloadJson.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) {
+    throw ArgumentError.value(
+      payloadJson,
+      'payloadJson',
+      'must be a JSON object string',
+    );
   }
 }
 
@@ -397,18 +455,6 @@ void _refuseUnreadableText(Map<String, Object?> payload) {
 
   for (final MapEntry(:key, :value) in payload.entries) {
     check(value, key);
-  }
-}
-
-/// Throws an [ArgumentError] naming `id` when the id of [op] is text a device
-/// cannot read back as it was written ([_unreadable]): the outbox reads it
-/// back to address the record, and would address another one.
-void _refuseUnreadableId(Op op) {
-  if (_unreadable(op.id) case final problem?) {
-    final consequence =
-        'The id is read back to address its record: this "${op.kind}" '
-        'operation would go to another one.';
-    throw ArgumentError('$problem $consequence', 'id');
   }
 }
 

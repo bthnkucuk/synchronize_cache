@@ -430,4 +430,236 @@ void main() {
       ]);
     });
   });
+
+  group('enqueueRawEncodedJson', () {
+    test('persists exact pre-encoded JSON with monotonic ts and post-commit '
+        'notifications without re-encoding', () async {
+      final db = TestDatabase();
+      addTearDown(db.close);
+      final committed = <String>[];
+      db.addOutboxCommittedListener(committed.add);
+
+      const rawA = '{"z":1,"a":"first"}';
+      const rawB = '{"id":"2","score":42}';
+      final t2 = DateTime.utc(2026, 1, 2);
+      final t1 = DateTime.utc(2026, 1, 1);
+
+      final opIdA = await db.enqueueRawEncodedJson(
+        kind: 'attempts',
+        id: 'a-1',
+        payloadJson: rawA,
+        opId: 'op-a',
+        localTimestamp: t2,
+        baseUpdatedAt: t1,
+      );
+      // Earlier localTimestamp still lands strictly after op-a (monotonic ts).
+      final opIdB = await db.outbox.enqueueRawEncodedJson(
+        kind: 'attempts',
+        id: 'a-2',
+        payloadJson: rawB,
+        opId: 'op-b',
+        localTimestamp: t1,
+        coalesce: false,
+      );
+
+      expect(opIdA, 'op-a');
+      expect(opIdB, 'op-b');
+      expect(committed, ['attempts', 'attempts']);
+
+      // Stored payload string is preserved byte-for-byte (key order intact).
+      final rawRows = await db
+          .customSelect(
+            'SELECT op_id, payload, ts FROM sync_outbox ORDER BY ts ASC',
+          )
+          .get();
+      expect(rawRows.map((r) => r.read<String>('op_id')), ['op-a', 'op-b']);
+      expect(rawRows[0].read<String>('payload'), rawA);
+      expect(rawRows[1].read<String>('payload'), rawB);
+      expect(
+        rawRows[1].read<int>('ts'),
+        greaterThan(rawRows[0].read<int>('ts')),
+      );
+
+      final ops = await db.outbox.take();
+      expect(ops, hasLength(2));
+      expect((ops[0] as UpsertOp).payloadJson, {'z': 1, 'a': 'first'});
+      expect(ops[0].baseUpdatedAt, t1);
+      expect((ops[1] as UpsertOp).payloadJson, {'id': '2', 'score': 42});
+    });
+
+    test(
+      'coalesces untaken upserts (full and partial changedFields) and respects '
+      'coalesce: false and markTaken',
+      () async {
+        final db = TestDatabase();
+        addTearDown(db.close);
+
+        // Full-payload coalesce preserves exact pre-encoded string & original opId.
+        final firstId = await db.enqueueRawEncodedJson(
+          kind: 'attempts',
+          id: 'a-1',
+          opId: 'op-1',
+          payloadJson: '{"id":"a-1","score":1,"note":"keep"}',
+          localTimestamp: DateTime.utc(2026, 1, 1),
+        );
+        final foldedFullId = await db.enqueueRawEncodedJson(
+          kind: 'attempts',
+          id: 'a-1',
+          opId: 'op-2',
+          payloadJson: '{"z":2,"id":"a-1","score":2}',
+          localTimestamp: DateTime.utc(2026, 1, 2),
+        );
+        expect(firstId, 'op-1');
+        expect(foldedFullId, 'op-1');
+
+        final rawAfterFull = await db
+            .customSelect('SELECT op_id, payload FROM sync_outbox')
+            .getSingle();
+        expect(rawAfterFull.read<String>('op_id'), 'op-1');
+        expect(
+          rawAfterFull.read<String>('payload'),
+          '{"z":2,"id":"a-1","score":2}',
+        );
+
+        // Partial changedFields coalesce merges with queued fields.
+        final foldedPartialId = await db.enqueueRawEncodedJson(
+          kind: 'attempts',
+          id: 'a-1',
+          opId: 'op-3',
+          payloadJson: '{"score":3}',
+          changedFields: const {'score'},
+        );
+        expect(foldedPartialId, 'op-1');
+        final merged = (await db.outbox.take()).single as UpsertOp;
+        expect(merged.payloadJson, {'z': 2, 'id': 'a-1', 'score': 3});
+
+        // Once taken, subsequent encoded enqueue creates a new op.
+        await db.outbox.markTaken(['op-1']);
+        final afterTakenId = await db.enqueueRawEncodedJson(
+          kind: 'attempts',
+          id: 'a-1',
+          opId: 'op-4',
+          payloadJson: '{"id":"a-1","score":4}',
+        );
+        expect(afterTakenId, 'op-4');
+
+        // coalesce: false always inserts a new op even if latest is untaken.
+        final uncoalescedId = await db.enqueueRawEncodedJson(
+          kind: 'attempts',
+          id: 'a-1',
+          opId: 'op-5',
+          payloadJson: '{"id":"a-1","score":5}',
+          coalesce: false,
+        );
+        expect(uncoalescedId, 'op-5');
+        expect((await db.outbox.take()).map((o) => o.opId), [
+          'op-1',
+          'op-4',
+          'op-5',
+        ]);
+      },
+    );
+
+    test(
+      'rejects empty kind, unreadable id, NUL/BOM/lone-surrogate payloadJson, '
+      'and non-object JSON without writing or notifying',
+      () async {
+        final db = TestDatabase();
+        addTearDown(db.close);
+        final committed = <String>[];
+        db.addOutboxCommittedListener(committed.add);
+
+        final badCalls = <Future<String> Function()>[
+          () => db.enqueueRawEncodedJson(
+            kind: '   ',
+            id: '1',
+            payloadJson: '{"id":"1"}',
+          ),
+          () => db.enqueueRawEncodedJson(
+            kind: 'attempts',
+            id: 'a\u0000b',
+            payloadJson: '{"id":"1"}',
+          ),
+          () => db.enqueueRawEncodedJson(
+            kind: 'attempts',
+            id: '\uFEFF1',
+            payloadJson: '{"id":"1"}',
+          ),
+          () => db.enqueueRawEncodedJson(
+            kind: 'attempts',
+            id: '1',
+            payloadJson: '{"id":"a\u0000b"}',
+          ),
+          () => db.enqueueRawEncodedJson(
+            kind: 'attempts',
+            id: '1',
+            payloadJson: '\uFEFF{"id":"1"}',
+          ),
+          () => db.enqueueRawEncodedJson(
+            kind: 'attempts',
+            id: '1',
+            payloadJson: '{"id":"bad\uD800"}',
+          ),
+          () => db.enqueueRawEncodedJson(
+            kind: 'attempts',
+            id: '1',
+            payloadJson: '{"id":"bad\uDC00"}',
+          ),
+          () => db.enqueueRawEncodedJson(
+            kind: 'attempts',
+            id: '1',
+            payloadJson: '[1, 2, 3]',
+          ),
+          () => db.enqueueRawEncodedJson(
+            kind: 'attempts',
+            id: '1',
+            payloadJson: '   ',
+          ),
+        ];
+
+        for (final call in badCalls) {
+          await expectLater(call, throwsArgumentError);
+        }
+
+        // Valid surrogate pair (emoji) is accepted.
+        await db.enqueueRawEncodedJson(
+          kind: 'attempts',
+          id: '1',
+          payloadJson: '{"emoji":"😀"}',
+        );
+        expect(committed, ['attempts']);
+        expect(await db.outbox.take(), hasLength(1));
+      },
+    );
+
+    test(
+      'rollback inside transaction discards both outbox rows and notifications '
+      'for coalesce true and false',
+      () async {
+        final db = TestDatabase();
+        addTearDown(db.close);
+        final committed = <String>[];
+        db.addOutboxCommittedListener(committed.add);
+
+        for (final coalesce in [true, false]) {
+          await expectLater(
+            db.transaction(() async {
+              await db.enqueueRawEncodedJson(
+                kind: 'attempts',
+                id: 'a-$coalesce',
+                payloadJson: '{"id":"a-$coalesce"}',
+                coalesce: coalesce,
+              );
+              expect(committed, isEmpty);
+              throw StateError('rollback');
+            }),
+            throwsStateError,
+          );
+        }
+
+        expect(committed, isEmpty);
+        expect(await db.outbox.take(), isEmpty);
+      },
+    );
+  });
 }
