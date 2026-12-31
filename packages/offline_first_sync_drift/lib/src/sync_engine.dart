@@ -587,6 +587,28 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     }
     _armNextRetryTimer();
 
+    if (_config.batchMultiKindSync && due.length > 1) {
+      unawaited(
+        sync(
+          pushKinds: {for (final (kind, _) in due) kind},
+          pullKinds: const <String>{},
+          trigger: SyncTrigger.retry,
+        ).catchError((Object _) => const SyncStats()).whenComplete(() {
+          var changed = false;
+          for (final (kind, retry) in due) {
+            if (identical(_retries[kind], retry)) {
+              _retries.remove(kind);
+              changed = true;
+            }
+          }
+          if (changed && !_disposed && !_retryChanges.isClosed) {
+            _retryChanges.add(null);
+          }
+        }),
+      );
+      return;
+    }
+
     for (final (kind, retry) in due) {
       // Fire-and-forget: the run reports itself on [events], and its
       // outcome schedules the next retry or drops this one. If `sync` fails
@@ -829,6 +851,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
           started: now,
           trigger: trigger,
           includeStuckCount: includeStuckCount,
+          pushKinds: pushKinds,
         );
       }
 
@@ -846,22 +869,39 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
       }
     }
 
-    // 3. Per-kind incremental sync.
+    // 3. Incremental sync.
     final targetKinds = pushKinds.union(pullKinds);
     if (targetKinds.isEmpty) return SyncRunResult.merge(const []);
 
-    final results = await Future.wait([
-      for (final kind in targetKinds)
-        _runForKind(
-          kind,
-          push: pushKinds.contains(kind),
-          pull: pullKinds.contains(kind),
-          trigger: trigger,
-        ),
-    ]);
-    final merged = SyncRunResult.merge(results);
-    if (!includeStuckCount) return merged;
-    return _withStuckOpsCount(merged);
+    final SyncRunResult result;
+    if (!_config.batchMultiKindSync) {
+      final results = await Future.wait([
+        for (final kind in targetKinds)
+          _runForKind(
+            kind,
+            push: pushKinds.contains(kind),
+            pull: pullKinds.contains(kind),
+            trigger: trigger,
+          ),
+      ]);
+      result = SyncRunResult.merge(results);
+    } else if (targetKinds.length == 1) {
+      final kind = targetKinds.single;
+      result = await _runForKind(
+        kind,
+        push: pushKinds.contains(kind),
+        pull: pullKinds.contains(kind),
+        trigger: trigger,
+      );
+    } else {
+      result = await _runForKinds(
+        pushKinds: pushKinds,
+        pullKinds: pullKinds,
+        trigger: trigger,
+      );
+    }
+    if (!includeStuckCount) return result;
+    return _withStuckOpsCount(result);
   }
 
   /// Attaches this engine's stuck operation count (across all [SyncEngine.kinds],
@@ -903,15 +943,17 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     required bool includeStuckCount,
   }) {
     final run = _resyncRun;
-    if (run == null) {
-      return _joinFullResync(resync, includeStuckCount: includeStuckCount);
-    }
-    final latePush = run.pushed ? pushKinds : const <String>{};
-    final latePull = pullKinds.intersection(run.pullStarted);
+    final latePush = (run != null && run.pushed)
+        ? pushKinds
+        : pushKinds.difference(resync.kindsPushed);
+    final latePull = run == null
+        ? const <String>{}
+        : pullKinds.intersection(run.pullStarted);
     if (latePush.isEmpty && latePull.isEmpty) {
       return _joinFullResync(resync, includeStuckCount: includeStuckCount);
     }
     return resync.future.then((first) async {
+      _checkNotDisposed();
       final rest = await _runSync(
         pushKinds: latePush,
         pullKinds: latePull,
@@ -986,62 +1028,180 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     });
   }
 
+  Future<SyncRunResult> _runForKinds({
+    required Set<String> pushKinds,
+    required Set<String> pullKinds,
+    required SyncTrigger trigger,
+  }) async {
+    final targetKinds = pushKinds.union(pullKinds);
+    while (true) {
+      // Join an in-flight coordinated run when it owns every requested kind:
+      // directly if it covers every requested phase, or sharing its active
+      // phase (preserving errors/stats) before running the missing phase.
+      final first = _kindRuns[targetKinds.first];
+      if (first != null &&
+          targetKinds.every((k) {
+            final run = _kindRuns[k];
+            return run != null && identical(run.future, first.future);
+          })) {
+        final sharesPush =
+            pushKinds.isNotEmpty &&
+            pushKinds.every((k) {
+              final run = _kindRuns[k]!;
+              return run.push && !run.pushed;
+            });
+        final sharesPull =
+            pullKinds.isNotEmpty && pullKinds.every((k) => _kindRuns[k]!.pull);
+        final missingPush = pushKinds.isNotEmpty && !sharesPush;
+        final missingPull = pullKinds.isNotEmpty && !sharesPull;
+        if (!missingPush && !missingPull) return first.future;
+        if (sharesPush || sharesPull) {
+          final firstResult = await first.future;
+          _checkNotDisposed();
+          final rest = await _runSync(
+            pushKinds: missingPush ? pushKinds : const {},
+            pullKinds: missingPull ? pullKinds : const {},
+            trigger: trigger,
+            includeStuckCount: false,
+          );
+          return SyncRunResult.merge([firstResult, rest]);
+        }
+      }
+
+      final waiting = <Future<SyncRunResult>>{};
+      for (final kind in targetKinds) {
+        final inFlight = _kindRuns[kind];
+        if (inFlight != null) waiting.add(inFlight.future);
+      }
+      if (waiting.isEmpty) break;
+      await Future.wait([
+        for (final future in waiting)
+          future.then<void>((_) {}, onError: (Object _) {}),
+      ]);
+      _checkNotDisposed();
+      if (_fullResync case final resync?) {
+        return _joinResync(
+          resync,
+          pushKinds,
+          pullKinds,
+          trigger,
+          includeStuckCount: false,
+        );
+      }
+    }
+
+    return _startKindsRun(
+      pushKinds: pushKinds,
+      pullKinds: pullKinds,
+      trigger: trigger,
+    );
+  }
+
   Future<SyncRunResult> _startKindRun(
     String kind, {
     required bool push,
     required bool pull,
     required SyncTrigger trigger,
+  }) => _startKindsRun(
+    pushKinds: push ? {kind} : const {},
+    pullKinds: pull ? {kind} : const {},
+    trigger: trigger,
+  );
+
+  Future<SyncRunResult> _startKindsRun({
+    required Set<String> pushKinds,
+    required Set<String> pullKinds,
+    required SyncTrigger trigger,
   }) {
-    // Register a cleanup before storing so the entry is always removed
+    // Register a cleanup before storing so every entry is always removed
     // when the run finishes, even if it throws.
-    late final _KindRun kindRun;
+    final targetKinds = pushKinds.union(pullKinds);
+    final entries = <String, _KindRun>{};
     late final Future<SyncRunResult> guarded;
     guarded =
-        _doSyncRunForKind(
-          kind: kind,
-          pushKinds: push ? {kind} : const {},
-          pullKinds: pull ? {kind} : const {},
+        _doSyncRun(
+          pushKinds: pushKinds,
+          pullKinds: pullKinds,
           trigger: trigger,
-          onPushed: () => kindRun.pushed = true,
+          onPushed: () {
+            for (final run in entries.values) {
+              run.pushed = true;
+            }
+          },
         ).whenComplete(() {
           // Only remove if the map still holds this exact run, avoiding a
           // race where a new run for the same kind has already been stored.
-          if (identical(_kindRuns[kind]?.future, guarded)) {
-            _kindRuns.remove(kind);
+          for (final kind in targetKinds) {
+            if (identical(_kindRuns[kind]?.future, guarded)) {
+              _kindRuns.remove(kind);
+            }
           }
         });
-    kindRun = _KindRun(push: push, pull: pull, future: guarded);
-    _kindRuns[kind] = kindRun;
+    for (final kind in targetKinds) {
+      final kindRun = _KindRun(
+        push: pushKinds.contains(kind),
+        pull: pullKinds.contains(kind),
+        future: guarded,
+      );
+      entries[kind] = kindRun;
+      _kindRuns[kind] = kindRun;
+    }
     return guarded;
   }
 
-  /// Run push+pull for exactly one kind, without the full-resync gate.
-  Future<SyncRunResult> _doSyncRunForKind({
-    required String kind,
+  /// Run coordinated push→pull for one or more kinds without the full-resync
+  /// gate: all [pushKinds] push together in one batch before any [pullKinds]
+  /// pull in FK parent-before-child order, skipping any pull kind blocked by
+  /// pending [SyncConfig.pullBlockedByOutboxKinds].
+  Future<SyncRunResult> _doSyncRun({
     required Set<String> pushKinds,
     required Set<String> pullKinds,
     required SyncTrigger trigger,
     required void Function() onPushed,
-  }) => _reportedRun(
-    started: _config.now(),
-    runId: _runIds++,
-    trigger: trigger,
-    kindsPushed: pushKinds,
-    kindsPulled: pullKinds,
-    failure: (e, st) => SyncOperationException(
-      'Sync failed for kind=$kind',
-      phase: 'sync',
-      cause: e,
-      stackTrace: st,
-    ),
-    steps: (run) async {
-      if (pushKinds.isNotEmpty) {
-        await run.push(pushKinds);
-        onPushed();
-      }
-      if (pullKinds.isNotEmpty) await run.pull(pullKinds);
-    },
-  );
+  }) {
+    final targetKinds = pushKinds.union(pullKinds);
+    return _reportedRun(
+      started: _config.now(),
+      runId: _runIds++,
+      trigger: trigger,
+      kindsPushed: pushKinds,
+      kindsPulled: pullKinds,
+      failure: (e, st) => SyncOperationException(
+        targetKinds.length == 1
+            ? 'Sync failed for kind=${targetKinds.single}'
+            : 'Sync failed for kinds=${targetKinds.join(', ')}',
+        phase: 'sync',
+        cause: e,
+        stackTrace: st,
+      ),
+      steps: (run) async {
+        if (pushKinds.isNotEmpty) {
+          await run.push(pushKinds);
+          onPushed();
+        }
+        if (pullKinds.isNotEmpty) {
+          final needFk =
+              pullKinds.length > 1 ||
+              _config.pullBlockedByOutboxKinds.isNotEmpty;
+          final fkParents = needFk
+              ? (await _foreignKeys()).parents
+              : const <String, Set<String>>{};
+          final ordered = pullKinds.length > 1
+              ? _sortByParents(pullKinds, fkParents)
+              : pullKinds.toList(growable: false);
+          final unblocked = await _unblockedPullKinds(
+            ordered,
+            parentsByKind: fkParents,
+          );
+          if (unblocked.length > 1) {
+            await run.pullEach(unblocked, parentsByKind: fkParents);
+          } else if (unblocked.isNotEmpty) {
+            await run.pull(unblocked.toSet());
+          }
+        }
+      },
+    );
+  }
 
   /// Runs [steps] and reports them the way every run is reported: the first
   /// error seen on [events] while it ran, [SyncCompleted] with the totals, a
@@ -1153,7 +1313,9 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
         stats: stats,
         duration: finished.difference(started),
         kindsPushed: kindsPushed,
-        kindsPulled: kindsPulled,
+        kindsPulled: kindsPulled.isEmpty
+            ? const {}
+            : Set.unmodifiable(run.pullStarted),
         stuckOpsCount: stuckOpsCount,
         firstError: firstError,
       );
@@ -1419,12 +1581,42 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     required DateTime started,
     SyncTrigger trigger = SyncTrigger.manual,
     required bool includeStuckCount,
+    Set<String>? pushKinds,
   }) {
+    final effectivePushKinds = pushKinds ?? kinds;
     if (_fullResync case final inFlight?) {
+      if (clearData && !inFlight.clearData) {
+        return inFlight.future.then<void>((_) {}, onError: (Object _) {}).then((
+          _,
+        ) {
+          _checkNotDisposed();
+          return _ensureFullResync(
+            reason: reason,
+            clearData: clearData,
+            started: _config.now(),
+            trigger: trigger,
+            includeStuckCount: includeStuckCount,
+            pushKinds: pushKinds,
+          );
+        });
+      }
+      if (effectivePushKinds.difference(inFlight.kindsPushed).isNotEmpty) {
+        return _joinResync(
+          inFlight,
+          effectivePushKinds,
+          const <String>{},
+          trigger,
+          includeStuckCount: includeStuckCount,
+        );
+      }
       return _joinFullResync(inFlight, includeStuckCount: includeStuckCount);
     }
 
-    final slot = _FullResyncRun(needsStuck: includeStuckCount);
+    final slot = _FullResyncRun(
+      needsStuck: includeStuckCount,
+      kindsPushed: effectivePushKinds,
+      clearData: clearData,
+    );
     slot.future =
         _doFullResyncRun(
           reason: reason,
@@ -1432,6 +1624,7 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
           started: started,
           trigger: trigger,
           slot: slot,
+          pushKinds: effectivePushKinds,
         ).whenComplete(() {
           if (identical(_fullResync, slot)) {
             _fullResync = null;
@@ -1448,11 +1641,12 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
     required DateTime started,
     required SyncTrigger trigger,
     required _FullResyncRun slot,
+    required Set<String> pushKinds,
   }) => _reportedRun(
     started: started,
     runId: _runIds++,
     trigger: trigger,
-    kindsPushed: kinds,
+    kindsPushed: pushKinds,
     kindsPulled: pullableKinds,
     countStuck: () {
       if (!slot.needsStuck) return false;
@@ -1486,12 +1680,23 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
       _eventBus.emit(FullResyncStarted(reason));
       // This engine's kinds only: another engine's operations in the same
       // outbox are that engine's to send, with its transport (QA N17).
-      if (kinds.isNotEmpty) await run.push(kinds);
+      if (pushKinds.isNotEmpty) {
+        await run.push(pushKinds);
+      } else {
+        // Mark pushed so callers joining with pushKinds run a follow-up push.
+        run.pushed = true;
+      }
 
       if (pullableKinds.isEmpty) return;
 
-      final fk = await _loadForeignKeys();
+      final fk = await _foreignKeys();
       final orderedPullKinds = _sortByParents(pullableKinds, fk.parents);
+      final unblockedPullKinds = await _unblockedPullKinds(
+        orderedPullKinds,
+        parentsByKind: fk.parents,
+      );
+      final hadBlockedKinds =
+          unblockedPullKinds.length < orderedPullKinds.length;
 
       // A full resync can be hundreds of requests. Every page it stores
       // moves that kind's cursor, so an interrupted one has not lost
@@ -1504,13 +1709,13 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
       final resuming =
           !clearData && await _cursorService.isFullResyncInProgress();
       if (!resuming) {
-        // The cursors reset, the tables cleared when asked, and the mark
-        // that a resync is under way: one commit, not one per statement.
+        // Reset cursors for all pullable kinds (without touching local rows of
+        // blocked kinds) so blocked kinds pull from cursor 0 once unblocked.
         await _db.transaction(() async {
           await _cursorService.resetAll(pullableKinds);
 
-          if (clearData) {
-            await _clearSyncedRows(orderedPullKinds, fk.incoming);
+          if (clearData && unblockedPullKinds.isNotEmpty) {
+            await _clearSyncedRows(unblockedPullKinds, fk.incoming);
           }
           await _cursorService.setFullResyncInProgress(
             inProgress: true,
@@ -1521,15 +1726,79 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
 
       // Pull parents before children; defer children whose parent failed so
       // `skipInvalidPulledRows` never skips rows past missing parents.
-      await run.pullEach(orderedPullKinds, parentsByKind: fk.parents);
+      if (unblockedPullKinds.isNotEmpty) {
+        await run.pullEach(unblockedPullKinds, parentsByKind: fk.parents);
+      }
 
-      // Done: when, and the mark taken away — together.
-      await _db.transaction(() async {
-        await _cursorService.setLastFullResync(_config.now());
-        await _cursorService.setFullResyncInProgress(inProgress: false);
-      });
+      // Only mark the full resync complete when no pullable kind was deferred
+      // by pending blocker outbox ops; otherwise keep `fullResyncInProgress`
+      // so the next sync resumes and pulls the newly unblocked kinds from 0.
+      if (!hadBlockedKinds) {
+        await _db.transaction(() async {
+          await _cursorService.setLastFullResync(_config.now());
+          await _cursorService.setFullResyncInProgress(inProgress: false);
+        });
+      }
     },
   );
+
+  ({Map<String, Set<String>> parents, Map<String, List<_FkEdge>> incoming})?
+  _cachedForeignKeys;
+
+  Future<
+    ({Map<String, Set<String>> parents, Map<String, List<_FkEdge>> incoming})
+  >
+  _foreignKeys() async => _cachedForeignKeys ??= await _loadForeignKeys();
+
+  /// Returns the subset of [pullKinds] whose own and transitive FK-ancestor
+  /// blocker outbox kinds ([SyncConfig.pullBlockedByOutboxKinds]) currently
+  /// have no queued ops.
+  Future<List<String>> _unblockedPullKinds(
+    List<String> pullKinds, {
+    Map<String, Set<String>> parentsByKind = const {},
+  }) async {
+    final rules = _config.pullBlockedByOutboxKinds;
+    if (rules.isEmpty || pullKinds.isEmpty) return pullKinds;
+
+    Set<String> lineageOf(String kind) {
+      final out = <String>{kind};
+      final stack = <String>[kind];
+      while (stack.isNotEmpty) {
+        for (final parent
+            in parentsByKind[stack.removeLast()] ?? const <String>{}) {
+          if (out.add(parent)) stack.add(parent);
+        }
+      }
+      return out;
+    }
+
+    final lineages = {for (final kind in pullKinds) kind: lineageOf(kind)};
+    final blockers = <String>{
+      for (final lineage in lineages.values)
+        for (final kind in lineage) ...?rules[kind],
+    };
+    if (blockers.isEmpty) return pullKinds;
+
+    final sortedBlockers = blockers.toList(growable: false);
+    final placeholders = List.filled(sortedBlockers.length, '?').join(', ');
+    final rows = await _db
+        .customSelect(
+          'SELECT DISTINCT ${TableColumns.kind} FROM ${TableNames.syncOutbox} '
+          'WHERE ${TableColumns.kind} IN ($placeholders)',
+          variables: [for (final k in sortedBlockers) Variable.withString(k)],
+        )
+        .get();
+    if (rows.isEmpty) return pullKinds;
+
+    final active = {for (final r in rows) r.read<String>(TableColumns.kind)};
+    return [
+      for (final kind in pullKinds)
+        if (!lineages[kind]!.any(
+          (k) => rules[k]?.any(active.contains) ?? false,
+        ))
+          kind,
+    ];
+  }
 
   /// Inspects SQLite `PRAGMA foreign_key_list` across synced tables so full
   /// resync pulls parents before children and clears children before parents.
@@ -1658,13 +1927,13 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
   }
 
   /// What [SyncConfig.pushOnEnqueue] does after a local write.
-  void _pushAfterEnqueue(String kind) {
+  void _pushAfterEnqueue(Set<String> kinds) {
     // Fire-and-forget; sync() reports its own errors via the events stream.
-    // Restrict to push-only for this kind so we don't trigger an unwanted
+    // Restrict to push-only for these kinds so we don't trigger an unwanted
     // pull cycle on every write. Empty pullKinds means "no kinds to pull".
     unawaited(
       sync(
-        pushKinds: {kind},
+        pushKinds: kinds,
         pullKinds: const <String>{},
         trigger: SyncTrigger.enqueue,
       ).catchError((Object _) => const SyncStats()),
@@ -1696,9 +1965,15 @@ class SyncEngine<DB extends SyncDatabaseMixin>({
 
 /// An in-flight full resync shared across concurrent callers.
 final class _FullResyncRun {
-  _FullResyncRun({required this.needsStuck});
+  _FullResyncRun({
+    required this.needsStuck,
+    required this.kindsPushed,
+    required this.clearData,
+  });
 
   bool needsStuck;
+  final Set<String> kindsPushed;
+  final bool clearData;
   bool countedStuck = false;
   late final Future<SyncRunResult> future;
 }

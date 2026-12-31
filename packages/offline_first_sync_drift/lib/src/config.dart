@@ -29,8 +29,10 @@ class SyncConfig {
     this.skipInvalidPulledRows = true,
     this.retryTransportErrorsInEngine = false,
     this.pushOnEnqueue = false,
+    this.batchMultiKindSync = false,
     this.enqueuePushDebounce = const Duration(milliseconds: 250),
     this.enqueuePushMaxWait,
+    this.pullBlockedByOutboxKinds = const {},
     this.clock,
     this.eventsCarryRows = false,
     this.stampFields = const {},
@@ -169,6 +171,17 @@ class SyncConfig {
   /// changes it while the engine runs.
   final bool pushOnEnqueue;
 
+  /// When true, multi-kind syncs run as a single coordinated pass instead of
+  /// independent per-kind parallel runs:
+  /// - `sync()` / `syncRun()` push all [pushKinds] together in one batch before
+  ///   pulling [pullKinds] in foreign-key parent-before-child order.
+  /// - [pushOnEnqueue] coalesces rapid writes across different kinds within one
+  ///   debounce / [enqueuePushMaxWait] window into one multi-kind push batch,
+  ///   and simultaneously due push retries share one batch.
+  ///
+  /// Default: `false` (independent per-kind runs and debouncers).
+  final bool batchMultiKindSync;
+
   /// Debounce window for [pushOnEnqueue]. Ignored when `pushOnEnqueue` is
   /// false. Reasonable values: 100ms (very eager) – 1s (heavy coalescing).
   /// Default: 250ms.
@@ -195,6 +208,15 @@ class SyncConfig {
   /// As at the end of the debounce, a push of the kind that is still under
   /// way is joined rather than started a second time.
   final Duration? enqueuePushMaxWait;
+
+  /// Pull kinds whose pull must be skipped whenever any of the mapped outbox
+  /// kinds still have pending operations in `sync_outbox`.
+  ///
+  /// Useful for snapshot tables derived from append-only delta kinds (for
+  /// example, `{'wallets': {'wallet_deltas'}}`): if a delta push failed or
+  /// remains queued, pulling the snapshot table would overwrite optimistic
+  /// local state with stale server values.
+  final Map<String, Set<String>> pullBlockedByOutboxKinds;
 
   /// Where the engine reads "now" from; null (the default) is the device's
   /// clock, `DateTime.now`.
@@ -269,8 +291,10 @@ class SyncConfig {
     bool? skipInvalidPulledRows,
     bool? retryTransportErrorsInEngine,
     bool? pushOnEnqueue,
+    bool? batchMultiKindSync,
     Duration? enqueuePushDebounce,
     Duration? enqueuePushMaxWait,
+    Map<String, Set<String>>? pullBlockedByOutboxKinds,
     SyncClock? clock,
     bool? eventsCarryRows,
     Set<String>? stampFields,
@@ -297,8 +321,11 @@ class SyncConfig {
     retryTransportErrorsInEngine:
         retryTransportErrorsInEngine ?? this.retryTransportErrorsInEngine,
     pushOnEnqueue: pushOnEnqueue ?? this.pushOnEnqueue,
+    batchMultiKindSync: batchMultiKindSync ?? this.batchMultiKindSync,
     enqueuePushDebounce: enqueuePushDebounce ?? this.enqueuePushDebounce,
     enqueuePushMaxWait: enqueuePushMaxWait ?? this.enqueuePushMaxWait,
+    pullBlockedByOutboxKinds:
+        pullBlockedByOutboxKinds ?? this.pullBlockedByOutboxKinds,
     clock: clock ?? this.clock,
     eventsCarryRows: eventsCarryRows ?? this.eventsCarryRows,
     stampFields: stampFields ?? this.stampFields,

@@ -29,14 +29,19 @@ final class EnqueuePushScheduler {
   /// The kinds a write of which schedules a push: the engine's own kinds.
   final Set<String> _kinds;
 
-  /// Starts a push of one kind; fire-and-forget.
-  final void Function(String kind) _push;
+  /// Starts a push of one or more kinds; fire-and-forget.
+  final void Function(Set<String> kinds) _push;
 
   final Map<String, Timer> _timers = {};
 
   /// The deadline of each kind's burst ([SyncConfig.enqueuePushMaxWait]),
   /// set by its first write.
   final Map<String, Timer> _deadlines = {};
+
+  /// Shared burst state used when [SyncConfig.batchMultiKindSync] is true.
+  final Set<String> _pendingKinds = {};
+  Timer? _coalescedTimer;
+  Timer? _coalescedDeadline;
   bool _disposed = false;
 
   /// Whether a write schedules a push: [SyncConfig.pushOnEnqueue] until the
@@ -76,6 +81,22 @@ final class EnqueuePushScheduler {
     // and — in a widget test — the test's own, so its fake clock still
     // drives the debounce.
     final maxWait = _config.enqueuePushMaxWait;
+    if (_config.batchMultiKindSync) {
+      _pendingKinds.add(kind);
+      if (maxWait != null && maxWait <= _config.enqueuePushDebounce) {
+        _coalescedDeadline ??= _zone.createTimer(maxWait, _fireCoalesced);
+        return;
+      }
+      _coalescedTimer?.cancel();
+      _coalescedTimer = _zone.createTimer(
+        _config.enqueuePushDebounce,
+        _fireCoalesced,
+      );
+      if (maxWait != null && _coalescedDeadline == null) {
+        _coalescedDeadline = _zone.createTimer(maxWait, _fireCoalesced);
+      }
+      return;
+    }
     if (maxWait != null && maxWait <= _config.enqueuePushDebounce) {
       // The burst deadline always fires at or before any debounce timer, so
       // allocating and cancelling a debounce timer on every write is pure waste.
@@ -102,7 +123,20 @@ final class EnqueuePushScheduler {
     _timers.remove(kind)?.cancel();
     _deadlines.remove(kind)?.cancel();
     if (_disposed) return;
-    _push(kind);
+    _push({kind});
+  }
+
+  /// The shared debounce or deadline ran out: push every accumulated kind in
+  /// one coordinated batch.
+  void _fireCoalesced() {
+    _coalescedTimer?.cancel();
+    _coalescedTimer = null;
+    _coalescedDeadline?.cancel();
+    _coalescedDeadline = null;
+    final batch = Set<String>.of(_pendingKinds);
+    _pendingKinds.clear();
+    if (_disposed || batch.isEmpty) return;
+    _push(batch);
   }
 
   /// Cancels every pending push and stops listening, so that a database
@@ -120,5 +154,10 @@ final class EnqueuePushScheduler {
     }
     _timers.clear();
     _deadlines.clear();
+    _coalescedTimer?.cancel();
+    _coalescedTimer = null;
+    _coalescedDeadline?.cancel();
+    _coalescedDeadline = null;
+    _pendingKinds.clear();
   }
 }
